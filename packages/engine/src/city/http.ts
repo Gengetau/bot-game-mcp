@@ -787,7 +787,14 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   api.post(
     '/admin/orders/:id/resolve',
     apiSync((req) => {
-      requireAdminKey(req);
+      const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
+      if (!m || adminDigests.length === 0) {
+        throw new CityError('UNAUTHENTICATED', '管理接口需要管理员 Bearer 密钥。', 'admin_auth_required');
+      }
+      const got = digest(m[1]!.trim());
+      if (!adminDigests.some((want) => timingSafeEqual(got, want))) {
+        throw new CityError('FORBIDDEN', '管理员密钥无效。', 'admin_forbidden');
+      }
       const b = jsonObj(req);
       const outcome = b.outcome;
       if (outcome !== 'completed' && outcome !== 'failed') {
