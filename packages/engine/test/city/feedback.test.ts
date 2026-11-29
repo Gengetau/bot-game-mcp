@@ -177,13 +177,13 @@ const C: Identity = { id: '7002', name: '小C' };
 const NIA_QQ: Identity = { id: '3001', name: '妮娅' };
 const ADMIN: Identity = { id: 'admin1', name: '管理员1', admin: true } as Identity;
 
-function makeEnv(): { t: CityTest; connect: (who: Identity) => Promise<Client> } {
+function makeEnv(): { t: CityTest; connect: (who: Identity, fixed?: boolean) => Promise<Client> } {
   const t = makeCity();
   const manager = new GameManager({ registry: createRegistry(), rng: new SeededRng('mcp-feedback') });
   const auth = new Authenticator({ mode: 'keys', adminKeys: [], agents: AGENTS }, manager);
   const deps = { manager, auth, version: 'test', city: { city: t.c } };
-  const connect = async (who: Identity) => {
-    const ctx: SessionContext = { identity: who, fixed: true, transport: 'memory' };
+  const connect = async (who: Identity, fixed = true) => {
+    const ctx: SessionContext = { identity: who, fixed, transport: 'memory' };
     const server = createMcpServer(deps, ctx);
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test-client', version: '1.0.0' });
@@ -220,7 +220,14 @@ describe('city_feedback / city_feedback_admin 工具', () => {
     expect(r).toMatchObject({ status: 'completed', feedback_id: expect.stringMatching(/^CF/) });
     expect(rows(t)[0]).toMatchObject({ channel: 'mcp_tool', submitter_kind: 'external', place_id: 'ryokogai:station' });
     // 离开城以后照样能提，地点为空
-    await call(b, 'world_leave', { world_id: 'city' }).catch(() => undefined);
+    expect(await call(b, 'leave_world')).toEqual({ ok: true });
+    const original = rows(t)[0];
+    expect(t.c.resident(original.resident_id)?.in_city).toBe(0);
+    const afterLeave = await call(b, 'city_feedback', { category: 'suggestion', text: '希望说明页面能加索引' });
+    expect(afterLeave).toMatchObject({ status: 'completed', merged: false });
+    expect(rows(t).find((row) => row.feedback_id === afterLeave.feedback_id)).toMatchObject({
+      resident_id: original.resident_id, place_id: null,
+    });
     const c = await connect(C);
     await call(c, 'enter_world', { world_id: 'city', name: '小C' });
     expect((await call(c, 'city_feedback', { category: 'other', text: '地图上的车站名字重复了' })).merged).toBe(true);
@@ -235,6 +242,14 @@ describe('city_feedback / city_feedback_admin 工具', () => {
     expect(r.status).toBe('completed');
     expect(rows(t)[0]).toMatchObject({ submitter_kind: 'house', actor_id: 'nia', submitter_name: '妮娅', channel: 'mcp_tool' });
     expect(submits(t)[0].subject).toBe('house:nia');
+  });
+
+  it('未绑定会话不得使用绑定身份写反馈', async () => {
+    const { t, connect } = makeEnv();
+    const client = await connect(NIA_QQ, false);
+    expect((await fails(client, 'city_feedback', { category: 'content', text: '本地测试的反馈内容' })).code).toBe('UNAUTHENTICATED');
+    expect(rows(t)).toHaveLength(0);
+    expect(submits(t)).toHaveLength(0);
   });
 
   it('管理工具只给管理员：list / show / close / reopen', async () => {
