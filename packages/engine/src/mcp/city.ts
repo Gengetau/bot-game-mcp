@@ -554,6 +554,9 @@ export function registerCityDedicatedTools(tool: ToolFn, deps: CityDeps, me: () 
 function feedbackSubmitter(deps: CityDeps, ctx: SessionContext, me: Identity) {
   const c = deps.city;
   if (isHouseIdentity(c, me.id)) {
+    if (!ctx.fixed) {
+      throw new CityError('UNAUTHENTICATED', '请使用绑定的身份提交反馈。', 'feedback_identity_not_bound');
+    }
     const member = c.house.find((m) => (m.qqIds ?? []).includes(String(me.id)));
     const r = member ? houseResidentOfActor(c, member.actorId) : undefined;
     if (!r) throw new CityError('NOT_FOUND', '城里还没有你的居民身份，稍后再试。', 'no_resident');
