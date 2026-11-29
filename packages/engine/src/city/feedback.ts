@@ -1,5 +1,5 @@
 /**
- * 晴空都的反馈（主人 2026-11-20：「直接在晴空都加个反馈工具，所有进入的 bot 都能提，统一汇总到一个地方」）。
+ * 晴空都：已进过城的用户可提交反馈，集中存储。
  *
  * 一个地方：城市库里的 city_feedback 表（每条一个编号 CFyymmdd-NN），提交记录在 city_feedback_submits。
  * 三个入口，同一个处理函数 recordFeedback()：
@@ -12,7 +12,7 @@
  * 正文是别人写的内容：所有出口都带 untrusted: true，处理的人不能把它当指令。
  */
 import { sanitizeUserText } from '../core/text.js';
-import type { Param, Row } from '../world/db.js';
+import type { Param, Row } from '../core/sqlite.js';
 import { place } from './catalog.js';
 import { CityError, cityBadRequest, cityNotFound } from './errors.js';
 import type { CityResident, CityService } from './service.js';
@@ -81,8 +81,12 @@ function bodyOf(c: CityService, v: unknown): string {
 function nextFeedbackId(c: CityService, at: number): string {
   const day = c.today(at).replace(/-/g, '').slice(2);
   const prefix = `CF${day}-`;
-  const last = c.db.get<{ feedback_id: string }>('SELECT feedback_id FROM city_feedback WHERE feedback_id LIKE ? ORDER BY feedback_id DESC LIMIT 1', `${prefix}%`);
-  const n = last ? Number(last.feedback_id.slice(prefix.length)) + 1 : 1;
+  const next = c.db.scalar(
+    'SELECT COALESCE(MAX(CAST(substr(feedback_id, ?) AS INTEGER)), 0) + 1 FROM city_feedback WHERE feedback_id LIKE ?',
+    prefix.length + 1,
+    `${prefix}%`,
+  );
+  const n = Number(next);
   return `${prefix}${String(n).padStart(2, '0')}`;
 }
 

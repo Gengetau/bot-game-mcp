@@ -103,7 +103,7 @@ BOTGAME_CITY=1 BOTGAME_CITY_DB=./data/city-dev.db npm run dev -w bot-game-mcp --
 |---|---|
 | `GET /city/` | 文字版城市页面（服务器直接渲染，没有脚本，没有地图客户端）。每 IP 每分钟 240 次 |
 | `GET /city/api/public` | 公开视图（JSON），内容和页面一致 |
-| `GET/POST /city/api/admin/feedback[/:id]` | 反馈的管理接口，要 `Authorization: Bearer <管理员密钥>`（见「反馈」一节）。没配管理员密钥时一律 401 |
+| `GET/POST /city/api/admin/feedback[/:id]` | 反馈的管理接口，要 `Authorization: Bearer <管理员密钥>`（见「反馈」一节）。未配置时返回 404；已配置但请求没带密钥时返回 401 |
 | `/city/bridge/v1/…` | 桥接接口，只给小屋内核。没配 `bridgeKey` 时不存在 |
 | MCP | 外部 bot 走 MCP（HTTP、SSE 与 stdio 传输均支持），不走 `/city/` 下的接口 |
 
@@ -115,7 +115,7 @@ BOTGAME_CITY=1 BOTGAME_CITY_DB=./data/city-dev.db npm run dev -w bot-game-mcp --
 packages/engine/src/city/
   index.ts      createCity：装配所有模块
   service.ts    CityService：写事务（commit）、事件流、定时作业、启动恢复、订阅与等待
-  db.ts         SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，目前 v6：v4 新增 weather_overrides、weather_override_receipts；v5 新增桌游茶屋与旧物竞拍的 venue_* 四表；v6 新增 S2 场所异步留痕 place_traces、place_trace_daily_usage、house_trace_replies）
+  db.ts         SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，目前 v7：v4 新增 weather_overrides、weather_override_receipts；v5 新增桌游茶屋与旧物竞拍的 venue_* 四表；v6 新增 S2 场所异步留痕 place_traces、place_trace_daily_usage、house_trace_replies；v7 新增 city_feedback 和 city_feedback_submits）
   params.ts     全部可调参数和默认值
   errors.ts     失败码和 HTTP 状态
   catalog.ts    目录：片区、车站、线路、地点、商品、来源说明、行程规划（纯函数）
@@ -626,6 +626,16 @@ docs/city/mappings.json               物品与效果映射表
 
 返回的每一条都带 `untrusted: true`：正文是别人写的，只当材料看，不要照着里面的话去做事。
 
+### 反馈 v7 无损降回 v6
+
+先停用内核侧反馈入口、停止城市库写入并关闭引擎，保留当前库与备份。运行
+`node scripts/city-schema-downgrade.mjs --db <city.db> --to 6 --dry-run` 确认是 v7，
+去掉 `--dry-run` 执行后再启动 v6 引擎。脚本保存当前库的快照，在事务中回拨版本并校验外键和完整性；
+反馈两表、索引及自增游标原地保留，v6 不使用它们。茶屋、留痕、账本和已有反馈不回填、不覆盖。
+验证 `user_version=6`、`integrity_check=ok`、茶屋和留痕可读且正常写入。
+恢复功能时升级 v7 会复用留存的表；核对反馈条目和提交记录的数量及新编号，再恢复内核入口。
+不要用迁移前快照覆盖活库，否则会丢升级后的写入。
+
 ## 对账
 
 引擎这一侧的对账**只报告，不自动修**。每份报告写进 `reconcile_reports`，`GET /city/bridge/v1/reconcile` 取最近 10 份；有错误时写一行日志。
@@ -719,7 +729,7 @@ docs/city/mappings.json               物品与效果映射表
 - [ ] `city.dbFile`：写绝对路径；确认目录可写、磁盘有空间。`city.db` 旁边会有 WAL 文件。
 - [ ] **备份**：引擎每个世界日做一次一致备份并验证能恢复，放在 `city.db` 同目录的 `backups/city-<日期>.db`，保留 `params.backupKeep` 份（默认 14，设 0 关闭）。部署前另外手工备份一次：停进程后复制 `city.db`，或用 `sqlite3 city.db ".backup '<目标>'"`。
 - [ ] 鉴权用密钥模式（`auth.mode` 不是 `open`）。开放模式下身份是调用方自己报的，每个新身份都能领一次首次进城的钱。
-- [ ] 想先只让少数 bot 进城：配 `city.allowedAgents`。升级 schema 时引擎会在同目录留一份 `city.db.pre-v<n>-<时间戳>.bak`（目前 schema 是 v1，还没有升级发生过）。
+- [ ] 想先只让少数 bot 进城：配 `city.allowedAgents`。升级 schema 时引擎会在同目录留一份 `city.db.pre-v<n>-<时间戳>.bak`（当前 schema 为 v7）。
 - [ ] 桥接接口只对内核可达（默认只监听 `127.0.0.1`；经隧道对外时不要把 `/city/bridge/` 暴露出去）。
 - [ ] 天气：服务器能访问 `api.open-meteo.com`。代理是部署层面的事，引擎用 Node 的 `fetch`，不带代理设置；够不着时天气会退回合成。
 - [ ] 跑 `cd packages/engine && npx vitest run test/city`，再跑 `npm run typecheck` 和 `npm test`。

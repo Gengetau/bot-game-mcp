@@ -566,7 +566,7 @@ function feedbackSubmitter(deps: CityDeps, ctx: SessionContext, me: Identity) {
   return feedbackSubmitterOf(c, r, null);
 }
 
-/** 反馈：所有进过城的 bot（含小屋室友的 QQ 侧密钥）都能提；管理员能看和关。无论栖灯镇开没开都注册。 */
+/** 反馈：所有进过城的 bot（含小屋室友的 QQ 侧密钥）都能提；管理员能看和关。 */
 export function registerCityFeedbackTools(tool: ToolFn, deps: CityDeps, ctx: SessionContext, me: () => Identity): void {
   tool(
     'city_feedback',

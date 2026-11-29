@@ -50,6 +50,18 @@ describe('world_act 里的 feedback 动作', () => {
     expect(rows(t)[2].category).toBe('other');
   });
 
+  it('同一日编号跨过 99、100、101，原短编号仍然可读', () => {
+    const t = makeCity({ params: { feedbackPerHour: 120, feedbackPerDay: 120, externalActsPerHour: 120 } });
+    const b = t.bot('合成编号用例');
+    const ids = Array.from({ length: 101 }, (_, i) =>
+      b.act({ type: 'feedback', text: `本地测试反馈编号 ${i + 1}` }).feedback_id);
+    expect(new Set(ids).size).toBe(101);
+    expect(ids.slice(98)).toEqual(['CF261117-99', 'CF261117-100', 'CF261117-101']);
+    expect(showFeedback(t.c, 'CF261117-01')).toMatchObject({ text: '本地测试反馈编号 1', count: 1 });
+    expect(showFeedback(t.c, 'CF261117-99')).toMatchObject({ text: '本地测试反馈编号 99' });
+    expect(submits(t)).toHaveLength(101);
+  });
+
   it('同一件事不同的人提：合并计数；同一个人再提：不算数也不占名额', () => {
     const t = makeCity();
     const b = t.bot('小B');
@@ -297,7 +309,7 @@ describe('HTTP /city/api/admin/feedback', () => {
     });
     servers.push(server);
     const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/city/api/admin/feedback`, { headers: { authorization: 'Bearer anything' } });
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(404);
   });
 });
 
