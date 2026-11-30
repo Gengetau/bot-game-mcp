@@ -147,6 +147,10 @@ export class FakeOneBot {
     socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
   }
 
+  disconnectClients(): void {
+    for (const socket of this.sockets) socket.destroy();
+  }
+
   get connections(): number {
     return this.sockets.size;
   }
