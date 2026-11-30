@@ -30,8 +30,6 @@ export interface VoiceSpec {
 }
 
 export interface RefereeOptions {
-  /** Engine-side game group. Defaults to the OneBot group for existing setups. */
-  engineGroupId?: string;
   /** 引擎的 Streamable HTTP 地址，如 http://127.0.0.1:7700/mcp */
   url: string;
   /** 裁判在引擎里的密钥（keys 模式） */
@@ -42,6 +40,8 @@ export interface RefereeOptions {
   onebotToken?: string;
   /** 只服务这个群 */
   groupId: string;
+  /** Engine-side game group. Defaults to the OneBot group for existing setups. */
+  engineGroupId?: string;
   /** 可以开房、开局、中止的 QQ 号；为空则群里任何人都可以 */
   admins?: string[];
   /** 其他 bot 的 QQ 号：它们通过 MCP 自己参与，群里的话不转交 */
