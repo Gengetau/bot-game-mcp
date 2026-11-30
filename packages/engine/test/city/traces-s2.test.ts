@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountCity } from '../../src/city/http.js';
 import {
   AUCTION_ESCROW,
@@ -33,6 +33,17 @@ import { CityTest, HOUR, HOUSE, MIN, T0, makeCity, rejects } from './helpers.js'
 import { createIsolatedCityHarness } from './test-harness.js';
 
 const BRIDGE_KEY = 'bridge-key-traces-s2-0123456789';
+// This suite exercises the S2 v5↔v6 restore path without involving the
+// newer feedback migration. Keep the real service on the exact old schema.
+vi.mock('../../src/city/db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/city/db.js')>();
+  const { SqliteDb } = await import('../../src/core/sqlite.js');
+  return {
+    ...actual,
+    openCityDb: (path: string) => new SqliteDb(path, { ...actual.CITY_SCHEMA, migrations: actual.CITY_SCHEMA.migrations.slice(0, 6) }),
+  };
+});
+
 const DOWNGRADE_SCRIPT = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
 const SPOT_KISSA = 'ryokogai:kissa-tomoshibi';
 const SPOT_SHIORIDO = 'ryokogai:shiorido';
@@ -90,7 +101,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     const h = await createIsolatedCityHarness({ dbPath, cityOverrides: { devLogin: true } });
     // 先用内存 city 测默认参数与 HTTP 行为
     const t = makeCity({ at: T0 });
-    expect(CITY_SCHEMA_VERSION).toBe(6);
+    expect(CITY_SCHEMA_VERSION).toBe(7);
     expect(t.c.params.tracesEnabled).toBe(false);
     expect(t.c.params.houseViewTraces).toBe(false);
     expect(t.c.params.allowHumanTraces).toBe(false);
@@ -488,7 +499,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     });
     await c2.start();
     expect(c2.status).toBe('running');
-    expect(c2.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
+    expect(c2.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
     expect(c2.db.getMeta('s2_pending_restore_file')).toBeUndefined();
     expect(c2.db.getMeta('trace_reply_high_water')).toBe('5');
 
@@ -795,8 +806,8 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     });
     await cV6.start();
     expect(cV6.status).toBe('running');
-    expect(cV6.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(6);
+    expect(cV6.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
+    expect(CITY_SCHEMA_VERSION).toBe(7);
     const preV6Backups = readdirSync(dirname(dbPath)).filter((f) => f.startsWith(`${basename(dbPath)}.pre-v6-`) && f.endsWith('.bak'));
     expect(preV6Backups.length).toBeGreaterThanOrEqual(1);
     expect(cV6.db.scalar('SELECT COUNT(*) FROM place_traces')).toBe(0);

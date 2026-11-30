@@ -11,7 +11,7 @@ import type { ActionInput, Identity } from '../core/types.js';
 import type { Authenticator, SessionContext } from './auth.js';
 import { OVERVIEW, PLAYER_GUIDE, REFEREE_GUIDE, gameTips, gameTypeTable } from './guides.js';
 import { renderDelivery, type DeliveryFormat } from './render.js';
-import { CITY_GUIDE, citySectionView, cityView, citySession, citySpeak, registerCityDedicatedTools, registerCityTools, type CityDeps } from './city.js';
+import { CITY_GUIDE, citySectionView, cityView, citySession, citySpeak, registerCityDedicatedTools, registerCityFeedbackTools, registerCityTools, type CityDeps } from './city.js';
 
 export interface ServerDeps {
   manager: GameManager;
@@ -614,6 +614,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
   if (city) {
     registerCityTools(tool as never, city, ctx, me);
     registerCityDedicatedTools(tool as never, city, me);
+    registerCityFeedbackTools(tool as never, city, ctx, me);
     server.registerResource('guide-city', 'botgame://guide/city', { title: '晴空都城市世界：进城说明', mimeType: 'text/markdown' }, (uri) => ({
       contents: [{ uri: uri.href, mimeType: 'text/markdown', text: CITY_GUIDE }],
     }));

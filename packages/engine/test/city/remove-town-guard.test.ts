@@ -58,6 +58,8 @@ const EXPECTED_CITY_MCP_TOOLS = [
   'leave_world',
   'world_query',
   'city_issue_ticket',
+  'city_feedback',
+  'city_feedback_admin',
 ] as const;
 
 function walkFiles(dir: string, out: string[] = []): string[] {
@@ -114,7 +116,7 @@ describe('栖灯镇删除守卫（Ftown）', () => {
     expect(hits, `检测到残留小镇标识：\n${hits.join('\n')}`).toEqual([]);
   });
 
-  it('城市开启时 MCP 工具清单与基线逐项一致，且不注册小镇资源与提示词', async () => {
+  it('城市开启时 MCP 工具清单逐项核对（含反馈），不注册小镇资源或提示词', async () => {
     const t = makeCity();
     cleanups.push(() => t.c.close());
     const manager = new GameManager({ registry: createRegistry() });

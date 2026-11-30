@@ -464,7 +464,7 @@ describe('S1 自研天象引擎', () => {
     c4.close();
   });
 
-  it('受控栈顶降级脚本：v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
+  it('受控栈顶降级脚本：v7 -> v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
     const dbPath = makeTmpDb('downgrade-city.db');
     const clock = new FakeClock();
     clock.t = T0;
@@ -477,21 +477,19 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(6);
+    expect(CITY_SCHEMA_VERSION).toBe(7);
     c1.close();
 
-    // 1) 模拟已存在更高版本 v7 迁移 -> --to 5 / --to 4 / --to 3 均非栈顶，必须非 0 拒绝并保持 v7 不变
-    const v7Db = new DatabaseSync(dbPath);
-    v7Db.exec('PRAGMA user_version = 7');
-    v7Db.close();
+    // 1) 真实 v7 库不允许跳级降到 v5 / v4 / v3。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT_V5, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '3'], { stdio: 'pipe' })).toThrow();
     const checkV7 = new DatabaseSync(dbPath);
     expect(checkV7.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
-    checkV7.exec('PRAGMA user_version = 6');
     checkV7.close();
+    const out6 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '6'], { encoding: 'utf8' });
+    expect(JSON.parse(out6.trim())).toMatchObject({ ok: true, from_version: 7, to_version: 6, feedback_preserved: true });
 
     // 2) 真实 v6 库：直接 --to 4 或 --to 3 必须非 0 拒绝并保持 v6 不变，先 --to 5 栈顶降级至 v5
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
@@ -530,7 +528,7 @@ describe('S1 自研天象引擎', () => {
     expect(snaps.every((s) => s.source === 'synthetic' && s.status === 'fallback' && s.rain === 0)).toBe(true);
     checkV3.close();
 
-    // 5) 再升级恢复最新 schema（v6）无损启动
+    // 5) 再升级恢复最新 schema（v7）无损启动
     const dbReopen = openCityDb(dbPath);
     expect(dbReopen.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
     dbReopen.close();

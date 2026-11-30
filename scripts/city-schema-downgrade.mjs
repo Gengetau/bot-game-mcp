@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * 晴空都城市库受控降级脚本（支持栈顶 S2 v6 -> v5 含归档导出、v5 -> v4 委托降级、及栈顶 S1 v4 -> v3）。
+ * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 6：仅 v7 -> v6。停机后快照当前库，只回拨版本；反馈表、提交记录及索引留在原库，
+ *    v6 不访问它们。再次升级 v7 时复用原表，不从旧快照回填。
  *  - --to 5（默认）：仅当 PRAGMA user_version === 6 时执行，VACUUM INTO 备份 + 事务内删表回拨并校验外键与完整性 +
  *    原子 fsync 导出 S2 归档与 SHA-256、保留 trace_reply_high_water、删除 v6 三表（place_traces、place_trace_daily_usage、
  *    house_trace_replies）并回拨 user_version = 5（v5 茶屋 / 密封竞拍表与账本数据原样保留）；
@@ -19,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [6, 7],
   [5, 6],
   [4, 5],
   [3, 4],
@@ -38,7 +41,7 @@ function parseArgs(argv) {
     else throw new Error(`未知参数：${a}`);
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
-  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   return out;
 }
 
@@ -152,7 +155,18 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 5) {
+      if (args.to === 6) {
+        const version = db.prepare('PRAGMA user_version').get()?.user_version;
+        if (version !== 7) throw new Error(`降级期间 schema 版本改变：${version}`);
+        const tables = db.prepare(
+          "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('city_feedback', 'city_feedback_submits')",
+        ).get()?.n;
+        if (tables !== 2) throw new Error('v7 反馈表缺失，拒绝降级');
+        // v7 is additive. Keeping both dormant tables also preserves indexes,
+        // foreign keys and the AUTOINCREMENT state for zero-copy reactivation.
+        db.exec('PRAGMA user_version = 6');
+        extraOut = { feedback_preserved: true };
+      } else if (args.to === 5) {
         const hwRow = db.prepare("SELECT value FROM meta WHERE key = 'trace_reply_high_water'").get();
         const metaHw = Number(hwRow?.value ?? 0);
         const pendingFileRow = db.prepare("SELECT value FROM meta WHERE key = 's2_pending_restore_file'").get();
