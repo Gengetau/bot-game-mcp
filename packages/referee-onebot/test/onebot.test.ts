@@ -1439,6 +1439,49 @@ describe('OneBot referee against the real engine', () => {
     }
   }, 30_000);
 
+  it.each([false, true])("preserves the model session's view cursor with embed cards %s", async (embedCards) => {
+    const group = '46';
+    const host = { id: REF_ID, name: 'ref' };
+    const manager = rt.manager;
+    const gameId = manager.createGame(host, { type: 'undercover', groupId: group, joinAs: 'referee' }).summary.game_id;
+    for (const id of ['51', '52', '53', '54']) {
+      manager.addHuman(host, gameId, { userId: id, name: '玩家' + id });
+    }
+    manager.startGame(host, gameId);
+    const gateway = new FakeOneBot();
+    await gateway.start();
+    const stop = new AbortController();
+    const referee = runReferee({ url: http.url, key: KEYS.ref, onebotUrl: gateway.url, groupId: group,
+      embedCards, stepWaitSeconds: 1, sendGapMs: 0, signal: stop.signal, log: () => {} });
+    const model = new Client({ name: 'separate-referee-session', version: '1' });
+    try {
+      await model.connect(new StreamableHTTPClientTransport(new URL(http.url), {
+        requestInit: { headers: { Authorization: 'Bearer ' + KEYS.ref } },
+      }));
+      if (embedCards) {
+        await gateway.waitForCall(c => c.action === 'fluxer_send_embed' && c.params.group_id === group);
+      } else {
+        await gateway.waitForCall(c => c.action === 'send_private_msg' && String(c.params.user_id) === '54');
+      }
+      async function view(fullLog: boolean) {
+        const result = await model.callTool({ name: 'get_my_view', arguments: { game_id: gameId, full_log: fullLog } });
+        expect(result.isError).toBeFalsy();
+        const content = (result.content as { text: string }[])[0];
+        return JSON.parse(content.text).new_events;
+      }
+      const unread = await view(false);
+      const full = await view(true);
+      expect(full.length).toBeGreaterThan(0);
+      expect(unread).toEqual(full);
+    } finally {
+      stop.abort();
+      await referee;
+      await gateway.close();
+      await model.close();
+      if (manager.getRecord(gameId).status === 'running') manager.abortGame(host, gameId, '测试结束');
+    }
+  }, 20_000);
+
   it('rejects a wrong OneBot token', async () => {
     const bad = new FakeOneBot('right');
     await bad.start();

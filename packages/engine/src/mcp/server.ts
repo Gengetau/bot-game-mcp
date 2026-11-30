@@ -489,6 +489,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           .enum(['text', 'cq', 'onebot'])
           .optional()
           .describe('消息格式：text（默认，@昵称 + mentions）/ cq（CQ 码）/ onebot（OneBot v11 消息段数组）'),
+        include_board: z.boolean().optional().describe('附上当前阶段的局面卡数据（公开座位、存活与分数）'),
         inline_images: z
           .boolean()
           .optional()
@@ -503,6 +504,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           sinceSeq: a.since_seq,
           waitMs: Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000,
           hostId: a.host_id,
+          includeBoard: a.include_board,
           inlineImages: Boolean(a.inline_images) && (a.format === 'cq' || a.format === 'onebot'),
         },
         extra.signal,

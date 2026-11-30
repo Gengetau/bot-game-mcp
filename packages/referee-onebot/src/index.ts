@@ -1600,19 +1600,14 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     const ended = step.status === 'ended' || step.status === 'aborted';
     const phaseId = step.phase_id ?? [phase?.round, phase?.key, phase?.title];
     const key = ended ? step.status : JSON.stringify([step.status, phaseId]);
-    if (!cards.enabled || cards.phase === key) return;
-    const view = await v.engine.call('get_my_view', { game_id: cards.gameId });
-    const players: Json[] = view.players ?? [];
-    const publicPlayers: Json[] = Array.isArray(view.public?.players) ? view.public.players : [];
-    const isHoldem = view.game?.type === 'holdem';
-    const scores = isHoldem
-      ? Object.fromEntries(publicPlayers.map(p => [p.seat, p.chips]))
-      : view.public?.scores ?? view.public?.quiz?.scores ?? Object.fromEntries(publicPlayers.map(p => [p.seat, p.score]));
+    if (!cards.enabled || cards.phase === key || !step.board) return;
+    const players: Json[] = step.board.players;
+    const unit = step.board.score_unit ? ` ${step.board.score_unit}` : '';
     const fields = [
       { name: '阶段', value: ended ? '已结束' : String(phase?.title ?? step.status), inline: false },
       { name: '存活', value: players.filter(p => p.alive).map(p => `${p.seat}号 ${p.name}`).join('、') || '无', inline: false },
-      { name: '分数', value: players.filter(p => typeof scores?.[p.seat] === 'number')
-          .map(p => `${p.name} ${scores[p.seat]}${isHoldem ? ' 筹码' : ''}`).join('、') || '暂无公开分数', inline: false },
+      { name: '分数', value: players.filter(p => typeof p.score === 'number')
+          .map(p => `${p.name} ${p.score}${unit}`).join('、') || '暂无公开分数', inline: false },
     ];
     const embeds = [{ title: '局面卡', fields }];
     if (cards.board) {
@@ -1717,7 +1712,9 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           if (!stopped && !follower) await maybeTakeover();
           continue;
         }
+        if (cards.gameId !== cur.id) cards = { gameId: cur.id, enabled: Boolean(opts.embedCards) };
         const args: Json = { game_id: cur.id, wait_seconds: recovering ? 0 : stepWait, format: 'onebot', inline_images: true, host_id: hostId };
+        if (cards.enabled) args.include_board = true;
         let r = await active.engine.call('referee_step', args, (stepWait + 40) * 1000);
         if (r.hosted) {
           // 引擎认为代行者不是我（比如 host_id 变了）：退回旁观
@@ -1735,7 +1732,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const lost = st.lastSeq >= 0 && ((first !== undefined && first > st.lastSeq + 1) || (ds.length === 0 && typeof r.last_seq === 'number' && r.last_seq > st.lastSeq));
           if (lost) {
             log(`[referee] 补发 seq>${st.lastSeq} 的消息`);
-            r = await active.engine.call('referee_step', { game_id: cur.id, wait_seconds: 0, format: 'onebot', inline_images: true, since_seq: st.lastSeq, host_id: hostId }, 30_000);
+            r = await active.engine.call('referee_step', { ...args, wait_seconds: 0, since_seq: st.lastSeq }, 30_000);
           }
         }
         if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
@@ -1743,7 +1740,6 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         updateWeb(r);
         updateTurn(r);
         if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
-        if (cards.gameId !== cur.id) cards = { gameId: cur.id, enabled: Boolean(opts.embedCards) };
         for (const d of r.deliveries ?? []) {
           if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
           if (typeof d.seq === 'number') st.lastSeq = d.seq;
