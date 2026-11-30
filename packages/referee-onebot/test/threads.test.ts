@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { configSchema, createRuntime, startHttpServer } from 'bot-game-mcp';
 import { runReferee } from '../src/index.js';
 import { FakeOneBot, callText, type ApiCall } from './onebot-fake.js';
@@ -95,3 +98,145 @@ describe('thread-per-game with the engine and a synthetic gateway', () => {
     }
   }, 40_000);
 });
+
+async function fixture() {
+  const cfg = configSchema.parse({
+    host: '127.0.0.1', port: 0, stateFile: null, seed: 'thread-recovery-fixture',
+    refereeIds: [ref], auth: { mode: 'keys', agents: [{ key, id: ref, name: 'Test referee' }] },
+  });
+  const runtime = createRuntime(cfg, () => undefined);
+  const http = await startHttpServer(runtime, () => undefined);
+  const gateway = new FakeOneBot();
+  await gateway.start();
+  const directory = mkdtempSync(join(tmpdir(), 'thread-journal-'));
+  const state = join(directory, 'round.json');
+  const actor = { id: ref, name: 'Test referee' };
+  const { summary } = runtime.manager.createGame(actor, {
+    type: 'number_bomb', groupId: String(parent), joinAs: 'referee',
+    options: { min: 1, max: 5, mode: 'single' },
+  });
+  for (const uid of [human, other]) runtime.manager.addHuman(actor, summary.game_id, { userId: String(uid), name: 'Player ' + uid });
+  runtime.manager.startGame(actor, summary.game_id);
+  let ac: AbortController | undefined;
+  let running: Promise<void> | undefined;
+  const logs: string[] = [];
+  const load = () => JSON.parse(readFileSync(state, 'utf8'));
+  let seq = 0;
+  return {
+    gateway, runtime, logs, load,
+    state, game: summary.game_id,
+    async start() {
+      ac = new AbortController();
+      running = runReferee({
+        url: http.url, key, onebotUrl: gateway.url, groupId: String(parent),
+        signal: ac.signal, stepWaitSeconds: 1, sendGapMs: 0, autoStartSeconds: 0,
+        wheelImage: false, nightMute: false, spectatorMute: false, threadPerGame: true,
+        threadStateFile: state, log: (line) => logs.push(line),
+      });
+      await gateway.waitForConnection();
+    },
+    async stop() {
+      ac?.abort();
+      await running;
+      await vi.waitFor(() => expect(gateway.connections).toBe(0));
+    },
+    async close() {
+      try { await this.stop(); }
+      finally {
+        await gateway.close();
+        await http.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    say(uid: number, group: number, text: string) {
+      gateway.emit({
+        post_type: 'message', message_type: 'group', group_id: group, user_id: uid,
+        message_id: ++seq, sender: { nickname: 'Player ' + uid },
+        message: [{ type: 'text', data: { text } }],
+      });
+    },
+  };
+}
+const groupPost = (group: number, phrase: string) =>
+  (c: ApiCall) => c.action === 'send_group_msg' && c.params.group_id === group && callText(c).includes(phrase);
+const create = (c: ApiCall) => c.action === 'fluxer_create_thread';
+const archive = (c: ApiCall) => c.action === 'fluxer_archive_thread';
+
+it.each(['1400', 'disconnect'])('does not advance the engine on unknown create (%s) or retry it after restart', async (kind) => {
+  const f = await fixture();
+  const step = vi.spyOn(f.runtime.manager, 'refereeStep');
+  try {
+    f.gateway.replyFor = (call) => {
+      if (!create(call)) return undefined;
+      if (kind === 'disconnect') f.gateway.disconnectClients();
+      return { status: 'failed', retcode: 1400 };
+    };
+    await f.start();
+    await vi.waitFor(() => expect(f.logs.join('\n')).toContain('话题串创建未确认'), { timeout: 5000 });
+    expect(f.load()).toMatchObject({ game: f.game, route: 'pending', seq: 0 });
+    expect(step).not.toHaveBeenCalled();
+    expect(f.gateway.calls.filter(groupPost(parent, ''))).toEqual([]);
+    await f.stop();
+    await f.start();
+    // Wait until the replacement process owns this same engine game.
+    await vi.waitFor(() => expect(f.logs.filter((s) => s.includes('由本进程代行'))).toHaveLength(2));
+    expect(f.gateway.calls.filter(create)).toHaveLength(1);
+    expect(step).not.toHaveBeenCalled();
+    expect(f.gateway.calls.filter(groupPost(parent, ''))).toEqual([]);
+    await f.stop();
+    // Simulate an operator verifying the original child with the gateway.
+    writeFileSync(f.state, JSON.stringify({ ...f.load(), route: 'thread', group: String(thread) }));
+    await f.start();
+    await f.gateway.waitForCall(groupPost(thread, '数字炸弹开始'));
+    expect(f.gateway.calls.filter(create)).toHaveLength(1);
+    expect(step).toHaveBeenCalled();
+  } finally { await f.close(); }
+}, 25_000);
+
+it('reuses a journaled thread after restart, scopes status to it, and archives only after actual final delivery', async () => {
+  const f = await fixture();
+  let allowFinal = false;
+  let finalRejected = false;
+  try {
+    f.gateway.replyFor = (call) => {
+      if (create(call)) return { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
+      if (groupPost(thread, '🏁 游戏结束！')(call) && !allowFinal) {
+        finalRejected = true;
+        return { status: 'failed', retcode: 1400 };
+      }
+      return undefined;
+    };
+    await f.start();
+    const turn = await f.gateway.waitForCall(groupPost(thread, '范围 '));
+    const uid = Number(callText(turn).match(/@(\d+)/)?.[1]);
+    expect([human, other]).toContain(uid);
+    await vi.waitFor(() => expect(f.load().seq).toBeGreaterThanOrEqual(2));
+    await f.stop();
+    const resumeMark = f.gateway.calls.length;
+    await f.start();
+    await vi.waitFor(() => expect(f.logs.filter((s) => s.includes('由本进程代行'))).toHaveLength(2));
+    f.say(human, thread, '/桌游 状态');
+    await f.gateway.waitForCall(groupPost(thread, '进行中'), 5000, resumeMark);
+    expect(f.gateway.calls.slice(resumeMark).filter(groupPost(thread, '范围 '))).toHaveLength(0);
+    expect(f.gateway.calls.filter(create)).toHaveLength(1);
+    expect(f.gateway.calls.filter(groupPost(parent, '开局：'))).toHaveLength(1);
+    // Choose a guaranteed terminal guess using this synthetic fixture's state.
+    const fixtureState = f.runtime.manager.getRecord(f.game).state as { bomb: number };
+    f.say(uid, thread, String(fixtureState.bomb));
+    await vi.waitFor(() => expect(finalRejected).toBe(true), { timeout: 8000 });
+    const afterFailedResult = f.gateway.calls.length;
+    f.say(human, thread, '/桌游 状态');
+    await f.gateway.waitForCall(groupPost(thread, '对局 ' + f.game), 5000, afterFailedResult);
+    expect(f.gateway.calls.filter(archive)).toHaveLength(0);
+    expect(f.gateway.calls.filter(groupPost(parent, ''))).toHaveLength(1);
+    allowFinal = true;
+    const final = await f.gateway.waitForCall(groupPost(thread, '🏁 游戏结束！'), 8000, afterFailedResult);
+    const archived = await f.gateway.waitForCall(archive);
+    expect(f.gateway.calls.indexOf(final)).toBeLessThan(f.gateway.calls.indexOf(archived));
+    expect(f.gateway.calls.filter(groupPost(parent, '🏁 游戏结束！'))).toHaveLength(1);
+    expect(f.gateway.calls.filter(groupPost(parent, ''))).toHaveLength(2);
+  } catch (error) {
+    console.error(f.logs, f.gateway.calls.map((c) => [c.action, c.params.group_id, callText(c)]));
+    throw error;
+  } finally { await f.close(); }
+}, 30_000);
