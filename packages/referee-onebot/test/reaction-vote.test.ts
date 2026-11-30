@@ -31,7 +31,22 @@ it('invalidates even partially seeded pages on gateway 1404 so text voting can t
   expect(poll.reaction('human', 1, '1️⃣', true)).toBeUndefined();
 });
 
-it.each([true, false])('plays a public vote over OneBot and MCP (buttons supported: %s)', async supported => {
+it('keeps confirmed buttons on both pages when a later seed fails', async () => {
+  const poll = makePoll();
+  let page = 0;
+  await expect(poll.publish('1', async (action, params) => {
+    if (action === 'send_group_msg') return { message_id: ++page };
+    if (page === 2 && params.emoji_id === '2️⃣') {
+      expect(poll.reaction('human', 1, '🔟', true)?.target).toBe(10);
+      expect(poll.reaction('human', 2, '1️⃣', true)?.target).toBe(11);
+      throw new Error('1404');
+    }
+  })).rejects.toThrow('1404');
+  expect(poll.reaction('human', 2, '1️⃣', false)?.target).toBe(11);
+  expect(poll.reaction('human', 2, '2️⃣', true)).toBeUndefined();
+});
+
+it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote over OneBot and MCP (%s)', async mode => {
   const ref = { id: '110', name: 'judge' };
   const key = 'bgk_test_judge_0000000';
   const group = '120';
@@ -61,21 +76,47 @@ it.each([true, false])('plays a public vote over OneBot and MCP (buttons support
   const http = await startHttpServer(runtime, () => {});
   const qq = new FakeOneBot();
   await qq.start();
-  if (!supported) qq.failActions.add('set_msg_emoji_like');
-  const ac = new AbortController();
-  const done = runReferee({ url: http.url, key, groupId: group, onebotUrl: qq.url, reactionVote: true,
+  if (mode === '1404') qq.failActions.add('set_msg_emoji_like');
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  if (mode.startsWith('slow')) qq.beforeReply = async c => {
+    if (c.params.emoji_id === '2️⃣') await hold;
+  };
+  let ac = new AbortController();
+  const launch = () => runReferee({ url: http.url, key, groupId: group, onebotUrl: qq.url, reactionVote: true,
     stepWaitSeconds: 1, sendGapMs: 0, signal: ac.signal, log: () => {} });
+  let done = launch();
   try {
     const seed = await qq.waitForCall(c => c.action === 'set_msg_emoji_like', 10000);
-    if (supported) {
+    if (mode !== '1404') {
+      if (mode.startsWith('slow')) await qq.waitForCall(c => c.params.emoji_id === '2️⃣');
       const notice = { post_type: 'notice', notice_type: 'group_msg_emoji_like', group_id: group,
         message_id: seed.params.message_id, user_id: uid, likes: [{ emoji_id: '1️⃣' }] };
       qq.emit({ ...notice, is_add: true });
       await vi.waitFor(() => expect(req.reactionTarget).toBe(target));
-      qq.emit({ ...notice, is_add: false });
-      await vi.waitFor(() => expect(req.reactionTarget).toBeUndefined());
-      qq.emit({ ...notice, is_add: true });
-      await vi.waitFor(() => expect(req.reactionTarget).toBe(target));
+      if (mode === 'restart') {
+        ac.abort();
+        await done;
+        ac = new AbortController();
+        const before = qq.calls.length;
+        done = launch();
+        const next = await qq.waitForCall(c => c.action === 'set_msg_emoji_like', 10000, before);
+        expect(next.params.message_id).not.toBe(seed.params.message_id);
+        expect(qq.calls.slice(before).some(c => callText(c).includes('旧页表情票已作废，请重新投票'))).toBe(true);
+        expect(req.reactionTarget).toBeUndefined();
+        qq.emit({ ...notice, is_add: false });
+      } else if (mode === 'slow-text') {
+        const second = req.actions.find(a => a.action === 'vote')!.targets![1]!;
+        qq.emit({ post_type: 'message', message_type: 'group', group_id: group, user_id: uid,
+          message_id: 400, message: '投' + second });
+        await vi.waitFor(() => expect(phase.data.votes[player.seat]).toBe(second));
+        return;
+      } else {
+        qq.emit({ ...notice, is_add: false });
+        await vi.waitFor(() => expect(req.reactionTarget).toBeUndefined());
+        qq.emit({ ...notice, is_add: true });
+        await vi.waitFor(() => expect(req.reactionTarget).toBe(target));
+      }
       phase.deadline = Date.now() - 1;
       await manager.refereeStep(ref, game);
     } else {
@@ -83,8 +124,9 @@ it.each([true, false])('plays a public vote over OneBot and MCP (buttons support
       qq.emit({ post_type: 'message', message_type: 'group', group_id: group, user_id: uid,
         message_id: 400, message: '投' + target });
     }
-    await vi.waitFor(() => expect(phase.data.votes[player.seat]).toBe(target));
+    await vi.waitFor(() => expect(phase.data.votes[player.seat]).toBe(mode === 'restart' ? 0 : target));
   } finally {
+    release();
     ac.abort();
     await done;
     await qq.close();

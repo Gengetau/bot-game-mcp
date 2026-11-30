@@ -158,6 +158,7 @@ export interface PendingRequest {
 }
 
 export interface PhaseState {
+  reactionPublication?: { generation: number; latestDeadline: number; finished: boolean };
   id: number;
   key: string;
   title: string;

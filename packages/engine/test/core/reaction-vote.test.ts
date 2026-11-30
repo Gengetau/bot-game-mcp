@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { bot, human, REF, setup, startGame } from '../helpers.js';
 
-it('keeps editable human reactions until the normal vote deadline', async () => {
+async function openVote() {
   const { manager, clock } = setup();
   const { gameId, rec } = startGame(manager, 'undercover', {
     referee: REF, players: [bot(1), bot(2), bot(3)], humans: [human(1), human(2)],
@@ -10,6 +10,11 @@ it('keeps editable human reactions until the normal vote deadline', async () => 
     await manager.refereeStep(REF, gameId);
     if (rec.phase?.key !== 'vote') clock.advance(120_000);
   }
+  return { manager, clock, rec, gameId };
+}
+
+it('keeps editable human reactions until the normal vote deadline', async () => {
+  const { manager, clock, rec, gameId } = await openVote();
   const step = await manager.refereeStep(REF, gameId, { reactionVote: true });
   expect(step.reaction_vote?.voters).toHaveLength(2);
   expect((await manager.refereeStep(REF, gameId)).reaction_vote).toBeUndefined();
@@ -34,4 +39,30 @@ it('keeps editable human reactions until the normal vote deadline', async () => 
   expect(phase.data.votes[seat(voter!.id)]).toBe(second);
   expect(phase.data.votes[seat(other!.id)]).toBe(0);
   expect(rec.phase?.id).not.toBe(phase.id);
+});
+
+it('reserves publishing time once and rejects stale page operations after replacement', async () => {
+  const { manager, clock, rec, gameId } = await openVote();
+  const phase = rec.phase!;
+  const voter = (await manager.refereeStep(REF, gameId, { reactionVote: true })).reaction_vote!.voters[0]!;
+  const update = (generation: number, operation: 'begin' | 'finish') =>
+    manager.updateReactionPublication(REF, gameId, phase.id, generation, operation);
+  const react = (generation: number) => manager.relayHumanMessage(REF, gameId, {
+    userId: voter.id, text: '', channel: 'group',
+    reaction: { phase_id: phase.id, generation, target: voter.targets[0]!, add: true },
+  });
+  clock.advance(phase.deadline! - clock.now() - 1);
+  expect(update(0, 'begin')).toMatchObject({ accepted: true, generation: 1, setup_ms: 30000 });
+  const limit = phase.deadline;
+  clock.advance(12000);
+  expect(react(1).accepted).toBe(true);
+  expect(update(1, 'finish').accepted).toBe(true);
+  expect(phase.deadline).toBe(clock.now() + phase.timeoutMs);
+  expect(update(1, 'begin')).toMatchObject({ accepted: true, generation: 2, replaced: true });
+  expect(phase.deadline).toBe(limit);
+  expect(react(1).accepted).toBe(false);
+  expect(update(1, 'finish').accepted).toBe(false);
+  expect(react(2).accepted).toBe(true);
+  clock.advance(phase.deadline! - clock.now());
+  expect(update(2, 'begin').accepted).toBe(false);
 });
