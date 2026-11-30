@@ -41,6 +41,7 @@ import type {
   Player,
   RefereeDraw,
   Seat,
+  TeamPrivateChannel,
   ViewSection,
 } from './types.js';
 
@@ -140,6 +141,8 @@ export interface RefereeStepResult {
   participant_ids?: string[];
   /** 本局真人玩家（网页舞台上真人在座位网页发言，裁判提醒他们时用不同的说法） */
   human_ids?: string[];
+  /** 当前存活阵营成员，仅给正在履职的本局裁判。 */
+  team_private_channels?: TeamPrivateChannel[];
 }
 
 export interface RelayResult {
@@ -1647,11 +1650,17 @@ export class GameManager {
         `先按顺序发送本批消息，然后立即再次调用 referee_step(wait_seconds=25)。` +
         (left !== null ? `当前阶段约 ${left} 秒后超时，到时程序会自动托管未行动者。` : '');
     }
+    // A long-poll can overlap referee takeover. Recheck the current identity and
+    // host before exposing the new routing metadata (also excludes admin fallback).
+    const canRouteTeam = this.isReferee(rec, actor) && !this.hostedElsewhere(rec, opts.hostId);
+    const teamChannels = canRouteTeam && rec.status === 'running' ? inst.refereeTeamPrivateChannels() : undefined;
+    const visible = canRouteTeam ? deliveries : deliveries.map(({ team_private: _team, ...d }) => d);
     return {
       game_id: rec.id,
       group_id: rec.groupId,
       status: rec.status,
-      deliveries,
+      deliveries: visible,
+      ...(teamChannels ? { team_private_channels: teamChannels } : {}),
       last_seq: cursor,
       undelivered_later: later.length,
       phase: this.phaseHeader(rec, inst),

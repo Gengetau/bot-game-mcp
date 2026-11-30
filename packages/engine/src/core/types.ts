@@ -89,6 +89,26 @@ export type MessageSegment =
   | { type: 'at'; id: string; name: string }
   | { type: 'image'; asset: string; caption: string; data?: string; mime?: string };
 
+/** referee_step 专用：本局一个私聊阵营的当前存活成员。 */
+export interface TeamPrivateChannel {
+  team_id: string;
+  members: { seat: Seat; player_id: string }[];
+  /** 本局本阵营内的成员版本；成员变化时版本也变。 */
+  roster_version: string;
+  /** 仅当允许进行阵营聊天的阶段已经开放时提供。 */
+  chat_phase_id?: number;
+}
+
+export interface TeamPrivateDelivery {
+  team_id: string;
+  kind: 'chat' | 'teammate_hint' | 'coordination';
+  /** 同一逻辑事件的多条真人私信共享本局内的序号。 */
+  event_seq: number;
+  /** 发送时的版本/阶段，不随重放时的阵营成员和阶段变化。 */
+  roster_version: string;
+  chat_phase_id?: number;
+}
+
 /** 需要裁判发到 QQ 的消息（群消息或给真人的私聊）。 */
 export interface Delivery {
   seq: number;
@@ -101,6 +121,8 @@ export interface Delivery {
   text: string;
   mentions: { id: string; name: string }[];
   category: DeliveryCategory;
+  /** 仅裁判可读的阵营私信元数据；不进入玩家事件日志。 */
+  team_private?: TeamPrivateDelivery;
   /**
    * 自己发群的 bot 刚提交了发言：裁判发这条之前，最好先等这个 QQ 的发言真的出现在群里
    * （bot 发群可能比引擎记录晚几十秒），等不到也最多等到 since + 60 秒。
