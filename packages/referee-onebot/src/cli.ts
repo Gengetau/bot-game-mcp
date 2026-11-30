@@ -23,6 +23,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
 
   用一个或多个 OneBot v11 账号（正向 WebSocket）把引擎的消息发到群里和私聊里，转交真人消息，响应「/桌游」指令。
   它只用裁判能用的那几个工具，没有任何能影响结果的接口。
+  --npc-webhook：用具名 webhook 发送引擎标记的公开 NPC 和旁白台词（默认关闭）。
   --bot-commands：允许 --bots 里的账号发「/桌游 <游戏>」开房、「/桌游 开局」开局（中止仍只有管理员能用）。
   --main-plays：主账号也参赛。开房时不自动当裁判候选，由它自己的模型 join_game 报名当玩家，报名了就进抽签池；
     抽不出别的裁判（没有别的候选，或人数只够不能少一个）时，开局前把主账号改回裁判，它这局坐庄。
@@ -88,6 +89,7 @@ async function main(argv: string[]): Promise<void> {
       follower: { type: 'boolean' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
+      'npc-webhook': { type: 'boolean' },
       'bot-commands': { type: 'boolean' },
       'main-plays': { type: 'boolean' },
       'key-issuer': { type: 'string' },
@@ -151,6 +153,7 @@ async function main(argv: string[]): Promise<void> {
     groupId,
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
+    npcWebhook: Boolean(values['npc-webhook']),
     botCommands: Boolean(values['bot-commands']),
     mainPlays: Boolean(values['main-plays']),
     defaultOptions: str('options') ? JSON.parse(str('options')!) : undefined,

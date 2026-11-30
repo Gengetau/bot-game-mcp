@@ -38,6 +38,8 @@ export interface RefereeOptions {
   onebotUrl: string;
   /** OneBot access_token（作为 access_token 查询参数发送） */
   onebotToken?: string;
+  /** 用 webhook 发送带显式说话人标记的公开台词。 */
+  npcWebhook?: boolean;
   /** 只服务这个群 */
   groupId: string;
   /** 可以开房、开局、中止的 QQ 号；为空则群里任何人都可以 */
@@ -325,6 +327,25 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+class OneBotError extends Error {
+  constructor(readonly retcode: number, wording: string) {
+    super(`OneBot 返回 ${retcode}：${wording}`);
+  }
+}
+
+type NpcLine = { gameId: string; name: string; content: string; avatarUrl?: string };
+
+function publicNpcLine(d: Json, gameId: string, groupId: string): NpcLine | undefined {
+  const speaker = d.speaker;
+  if (d.to !== 'group' || String(d.group_id) !== groupId || d.voice || d.mirror) return;
+  if (speaker?.kind !== 'npc' && speaker?.kind !== 'narrator') return;
+  if (typeof speaker.name !== 'string' || !speaker.name.trim()) return;
+  if (!Array.isArray(d.message) || !d.message.every(s => s?.type === 'text' && typeof s.data?.text === 'string')) return;
+  const content = d.message.map(s => s.data.text).join('');
+  if (!content.trim()) return;
+  return { gameId, name: speaker.name.trim(), content, avatarUrl: typeof speaker.avatar_url === 'string' ? speaker.avatar_url.trim() : undefined };
+}
+
 class OneBot {
   private ws: WebSocket | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -403,7 +424,7 @@ class OneBot {
       this.pending.delete(String(msg.echo));
       clearTimeout(p.timer);
       if (msg.status === 'ok' || msg.retcode === 0) p.resolve(msg.data);
-      else p.reject(new Error(`OneBot 返回 ${msg.retcode}：${msg.wording ?? msg.msg ?? msg.message ?? ''}`));
+      else p.reject(new OneBotError(msg.retcode, msg.wording ?? msg.msg ?? msg.message ?? ''));
       return;
     }
     if (msg.post_type) {
@@ -640,12 +661,29 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (!Array.isArray(message) || !message.some((m: Json) => m?.type === 'at')) return null;
     return message.map((m: Json) => (m?.type === 'at' ? { type: 'text', data: { text: `@${String(m.data?.qq ?? '')}` } } : m));
   };
-  const sendGroupAs = (v: Voice, message: unknown) =>
+  let webhookDisabledGame: string | undefined;
+  const sendGroupAs = (v: Voice, message: unknown, line?: NpcLine) =>
     enqueue(async () => {
       const via = sendable(v);
       try {
+        if (line) {
+          if (webhookDisabledGame !== line.gameId) {
+            try {
+              await via.onebot.call('fluxer_webhook_send', {
+                group_id: opts.groupId, name: line.name, content: line.content,
+                ...(line.avatarUrl ? { avatar_url: line.avatarUrl } : {}),
+              });
+              return;
+            } catch (e) {
+              if (!(e instanceof OneBotError) || (e.retcode !== 1403 && e.retcode !== 1404)) throw e;
+              webhookDisabledGame = line.gameId;
+              log(`[referee] 对局 ${line.gameId} webhook 返回 ${e.retcode}，切换到文字`);
+            }
+          }
+          message = [{ type: 'text', data: { text: `【${line.name}】${line.content}` } }];
+        }
         try {
-          await via.onebot.call('send_group_msg', { group_id: Number(opts.groupId), message });
+          await via.onebot.call('send_group_msg', { group_id: line ? opts.groupId : Number(opts.groupId), message });
         } catch (e) {
           // 有一个 @ 的号解析不了（不在群里、QQ 侧查不到），整条消息都会被拒：把 @ 换成纯文字再发一次
           const plain = withoutAt(message);
@@ -655,8 +693,9 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         }
       } catch (e) {
         log(`[referee] 群消息发送失败（${via.name || via.id}）：${errMsg(e)}`);
+      } finally {
+        await pause(sendGap);
       }
-      await pause(sendGap);
     });
   /**
    * 私聊（好友和临时会话）都发不出去的消息先存着：QQ 只有对方先发起过临时会话才能回，
@@ -1568,7 +1607,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
-  async function deliver(v: Voice, d: Json): Promise<void> {
+  async function deliver(v: Voice, d: Json, gameId: string): Promise<void> {
     // 网页舞台的镜像发言：能用 bot 本人的号说话，就用本人的号发原文（群里看起来就是她在说）
     if (d.to === 'group' && d.voice?.qq) {
       const own = voiceOf(String(d.voice.qq));
@@ -1585,7 +1624,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       const until = wf.since + postWaitMs;
       while (!stopped && Date.now() < until && (lastGroupPost.get(String(wf.qq)) ?? 0) < wf.since - 1000) await pause(500);
     }
-    if (d.to === 'group') await sendGroupAs(v, d.message);
+    if (d.to === 'group') await sendGroupAs(v, d.message, opts.npcWebhook ? publicNpcLine(d, gameId, opts.groupId) : undefined);
     else if (d.to === 'private') {
       // 带图片的私聊（剧本杀线索图）发消息段；私聊里不能 @，去掉 at 段
       const segs: Json[] = Array.isArray(d.message) ? d.message : [];
@@ -1678,7 +1717,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         for (const d of r.deliveries ?? []) {
           if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
           if (typeof d.seq === 'number') st.lastSeq = d.seq;
-          await deliver(active, d);
+          await deliver(active, d, cur.id);
         }
         if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
         if (r.finished) {
