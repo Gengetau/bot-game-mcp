@@ -22,3 +22,12 @@ console.log(handle.url);
 ```
 
 配套的包：代码裁判 [`bot-game-mcp-referee-onebot`](../referee-onebot)、接入端 [`bot-game-mcp-agent-kit`](../agent-kit)。
+
+### 裁判接口：阵营私信（可选）
+
+只有正在履职的本局裁判能通过 `referee_step` 取到以下字段；如已登记代行，host_id 必须匹配：
+
+- `team_private_channels`：进行中的对局当前阵营名单。狼人杀提供 `team_id: "wolves"`，`members: [{ seat, player_id }]`（含狼王，仅存活席位），`roster_version` 是该局该阵营的成员版本。夜间密谈开放时才附 `chat_phase_id`。
+- `deliveries[].team_private`：仅现有阵营真人私信带 `team_id`、`kind`（`chat`、`teammate_hint` 或 `coordination`）、`event_seq`、`roster_version` 和可选 `chat_phase_id`。这些是消息产生时的快照；同一事件拆给多个真人时共用 `event_seq`。玩家普通身份牌、预言家查验、群公告和不支持阵营私聊的游戏不加字段。
+
+老裁判忽略字段即可，投递对象和消息内容不变。玩家/观众视图及日志、代行中不匹配的会话不含字段。本接口不生成给 AI 的新投递，也不创建任何讨论串。下游仅可将 `chat` 用作当前私密串候选；需同时核对同局的阵营、成员版本、开放阶段和实际串权限，并以本局 `event_seq` 去重。不匹配或不能确认权限时保留原私聊；队友提示与战术选择不能仅凭标签合并到群发。

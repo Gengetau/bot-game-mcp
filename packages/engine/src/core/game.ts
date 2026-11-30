@@ -32,6 +32,8 @@ import {
   type PhaseState,
   type Player,
   type Seat,
+  type TeamPrivateChannel,
+  type TeamPrivateDelivery,
   type ViewSection,
 } from './types.js';
 
@@ -85,6 +87,7 @@ export interface TellOptions {
   kind?: string;
   data?: Record<string, unknown>;
   category?: DeliveryCategory;
+  teamPrivate?: { channel: TeamPrivateChannel; kind: TeamPrivateDelivery['kind'] };
 }
 
 const AT_RE = /\{@(\d+)\}/g;
@@ -104,6 +107,11 @@ export abstract class BaseGame<S = any, O = any> {
   abstract advance(): void;
   abstract privateView(seat: Seat): Record<string, unknown>;
   abstract publicView(): Record<string, unknown>;
+
+  /** 裁判专用；不应从玩家视图或普通事件日志调用。 */
+  refereeTeamPrivateChannels(): TeamPrivateChannel[] | undefined {
+    return undefined;
+  }
 
   // 以下是 AI 座位 MCP 视图的可选钩子（默认实现保证别的游戏的返回形状不变）。真人座位网页、观战、嵌入局仍用 privateView / publicView。
 
@@ -327,7 +335,7 @@ export abstract class BaseGame<S = any, O = any> {
     category: DeliveryCategory,
     delayMs = 0,
     image?: ImageRef,
-    extra: { mirror?: boolean; keepAt?: boolean; voice?: { qq: string; text: string } } = {},
+    extra: { mirror?: boolean; keepAt?: boolean; voice?: { qq: string; text: string }; teamPrivate?: TeamPrivateDelivery } = {},
   ): Delivery | null {
     // 统一出口：嵌入持续世界的小游戏不产生任何 QQ 消息（群消息、私聊、镜像、提醒一律不进 outbox）
     if (this.rec.delivery === 'embedded_web') return null;
@@ -357,6 +365,7 @@ export abstract class BaseGame<S = any, O = any> {
       ...(this.rec.awaitPost && target.type === 'group' ? { waitForPost: this.rec.awaitPost } : {}),
       ...(this.webStage && target.type === 'group' ? { noGate: true } : {}),
       ...(extra.voice ? { voice: extra.voice } : {}),
+      ...(target.type === 'private' && extra.teamPrivate ? { team_private: extra.teamPrivate } : {}),
     };
     if (target.type === 'group') this.rec.awaitPost = null;
     this.rec.outbox.push(delivery);
@@ -397,11 +406,20 @@ export abstract class BaseGame<S = any, O = any> {
     // 身份牌类消息打上标记：真人私聊问「我身份呢」时可以补发
     const base = opts.image ? { ...(opts.data ?? {}), image: true } : opts.data;
     const data = opts.category === 'role' ? { ...(base ?? {}), role: true } : base;
-    this.addLog(opts.kind ?? 'private', text, { type: 'seats', seats: [...seats] }, data ? { data } : {});
+    const event = this.addLog(opts.kind ?? 'private', text, { type: 'seats', seats: [...seats] }, data ? { data } : {});
+    const channel = opts.teamPrivate?.channel;
+    const teamPrivate: TeamPrivateDelivery | undefined =
+      channel && opts.teamPrivate && seats.every((seat) => channel.members.some((p) => p.seat === seat))
+        ? {
+            team_id: channel.team_id, kind: opts.teamPrivate.kind, event_seq: event.seq,
+            roster_version: channel.roster_version,
+            ...(channel.chat_phase_id !== undefined ? { chat_phase_id: channel.chat_phase_id } : {}),
+          }
+        : undefined;
     for (const seat of seats) {
       const p = this.player(seat);
       if (p.kind === 'human') {
-        this.pushDelivery({ type: 'private', userId: p.id, name: p.name, seat: p.seat }, text, opts.category ?? 'info', 0, opts.image);
+        this.pushDelivery({ type: 'private', userId: p.id, name: p.name, seat: p.seat }, text, opts.category ?? 'info', 0, opts.image, { teamPrivate });
       }
     }
   }

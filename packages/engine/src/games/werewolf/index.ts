@@ -18,7 +18,7 @@ import {
   resolveSeat,
   stripTrailing,
 } from '../../core/text.js';
-import type { ActionInput, ActionMeta, ActionSpec, PendingRequest, Seat } from '../../core/types.js';
+import type { ActionInput, ActionMeta, ActionSpec, PendingRequest, Seat, TeamPrivateChannel, TeamPrivateDelivery } from '../../core/types.js';
 
 // ───────────────────────── 选项 ─────────────────────────
 
@@ -242,6 +242,25 @@ export class WerewolfGame extends BaseGame<WerewolfState, WerewolfOptions> {
     return this.players.filter((p) => (!aliveOnly || p.alive) && isWolf(this.roleOf(p.seat))).map((p) => p.seat);
   }
 
+  private wolfChannel(): TeamPrivateChannel {
+    const members = this.wolves().sort((a, b) => a - b).map((seat) => ({ seat, player_id: this.player(seat).id }));
+    const phase = this.phase;
+    return {
+      team_id: 'wolves',
+      members,
+      roster_version: members.map((p) => p.seat).join(','),
+      ...(phase?.key === 'night' && phase.openedAt !== null ? { chat_phase_id: phase.id } : {}),
+    };
+  }
+
+  override refereeTeamPrivateChannels(): TeamPrivateChannel[] {
+    return [this.wolfChannel()];
+  }
+
+  private wolfPrivate(kind: TeamPrivateDelivery['kind']) {
+    return { channel: this.wolfChannel(), kind };
+  }
+
   private canVote(seat: Seat): boolean {
     return this.isAlive(seat) && !this.state.idiotRevealed.includes(seat);
   }
@@ -346,6 +365,7 @@ export class WerewolfGame extends BaseGame<WerewolfState, WerewolfOptions> {
       const mates = this.others(w, wolves);
       this.tell(w, mates.length ? `🐺 你的狼队友：${mates.map((s) => this.label(s)).join('、')}。` : '🐺 本局只有你一只狼。', {
         category: 'role',
+        teamPrivate: this.wolfPrivate('teammate_hint'),
       });
     }
     this.state.agenda.push({ t: 'night', n: 1 });
@@ -565,7 +585,7 @@ export class WerewolfGame extends BaseGame<WerewolfState, WerewolfOptions> {
       data.wolfVotes[String(seat)] = target;
       this.markDone(seat);
       const text = target ? `刀 ${this.label(target)}` : '空刀';
-      this.tellMany(this.others(seat, this.wolves()), `🐺 ${this.label(seat)} 选择：${text}。`);
+      this.tellMany(this.others(seat, this.wolves()), `🐺 ${this.label(seat)} 选择：${text}。`, { teamPrivate: this.wolfPrivate('coordination') });
       return `已提交：${text}（阶段结束前可改刀）。`;
     }
     if (role === 'guard') {
@@ -601,7 +621,7 @@ export class WerewolfGame extends BaseGame<WerewolfState, WerewolfOptions> {
     const text = cleanSpeech(input.text ?? '', 300);
     if (!text) throw invalidAction('密谈内容不能为空。');
     const mates = this.others(seat, this.wolves());
-    this.tellMany(mates, `🐺 ${this.label(seat)}（密谈）：${text}`, { kind: 'team_chat' });
+    this.tellMany(mates, `🐺 ${this.label(seat)}（密谈）：${text}`, { kind: 'team_chat', teamPrivate: this.wolfPrivate('chat') });
     return mates.length ? '已发送给狼队友。' : '你没有存活的队友。';
   }
 
