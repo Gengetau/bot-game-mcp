@@ -32,6 +32,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { cityCommand, inspectSingleItem, requireActingVisit, resolvePendingOrder, visitAct } from './actions.js';
+import { listFeedback, setFeedbackStatus, showFeedback } from './feedback.js';
 import {
   CITY_CATALOG_VERSION,
   CITY_TEXT_VERSION,
@@ -756,6 +757,33 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     return jsonObj(req);
   };
 
+  // 反馈（feedback.ts）：列表、单条、开关。正文是别人写的内容，带 untrusted
+  api.get(
+    '/admin/feedback',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const status = q.status === 'closed' || q.status === 'all' ? q.status : 'open';
+      const limit = Number(q.limit ?? 20);
+      const since = q.since_ms !== undefined ? Number(q.since_ms) : undefined;
+      return listFeedback(c, { status, ...(Number.isFinite(limit) ? { limit } : {}), ...(since !== undefined && Number.isFinite(since) ? { sinceMs: since } : {}) });
+    }),
+  );
+  api.get(
+    '/admin/feedback/:id',
+    apiSync((req) => {
+      requireAdminKey(req);
+      return showFeedback(c, String(req.params.id ?? ''));
+    }),
+  );
+  api.post(
+    '/admin/feedback/:id',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, feedback: setFeedbackStatus(c, String(req.params.id ?? ''), b.status, b.note) };
+    }),
+  );
   api.post(
     '/admin/orders/:id/resolve',
     apiSync((req) => {
