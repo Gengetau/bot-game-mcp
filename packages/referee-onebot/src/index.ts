@@ -40,6 +40,8 @@ export interface RefereeOptions {
   onebotToken?: string;
   /** 只服务这个群 */
   groupId: string;
+  /** Engine-side game group. Defaults to the OneBot group for existing setups. */
+  engineGroupId?: string;
   /** 可以开房、开局、中止的 QQ 号；为空则群里任何人都可以 */
   admins?: string[];
   /** 其他 bot 的 QQ 号：它们通过 MCP 自己参与，群里的话不转交 */
@@ -488,6 +490,10 @@ interface Voice {
 }
 
 export async function runReferee(opts: RefereeOptions): Promise<void> {
+  // A shared chat identity need not share the engine's lobby namespace.
+  // Transport (OneBot send/receive) still uses opts.groupId.
+  const engineGroupId = opts.engineGroupId?.trim() ?? opts.groupId;
+  if (!engineGroupId) throw new Error('engineGroupId must not be empty');
   const log: Log = opts.log ?? ((l) => process.stderr.write(`${l}\n`));
   const prefix = opts.commandPrefix ?? '/桌游';
   stripPrefix = (s: string) => {
@@ -738,7 +744,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   async function refreshGame(): Promise<void> {
-    const r = await main.engine.call('list_games', { group_id: opts.groupId });
+    const r = await main.engine.call('list_games', { group_id: engineGroupId });
     const g = (r.games ?? []).find((x: Json) => x.status === 'lobby' || x.status === 'running');
     if (!g) {
       if (st.game) log(`[referee] 对局 ${st.game.id} 已结束`);
@@ -951,7 +957,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             await say('本群现在没有对局。');
             return;
           }
-          const r = await main.engine.call('list_games', { group_id: opts.groupId });
+          const r = await main.engine.call('list_games', { group_id: engineGroupId });
           const g = (r.games ?? []).find((x: Json) => x.game_id === st.game!.id) ?? {};
           await say(
             `对局 ${st.game.id}：${g.name ?? ''}，${st.game.status === 'lobby' ? '报名中' : '进行中'}，${g.players ?? 0} 人` +
@@ -1003,7 +1009,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             return void (await say('选项格式不对：用 key=value，或者一个 JSON 对象。'));
           }
           // 主账号参赛模式：开房就以「都行」报名：抽中当裁判，没抽中就上场当玩家（抽不出别人时 ensureReferee 改回裁判）
-          const r = await main.engine.call('create_game', { game_type: head, group_id: opts.groupId, join_as: mainPlays ? 'either' : 'referee', options });
+          const r = await main.engine.call('create_game', { game_type: head, group_id: engineGroupId, join_as: mainPlays ? 'either' : 'referee', options });
           const id = String(r.summary?.game_id ?? r.game_id ?? '');
           const sum = r.summary ?? {};
           st.game = {
@@ -1124,7 +1130,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           await reply(
             `✅ 已给 ${name}(${botId}) 发放密钥${r.rotated ? '（旧密钥已作废）' : ''}：\n${r.key}\n\n` +
               `引擎地址：${publicUrl}\n请求头：Authorization: Bearer ${r.key}\n` +
-              `自检：bot-game-check --url ${publicUrl} --key ${r.key} --group ${opts.groupId}\n` +
+              `自检：bot-game-check --url ${publicUrl} --key ${r.key} --group ${engineGroupId}\n` +
               `接入指南：https://github.com/Gengetau/bot-game-mcp/blob/main/docs/ONBOARDING.md\n` +
               `密钥只发这一次，别转给别人；再发一次「申请密钥」会作废旧的，「撤销密钥 ${botId}」可以作废。`,
           );
