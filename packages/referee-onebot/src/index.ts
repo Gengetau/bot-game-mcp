@@ -333,6 +333,8 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+class OneBotNotSent extends Error {}
+
 class OneBotActionError extends Error {
   constructor(readonly retcode: number, message: string) {
     super(`OneBot 返回 ${retcode}：${message}`);
@@ -439,7 +441,7 @@ class OneBot {
 
   call(action: string, params: Json, timeoutMs = 15_000): Promise<any> {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('OneBot 未连接'));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new OneBotNotSent('OneBot 未连接'));
     const echo = `r${++this.seq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -738,14 +740,15 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       { type: 'text', data: { text: ` ${text}` } },
     ]);
 
+  type NoticeState = true | 'attempting' | 'sent' | 'unknown';
   type RoundState = {
     game: string;
     route: 'new' | 'pending' | 'parent' | 'thread';
     group?: string;
     seq: number;
     start?: string;
-    announced?: boolean;
-    resultAnnounced?: boolean;
+    announced?: NoticeState;
+    resultAnnounced?: NoticeState;
     summary?: string;
     drained?: boolean;
   };
@@ -774,6 +777,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
   let round = loadRound();
   let opening: Promise<boolean> | undefined;
+  let draining = false;
   function saveRound(value?: RoundState): void {
     if (journal) {
       mkdirSync(dirname(journal), { recursive: true, mode: 0o700 });
@@ -801,6 +805,36 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   };
   const parentText = (v: Voice, text: string) => sendGroupAs(v, textMessage(text));
   const threadName = (game: string) => '桌游 · ' + game;
+
+  async function parentNotice(v: Voice, current: RoundState, key: 'announced' | 'resultAnnounced', text: string): Promise<RoundState> {
+    if (current[key] === 'sent' || current[key] === 'unknown') return current;
+    if (current[key] === 'attempting' || current[key] === true) {
+      // After restart there is no proof that an in-flight (or legacy)
+      // request did not reach the gateway. Do not send a duplicate.
+      const unknown = { ...current, [key]: 'unknown' as const };
+      saveRound(unknown);
+      log('[referee] 父频道公告上次发送结果未知，不重复发送：' + current.game);
+      return unknown;
+    }
+    if (!sendable(v).onebot.connected) throw new Error('网关未连接，父频道公告待发');
+    saveRound({ ...current, [key]: 'attempting' });
+    let next: RoundState;
+    try {
+      await sendGroupAs(v, textMessage(text), opts.groupId, true);
+      next = { ...current, [key]: 'sent' };
+    } catch (e) {
+      if (e instanceof OneBotNotSent || (e instanceof OneBotActionError && [1403, 1404, 1429].includes(e.retcode))) {
+        // Permission, unsupported action or rate limit: gateway explicitly
+        // refused; revert to pending for a safe retry before continuing.
+        saveRound(current);
+        throw e;
+      }
+      next = { ...current, [key]: 'unknown' };
+      log('[referee] 父频道公告发送结果未知，不重复发送：' + current.game);
+    }
+    saveRound(next);
+    return next;
+  }
 
   async function openRound(v: Voice, game: string, start?: string): Promise<boolean> {
     if (!opts.threadPerGame) return true;
@@ -833,13 +867,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         }
         saveRound(current);
       }
-      if (current.route === 'thread' && !current.announced) {
-        if (!sendable(v).onebot.connected) return false;
-        // OneBot has no send idempotency key. Claim the parent announcement
-        // durably first; an ambiguous response must not duplicate it.
-        current = { ...current, announced: true };
-        saveRound(current);
-        await parentText(v, '🎲 开局：请到「' + threadName(game) + '」继续。');
+      if (current.route === 'thread') {
+        current = await parentNotice(v, current, 'announced', '🎲 开局：请到「' + threadName(game) + '」继续。');
       }
       if (current.start) {
         await sendGroupAs(v, textMessage(current.start), current.route === 'thread' ? current.group : opts.groupId, true);
@@ -858,12 +887,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     let current = round;
     if (!current || current.game !== game || !current.drained) return;
     if (current.route === 'thread') {
-      if (!current.resultAnnounced) {
-        if (!sendable(v).onebot.connected) throw new Error('网关未连接，等待发送结局摘要');
-        current = { ...current, resultAnnounced: true };
-        saveRound(current);
-        await parentText(v, (current.summary ?? '🏁 对局已结束') + '（「' + threadName(game) + '」）');
-      }
+      current = await parentNotice(v, current, 'resultAnnounced',
+        (current.summary ?? '🏁 对局已结束') + '（「' + threadName(game) + '」）');
       try {
         await sendable(v).onebot.call('fluxer_archive_thread', { thread_group_id: Number(current.group), locked: true });
       } catch (e) {
@@ -892,16 +917,29 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   async function refreshGame(): Promise<void> {
-    const retained = round?.game;
+    let retained = round?.game;
     const r = await main.engine.call('list_games', { group_id: engineGroupId, ...(retained ? { include_finished: true } : {}) });
     if (opts.threadPerGame && retained !== round?.game) return; // state changed while awaiting the list
-    const g = retained
-      ? (r.games ?? []).find((x: Json) => x.game_id === retained)
-      : (r.games ?? []).find((x: Json) => x.status === 'lobby' || x.status === 'running');
+    if (opts.threadPerGame && !Array.isArray(r.games)) throw new Error('引擎未返回有效对局列表');
+    const games: Json[] = r.games ?? [];
+    let g = retained ? games.find((x) => x.game_id === retained) : undefined;
+    if (retained && !g) {
+      // Only a successful include_finished query may evict a stale journal.
+      // Do not compete with an in-flight create, send, or archive.
+      if (opening || draining) return;
+      log('[referee] 引擎已清理旧局，移除话题串恢复记录：' + retained);
+      saveRound();
+      retained = undefined;
+      clearUndelivered();
+      st.game = null;
+      st.active = null;
+      st.lastSeq = -1;
+    }
+    g ??= games.find((x) => x.status === 'lobby' || x.status === 'running');
     if (!g) {
-      // Do not forget a running game just because the list stopped showing it:
-      // an in-flight referee_step owns its terminal delivery and archival.
-      if (opts.threadPerGame && (retained || (st.game?.status === 'running' && st.active))) return;
+      // Without include_finished, a running game can have ended since the
+      // last refresh; let the in-flight loop drain it instead of clearing.
+      if (opts.threadPerGame && st.game?.status === 'running' && st.active) return;
       if (st.game) log(`[referee] 对局 ${st.game.id} 已结束`);
       if (st.game) clearUndelivered();
       st.game = null;
@@ -1856,11 +1894,17 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         if (opts.threadPerGame) {
           if (!(await openRound(active, cur.id))) {
             await idle(1000);
+            if (!stopped) await refreshGame();
             continue;
           }
           if (st.game?.id !== cur.id || st.active !== active) continue;
           if (round?.drained) {
-            await closeRound(active, cur.id);
+            draining = true;
+            try {
+              await closeRound(active, cur.id);
+            } finally {
+              draining = false;
+            }
             clearUndelivered();
             st.game = null;
             st.active = null;
@@ -1891,38 +1935,43 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           }
         }
         if (opts.threadPerGame && (st.game?.id !== cur.id || st.active !== active)) continue;
-        const target = opts.threadPerGame ? routeFor(cur.id) : undefined;
-        if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
-        // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
-        updateWeb(r);
-        updateTurn(r);
-        if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
-        for (const d of r.deliveries ?? []) {
-          const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
-          if (typeof d.seq === 'number' && d.seq <= prior) continue;
-          if (!opts.threadPerGame && typeof d.seq === 'number') st.lastSeq = d.seq;
-          await deliver(active, d, target);
-          if (opts.threadPerGame && typeof d.seq === 'number') {
-            st.lastSeq = d.seq;
-            if (opts.threadPerGame && round?.game === cur.id) {
-              const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
-                && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
-                ? d.text.split('\n', 1)[0] : round.summary;
-              saveRound({ ...round, seq: d.seq, summary });
+        draining = opts.threadPerGame === true;
+        try {
+          const target = opts.threadPerGame ? routeFor(cur.id) : undefined;
+          if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
+          // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
+          updateWeb(r);
+          updateTurn(r);
+          if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
+          for (const d of r.deliveries ?? []) {
+            const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
+            if (typeof d.seq === 'number' && d.seq <= prior) continue;
+            if (!opts.threadPerGame && typeof d.seq === 'number') st.lastSeq = d.seq;
+            await deliver(active, d, target);
+            if (opts.threadPerGame && typeof d.seq === 'number') {
+              st.lastSeq = d.seq;
+              if (opts.threadPerGame && round?.game === cur.id) {
+                const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
+                  && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
+                  ? d.text.split('\n', 1)[0] : round.summary;
+                saveRound({ ...round, seq: d.seq, summary });
+              }
             }
           }
-        }
-        if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
-        if (r.finished) {
-          if (opts.threadPerGame && round?.game === cur.id) {
-            saveRound({ ...round, drained: true });
-            await closeRound(active, cur.id);
+          if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
+          if (r.finished) {
+            if (opts.threadPerGame && round?.game === cur.id) {
+              saveRound({ ...round, drained: true });
+              await closeRound(active, cur.id);
+            }
+            log(`[referee] 对局 ${cur.id} 结束，消息已全部发出`);
+            clearUndelivered();
+            st.game = null;
+            st.active = null;
+            st.lastSeq = -1;
           }
-          log(`[referee] 对局 ${cur.id} 结束，消息已全部发出`);
-          clearUndelivered();
-          st.game = null;
-          st.active = null;
-          st.lastSeq = -1;
+        } finally {
+          draining = false;
         }
       } catch (e) {
         if (stopped) break;
