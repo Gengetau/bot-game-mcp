@@ -490,6 +490,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           .enum(['text', 'cq', 'onebot'])
           .optional()
           .describe('消息格式：text（默认，@昵称 + mentions）/ cq（CQ 码）/ onebot（OneBot v11 消息段数组）'),
+        reaction_vote: z.boolean().optional().describe('附上当前公开投票的真人选项'),
         inline_images: z
           .boolean()
           .optional()
@@ -504,6 +505,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           sinceSeq: a.since_seq,
           waitMs: Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000,
           hostId: a.host_id,
+          reactionVote: a.reaction_vote,
           inlineImages: Boolean(a.inline_images) && (a.format === 'cq' || a.format === 'onebot'),
         },
         extra.signal,
@@ -511,6 +513,19 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
       const fmt: DeliveryFormat = a.format ?? 'text';
       return { ...r, deliveries: r.deliveries.map((d) => renderDelivery(d, fmt)) };
     },
+  );
+
+  tool(
+    'referee_reaction_publication',
+    {
+      title: '裁判：发布表情投票页',
+      description: '开始换页时作废上一版表情票，发布结束时确定投票截止时间。',
+      inputSchema: {
+        game_id: gameIdOpt, phase_id: z.number().int(), generation: z.number().int().nonnegative(),
+        operation: z.enum(['begin', 'finish']), host_id: z.string().max(100).optional(),
+      },
+    },
+    a => manager.updateReactionPublication(me(), a.game_id, a.phase_id, a.generation, a.operation, a.host_id),
   );
 
   tool(
@@ -522,6 +537,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
       inputSchema: {
         game_id: gameIdOpt,
         qq_id: z.string().describe('发消息的真人 QQ 号'),
+        reaction: z.object({ phase_id: z.number().int(), generation: z.number().int().optional(), target: z.number().int(), add: z.boolean() }).optional(),
         nickname: z.string().optional().describe('真人昵称（报名「加入」时需要）'),
         text: z.string().describe('消息原文'),
         channel: z.enum(['group', 'private']).optional().describe('消息来自群聊(group，默认)还是私聊(private)'),
@@ -535,6 +551,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
         nickname: a.nickname,
         text: a.text,
         channel: a.channel ?? 'group',
+        reaction: a.reaction,
         action: a.action as ActionInput | undefined,
         hostId: a.host_id,
       }),
