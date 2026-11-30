@@ -66,6 +66,8 @@ export interface LogEntry {
   seat?: Seat;
   audience: Audience;
   data?: Record<string, unknown>;
+  /** 内部补发用，不得进入事件视图；只记录原队友提示的裁判标记。 */
+  refereeTeamHint?: TeamPrivateDelivery;
 }
 
 export type DeliveryTarget =
@@ -168,6 +170,8 @@ export interface ActionSpec {
 }
 
 export interface PendingRequest {
+  /** 真人最后一次有效的表情选票，截止前可修改。 */
+  reactionTarget?: Seat;
   seat: Seat;
   kind: 'speech' | 'action';
   prompt: string;
@@ -178,6 +182,7 @@ export interface PendingRequest {
 }
 
 export interface PhaseState {
+  reactionPublication?: { generation: number; latestDeadline: number; finished: boolean };
   id: number;
   key: string;
   title: string;

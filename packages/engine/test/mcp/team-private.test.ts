@@ -73,6 +73,23 @@ it('gives only the current referee a live wolf roster and distinct team-only del
     expect(initial.deliveries.filter((d: any) => d.to === 'group' && d.team_private)).toEqual([]);
     expect(initial.deliveries.find((d: any) => d.text.includes('你的身份是'))).not.toHaveProperty('team_private');
 
+    const hintForSender = notices.find((d: any) => d.user_id === sender.id);
+    expect(hintForSender).toBeDefined();
+    for (let retry = 0; retry < 2; retry++) {
+      const resent = manager.relayHumanMessage(REF, gid, { userId: sender.id, text: '我身份呢', channel: 'private', hostId });
+      expect(resent).toMatchObject({ accepted: true });
+      const replay = await step();
+      const hints = replay.deliveries.filter((d: any) => d.text.includes('你的狼队友'));
+      expect(hints.length).toBeGreaterThan(0);
+      for (const d of hints) expect(d).toMatchObject({ to: 'private', user_id: sender.id, team_private: hintForSender.team_private });
+      const roles = replay.deliveries.filter((d: any) => d.text.includes('你的身份是'));
+      expect(roles.length).toBeGreaterThan(0);
+      for (const d of roles) {
+        expect(d).toMatchObject({ to: 'private', user_id: sender.id });
+        expect(d).not.toHaveProperty('team_private');
+      }
+    }
+
     act(sender, { action: 'team_chat', text: secretChat });
     act(sender, { action: 'skip' });
     act(seer, { action: 'check', target: wolves[0]!.seat });

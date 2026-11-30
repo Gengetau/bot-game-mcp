@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { hostname } from 'node:os';
 import { VERSION } from './version.js';
+import { ReactionPoll } from './reaction-vote.js';
 import { renderWheel } from './wheel.js';
 
 /** 一个可以替它说话的额外账号：引擎密钥 + 它自己的 OneBot 连接。 */
@@ -30,6 +31,7 @@ export interface VoiceSpec {
 }
 
 export interface RefereeOptions {
+  embedCards?: boolean;
   /** 引擎的 Streamable HTTP 地址，如 http://127.0.0.1:7700/mcp */
   url: string;
   /** 裁判在引擎里的密钥（keys 模式） */
@@ -51,6 +53,7 @@ export interface RefereeOptions {
    * 它们的其余群消息照旧忽略，「中止」仍然只有管理员能用。默认 false：bot 的群消息全部忽略。
    */
   botCommands?: boolean;
+  reactionVote?: boolean;
   /** 开房时的默认选项（指令里写的选项会覆盖） */
   defaultOptions?: Record<string, unknown>;
   /** referee_step 的长轮询秒数（1~50），默认 25 */
@@ -327,6 +330,12 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+class OneBotActionError extends Error {
+  constructor(readonly retcode: number, readonly wording: string) {
+    super(`OneBot 返回 ${retcode}：${wording}`);
+  }
+}
+
 class OneBot {
   private ws: WebSocket | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -405,7 +414,7 @@ class OneBot {
       this.pending.delete(String(msg.echo));
       clearTimeout(p.timer);
       if (msg.status === 'ok' || msg.retcode === 0) p.resolve(msg.data);
-      else p.reject(new Error(`OneBot 返回 ${msg.retcode}：${msg.wording ?? msg.msg ?? msg.message ?? ''}`));
+      else p.reject(new OneBotActionError(msg.retcode, msg.wording ?? msg.msg ?? msg.message ?? ''));
       return;
     }
     if (msg.post_type) {
@@ -1291,9 +1300,72 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
+  let poll: ReactionPoll | undefined;
   // 收到的消息按先后顺序处理，避免乱序转交
   let inbound: Promise<void> = Promise.resolve();
+  async function updatePoll(active: Voice, game: string, r: Json): Promise<void> {
+    if (!r.reaction_vote || r.finished) poll = undefined;
+    else if (opts.reactionVote && (poll?.game !== game || poll.ballot.phase_id !== r.reaction_vote.phase_id)) {
+      const ballot = r.reaction_vote;
+      const args = { game_id: game, phase_id: ballot.phase_id, host_id: hostId };
+      const startedAt = performance.now();
+      const setup = await active.engine.call('referee_reaction_publication',
+        { ...args, generation: ballot.generation, operation: 'begin' });
+      if (setup.accepted) {
+        poll = new ReactionPoll(game, ballot, setup.generation, setup.replaced);
+        try {
+          await poll.publish(opts.groupId, (action, params) => {
+            const remaining = setup.setup_ms - (performance.now() - startedAt);
+            if (remaining <= 0) throw new Error('按钮发布时间已到');
+            return active.onebot.call(action, params, Math.min(remaining, 15_000));
+          });
+        } catch (e) {
+          log(`[referee] 表情按钮不可用：${errMsg(e)}`);
+          const recovery = setup.replaced ? '旧页表情票已作废，请重新投票。' : '';
+          await sendGroupAs(active, recovery + '按钮发布不全，本页已收表情票有效，可用原按钮撤票；请按本轮文字提示投票，文字票优先。');
+        }
+        await active.engine.call('referee_reaction_publication',
+          { ...args, generation: setup.generation, operation: 'finish' });
+      }
+    }
+  }
+
+  async function deliverStep(active: Voice, r: Json): Promise<void> {
+    if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
+    // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
+    updateWeb(r);
+    updateTurn(r);
+    if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
+    for (const d of r.deliveries ?? []) {
+      if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
+      if (typeof d.seq === 'number') st.lastSeq = d.seq;
+      await deliver(active, d);
+    }
+  }
+
   function onEvent(v: Voice, ev: Json): void {
+    if (ev.post_type === 'notice' && ev.notice_type === 'group_msg_emoji_like' && poll &&
+        st.active === v && st.game?.id === poll.game && String(ev.group_id) === opts.groupId) {
+      const uid = String(ev.user_id);
+      if (bots.has(uid) || myIds().has(uid) || !Array.isArray(ev.likes)) return;
+      const current = poll;
+
+      for (const like of ev.likes) {
+        const reaction = current.reaction(uid, ev.message_id, like?.emoji_id, ev.is_add);
+        if (!reaction) continue;
+        const job = async () => {
+          if (poll !== current || st.active !== v) return;
+          const result = await v.engine.call('relay_human_message', { game_id: current.game, qq_id: uid, channel: 'group', text: '',
+            host_id: hostId, reaction: { ...reaction, generation: current.generation } });
+          if (!result.accepted) {
+            void sendGroupAs(v, '本次表情投票未计入：' + result.message)
+              .catch(e => log(`[referee] 拒票提示发送失败：${errMsg(e)}`));
+          }
+        };
+        inbound = inbound.then(job, job).catch(e => log(`[referee] 表情投票失败：${errMsg(e)}`));
+      }
+      return;
+    }
     if (ev.post_type !== 'message') return;
     const uid = String(ev.user_id ?? '');
     if (!uid) return;
@@ -1574,6 +1646,58 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
+  // 同一局的卡片能力和局面消息归属同一个生命周期。
+  let cards: { gameId: string; enabled: boolean; phase?: string; board?: { sender: Voice; id: string | number } } = { gameId: '', enabled: false };
+  async function sendCard(action: string, sender: Voice, params: Json): Promise<Json | null> {
+    let result: Json | null = null;
+    await enqueue(async () => {
+      try {
+        result = (await sender.onebot.call(action, params)) ?? {};
+      } catch (e) {
+        if (e instanceof OneBotActionError &&
+            (e.retcode === 1404 || (e.retcode === 1200 && e.wording === `Unsupported OneBot action: ${action}`))) {
+          cards.enabled = false;
+        }
+        log(`[referee] ${action} 失败：${errMsg(e)}`);
+      }
+      await pause(sendGap);
+    });
+    return result;
+  }
+
+  async function updateBoard(v: Voice, step: Json): Promise<void> {
+    const phase = step.phase;
+    // 旧版引擎未提供 phase_id，可按显示字段识别阶段。
+    const ended = step.status === 'ended' || step.status === 'aborted';
+    const phaseId = step.phase_id ?? [phase?.round, phase?.key, phase?.title];
+    const key = ended ? step.status : JSON.stringify([step.status, phaseId]);
+    if (!cards.enabled || cards.phase === key || !step.board) return;
+    const players: Json[] = step.board.players;
+    const unit = step.board.score_unit ? ` ${step.board.score_unit}` : '';
+    const fields = [
+      { name: '阶段', value: ended ? '已结束' : String(phase?.title ?? step.status), inline: false },
+      { name: '存活', value: players.filter(p => p.alive).map(p => `${p.seat}号 ${p.name}`).join('、') || '无', inline: false },
+      { name: '分数', value: players.filter(p => typeof p.score === 'number')
+          .map(p => `${p.name} ${p.score}${unit}`).join('、') || '暂无公开分数', inline: false },
+    ];
+    const embeds = [{ title: '局面卡', fields }];
+    if (cards.board) {
+      if (await sendCard('edit_msg', cards.board.sender, { message_id: cards.board.id, embeds })) cards.phase = key;
+    } else {
+      const sender = sendable(v);
+      const response = await sendCard('fluxer_send_embed', sender, { group_id: opts.groupId, embeds });
+      if (response) {
+        if (typeof response.message_id === 'string' || typeof response.message_id === 'number') {
+          cards.board = { sender, id: response.message_id };
+          cards.phase = key;
+        } else {
+          cards.enabled = false;
+          log('[referee] 局面卡缺少 message_id，本局恢复文字');
+        }
+      }
+    }
+  }
+
   async function deliver(v: Voice, d: Json): Promise<void> {
     // 网页舞台的镜像发言：能用 bot 本人的号说话，就用本人的号发原文（群里看起来就是她在说）
     if (d.to === 'group' && d.voice?.qq) {
@@ -1593,6 +1717,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
     if (d.to === 'group') await sendGroupAs(v, d.message);
     else if (d.to === 'private') {
+      if (cards.enabled && d.category === 'role') {
+        const embeds = [{ title: '身份牌', description: String(d.text ?? '') }];
+        if (await sendCard('fluxer_send_embed', sendable(v), { user_id: d.user_id, embeds })) return;
+      }
       // 带图片的私聊（剧本杀线索图）发消息段；私聊里不能 @，去掉 at 段
       const segs: Json[] = Array.isArray(d.message) ? d.message : [];
       if (segs.some((x) => x?.type === 'image')) await sendPrivateAs(v, String(d.user_id), segs.filter((x) => x?.type !== 'at'));
@@ -1655,7 +1783,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           if (!stopped && !follower) await maybeTakeover();
           continue;
         }
+        if (cards.gameId !== cur.id) cards = { gameId: cur.id, enabled: Boolean(opts.embedCards) };
         const args: Json = { game_id: cur.id, wait_seconds: recovering ? 0 : stepWait, format: 'onebot', inline_images: true, host_id: hostId };
+        if (opts.reactionVote) args.reaction_vote = true;
+        if (cards.enabled) args.include_board = true;
         let r = await active.engine.call('referee_step', args, (stepWait + 40) * 1000);
         if (r.hosted) {
           // 引擎认为代行者不是我（比如 host_id 变了）：退回旁观
@@ -1673,18 +1804,19 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const lost = st.lastSeq >= 0 && ((first !== undefined && first > st.lastSeq + 1) || (ds.length === 0 && typeof r.last_seq === 'number' && r.last_seq > st.lastSeq));
           if (lost) {
             log(`[referee] 补发 seq>${st.lastSeq} 的消息`);
-            r = await active.engine.call('referee_step', { game_id: cur.id, wait_seconds: 0, format: 'onebot', inline_images: true, since_seq: st.lastSeq, host_id: hostId }, 30_000);
+            r = await active.engine.call('referee_step', { ...args, wait_seconds: 0, since_seq: st.lastSeq }, 30_000);
           }
         }
-        if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
-        // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
-        updateWeb(r);
-        updateTurn(r);
-        if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
-        for (const d of r.deliveries ?? []) {
-          if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
-          if (typeof d.seq === 'number') st.lastSeq = d.seq;
-          await deliver(active, d);
+        const results = await Promise.allSettled([
+          deliverStep(active, r), updatePoll(active, cur.id, r),
+        ]);
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+        if (cards.enabled) {
+          try {
+            await updateBoard(active, r);
+          } catch (e) {
+            log(`[referee] 局面卡更新失败：${errMsg(e)}`);
+          }
         }
         if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
         if (r.finished) {

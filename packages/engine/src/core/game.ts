@@ -88,6 +88,7 @@ export interface TellOptions {
   data?: Record<string, unknown>;
   category?: DeliveryCategory;
   teamPrivate?: { channel: TeamPrivateChannel; kind: TeamPrivateDelivery['kind'] };
+  replayedTeamHint?: TeamPrivateDelivery;
 }
 
 const AT_RE = /\{@(\d+)\}/g;
@@ -166,7 +167,8 @@ export abstract class BaseGame<S = any, O = any> {
     if (!ph) return;
     for (const seat of this.unresolvedSeats()) {
       const req = ph.pending[String(seat)]!;
-      this.timeoutDefault(seat, req);
+      if (req.reactionTarget !== undefined) this.onAction(seat, { action: 'vote', target: req.reactionTarget }, { via: 'relay', channel: 'group' });
+      else this.timeoutDefault(seat, req);
       // timeoutDefault 可能已经推进到新阶段；只有仍是同一阶段时才标记
       if (this.rec.phase === ph) req.done = true;
       if (this.rec.phase !== ph) return;
@@ -408,14 +410,15 @@ export abstract class BaseGame<S = any, O = any> {
     const data = opts.category === 'role' ? { ...(base ?? {}), role: true } : base;
     const event = this.addLog(opts.kind ?? 'private', text, { type: 'seats', seats: [...seats] }, data ? { data } : {});
     const channel = opts.teamPrivate?.channel;
-    const teamPrivate: TeamPrivateDelivery | undefined =
+    const teamPrivate: TeamPrivateDelivery | undefined = opts.replayedTeamHint ?? (
       channel && opts.teamPrivate && seats.every((seat) => channel.members.some((p) => p.seat === seat))
         ? {
             team_id: channel.team_id, kind: opts.teamPrivate.kind, event_seq: event.seq,
             roster_version: channel.roster_version,
             ...(channel.chat_phase_id !== undefined ? { chat_phase_id: channel.chat_phase_id } : {}),
           }
-        : undefined;
+        : undefined);
+    if (opts.category === 'role' && teamPrivate?.kind === 'teammate_hint') event.refereeTeamHint = teamPrivate;
     for (const seat of seats) {
       const p = this.player(seat);
       if (p.kind === 'human') {
@@ -655,6 +658,13 @@ export abstract class BaseGame<S = any, O = any> {
   /** 框架使用：给某座位发私密回执（真人会收到私聊）。 */
   systemTell(seat: Seat, text: string, category: DeliveryCategory = 'feedback'): void {
     this.tell(seat, text, { kind: 'feedback', category });
+  }
+
+  /** 补发既有身份信息，只向已授权的本席发；原队友提示标记不换阶段或成员版本。 */
+  replayRole(seat: Seat, event: LogEntry): void {
+    this.tell(seat, '🔁 补发：' + event.text, {
+      kind: 'feedback', category: 'role', replayedTeamHint: event.refereeTeamHint,
+    });
   }
 
   /** 真人座位网页链接：身份类私密消息（问「我身份呢」时会一起补发）。 */
