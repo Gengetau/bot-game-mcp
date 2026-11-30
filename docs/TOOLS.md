@@ -2,7 +2,7 @@
 
 > 本文件由 `npx tsx scripts/gen-docs.ts` 自动生成，请勿手改。
 
-共 32 个工具。所有工具返回一个 JSON 文本块；业务错误以 `isError: true` 的工具结果返回（含中文原因与建议），不会是协议错误。
+共 33 个工具。所有工具返回一个 JSON 文本块；业务错误以 `isError: true` 的工具结果返回（含中文原因与建议），不会是协议错误。
 
 十个城市工具（`enter_world`、`leave_world`、`world_query`、`world_act`、`world_wait`、`heartbeat`、`claim_control`、`city_issue_ticket`、`city_feedback`、`city_feedback_admin`）和城市指南（`botgame://guide/city`、`city-resident`）只在 `city.enabled` 时注册；共用工具总是注册，进城后走城市路由；说明见 [CITY.md](CITY.md)。
 
@@ -165,6 +165,7 @@
 | `game_id` | string |  | 对局 ID（如 WW-7K3Q）。不填则自动使用你当前参与的对局 |
 | `since_seq` | integer |  | 只返回 seq 大于此值的事件（seq 是你视角内的连续编号；游戏正常结束公开完整复盘后会重新编号） |
 | `limit` | integer |  |  |
+| `view` | `agent` |  | 填 agent 时，本局 AI 玩家看到与 get_my_view 相同的事件文字；省略时返回原文。继续分页用末条事件的 seq。 |
 
 ### `referee_step` —— 裁判：推进并取消息
 
@@ -177,7 +178,21 @@
 | `since_seq` | integer |  | 重发：返回 seq 大于此值的所有已到期消息 |
 | `host_id` | string |  | 代行裁判进程的标识（referee_offer 时登记的那个）。裁判事务被代行时，不带正确 host_id 的调用只得到空结果 |
 | `format` | `text` / `cq` / `onebot` |  | 消息格式：text（默认，@昵称 + mentions）/ cq（CQ 码）/ onebot（OneBot v11 消息段数组） |
+| `reaction_vote` | boolean |  | 附上当前公开投票的真人选项 |
+| `include_board` | boolean |  | 附上当前阶段的局面卡数据（公开座位、存活与分数） |
 | `inline_images` | boolean |  | 代码裁判用：cq / onebot 格式里把图片以 base64 内嵌（剧本杀线索图）。默认不内嵌，图片位置显示为「[图片]」，后面跟着图片的文字说明 |
+
+### `referee_reaction_publication` —— 裁判：发布表情投票页
+
+开始换页时作废上一版表情票，发布结束时确定投票截止时间。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `game_id` | string |  | 对局 ID（如 WW-7K3Q）。不填则自动使用你当前参与的对局 |
+| `phase_id` | integer | 是 |  |
+| `generation` | integer | 是 |  |
+| `operation` | `begin` / `finish` | 是 |  |
+| `host_id` | string |  |  |
 
 ### `relay_human_message` —— 裁判：转发真人消息
 
@@ -187,6 +202,7 @@
 |---|---|---|---|
 | `game_id` | string |  | 对局 ID（如 WW-7K3Q）。不填则自动使用你当前参与的对局 |
 | `qq_id` | string | 是 | 发消息的真人 QQ 号 |
+| `reaction` | object |  |  |
 | `nickname` | string |  | 真人昵称（报名「加入」时需要） |
 | `text` | string | 是 | 消息原文 |
 | `channel` | `group` / `private` |  | 消息来自群聊(group，默认)还是私聊(private) |
