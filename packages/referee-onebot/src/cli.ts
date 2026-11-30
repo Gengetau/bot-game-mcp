@@ -32,6 +32,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   --lobby-timeout N：人数还不够时 N 秒没有新人报名就取消房间（默认 600，0 为关闭）。
   --voices 文件：额外的嗓子账号，JSON 数组，每项 {"keyFile"|"key", "onebot", "onebotTokenFile"|"onebotToken"}。
     报名了的嗓子账号会进裁判抽签池，抽中谁就用谁的账号主持；抽中账号自己的模型拿不到任何该发的话。
+  --engine-group ID：引擎用的对局分组；默认同 --group。可分开两个群号相同但入口不同的裁判。
   --host-id：本进程的标识（默认主机名），重启后要保持一致。--no-self-in-pool：主账号不进抽签池。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
   --follower：跟随模式，给外接 bot 用。不开房、不响应指令、不当候补，只在自己的账号报名后登记进抽签池，抽中了就用自己的账号主持。
@@ -76,6 +77,7 @@ async function main(argv: string[]): Promise<void> {
       onebot: { type: 'string' },
       'onebot-token-file': { type: 'string' },
       group: { type: 'string' },
+      'engine-group': { type: 'string' },
       admins: { type: 'string' },
       bots: { type: 'string' },
       options: { type: 'string' },
@@ -149,13 +151,17 @@ async function main(argv: string[]): Promise<void> {
   process.on('SIGINT', () => ac.abort());
   process.on('SIGTERM', () => ac.abort());
   const hostId = str('host-id') ?? process.env.BOTGAME_HOST_ID;
-  const threadStateKey = createHash('sha256').update(JSON.stringify([url, groupId, hostId ?? hostname()])).digest('hex');
+  const engineGroupId = str('engine-group');
+  const instanceId = (hostId ?? hostname()).trim().slice(0, 100) || 'referee';
+  const threadStateKey = createHash('sha256')
+    .update(JSON.stringify([url, groupId, engineGroupId?.trim() ?? groupId, instanceId])).digest('hex');
   await runReferee({
     url,
     key,
     onebotUrl,
     onebotToken,
     groupId,
+    engineGroupId,
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
     botCommands: Boolean(values['bot-commands']),

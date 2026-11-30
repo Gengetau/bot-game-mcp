@@ -8,6 +8,7 @@ import { FakeOneBot, callText, type ApiCall } from './onebot-fake.js';
 
 const parent = 901;
 const thread = 902;
+const engineGroup = 'test:fluxer:901';
 const ref = '81';
 const human = 82;
 const other = 83;
@@ -30,6 +31,7 @@ describe('thread-per-game with the engine and a synthetic gateway', () => {
     const logs: string[] = [];
     const stop = runReferee({
       url: http.url, key, onebotUrl: gateway.url, groupId: String(parent),
+      engineGroupId: capability === 0 ? engineGroup : undefined,
       signal: ac.signal, admins: [String(human)], stepWaitSeconds: 1,
       sendGapMs: 0, autoStartSeconds: 0, wheelImage: false,
       nightMute: false, spectatorMute: false, threadPerGame: capability >= 0,
@@ -112,7 +114,7 @@ async function fixture() {
   const state = join(directory, 'round.json');
   const actor = { id: ref, name: 'Test referee' };
   const { summary } = runtime.manager.createGame(actor, {
-    type: 'number_bomb', groupId: String(parent), joinAs: 'referee',
+    type: 'number_bomb', groupId: engineGroup, joinAs: 'referee',
     options: { min: 1, max: 5, mode: 'single' },
   });
   for (const uid of [human, other]) runtime.manager.addHuman(actor, summary.game_id, { userId: String(uid), name: 'Player ' + uid });
@@ -129,7 +131,7 @@ async function fixture() {
       ac = new AbortController();
       running = runReferee({
         url: http.url, key, onebotUrl: gateway.url, groupId: String(parent),
-        signal: ac.signal, stepWaitSeconds: 1, sendGapMs: 0, autoStartSeconds: 0,
+        signal: ac.signal, engineGroupId: engineGroup, stepWaitSeconds: 1, sendGapMs: 0, autoStartSeconds: 0,
         wheelImage: false, nightMute: false, spectatorMute: false, threadPerGame: true,
         threadStateFile: state, log: (line) => logs.push(line),
       });
