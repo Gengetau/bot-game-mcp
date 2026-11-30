@@ -149,7 +149,7 @@ export interface RefereeStepResult {
   participant_ids?: string[];
   /** 本局真人玩家（网页舞台上真人在座位网页发言，裁判提醒他们时用不同的说法） */
   human_ids?: string[];
-  reaction_vote?: { phase_id: number; voters: { id: string; targets: Seat[] }[] };
+  reaction_vote?: { phase_id: number; generation: number; voters: { id: string; targets: Seat[] }[] };
 }
 
 export interface RelayResult {
@@ -1586,6 +1586,36 @@ export class GameManager {
     return rec.players.filter((p) => p.alive && p.kind !== 'human').map((p) => p.id);
   }
 
+  updateReactionPublication(actor: Identity, gameId: string | undefined, phaseId: number, generation: number,
+    operation: 'begin' | 'finish', hostId?: string) {
+    const rec = this.resolveGame(actor, gameId, 'referee');
+    this.assertReferee(rec, actor);
+    const phase = rec.phase;
+    const now = this.now();
+    if (this.hostedElsewhere(rec, hostId) || !phase || phase.id !== phaseId || phase.deadline == null ||
+        !rec.players.some(p => reactionTargets(rec, p, now)?.length) ||
+        (phase.reactionPublication?.generation ?? 0) !== generation) return { accepted: false };
+
+    if (operation === 'begin') {
+      // Reserve setup time once. Repeated host restarts cannot postpone settlement indefinitely.
+      const latestDeadline = phase.reactionPublication?.latestDeadline ?? now + 30_000 + phase.timeoutMs;
+      const replaced = !!phase.reactionPublication || Object.values(phase.pending).some(req => req.reactionTarget != null);
+      for (const req of Object.values(phase.pending)) delete req.reactionTarget;
+      phase.reactionPublication = { generation: generation + 1, latestDeadline, finished: false };
+      phase.deadline = latestDeadline;
+      this.touch(rec);
+      return { accepted: true, generation: generation + 1, replaced,
+        setup_ms: Math.min(30_000, Math.max(0, latestDeadline - now - Math.min(phase.timeoutMs, 5_000))) };
+    }
+    if (!phase.reactionPublication) return { accepted: false };
+    if (!phase.reactionPublication.finished) {
+      phase.deadline = Math.min(phase.deadline, now + phase.timeoutMs);
+      phase.reactionPublication.finished = true;
+      this.touch(rec);
+    }
+    return { accepted: true };
+  }
+
   async refereeStep(
     actor: Identity,
     gameId: string | undefined,
@@ -1667,7 +1697,7 @@ export class GameManager {
       status: rec.status,
       deliveries,
       last_seq: cursor,
-      ...(rec.phase && voters.length ? { reaction_vote: { phase_id: rec.phase.id, voters } } : {}),
+      ...(rec.phase && voters.length ? { reaction_vote: { phase_id: rec.phase.id, generation: rec.phase.reactionPublication?.generation ?? 0, voters } } : {}),
       undelivered_later: later.length,
       phase: this.phaseHeader(rec, inst),
       waiting_for: this.refereeWaiting(rec),
@@ -1717,7 +1747,7 @@ export class GameManager {
   relayHumanMessage(
     actor: Identity,
     gameId: string | undefined,
-    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; reaction?: { phase_id: number; target: Seat; add: boolean }; hostId?: string },
+    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; reaction?: { phase_id: number; generation?: number; target: Seat; add: boolean }; hostId?: string },
   ): RelayResult {
     const rec = this.resolveGame(actor, gameId, 'referee');
     const userId = String(msg.userId ?? '').trim();
@@ -1760,7 +1790,7 @@ export class GameManager {
       const { phase_id, target, add } = msg.reaction;
       const ph = rec.phase;
       const req = ph?.pending[String(player.seat)];
-      if (!req || ph?.id !== phase_id || msg.channel !== 'group' || !reactionTargets(rec, player, this.now())?.includes(target)) {
+      if (!req || ph?.id !== phase_id || msg.reaction.generation !== ph.reactionPublication?.generation || msg.channel !== 'group' || !reactionTargets(rec, player, this.now())?.includes(target)) {
         return { recognized: true, accepted: false, message: '不在有效投票范围内。' };
       }
       if (add) req.reactionTarget = target;
