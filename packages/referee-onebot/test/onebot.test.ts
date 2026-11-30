@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { configSchema, createRuntime, startHttpServer, type HttpHandle, type Runtime } from 'bot-game-mcp';
@@ -1260,7 +1260,7 @@ describe('OneBot referee against the real engine', () => {
     }
   }, 60_000);
 
-  it.each(['supported', 'disabled', 'role 1404', 'board 1404', 'edit 1404'])('embed cards with %s', async (mode) => {
+  it.each(['supported', 'disabled', 'role 1404', 'board 1404', 'edit 1404', 'edit transient 1200', 'edit unrelated 1200'])('embed cards with %s', async (mode) => {
     const group = '42';
     const host = { id: REF_ID, name: 'ref' };
     const manager = rt.manager;
@@ -1270,10 +1270,11 @@ describe('OneBot referee against the real engine', () => {
     for (const id of players) manager.addHuman(host, gameId, { userId: id, name: `玩家${id}` });
     manager.startGame(host, gameId);
     const gateway = new FakeOneBot();
-    gateway.failureCode = 1404;
+    gateway.failureCode = mode.endsWith('1200') ? 1200 : 1404;
+    if (mode === 'edit unrelated 1200') gateway.failureWording = 'Unsupported OneBot action: fluxer_send_embed';
     gateway.failWhen = c => mode === 'role 1404' ? c.action === 'fluxer_send_embed' && !!c.params.user_id
       : mode === 'board 1404' ? c.action === 'fluxer_send_embed' && !!c.params.group_id
-      : mode === 'edit 1404' && c.action === 'edit_msg';
+      : mode.startsWith('edit ') && c.action === 'edit_msg';
     await gateway.start();
     const stop = new AbortController();
     const logs: string[] = [];
@@ -1303,7 +1304,7 @@ describe('OneBot referee against the real engine', () => {
       await expect.poll(() => logs.some(l => l.includes('消息已全部发出')), { timeout: 8000 }).toBe(true);
       expect(embeds().filter(c => c.params.group_id)).toHaveLength(mode === 'role 1404' || mode === 'disabled' ? 0 : 1);
       const edits = gateway.calls.filter(c => c.action === 'edit_msg');
-      expect(edits).toHaveLength(mode === 'supported' ? 2 : mode === 'edit 1404' ? 1 : 0);
+      expect(edits).toHaveLength(mode === 'supported' || mode.endsWith('1200') ? 2 : mode === 'edit 1404' ? 1 : 0);
       if (edits.length) expect(new Set(edits.map(c => c.params.message_id))).toEqual(new Set([gateway.boardId]));
       if (mode === 'role 1404' || mode === 'disabled') {
         expect(embeds()).toHaveLength(mode === 'disabled' ? 0 : 1);
@@ -1314,6 +1315,127 @@ describe('OneBot referee against the real engine', () => {
       await done;
       await gateway.close();
       if (manager.getRecord(gameId).status === 'running') manager.abortGame(host, gameId, '测试结束');
+    }
+  }, 30_000);
+
+  it('embed cards disable legacy unsupported actions for only the current game', async () => {
+    const group = '43';
+    const host = { id: REF_ID, name: 'ref' };
+    const m = rt.manager;
+    const gameId = m.createGame(host, { type: 'undercover', groupId: group, joinAs: 'referee' }).summary.game_id;
+    const players = ['21', '22', '23', '24'];
+    for (const id of players) m.addHuman(host, gameId, { userId: id, name: '玩家' + id });
+    m.startGame(host, gameId);
+    const gateway = new FakeOneBot();
+    gateway.failureCode = 1200;
+    gateway.failureWording = 'Unsupported OneBot action: fluxer_send_embed';
+    gateway.failActions.add('fluxer_send_embed');
+    await gateway.start();
+    const stop = new AbortController();
+    const logs: string[] = [];
+    const done = runReferee({ url: http.url, key: KEYS.ref, onebotUrl: gateway.url, groupId: group,
+      embedCards: true, stepWaitSeconds: 1, sendGapMs: 0, signal: stop.signal, log: line => logs.push(line) });
+    try {
+      await gateway.waitForCall(c => c.action === 'send_private_msg' && String(c.params.user_id) === players.at(-1)
+        && /你的词是|白板/.test(callText(c)));
+      m.abortGame(host, gameId, '测试结束');
+      await expect.poll(() => logs.some(l => l.includes('消息已全部发出')), { timeout: 8000 }).toBe(true);
+      const role = gateway.calls.filter(c => c.action === 'send_private_msg' && /你的词是|白板/.test(callText(c)));
+      expect(role.map(c => String(c.params.user_id)).sort()).toEqual(players);
+      const attempts = gateway.calls.filter(c => c.action === 'fluxer_send_embed');
+      expect(gateway.calls.some(c => c.action === 'send_group_msg' && String(c.params.group_id) === group)).toBe(true);
+      expect(attempts).toHaveLength(1);
+      expect(gateway.calls.filter(c => c.action === 'edit_msg')).toHaveLength(0);
+
+      const mark = gateway.calls.length;
+      const next = m.createGame(host, { type: 'undercover', groupId: group, joinAs: 'referee' }).summary.game_id;
+      try {
+        for (const id of players) m.addHuman(host, next, { userId: id, name: '玩家' + id });
+        gateway.failActions.clear();
+        m.startGame(host, next);
+        await gateway.waitForCall(c => c.action === 'fluxer_send_embed' && String(c.params.group_id) === group, 12000, mark);
+      } finally {
+        m.abortGame(host, next, '测试结束');
+      }
+    } finally {
+      stop.abort();
+      await done;
+      await gateway.close();
+      if (m.getRecord(gameId).status === 'running') m.abortGame(host, gameId, '测试结束');
+    }
+  }, 30_000);
+
+  it('embed cards edit when a two-player color-chain reverse opens the same phase title and key', async () => {
+    const group = '44';
+    const host = { id: REF_ID, name: 'ref' };
+    const m = rt.manager;
+    const gameId = m.createGame(host, { type: 'color-chain', groupId: group, joinAs: 'referee' }).summary.game_id;
+    for (const id of ['31', '32']) m.addHuman(host, gameId, { userId: id, name: '玩家' + id });
+    m.startGame(host, gameId);
+    const rec = m.getRecord(gameId);
+    const initial = rec.phase!;
+    const seat = Number(Object.keys(initial.pending)[0]);
+    const player = rec.players.find(p => p.seat === seat)!;
+    const state = rec.state as { currentColor: string; discard: string[]; hands: Record<string, string[]> };
+    expect(initial.key).toBe('turn');
+    state.currentColor = '红';
+    state.discard = ['红1'];
+    state.hands[seat] = ['红反转', '红2', '红3'];
+    const poll = vi.spyOn(m, 'refereeStep');
+    const gateway = new FakeOneBot();
+    await gateway.start();
+    const stop = new AbortController();
+    const done = runReferee({ url: http.url, key: KEYS.ref, onebotUrl: gateway.url, groupId: group,
+      embedCards: true, stepWaitSeconds: 1, sendGapMs: 0, signal: stop.signal, log: () => {} });
+    try {
+      await gateway.waitForCall(c => c.action === 'fluxer_send_embed' && String(c.params.group_id) === group);
+      await expect.poll(() => initial.openedAt !== null).toBe(true);
+      const result = m.relayHumanMessage(host, gameId, {
+        userId: player.id, text: '', channel: 'group', action: { action: 'play', card: '红反转' },
+      });
+      expect(result.accepted).toBe(true);
+      await gateway.waitForCall(c => c.action === 'send_group_msg' && callText(c).includes('出了「红反转」'));
+      await expect.poll(() => rec.phase?.openedAt !== null).toBe(true);
+      expect(rec.phase!.id).not.toBe(initial.id);
+      expect([rec.phase!.key, rec.phase!.title, rec.phase!.round]).toEqual([initial.key, initial.title, initial.round]);
+      await gateway.waitForCall(c => c.action === 'edit_msg');
+      const phasePolls = () => poll.mock.calls.filter(([, id]) => id === gameId).length;
+      const mark = phasePolls();
+      await expect.poll(phasePolls, { timeout: 6000 }).toBeGreaterThan(mark + 1);
+      const edits = gateway.calls.filter(c => c.action === 'edit_msg');
+      expect(edits.map(c => c.params.message_id)).toEqual([gateway.boardId]);
+    } finally {
+      stop.abort();
+      await done;
+      poll.mockRestore();
+      await gateway.close();
+      if (m.getRecord(gameId).status === 'running') m.abortGame(host, gameId, '测试结束');
+    }
+  }, 30_000);
+
+  it('embed cards display public holdem chips in the score field', async () => {
+    const group = '45';
+    const host = { id: REF_ID, name: 'ref' };
+    const m = rt.manager;
+    const gameId = m.createGame(host, { type: 'holdem', groupId: group, joinAs: 'referee' }).summary.game_id;
+    for (const id of ['41', '42']) m.addHuman(host, gameId, { userId: id, name: '玩家' + id });
+    m.startGame(host, gameId);
+    const players = (m.getView(host, gameId) as any).public.players as { name: string; chips: number }[];
+    expect(players).toHaveLength(2);
+    const gateway = new FakeOneBot();
+    await gateway.start();
+    const stop = new AbortController();
+    const done = runReferee({ url: http.url, key: KEYS.ref, onebotUrl: gateway.url, groupId: group,
+      embedCards: true, stepWaitSeconds: 1, sendGapMs: 0, signal: stop.signal, log: () => {} });
+    try {
+      const board = await gateway.waitForCall(c => c.action === 'fluxer_send_embed' && String(c.params.group_id) === group);
+      const score = board.params.embeds[0].fields.find((field: any) => field.name === '分数').value;
+      for (const p of players) expect(score).toContain(p.name + ' ' + p.chips + ' 筹码');
+    } finally {
+      stop.abort();
+      await done;
+      await gateway.close();
+      if (m.getRecord(gameId).status === 'running') m.abortGame(host, gameId, '测试结束');
     }
   }, 30_000);
 
