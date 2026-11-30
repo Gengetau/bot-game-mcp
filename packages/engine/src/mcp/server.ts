@@ -491,6 +491,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           .optional()
           .describe('消息格式：text（默认，@昵称 + mentions）/ cq（CQ 码）/ onebot（OneBot v11 消息段数组）'),
         reaction_vote: z.boolean().optional().describe('附上当前公开投票的真人选项'),
+        include_board: z.boolean().optional().describe('附上当前阶段的局面卡数据（公开座位、存活与分数）'),
         inline_images: z
           .boolean()
           .optional()
@@ -506,6 +507,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           waitMs: Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000,
           hostId: a.host_id,
           reactionVote: a.reaction_vote,
+          includeBoard: a.include_board,
           inlineImages: Boolean(a.inline_images) && (a.format === 'cq' || a.format === 'onebot'),
         },
         extra.signal,
