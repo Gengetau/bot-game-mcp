@@ -41,6 +41,7 @@ import type {
   Player,
   RefereeDraw,
   Seat,
+  TeamPrivateChannel,
   ViewSection,
 } from './types.js';
 
@@ -155,6 +156,8 @@ export interface RefereeStepResult {
   participant_ids?: string[];
   /** 本局真人玩家（网页舞台上真人在座位网页发言，裁判提醒他们时用不同的说法） */
   human_ids?: string[];
+  /** 当前存活阵营成员，仅给正在履职的本局裁判。 */
+  team_private_channels?: TeamPrivateChannel[];
   reaction_vote?: { phase_id: number; generation: number; voters: { id: string; targets: Seat[] }[] };
 }
 
@@ -1721,11 +1724,17 @@ export class GameManager {
         `先按顺序发送本批消息，然后立即再次调用 referee_step(wait_seconds=25)。` +
         (left !== null ? `当前阶段约 ${left} 秒后超时，到时程序会自动托管未行动者。` : '');
     }
+    // A long-poll can overlap referee takeover. Recheck the current identity and
+    // host before exposing the new routing metadata (also excludes admin fallback).
+    const canRouteTeam = this.isReferee(rec, actor) && !this.hostedElsewhere(rec, opts.hostId);
+    const teamChannels = canRouteTeam && rec.status === 'running' ? inst.refereeTeamPrivateChannels() : undefined;
+    const visible = canRouteTeam ? deliveries : deliveries.map(({ team_private: _team, ...d }) => d);
     return {
       game_id: rec.id,
       group_id: rec.groupId,
       status: rec.status,
-      deliveries,
+      deliveries: visible,
+      ...(teamChannels ? { team_private_channels: teamChannels } : {}),
       last_seq: cursor,
       ...(rec.phase && voters.length ? { reaction_vote: { phase_id: rec.phase.id, generation: rec.phase.reactionPublication?.generation ?? 0, voters } } : {}),
       undelivered_later: later.length,
@@ -1925,13 +1934,13 @@ export class GameManager {
 
   /** 把发给这个座位的身份牌类私密消息（每种只取最新一条）重新私聊给他 */
   private resendRole(rec: GameRecord, inst: BaseGame, seat: number): number {
-    const latest = new Map<string, string>();
+    const latest = new Map<string, LogEntry>();
     for (const e of rec.log) {
       if (e.audience.type !== 'seats' || !e.audience.seats.includes(seat) || !e.data?.role) continue;
       latest.delete(e.kind); // 保持原来的先后顺序
-      latest.set(e.kind, e.text);
+      latest.set(e.kind, e);
     }
-    for (const text of latest.values()) inst.systemTell(seat, `🔁 补发：${text}`, 'role');
+    for (const event of latest.values()) inst.replayRole(seat, event);
     if (latest.size === 0) inst.systemTell(seat, '本局没有需要私聊的身份信息。', 'feedback');
     return latest.size;
   }
