@@ -117,6 +117,15 @@ export interface EventView {
   private?: true;
 }
 
+/** Only a human's unresolved, public seat vote can be represented by group reactions. */
+function reactionTargets(rec: GameRecord, player: Player, now: number): Seat[] | undefined {
+  const ph = rec.phase;
+  if (rec.status !== 'running' || rec.stage === 'web' || !ph || ph.secret || ph.deadline == null || now >= ph.deadline) return;
+  const req = ph.pending[String(player.seat)];
+  if (player.kind !== 'human' || !req || req.done || req.channel !== 'group') return;
+  return req.actions.find(action => action.action === 'vote')?.targets;
+}
+
 export interface RefereeStepResult {
   game_id: string;
   group_id: string;
@@ -140,6 +149,7 @@ export interface RefereeStepResult {
   participant_ids?: string[];
   /** 本局真人玩家（网页舞台上真人在座位网页发言，裁判提醒他们时用不同的说法） */
   human_ids?: string[];
+  reaction_vote?: { phase_id: number; voters: { id: string; targets: Seat[] }[] };
 }
 
 export interface RelayResult {
@@ -1579,7 +1589,7 @@ export class GameManager {
   async refereeStep(
     actor: Identity,
     gameId: string | undefined,
-    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; inlineImages?: boolean } = {},
+    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; reactionVote?: boolean; inlineImages?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<RefereeStepResult> {
     const rec = this.resolveGame(actor, gameId, 'referee');
@@ -1632,6 +1642,10 @@ export class GameManager {
     if (ref) ref.lastSeenAt = this.now();
     this.touch(rec);
 
+    const voters = opts.reactionVote ? rec.players.flatMap(player => {
+      const targets = reactionTargets(rec, player, this.now());
+      return targets?.length ? [{ id: player.id, targets }] : [];
+    }) : [];
     const cursor = ref?.cursor ?? rec.outboxSeq;
     const later = rec.outbox.filter((d) => d.seq > cursor);
     const finished = rec.status !== 'running' && later.length === 0;
@@ -1653,6 +1667,7 @@ export class GameManager {
       status: rec.status,
       deliveries,
       last_seq: cursor,
+      ...(rec.phase && voters.length ? { reaction_vote: { phase_id: rec.phase.id, voters } } : {}),
       undelivered_later: later.length,
       phase: this.phaseHeader(rec, inst),
       waiting_for: this.refereeWaiting(rec),
@@ -1702,7 +1717,7 @@ export class GameManager {
   relayHumanMessage(
     actor: Identity,
     gameId: string | undefined,
-    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; hostId?: string },
+    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; reaction?: { phase_id: number; target: Seat; add: boolean }; hostId?: string },
   ): RelayResult {
     const rec = this.resolveGame(actor, gameId, 'referee');
     const userId = String(msg.userId ?? '').trim();
@@ -1713,6 +1728,7 @@ export class GameManager {
     const addressed = this.stripAddressing(String(msg.text ?? ''), rec, actor);
 
     if (rec.status === 'lobby') {
+      if (msg.reaction) return { recognized: false, accepted: false, message: '尚未开始投票。' };
       this.assertHumanRegistrar(rec, actor);
       const t = stripTrailing(normalizeText(addressed)).replace(/^[\/#！!]/u, '');
       if (/^(加入|报名|上车|参加|我要玩|我玩|join|\+1)/iu.test(t)) {
@@ -1740,6 +1756,18 @@ export class GameManager {
       return { recognized: false, accepted: false, message: '该玩家是 AI，会自己调用工具，无需转发。' };
     }
     const inst = this.inst(rec);
+    if (msg.reaction) {
+      const { phase_id, target, add } = msg.reaction;
+      const ph = rec.phase;
+      const req = ph?.pending[String(player.seat)];
+      if (!req || ph?.id !== phase_id || msg.channel !== 'group' || !reactionTargets(rec, player, this.now())?.includes(target)) {
+        return { recognized: true, accepted: false, message: '不在有效投票范围内。' };
+      }
+      if (add) req.reactionTarget = target;
+      else if (req.reactionTarget === target) delete req.reactionTarget;
+      this.touch(rec);
+      return { recognized: true, accepted: true, message: '表情回应已处理。' };
+    }
     const channel = msg.channel === 'private' ? 'private' : 'group';
     // 网页舞台：真人的发言在座位网页上，群里只是镜像；群里说的话不算数
     if (rec.stage === 'web' && channel === 'group' && !msg.action) {

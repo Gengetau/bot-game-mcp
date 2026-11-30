@@ -141,7 +141,7 @@ export class FakeOneBot {
     }
     const fail = this.failActions.has(call.action) || Boolean(this.failWhen?.(call));
     const reply = fail
-      ? { status: 'failed', retcode: 1400, wording: '假装失败', echo: msg.echo }
+      ? { status: 'failed', retcode: call.action === 'set_msg_emoji_like' ? 1404 : 1400, wording: '假装失败', echo: msg.echo }
       : { status: 'ok', retcode: 0, data: { message_id: ++this.msgId }, echo: msg.echo };
     socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
   }

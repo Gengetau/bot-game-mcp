@@ -146,6 +146,8 @@ export interface ActionSpec {
 }
 
 export interface PendingRequest {
+  /** 真人最后一次有效的表情选票，截止前可修改。 */
+  reactionTarget?: Seat;
   seat: Seat;
   kind: 'speech' | 'action';
   prompt: string;
