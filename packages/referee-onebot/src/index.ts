@@ -30,6 +30,7 @@ export interface VoiceSpec {
 }
 
 export interface RefereeOptions {
+  embedCards?: boolean;
   /** 引擎的 Streamable HTTP 地址，如 http://127.0.0.1:7700/mcp */
   url: string;
   /** 裁判在引擎里的密钥（keys 模式） */
@@ -325,6 +326,12 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+class OneBotActionError extends Error {
+  constructor(readonly retcode: number, wording: string) {
+    super(`OneBot 返回 ${retcode}：${wording}`);
+  }
+}
+
 class OneBot {
   private ws: WebSocket | null = null;
   private readonly pending = new Map<string, Pending>();
@@ -403,7 +410,7 @@ class OneBot {
       this.pending.delete(String(msg.echo));
       clearTimeout(p.timer);
       if (msg.status === 'ok' || msg.retcode === 0) p.resolve(msg.data);
-      else p.reject(new Error(`OneBot 返回 ${msg.retcode}：${msg.wording ?? msg.msg ?? msg.message ?? ''}`));
+      else p.reject(new OneBotActionError(msg.retcode, msg.wording ?? msg.msg ?? msg.message ?? ''));
       return;
     }
     if (msg.post_type) {
@@ -1568,6 +1575,55 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
+  // 同一局的卡片能力和局面消息归属同一个生命周期。
+  let cards: { gameId: string; enabled: boolean; phase?: string; board?: { sender: Voice; id: string | number } } = { gameId: '', enabled: false };
+  async function sendCard(action: string, sender: Voice, params: Json): Promise<Json | null> {
+    let result: Json | null = null;
+    await enqueue(async () => {
+      try {
+        result = (await sender.onebot.call(action, params)) ?? {};
+      } catch (e) {
+        if (e instanceof OneBotActionError && e.retcode === 1404) cards.enabled = false;
+        log(`[referee] ${action} 失败：${errMsg(e)}`);
+      }
+      await pause(sendGap);
+    });
+    return result;
+  }
+
+  async function updateBoard(v: Voice, step: Json): Promise<void> {
+    const phase = step.phase;
+    const key = JSON.stringify([step.status, phase?.round, phase?.key, phase?.title]);
+    if (!cards.enabled || cards.phase === key) return;
+    const view = await v.engine.call('get_my_view', { game_id: cards.gameId });
+    const players: Json[] = view.players ?? [];
+    const publicPlayers: Json[] = Array.isArray(view.public?.players) ? view.public.players : [];
+    const scores = view.public?.scores ?? view.public?.quiz?.scores
+      ?? Object.fromEntries(publicPlayers.map(p => [p.seat, p.score]));
+    const fields = [
+      { name: '阶段', value: step.finished ? '已结束' : String(phase?.title ?? step.status), inline: false },
+      { name: '存活', value: players.filter(p => p.alive).map(p => `${p.seat}号 ${p.name}`).join('、') || '无', inline: false },
+      { name: '分数', value: players.filter(p => typeof scores?.[p.seat] === 'number')
+          .map(p => `${p.name} ${scores[p.seat]}`).join('、') || '暂无公开分数', inline: false },
+    ];
+    const embeds = [{ title: '局面卡', fields }];
+    if (cards.board) {
+      if (await sendCard('edit_msg', cards.board.sender, { message_id: cards.board.id, embeds })) cards.phase = key;
+    } else {
+      const sender = sendable(v);
+      const response = await sendCard('fluxer_send_embed', sender, { group_id: opts.groupId, embeds });
+      if (response) {
+        if (typeof response.message_id === 'string' || typeof response.message_id === 'number') {
+          cards.board = { sender, id: response.message_id };
+          cards.phase = key;
+        } else {
+          cards.enabled = false;
+          log('[referee] 局面卡缺少 message_id，本局恢复文字');
+        }
+      }
+    }
+  }
+
   async function deliver(v: Voice, d: Json): Promise<void> {
     // 网页舞台的镜像发言：能用 bot 本人的号说话，就用本人的号发原文（群里看起来就是她在说）
     if (d.to === 'group' && d.voice?.qq) {
@@ -1587,6 +1643,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
     if (d.to === 'group') await sendGroupAs(v, d.message);
     else if (d.to === 'private') {
+      if (cards.enabled && d.category === 'role') {
+        const embeds = [{ title: '身份牌', description: String(d.text ?? '') }];
+        if (await sendCard('fluxer_send_embed', sendable(v), { user_id: d.user_id, embeds })) return;
+      }
       // 带图片的私聊（剧本杀线索图）发消息段；私聊里不能 @，去掉 at 段
       const segs: Json[] = Array.isArray(d.message) ? d.message : [];
       if (segs.some((x) => x?.type === 'image')) await sendPrivateAs(v, String(d.user_id), segs.filter((x) => x?.type !== 'at'));
@@ -1675,10 +1735,18 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         updateWeb(r);
         updateTurn(r);
         if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
+        if (cards.gameId !== cur.id) cards = { gameId: cur.id, enabled: Boolean(opts.embedCards) };
         for (const d of r.deliveries ?? []) {
           if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
           if (typeof d.seq === 'number') st.lastSeq = d.seq;
           await deliver(active, d);
+        }
+        if (cards.enabled) {
+          try {
+            await updateBoard(active, r);
+          } catch (e) {
+            log(`[referee] 局面卡更新失败：${errMsg(e)}`);
+          }
         }
         if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
         if (r.finished) {

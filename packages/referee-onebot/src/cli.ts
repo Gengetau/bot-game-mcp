@@ -17,7 +17,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   bot-game-referee --url http://主机:7700/mcp --key 密钥|--key-file 文件 --onebot ws://127.0.0.1:3001/ --group 群号
                    [--onebot-token-file 文件] [--admins QQ,QQ] [--bots QQ,QQ] [--bot-commands] [--main-plays] [--options '{"nudge_ai":true}']
                    [--prefix /桌游] [--wait 25] [--auto-start 60] [--lobby-timeout 600]
-                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--follower] [--no-night-mute] [--no-spectator-mute]
+                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--embed-cards] [--follower] [--no-night-mute] [--no-spectator-mute]
                    [--key-issuer QQ --issuer-key-file 管理员密钥文件 --public-url https://主机/mcp [--max-keys 3]]
                    [--city [--city-keywords 晴空都,进城] [--city-cooldown 60] [--city-silent] [--city-open-private]]
 
@@ -31,6 +31,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   --voices 文件：额外的嗓子账号，JSON 数组，每项 {"keyFile"|"key", "onebot", "onebotTokenFile"|"onebotToken"}。
     报名了的嗓子账号会进裁判抽签池，抽中谁就用谁的账号主持；抽中账号自己的模型拿不到任何该发的话。
   --host-id：本进程的标识（默认主机名），重启后要保持一致。--no-self-in-pool：主账号不进抽签池。
+  --embed-cards：私聊发送身份卡，并原地更新频道局面卡。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
   --follower：跟随模式，给外接 bot 用。不开房、不响应指令、不当候补，只在自己的账号报名后登记进抽签池，抽中了就用自己的账号主持。
   --no-night-mute：关掉夜间禁言。默认开：狼人杀夜里（以及有猎人或狼王的局里出局后的临终环节）存活的 AI 玩家在群里说话，撤回那条消息并禁言到天亮（裁判账号要是管理员）。
@@ -84,6 +85,7 @@ async function main(argv: string[]): Promise<void> {
       'host-id': { type: 'string' },
       'no-self-in-pool': { type: 'boolean' },
       'wheel-font': { type: 'string' },
+      'embed-cards': { type: 'boolean' },
       'no-wheel': { type: 'boolean' },
       follower: { type: 'boolean' },
       'no-night-mute': { type: 'boolean' },
@@ -161,6 +163,7 @@ async function main(argv: string[]): Promise<void> {
     voices,
     hostId: str('host-id') ?? process.env.BOTGAME_HOST_ID,
     selfInPool: !values['no-self-in-pool'],
+    embedCards: Boolean(values['embed-cards']),
     wheelImage: !values['no-wheel'],
     follower: Boolean(values.follower),
     nightMute: !values['no-night-mute'],
