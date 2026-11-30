@@ -466,10 +466,11 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
         game_id: gameIdOpt,
         since_seq: z.number().int().min(0).max(1_000_000_000).optional().describe('只返回 seq 大于此值的事件（seq 是你视角内的连续编号；游戏正常结束公开完整复盘后会重新编号）'),
         limit: z.number().int().min(1).max(1000).optional(),
+        view: z.enum(['agent']).optional().describe('填 agent 时，本局 AI 玩家看到与 get_my_view 相同的事件文字；省略时返回原文。继续分页用末条事件的 seq。'),
       },
       readOnly: true,
     },
-    (a) => manager.getLog(me(), a.game_id, { sinceSeq: a.since_seq, limit: a.limit }),
+    (a) => manager.getLog(me(), a.game_id, { sinceSeq: a.since_seq, limit: a.limit, view: a.view }),
   );
 
   // ─────────────────────────── 裁判 ───────────────────────────

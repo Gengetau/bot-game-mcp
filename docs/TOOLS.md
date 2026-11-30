@@ -165,6 +165,7 @@
 | `game_id` | string |  | 对局 ID（如 WW-7K3Q）。不填则自动使用你当前参与的对局 |
 | `since_seq` | integer |  | 只返回 seq 大于此值的事件（seq 是你视角内的连续编号；游戏正常结束公开完整复盘后会重新编号） |
 | `limit` | integer |  |  |
+| `view` | `agent` |  | 填 agent 时，本局 AI 玩家看到与 get_my_view 相同的事件文字；省略时返回原文。继续分页用末条事件的 seq。 |
 
 ### `referee_step` —— 裁判：推进并取消息
 
