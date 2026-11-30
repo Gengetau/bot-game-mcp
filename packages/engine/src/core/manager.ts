@@ -125,6 +125,8 @@ export interface RefereeStepResult {
   last_seq: number;
   undelivered_later: number;
   phase: ReturnType<GameManager['phaseHeader']>;
+  /** 当前阶段实例的编号（同一轮中同名阶段也会变化）。 */
+  phase_id?: number;
   waiting_for: string[];
   next_call_hint: string;
   finished: boolean;
@@ -1654,6 +1656,7 @@ export class GameManager {
       deliveries,
       last_seq: cursor,
       undelivered_later: later.length,
+      ...(rec.phase ? { phase_id: rec.phase.id } : {}),
       phase: this.phaseHeader(rec, inst),
       waiting_for: this.refereeWaiting(rec),
       next_call_hint: hint,

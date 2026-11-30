@@ -327,7 +327,7 @@ interface Pending {
 }
 
 class OneBotActionError extends Error {
-  constructor(readonly retcode: number, wording: string) {
+  constructor(readonly retcode: number, readonly wording: string) {
     super(`OneBot 返回 ${retcode}：${wording}`);
   }
 }
@@ -1583,7 +1583,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       try {
         result = (await sender.onebot.call(action, params)) ?? {};
       } catch (e) {
-        if (e instanceof OneBotActionError && e.retcode === 1404) cards.enabled = false;
+        if (e instanceof OneBotActionError &&
+            (e.retcode === 1404 || (e.retcode === 1200 && e.wording === `Unsupported OneBot action: ${action}`))) {
+          cards.enabled = false;
+        }
         log(`[referee] ${action} 失败：${errMsg(e)}`);
       }
       await pause(sendGap);
@@ -1593,18 +1596,23 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
 
   async function updateBoard(v: Voice, step: Json): Promise<void> {
     const phase = step.phase;
-    const key = JSON.stringify([step.status, phase?.round, phase?.key, phase?.title]);
+    // 旧版引擎未提供 phase_id，可按显示字段识别阶段。
+    const ended = step.status === 'ended' || step.status === 'aborted';
+    const phaseId = step.phase_id ?? [phase?.round, phase?.key, phase?.title];
+    const key = ended ? step.status : JSON.stringify([step.status, phaseId]);
     if (!cards.enabled || cards.phase === key) return;
     const view = await v.engine.call('get_my_view', { game_id: cards.gameId });
     const players: Json[] = view.players ?? [];
     const publicPlayers: Json[] = Array.isArray(view.public?.players) ? view.public.players : [];
-    const scores = view.public?.scores ?? view.public?.quiz?.scores
-      ?? Object.fromEntries(publicPlayers.map(p => [p.seat, p.score]));
+    const isHoldem = view.game?.type === 'holdem';
+    const scores = isHoldem
+      ? Object.fromEntries(publicPlayers.map(p => [p.seat, p.chips]))
+      : view.public?.scores ?? view.public?.quiz?.scores ?? Object.fromEntries(publicPlayers.map(p => [p.seat, p.score]));
     const fields = [
-      { name: '阶段', value: step.finished ? '已结束' : String(phase?.title ?? step.status), inline: false },
+      { name: '阶段', value: ended ? '已结束' : String(phase?.title ?? step.status), inline: false },
       { name: '存活', value: players.filter(p => p.alive).map(p => `${p.seat}号 ${p.name}`).join('、') || '无', inline: false },
       { name: '分数', value: players.filter(p => typeof scores?.[p.seat] === 'number')
-          .map(p => `${p.name} ${scores[p.seat]}`).join('、') || '暂无公开分数', inline: false },
+          .map(p => `${p.name} ${scores[p.seat]}${isHoldem ? ' 筹码' : ''}`).join('、') || '暂无公开分数', inline: false },
     ];
     const embeds = [{ title: '局面卡', fields }];
     if (cards.board) {
