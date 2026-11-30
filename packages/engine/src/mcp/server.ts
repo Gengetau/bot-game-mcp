@@ -489,6 +489,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           .enum(['text', 'cq', 'onebot'])
           .optional()
           .describe('消息格式：text（默认，@昵称 + mentions）/ cq（CQ 码）/ onebot（OneBot v11 消息段数组）'),
+        reaction_vote: z.boolean().optional().describe('附上当前公开投票的真人选项'),
         inline_images: z
           .boolean()
           .optional()
@@ -503,6 +504,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
           sinceSeq: a.since_seq,
           waitMs: Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000,
           hostId: a.host_id,
+          reactionVote: a.reaction_vote,
           inlineImages: Boolean(a.inline_images) && (a.format === 'cq' || a.format === 'onebot'),
         },
         extra.signal,
@@ -521,6 +523,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
       inputSchema: {
         game_id: gameIdOpt,
         qq_id: z.string().describe('发消息的真人 QQ 号'),
+        reaction: z.object({ phase_id: z.number().int(), target: z.number().int(), add: z.boolean() }).optional(),
         nickname: z.string().optional().describe('真人昵称（报名「加入」时需要）'),
         text: z.string().describe('消息原文'),
         channel: z.enum(['group', 'private']).optional().describe('消息来自群聊(group，默认)还是私聊(private)'),
@@ -534,6 +537,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
         nickname: a.nickname,
         text: a.text,
         channel: a.channel ?? 'group',
+        reaction: a.reaction,
         action: a.action as ActionInput | undefined,
         hostId: a.host_id,
       }),

@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { hostname } from 'node:os';
 import { VERSION } from './version.js';
+import { ReactionPoll } from './reaction-vote.js';
 import { renderWheel } from './wheel.js';
 
 /** 一个可以替它说话的额外账号：引擎密钥 + 它自己的 OneBot 连接。 */
@@ -49,6 +50,7 @@ export interface RefereeOptions {
    * 它们的其余群消息照旧忽略，「中止」仍然只有管理员能用。默认 false：bot 的群消息全部忽略。
    */
   botCommands?: boolean;
+  reactionVote?: boolean;
   /** 开房时的默认选项（指令里写的选项会覆盖） */
   defaultOptions?: Record<string, unknown>;
   /** referee_step 的长轮询秒数（1~50），默认 25 */
@@ -1286,8 +1288,28 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   // 收到的消息按先后顺序处理，避免乱序转交
+  let poll: ReactionPoll | undefined;
+  let published = Promise.resolve();
   let inbound: Promise<void> = Promise.resolve();
   function onEvent(v: Voice, ev: Json): void {
+    if (ev.post_type === 'notice' && ev.notice_type === 'group_msg_emoji_like' && poll &&
+        st.active === v && st.game?.id === poll.game && String(ev.group_id) === opts.groupId) {
+      const uid = String(ev.user_id);
+      if (bots.has(uid) || myIds().has(uid) || !Array.isArray(ev.likes)) return;
+      const current = poll;
+      const ready = published;
+      for (const like of ev.likes) {
+        if (!current.reaction(uid, ev.message_id, like?.emoji_id, ev.is_add)) continue;
+        const job = async () => {
+          await ready;
+          const reaction = current.reaction(uid, ev.message_id, like?.emoji_id, ev.is_add);
+          if (!reaction || poll !== current || st.active !== v) return;
+          await v.engine.call('relay_human_message', { game_id: current.game, qq_id: uid, channel: 'group', text: '', host_id: hostId, reaction });
+        };
+        inbound = inbound.then(job, job).catch(e => log(`[referee] 表情投票失败：${errMsg(e)}`));
+      }
+      return;
+    }
     if (ev.post_type !== 'message') return;
     const uid = String(ev.user_id ?? '');
     if (!uid) return;
@@ -1650,6 +1672,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           continue;
         }
         const args: Json = { game_id: cur.id, wait_seconds: recovering ? 0 : stepWait, format: 'onebot', inline_images: true, host_id: hostId };
+        if (opts.reactionVote) args.reaction_vote = true;
         let r = await active.engine.call('referee_step', args, (stepWait + 40) * 1000);
         if (r.hosted) {
           // 引擎认为代行者不是我（比如 host_id 变了）：退回旁观
@@ -1667,7 +1690,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const lost = st.lastSeq >= 0 && ((first !== undefined && first > st.lastSeq + 1) || (ds.length === 0 && typeof r.last_seq === 'number' && r.last_seq > st.lastSeq));
           if (lost) {
             log(`[referee] 补发 seq>${st.lastSeq} 的消息`);
-            r = await active.engine.call('referee_step', { game_id: cur.id, wait_seconds: 0, format: 'onebot', inline_images: true, since_seq: st.lastSeq, host_id: hostId }, 30_000);
+            r = await active.engine.call('referee_step', { ...args, wait_seconds: 0, since_seq: st.lastSeq }, 30_000);
           }
         }
         if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
@@ -1679,6 +1702,17 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
           if (typeof d.seq === 'number') st.lastSeq = d.seq;
           await deliver(active, d);
+        }
+        if (!r.reaction_vote || r.finished) poll = undefined;
+        else if (opts.reactionVote && (poll?.game !== cur.id || poll.ballot.phase_id !== r.reaction_vote.phase_id)) {
+          poll = new ReactionPoll(cur.id, r.reaction_vote);
+          try {
+            published = poll.publish(opts.groupId, (action, params) => active.onebot.call(action, params));
+            await published;
+          } catch (e) {
+            log(`[referee] 表情按钮不可用：${errMsg(e)}`);
+            await sendGroupAs(active, '表情投票不可用，请按本轮文字提示投票。');
+          }
         }
         if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
         if (r.finished) {

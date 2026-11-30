@@ -158,7 +158,8 @@ export abstract class BaseGame<S = any, O = any> {
     if (!ph) return;
     for (const seat of this.unresolvedSeats()) {
       const req = ph.pending[String(seat)]!;
-      this.timeoutDefault(seat, req);
+      if (req.reactionTarget !== undefined) this.onAction(seat, { action: 'vote', target: req.reactionTarget }, { via: 'relay', channel: 'group' });
+      else this.timeoutDefault(seat, req);
       // timeoutDefault 可能已经推进到新阶段；只有仍是同一阶段时才标记
       if (this.rec.phase === ph) req.done = true;
       if (this.rec.phase !== ph) return;
