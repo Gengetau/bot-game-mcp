@@ -1036,6 +1036,12 @@ export class GameManager {
     };
   }
 
+  private agentEventView(inst: BaseGame, seat: Seat, e: LogEntry, view: EventView): EventView {
+    const own = e.audience.type === 'seats' && e.audience.seats.includes(seat);
+    const text = inst.agentEventText(seat, { seq: view.seq, kind: e.kind, text: e.text, own, image: Boolean(e.data?.image) });
+    return text === view.text ? view : { ...view, text };
+  }
+
   // ═══════════════════════════ 网页舞台（灯下剧场） ═══════════════════════════
 
   /**
@@ -1344,12 +1350,6 @@ export class GameManager {
       const me = rec.players.find((p) => p.seat === seat)!;
       const todo = this.todoFor(rec, inst, seat);
       const upcoming = rec.phase && rec.phase.openedAt === null && rec.phase.pending[String(seat)] && !rec.phase.pending[String(seat)]!.done;
-      // 事件文字交给游戏整理（只改 text；own = 发给本座位的私密事件）。默认原样。
-      const shaped = limitedItems.map(({ e, view }) => {
-        const own = e.audience.type === 'seats' && e.audience.seats.includes(seat);
-        const text = inst.agentEventText(seat, { seq: view.seq, kind: e.kind, text: e.text, own, image: Boolean(e.data?.image) });
-        return text === view.text ? view : { ...view, text };
-      });
       return {
         ...base,
         // AI 座位用有预算的视图；真人座位网页、观战、嵌入局仍是 privateView / publicView
@@ -1357,7 +1357,7 @@ export class GameManager {
         you: { seat, name: me.name, alive: me.alive, ...inst.agentView(seat) },
         your_turn: Boolean(todo),
         todo,
-        new_events: shaped,
+        new_events: limitedItems.map(({ e, view }) => this.agentEventView(inst, seat, e, view)),
         ...(fresh.length > limited.length ? { omitted_events: fresh.length - limited.length } : {}),
         hint: (!todo && rec.status === 'running' ? inst.agentHint(seat) : null) ?? this.playerHint(rec, me, todo, Boolean(upcoming)),
       };
@@ -1486,20 +1486,23 @@ export class GameManager {
     return this.getView(actor, rec.id, opts);
   }
 
-  getLog(actor: Identity, gameId: string | undefined, opts: { sinceSeq?: number; limit?: number } = {}) {
+  getLog(actor: Identity, gameId: string | undefined, opts: { sinceSeq?: number; limit?: number; view?: 'agent' } = {}) {
     const rec = this.resolveGame(actor, gameId, 'any');
     const seat = this.agentSeatOf(rec, actor.id);
-    const events = this.visibleEvents(rec, actor, seat)
-      .map((e, i) => this.eventView(e, i + 1))
-      .filter((v) => v.seq > (opts.sinceSeq ?? 0));
+    const visible = this.visibleEvents(rec, actor, seat);
+    const start = Math.max(0, Math.floor(opts.sinceSeq ?? 0));
     const limit = Math.max(1, Math.min(opts.limit ?? 200, 1000));
-    const page = events.slice(0, limit);
+    const inst = opts.view === 'agent' && seat !== null ? this.inst(rec) : null;
+    const page = visible.slice(start, start + limit).map((e, i) => {
+      const view = this.eventView(e, start + i + 1);
+      return inst && seat !== null ? this.agentEventView(inst, seat, e, view) : view;
+    });
     return {
       game_id: rec.id,
       status: rec.status,
       complete_replay: rec.status === 'ended',
       events: page,
-      has_more: events.length > page.length,
+      has_more: visible.length > start + page.length,
       ...(rec.result ? { result: rec.result } : {}),
     };
   }
