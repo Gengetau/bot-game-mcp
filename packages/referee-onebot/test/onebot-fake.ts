@@ -65,6 +65,8 @@ export class FakeOneBot {
   private server: Server | null = null;
   private readonly sockets = new Set<Duplex>();
   private msgId = 0;
+  boardId?: number;
+  failureCode = 1400;
   private waiters: { pred: (c: ApiCall) => boolean; resolve: (c: ApiCall) => void }[] = [];
   private connWaiters: (() => void)[] = [];
   /** 对某些 action 返回失败（测试发送失败时的容错） */
@@ -141,8 +143,9 @@ export class FakeOneBot {
     }
     const fail = this.failActions.has(call.action) || Boolean(this.failWhen?.(call));
     const reply = fail
-      ? { status: 'failed', retcode: 1400, wording: '假装失败', echo: msg.echo }
+      ? { status: 'failed', retcode: this.failureCode, wording: '假装失败', echo: msg.echo }
       : { status: 'ok', retcode: 0, data: { message_id: ++this.msgId }, echo: msg.echo };
+    if (!fail && call.action === 'fluxer_send_embed' && call.params.group_id) this.boardId = this.msgId;
     socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
   }
 
