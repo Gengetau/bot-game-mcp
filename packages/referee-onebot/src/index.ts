@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { hostname } from 'node:os';
 import { VERSION } from './version.js';
+import { ReactionPoll } from './reaction-vote.js';
 import { renderWheel } from './wheel.js';
 
 /** 一个可以替它说话的额外账号：引擎密钥 + 它自己的 OneBot 连接。 */
@@ -51,6 +52,7 @@ export interface RefereeOptions {
    * 它们的其余群消息照旧忽略，「中止」仍然只有管理员能用。默认 false：bot 的群消息全部忽略。
    */
   botCommands?: boolean;
+  reactionVote?: boolean;
   /** 开房时的默认选项（指令里写的选项会覆盖） */
   defaultOptions?: Record<string, unknown>;
   /** referee_step 的长轮询秒数（1~50），默认 25 */
@@ -1291,9 +1293,72 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
+  let poll: ReactionPoll | undefined;
   // 收到的消息按先后顺序处理，避免乱序转交
   let inbound: Promise<void> = Promise.resolve();
+  async function updatePoll(active: Voice, game: string, r: Json): Promise<void> {
+    if (!r.reaction_vote || r.finished) poll = undefined;
+    else if (opts.reactionVote && (poll?.game !== game || poll.ballot.phase_id !== r.reaction_vote.phase_id)) {
+      const ballot = r.reaction_vote;
+      const args = { game_id: game, phase_id: ballot.phase_id, host_id: hostId };
+      const startedAt = performance.now();
+      const setup = await active.engine.call('referee_reaction_publication',
+        { ...args, generation: ballot.generation, operation: 'begin' });
+      if (setup.accepted) {
+        poll = new ReactionPoll(game, ballot, setup.generation, setup.replaced);
+        try {
+          await poll.publish(opts.groupId, (action, params) => {
+            const remaining = setup.setup_ms - (performance.now() - startedAt);
+            if (remaining <= 0) throw new Error('按钮发布时间已到');
+            return active.onebot.call(action, params, Math.min(remaining, 15_000));
+          });
+        } catch (e) {
+          log(`[referee] 表情按钮不可用：${errMsg(e)}`);
+          const recovery = setup.replaced ? '旧页表情票已作废，请重新投票。' : '';
+          await sendGroupAs(active, recovery + '按钮发布不全，本页已收表情票有效，可用原按钮撤票；请按本轮文字提示投票，文字票优先。');
+        }
+        await active.engine.call('referee_reaction_publication',
+          { ...args, generation: setup.generation, operation: 'finish' });
+      }
+    }
+  }
+
+  async function deliverStep(active: Voice, r: Json): Promise<void> {
+    if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
+    // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
+    updateWeb(r);
+    updateTurn(r);
+    if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
+    for (const d of r.deliveries ?? []) {
+      if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
+      if (typeof d.seq === 'number') st.lastSeq = d.seq;
+      await deliver(active, d);
+    }
+  }
+
   function onEvent(v: Voice, ev: Json): void {
+    if (ev.post_type === 'notice' && ev.notice_type === 'group_msg_emoji_like' && poll &&
+        st.active === v && st.game?.id === poll.game && String(ev.group_id) === opts.groupId) {
+      const uid = String(ev.user_id);
+      if (bots.has(uid) || myIds().has(uid) || !Array.isArray(ev.likes)) return;
+      const current = poll;
+
+      for (const like of ev.likes) {
+        const reaction = current.reaction(uid, ev.message_id, like?.emoji_id, ev.is_add);
+        if (!reaction) continue;
+        const job = async () => {
+          if (poll !== current || st.active !== v) return;
+          const result = await v.engine.call('relay_human_message', { game_id: current.game, qq_id: uid, channel: 'group', text: '',
+            host_id: hostId, reaction: { ...reaction, generation: current.generation } });
+          if (!result.accepted) {
+            void sendGroupAs(v, '本次表情投票未计入：' + result.message)
+              .catch(e => log(`[referee] 拒票提示发送失败：${errMsg(e)}`));
+          }
+        };
+        inbound = inbound.then(job, job).catch(e => log(`[referee] 表情投票失败：${errMsg(e)}`));
+      }
+      return;
+    }
     if (ev.post_type !== 'message') return;
     const uid = String(ev.user_id ?? '');
     if (!uid) return;
@@ -1656,6 +1721,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           continue;
         }
         const args: Json = { game_id: cur.id, wait_seconds: recovering ? 0 : stepWait, format: 'onebot', inline_images: true, host_id: hostId };
+        if (opts.reactionVote) args.reaction_vote = true;
         let r = await active.engine.call('referee_step', args, (stepWait + 40) * 1000);
         if (r.hosted) {
           // 引擎认为代行者不是我（比如 host_id 变了）：退回旁观
@@ -1673,19 +1739,13 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const lost = st.lastSeq >= 0 && ((first !== undefined && first > st.lastSeq + 1) || (ds.length === 0 && typeof r.last_seq === 'number' && r.last_seq > st.lastSeq));
           if (lost) {
             log(`[referee] 补发 seq>${st.lastSeq} 的消息`);
-            r = await active.engine.call('referee_step', { game_id: cur.id, wait_seconds: 0, format: 'onebot', inline_images: true, since_seq: st.lastSeq, host_id: hostId }, 30_000);
+            r = await active.engine.call('referee_step', { ...args, wait_seconds: 0, since_seq: st.lastSeq }, 30_000);
           }
         }
-        if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
-        // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
-        updateWeb(r);
-        updateTurn(r);
-        if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
-        for (const d of r.deliveries ?? []) {
-          if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
-          if (typeof d.seq === 'number') st.lastSeq = d.seq;
-          await deliver(active, d);
-        }
+        const results = await Promise.allSettled([
+          deliverStep(active, r), updatePoll(active, cur.id, r),
+        ]);
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
         if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
         if (r.finished) {
           log(`[referee] 对局 ${cur.id} 结束，消息已全部发出`);

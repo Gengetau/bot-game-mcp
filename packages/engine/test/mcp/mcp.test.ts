@@ -58,6 +58,7 @@ const EXPECTED_TOOLS = [
   'get_game_log',
   'spectator_say',
   'referee_step',
+  'referee_reaction_publication',
   'relay_human_message',
   'referee_takeover',
   'referee_offer',
