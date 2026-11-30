@@ -44,6 +44,7 @@ const EXPECTED_CITY_MCP_TOOLS = [
   'spectator_say',
   'get_game_log',
   'referee_step',
+  'referee_reaction_publication',
   'relay_human_message',
   'referee_offer',
   'referee_takeover',

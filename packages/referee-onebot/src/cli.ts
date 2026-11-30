@@ -23,6 +23,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
 
   用一个或多个 OneBot v11 账号（正向 WebSocket）把引擎的消息发到群里和私聊里，转交真人消息，响应「/桌游」指令。
   它只用裁判能用的那几个工具，没有任何能影响结果的接口。
+  --reaction-vote：公开投票时真人可用数字表情投票、改票和撤票。
   --bot-commands：允许 --bots 里的账号发「/桌游 <游戏>」开房、「/桌游 开局」开局（中止仍只有管理员能用）。
   --main-plays：主账号也参赛。开房时不自动当裁判候选，由它自己的模型 join_game 报名当玩家，报名了就进抽签池；
     抽不出别的裁判（没有别的候选，或人数只够不能少一个）时，开局前把主账号改回裁判，它这局坐庄。
@@ -30,6 +31,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   --lobby-timeout N：人数还不够时 N 秒没有新人报名就取消房间（默认 600，0 为关闭）。
   --voices 文件：额外的嗓子账号，JSON 数组，每项 {"keyFile"|"key", "onebot", "onebotTokenFile"|"onebotToken"}。
     报名了的嗓子账号会进裁判抽签池，抽中谁就用谁的账号主持；抽中账号自己的模型拿不到任何该发的话。
+  --engine-group ID：引擎用的对局分组；默认同 --group。可分开两个群号相同但入口不同的裁判。
   --host-id：本进程的标识（默认主机名），重启后要保持一致。--no-self-in-pool：主账号不进抽签池。
   --embed-cards：私聊发送身份卡，并原地更新频道局面卡。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
@@ -74,6 +76,7 @@ async function main(argv: string[]): Promise<void> {
       onebot: { type: 'string' },
       'onebot-token-file': { type: 'string' },
       group: { type: 'string' },
+      'engine-group': { type: 'string' },
       admins: { type: 'string' },
       bots: { type: 'string' },
       options: { type: 'string' },
@@ -90,6 +93,7 @@ async function main(argv: string[]): Promise<void> {
       follower: { type: 'boolean' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
+      'reaction-vote': { type: 'boolean' },
       'bot-commands': { type: 'boolean' },
       'main-plays': { type: 'boolean' },
       'key-issuer': { type: 'string' },
@@ -151,8 +155,10 @@ async function main(argv: string[]): Promise<void> {
     onebotUrl,
     onebotToken,
     groupId,
+    engineGroupId: str('engine-group'),
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
+    reactionVote: Boolean(values['reaction-vote']),
     botCommands: Boolean(values['bot-commands']),
     mainPlays: Boolean(values['main-plays']),
     defaultOptions: str('options') ? JSON.parse(str('options')!) : undefined,
