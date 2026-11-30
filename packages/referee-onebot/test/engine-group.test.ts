@@ -3,7 +3,7 @@ import { configSchema, createRuntime, startHttpServer } from 'bot-game-mcp';
 import { runReferee } from '../src/index.js';
 import { FakeOneBot, callText, type ApiCall } from './onebot-fake.js';
 
-it('separates two entrances with the same OneBot group and game credentials', async () => {
+it.each([false, true])('separates two entrances sharing group and credentials (resume unhosted game: %s)', async (resume) => {
   const room = '901';
   const otherGameRoom = 'fixture:fluxer:901';
   const id = '81';
@@ -41,20 +41,37 @@ it('separates two entrances with the same OneBot group and game credentials', as
   async function game(here: FakeOneBot, there: FakeOneBot, engineRoom: string) {
     const mark = here.calls.length;
     const cold = there.calls.length;
-    say(here, humanA, '/桌游 数字炸弹 min=1 max=5 mode=single');
-    await here.waitForCall(posts('报名'), 3500, mark);
-    expect(runtime.manager.listGames({ groupId: engineRoom }).some((g) => g.status === 'lobby')).toBe(true);
+    const actor = { id, name: 'Test referee' };
+    let step = mark;
+    if (resume) {
+      // Start in the engine before any referee_offer; either process would be
+      // accepted by host_id alone because they share the referee identity.
+      const { summary } = runtime.manager.createGame(actor, {
+        type: 'number_bomb', groupId: engineRoom, joinAs: 'referee', options: { min: 1, max: 5, mode: 'single' },
+      });
+      for (const uid of [humanA, humanB]) {
+        runtime.manager.addHuman(actor, summary.game_id, { userId: String(uid), name: `Player ${uid}` });
+      }
+      runtime.manager.startGame(actor, summary.game_id);
+      expect(runtime.manager.getRecord(summary.game_id).referee?.hostedBy).toBeNull();
+      expect(runtime.manager.getRecord(summary.game_id).referee?.id).toBe(id);
+    } else {
+      say(here, humanA, '/桌游 数字炸弹 min=1 max=5 mode=single');
+      await here.waitForCall(posts('报名'), 6000, mark);
+      expect(runtime.manager.listGames({ groupId: engineRoom }).some((g) => g.status === 'lobby')).toBe(true);
+      step = here.calls.length;
+      say(here, humanA, '加入');
+      await here.waitForCall(posts('加入了'), 3500, step);
+      step = here.calls.length;
+      say(here, humanB, '加入');
+      await here.waitForCall(posts('加入了'), 3500, step);
+      step = here.calls.length;
+      say(here, humanA, '/桌游 开局');
+    }
     const otherRoom = engineRoom === room ? otherGameRoom : room;
     expect(runtime.manager.listGames({ groupId: otherRoom }).some((g) => g.status === 'lobby' || g.status === 'running')).toBe(false);
-    let step = here.calls.length;
-    say(here, humanA, '加入');
-    await here.waitForCall(posts('加入了'), 3500, step);
-    step = here.calls.length;
-    say(here, humanB, '加入');
-    await here.waitForCall(posts('加入了'), 3500, step);
-    step = here.calls.length;
-    say(here, humanA, '/桌游 开局');
-    await here.waitForCall(posts('数字炸弹开始'), 3500, step);
+    const began = await here.waitForCall(posts('数字炸弹开始'), 9000, step);
+    step = here.calls.indexOf(began) + 1;
     let turns = 0;
     while (turns++ < 8) {
       const c = await here.waitForCall((x) => posts('')(x) && /范围 (\d+)~(\d+)|游戏结束/.test(callText(x)), 3500, step);
