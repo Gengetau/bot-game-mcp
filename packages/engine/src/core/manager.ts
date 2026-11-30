@@ -127,6 +127,10 @@ export interface RefereeStepResult {
   phase: ReturnType<GameManager['phaseHeader']>;
   /** 当前阶段实例的编号（同一轮中同名阶段也会变化）。 */
   phase_id?: number;
+  board?: {
+    players: { seat: Seat; name: string; alive: boolean; score?: number }[];
+    score_unit?: '筹码';
+  };
   waiting_for: string[];
   next_call_hint: string;
   finished: boolean;
@@ -1578,10 +1582,30 @@ export class GameManager {
     return rec.players.filter((p) => p.alive && p.kind !== 'human').map((p) => p.id);
   }
 
+  private publicBoard(rec: GameRecord, inst: BaseGame): NonNullable<RefereeStepResult['board']> {
+    if (rec.startedAt === null) return { players: [] };
+    const view = inst.publicView() as {
+      players?: { seat: Seat; score?: number; chips?: number }[];
+      scores?: Record<string, number>;
+      quiz?: { scores?: Record<string, number> };
+    };
+    const holdem = rec.type === 'holdem';
+    const rows = Array.isArray(view.players) ? view.players : [];
+    const rowScores = Object.fromEntries(rows.map(row => [row.seat, holdem ? row.chips : row.score]));
+    const scores = holdem ? rowScores : view.scores ?? view.quiz?.scores ?? rowScores;
+    return {
+      players: rec.players.map(({ seat, name, alive }) => {
+        const score = scores[seat];
+        return { seat, name, alive, ...(typeof score === 'number' ? { score } : {}) };
+      }),
+      ...(holdem ? { score_unit: '筹码' } : {}),
+    };
+  }
+
   async refereeStep(
     actor: Identity,
     gameId: string | undefined,
-    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; inlineImages?: boolean } = {},
+    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; inlineImages?: boolean; includeBoard?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<RefereeStepResult> {
     const rec = this.resolveGame(actor, gameId, 'referee');
@@ -1656,6 +1680,7 @@ export class GameManager {
       deliveries,
       last_seq: cursor,
       undelivered_later: later.length,
+      ...(opts.includeBoard ? { board: this.publicBoard(rec, inst) } : {}),
       ...(rec.phase ? { phase_id: rec.phase.id } : {}),
       phase: this.phaseHeader(rec, inst),
       waiting_for: this.refereeWaiting(rec),
