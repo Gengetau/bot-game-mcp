@@ -242,3 +242,91 @@ it('reuses a journaled thread after restart, scopes status to it, and archives o
     throw error;
   } finally { await f.close(); }
 }, 30_000);
+
+it('retries explicitly rejected parent notices and waits to archive until the result notice succeeds', async () => {
+  const f = await fixture();
+  const open = groupPost(parent, '🎲 开局：');
+  const result = groupPost(parent, '🏁 游戏结束！');
+  let allowOpen = false;
+  let allowResult = false;
+  try {
+    f.gateway.replyFor = (call) => {
+      if (create(call)) return { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
+      if ((open(call) && !allowOpen) || (result(call) && !allowResult)) return { status: 'failed', retcode: 1403 };
+      return undefined;
+    };
+    await f.start();
+    const refusedOpen = await f.gateway.waitForCall(open);
+    await vi.waitFor(() => expect(f.logs.join('\n')).toContain('OneBot 返回 1403'));
+    expect(f.load().announced).toBeUndefined();
+    expect(f.gateway.calls.filter(groupPost(thread, '数字炸弹开始'))).toHaveLength(0);
+    allowOpen = true;
+    await f.gateway.waitForCall(open, 6000, f.gateway.calls.indexOf(refusedOpen) + 1);
+    const turn = await f.gateway.waitForCall(groupPost(thread, '范围 '));
+    expect(f.load().announced).toBe('sent');
+    const uid = Number(callText(turn).match(/@(\d+)/)?.[1]);
+    f.say(uid, thread, String(f.runtime.manager.getRecord(f.game).state.bomb));
+    const refusedResult = await f.gateway.waitForCall(result);
+    await vi.waitFor(() => expect(f.logs.filter((s) => s.includes('OneBot 返回 1403'))).toHaveLength(2));
+    expect(f.load()).toMatchObject({ drained: true, announced: 'sent' });
+    expect(f.load().resultAnnounced).toBeUndefined();
+    expect(f.gateway.calls.filter(archive)).toHaveLength(0);
+    await f.stop();
+    allowResult = true;
+    await f.start();
+    const acknowledged = await f.gateway.waitForCall(result, 6000, f.gateway.calls.indexOf(refusedResult) + 1);
+    const archived = await f.gateway.waitForCall(archive);
+    expect(f.gateway.calls.indexOf(acknowledged)).toBeLessThan(f.gateway.calls.indexOf(archived));
+    expect(f.gateway.calls.filter(open)).toHaveLength(2);
+    expect(f.gateway.calls.filter(result)).toHaveLength(2);
+  } finally { await f.close(); }
+}, 25_000);
+
+it('does not repeat ambiguous parent sends across reconnect and restart', async () => {
+  const f = await fixture();
+  const open = groupPost(parent, '🎲 开局：');
+  const result = groupPost(parent, '🏁 游戏结束！');
+  try {
+    f.gateway.replyFor = (call) => {
+      if (create(call)) return { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
+      if (open(call)) f.gateway.disconnectClients();
+      // Minimal fake returns ambiguous 1400 without asserting no side effects.
+      if (open(call) || result(call)) return { status: 'failed', retcode: 1400 };
+      return undefined;
+    };
+    await f.start();
+    const turn = await f.gateway.waitForCall(groupPost(thread, '范围 '));
+    await vi.waitFor(() => expect(f.load().seq).toBeGreaterThanOrEqual(2));
+    expect(f.load().announced).toBe('unknown');
+    await f.stop();
+    await f.start();
+    await vi.waitFor(() => expect(f.logs.filter((s) => s.includes('由本进程代行'))).toHaveLength(2));
+    const uid = Number(callText(turn).match(/@(\d+)/)?.[1]);
+    f.say(uid, thread, String(f.runtime.manager.getRecord(f.game).state.bomb));
+    await f.gateway.waitForCall(archive);
+    expect(f.gateway.calls.filter(open)).toHaveLength(1);
+    expect(f.gateway.calls.filter(result)).toHaveLength(1);
+  } finally { await f.close(); }
+}, 25_000);
+
+it('drops a missing old journal entry and discovers the current game in the logical group', async () => {
+  const f = await fixture();
+  try {
+    writeFileSync(f.state, JSON.stringify({
+      game: 'EXPIRED-GAME', route: 'pending', seq: 0,
+    }));
+    f.gateway.replyFor = (call) => create(call) ? { status: 'ok', retcode: 0, data: { thread_group_id: thread } } : undefined;
+    const list = vi.spyOn(f.runtime.manager, 'listGames');
+    await f.start();
+    await f.gateway.waitForCall(groupPost(thread, '数字炸弹开始'));
+    expect(list).toHaveBeenCalledWith({ groupId: engineGroup, includeFinished: true });
+    expect(f.load()).toMatchObject({ game: f.game, group: String(thread), route: 'thread' });
+    expect(f.logs.join('\n')).toContain('引擎已清理旧局');
+    expect(f.gateway.calls.filter(create)).toHaveLength(1);
+    const mark = f.gateway.calls.length;
+    f.say(human, thread, '/桌游 状态');
+    await f.gateway.waitForCall(groupPost(thread, '对局 ' + f.game), 5000, mark);
+    expect(f.gateway.calls.filter(groupPost(parent, '没有对局'))).toHaveLength(0);
+    expect(f.gateway.calls.filter(archive)).toHaveLength(0);
+  } finally { await f.close(); }
+}, 20_000);
