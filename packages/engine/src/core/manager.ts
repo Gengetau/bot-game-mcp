@@ -1593,10 +1593,11 @@ export class GameManager {
     const phase = rec.phase;
     const now = this.now();
     if (this.hostedElsewhere(rec, hostId) || !phase || phase.id !== phaseId || phase.deadline == null ||
-        !rec.players.some(p => reactionTargets(rec, p, now)?.length) ||
+        rec.status !== 'running' || now >= phase.deadline ||
         (phase.reactionPublication?.generation ?? 0) !== generation) return { accepted: false };
 
     if (operation === 'begin') {
+      if (!rec.players.some(p => reactionTargets(rec, p, now)?.length)) return { accepted: false };
       // Reserve setup time once. Repeated host restarts cannot postpone settlement indefinitely.
       const latestDeadline = phase.reactionPublication?.latestDeadline ?? now + 30_000 + phase.timeoutMs;
       const replaced = !!phase.reactionPublication || Object.values(phase.pending).some(req => req.reactionTarget != null);

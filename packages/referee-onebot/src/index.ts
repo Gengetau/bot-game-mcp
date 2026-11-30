@@ -1344,7 +1344,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           if (poll !== current || st.active !== v) return;
           const result = await v.engine.call('relay_human_message', { game_id: current.game, qq_id: uid, channel: 'group', text: '',
             host_id: hostId, reaction: { ...reaction, generation: current.generation } });
-          if (!result.accepted) await sendGroupAs(v, '本次表情投票未计入：' + result.message);
+          if (!result.accepted) {
+            void sendGroupAs(v, '本次表情投票未计入：' + result.message)
+              .catch(e => log(`[referee] 拒票提示发送失败：${errMsg(e)}`));
+          }
         };
         inbound = inbound.then(job, job).catch(e => log(`[referee] 表情投票失败：${errMsg(e)}`));
       }

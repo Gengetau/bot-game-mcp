@@ -66,3 +66,32 @@ it('reserves publishing time once and rejects stale page operations after replac
   clock.advance(phase.deadline! - clock.now());
   expect(update(2, 'begin').accepted).toBe(false);
 });
+
+it('releases the publication reserve when players use text before fallback is announced', async () => {
+  const { manager, clock, rec, gameId } = await openVote();
+  const phase = rec.phase!;
+  const step = await manager.refereeStep(REF, gameId, { reactionVote: true });
+  const ballot = step.reaction_vote!;
+  const started = manager.updateReactionPublication(REF, gameId, phase.id, ballot.generation, 'begin');
+  expect(started).toMatchObject({ accepted: true, generation: 1 });
+  expect(phase.deadline).toBe(clock.now() + phase.timeoutMs + 30_000);
+
+  // The gateway is still publishing or about to tell the group to use text (e.g. a first-button 1404).
+  clock.advance(500);
+  for (const voter of ballot.voters) {
+    const result = manager.relayHumanMessage(REF, gameId, {
+      userId: voter.id, text: '投' + voter.targets[0], channel: 'group',
+    });
+    expect(result.accepted).toBe(true);
+  }
+  expect(rec.phase).toBe(phase);
+  expect(phase.pending[String(rec.players.find(player => player.id === bot(1).id)!.seat)]?.done).toBe(false);
+
+  const result = manager.updateReactionPublication(REF, gameId, phase.id, 1, 'finish');
+  const normalDeadline = clock.now() + phase.timeoutMs;
+  expect(result.accepted).toBe(true);
+  expect(phase.deadline).toBe(normalDeadline);
+  clock.advance(phase.timeoutMs);
+  await manager.refereeStep(REF, gameId);
+  expect(rec.phase?.id, 'bot must be settled by the normal post-publication deadline').not.toBe(phase.id);
+});

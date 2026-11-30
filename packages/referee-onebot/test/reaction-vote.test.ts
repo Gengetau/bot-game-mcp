@@ -46,7 +46,7 @@ it('keeps confirmed buttons on both pages when a later seed fails', async () => 
   expect(poll.reaction('human', 2, '2️⃣', true)).toBeUndefined();
 });
 
-it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote over OneBot and MCP (%s)', async mode => {
+async function openVote(humans: string[]) {
   const ref = { id: '110', name: 'judge' };
   const key = 'bgk_test_judge_0000000';
   const group = '120';
@@ -56,8 +56,7 @@ it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote
   }), () => {});
   const manager = runtime.manager;
   const { game_id: game } = manager.createGame(ref, { type: 'undercover', groupId: group, joinAs: 'referee' }).summary;
-  const uid = '212';
-  manager.addHuman(ref, game, { userId: uid, name: 'voter' });
+  for (const id of humans) manager.addHuman(ref, game, { userId: id, name: 'voter' });
   for (const id of ['311', '312', '313', '314']) manager.joinGame({ id, name: id }, game, { as: 'player' });
   manager.startGame(ref, game);
   const rec = manager.getRecord(game);
@@ -70,6 +69,12 @@ it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote
   expect(rec.phase?.key).toBe('vote');
   const phase = rec.phase!;
   for (const d of rec.outbox) d.notBefore = 0;
+  return { runtime, manager, group, game, ref, key, rec, phase };
+}
+
+it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote over OneBot and MCP (%s)', async mode => {
+  const uid = '212';
+  const { runtime, manager, group, game, ref, key, rec, phase } = await openVote([uid]);
   const player = rec.players.find(p => p.id === uid)!;
   const req = phase.pending[String(player.seat)]!;
   const target = req.actions.find(a => a.action === 'vote')!.targets![0]!;
@@ -79,6 +84,9 @@ it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote
   if (mode === '1404') qq.failActions.add('set_msg_emoji_like');
   let release!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; });
+  if (mode === '1404') qq.beforeReply = async c => {
+    if (callText(c).includes('请按本轮文字提示投票')) await hold;
+  };
   if (mode.startsWith('slow')) qq.beforeReply = async c => {
     if (c.params.emoji_id === '2️⃣') await hold;
   };
@@ -123,8 +131,62 @@ it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote
       await qq.waitForCall(c => c.action === 'send_group_msg' && callText(c).includes('请按本轮文字提示投票'));
       qq.emit({ post_type: 'message', message_type: 'group', group_id: group, user_id: uid,
         message_id: 400, message: '投' + target });
+      await vi.waitFor(() => expect(req.done).toBe(true));
+      expect(phase.reactionPublication?.finished).toBe(false);
+      release();
+      await vi.waitFor(() => expect(phase.reactionPublication?.finished).toBe(true));
     }
     await vi.waitFor(() => expect(phase.data.votes[player.seat]).toBe(mode === 'restart' ? 0 : target));
+  } finally {
+    release();
+    ac.abort();
+    await done;
+    await qq.close();
+    await http.close();
+    runtime.close();
+  }
+});
+
+it('relays votes and withdrawals before cutoff while another voter’s rejection notice is pending', async () => {
+  const [alice, bob] = ['211', '212'] as const;
+  const { runtime, manager, group, game, ref, key, rec, phase } = await openVote([alice, bob]);
+  const ballot = (await manager.refereeStep(ref, game, { reactionVote: true })).reaction_vote!;
+  const seats = [...new Set(ballot.voters.flatMap(v => v.targets))].sort((a, b) => a - b);
+  const target = (id: string) => ballot.voters.find(v => v.id === id)!.targets[0]!;
+  const seat = (id: string) => rec.players.find(p => p.id === id)!.seat;
+  const http = await startHttpServer(runtime, () => {});
+  const qq = new FakeOneBot();
+  await qq.start();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const rejection = (c: Parameters<typeof callText>[0]) => callText(c).includes('本次表情投票未计入');
+  qq.beforeReply = async c => { if (rejection(c)) await hold; };
+  const ac = new AbortController();
+  const done = runReferee({ url: http.url, key, groupId: group, onebotUrl: qq.url, reactionVote: true,
+    stepWaitSeconds: 1, sendGapMs: 0, signal: ac.signal, log: () => {} });
+  try {
+    const seed = await qq.waitForCall(c => c.action === 'set_msg_emoji_like');
+    await vi.waitFor(() => expect(phase.reactionPublication?.finished).toBe(true));
+    const react = (id: string, add: boolean) => {
+      const emoji = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣'][seats.indexOf(target(id))];
+      qq.emit({ post_type: 'notice', notice_type: 'group_msg_emoji_like', group_id: group,
+        message_id: seed.params.message_id, user_id: id, likes: [{ emoji_id: emoji }], is_add: add });
+    };
+    qq.emit({ post_type: 'message', message_type: 'group', group_id: group, user_id: alice,
+      message_id: 400, message: '投' + target(alice) });
+    await vi.waitFor(() => expect(phase.pending[String(seat(alice))]!.done).toBe(true));
+    react(alice, true);
+    await qq.waitForCall(rejection);
+    const pending = phase.pending[String(seat(bob))]!;
+    react(bob, true);
+    await vi.waitFor(() => expect(pending.reactionTarget).toBe(target(bob)));
+    react(bob, false);
+    await vi.waitFor(() => expect(pending.reactionTarget).toBeUndefined());
+    react(bob, true);
+    await vi.waitFor(() => expect(pending.reactionTarget).toBe(target(bob)));
+    phase.deadline = Date.now() - 1;
+    await manager.refereeStep(ref, game);
+    expect(phase.data.votes[seat(bob)]).toBe(target(bob));
   } finally {
     release();
     ac.abort();
