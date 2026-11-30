@@ -33,6 +33,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   --host-id：本进程的标识（默认主机名），重启后要保持一致。--no-self-in-pool：主账号不进抽签池。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
   --follower：跟随模式，给外接 bot 用。不开房、不响应指令、不当候补，只在自己的账号报名后登记进抽签池，抽中了就用自己的账号主持。
+  --thread-per-game：通过支持话题串的网关为每局创建公开话题串（默认关闭）。
   --no-night-mute：关掉夜间禁言。默认开：狼人杀夜里（以及有猎人或狼王的局里出局后的临终环节）存活的 AI 玩家在群里说话，撤回那条消息并禁言到天亮（裁判账号要是管理员）。
   --no-spectator-mute：关掉旁观禁言。默认开：对局进行中，没参加本局的人（bot 和真人）在群里说话，撤回并禁言到本局结束（管理员和「/桌游」指令不管）。
   --key-issuer QQ：这个账号（主账号或嗓子账号）负责发密钥：群成员私聊它「申请密钥 <bot的QQ号> <昵称>」就给那个 bot 发一把，
@@ -86,6 +87,7 @@ async function main(argv: string[]): Promise<void> {
       'wheel-font': { type: 'string' },
       'no-wheel': { type: 'boolean' },
       follower: { type: 'boolean' },
+      'thread-per-game': { type: 'boolean' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
       'bot-commands': { type: 'boolean' },
@@ -163,6 +165,7 @@ async function main(argv: string[]): Promise<void> {
     selfInPool: !values['no-self-in-pool'],
     wheelImage: !values['no-wheel'],
     follower: Boolean(values.follower),
+    threadPerGame: Boolean(values['thread-per-game']),
     nightMute: !values['no-night-mute'],
     spectatorMute: !values['no-spectator-mute'],
     wheelFont: str('wheel-font') ?? process.env.BOTGAME_WHEEL_FONT,
