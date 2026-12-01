@@ -24,6 +24,22 @@ const clueId = z
   .trim()
   .regex(/^[A-Za-z0-9_-]{1,40}$/, '线索 id 只能用字母、数字、下划线和短横线（1~40 个字符）');
 const roundNo = z.number().int().min(1).max(20);
+const avatarUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((u) => /^https?:\/\//i.test(u), 'avatar_url 必须是 http(s) 链接');
+
+/** 一条具名公开台词（NPC 或旁白）。 */
+const publicLineSchema = z.object({
+  kind: z.enum(['npc', 'narrator']).default('npc'),
+  /** 说话人显示名 */
+  name: text(40).min(1),
+  /** 台词正文（无姓名前缀） */
+  text: text(5000).min(1),
+  /** 可选头像链接 */
+  avatar_url: avatarUrl.optional(),
+});
 
 /** 一张线索卡 */
 const clueSchema = z.object({
@@ -75,8 +91,17 @@ const packObject = z
     players: z.number().int().min(2).max(12),
     /** 一句话简介（公开，列剧本时显示，不能剧透） */
     summary: text(300).default(''),
+    /** 旁白显示名与可选头像（不填默认显示名为「旁白」、无头像） */
+    narrator: z
+      .object({
+        name: text(40).min(1).default('旁白'),
+        avatar_url: avatarUrl.optional(),
+      })
+      .optional(),
     /** 开场念白 / 故事背景（公开，开局时群里播报） */
     intro: text(8000).default(''),
+    /** 开场里的具名公开 NPC / 旁白台词（播报在 intro 之后、intro_images 之前） */
+    intro_lines: z.array(publicLineSchema).max(50).default([]),
     /** 本剧本特有的规则说明（公开） */
     rules_note: text(3000).default(''),
     /**
@@ -121,6 +146,8 @@ const packObject = z
           title: text(40).min(1),
           /** 本幕开始时群里播报的公开内容（可空） */
           public: text(8000).default(''),
+          /** 本幕开始时的具名公开 NPC / 旁白台词（播报在 public 之后、public_images 之前） */
+          public_lines: z.array(publicLineSchema).max(50).default([]),
           /** 本幕私发给各角色的内容：角色 key → 文本（可只给部分角色） */
           private: z.record(z.string(), text(20000)).default({}),
           /** 本幕开始时群里发的图 */
@@ -154,10 +181,14 @@ const packObject = z
       .object({
         /** 破案时的结局念白 */
         solved: text(5000).default(''),
+        /** 破案时的具名公开 NPC / 旁白台词（播报在 solved 之后） */
+        solved_lines: z.array(publicLineSchema).max(50).default([]),
         /** 凶手逃脱时的结局念白 */
         unsolved: text(5000).default(''),
+        /** 凶手逃脱时的具名公开 NPC / 旁白台词（播报在 unsolved 之后） */
+        unsolved_lines: z.array(publicLineSchema).max(50).default([]),
       })
-      .default({ solved: '', unsolved: '' }),
+      .default({ solved: '', solved_lines: [], unsolved: '', unsolved_lines: [] }),
     /** 预置答疑：玩家问 DM 时，没有 DM 就按关键词自动回答 */
     faq: z
       .array(z.object({ keywords: z.array(text(30).min(1)).min(1), answer: text(1000).min(1) }))
@@ -295,6 +326,7 @@ export function packWarnings(p: ScriptPack): string[] {
 }
 
 export type ScriptPack = z.infer<typeof packSchema>;
+export type PackPublicLine = z.infer<typeof publicLineSchema>;
 export type PackRole = ScriptPack['roles'][number];
 export type PackClue = ScriptPack['clues'][number];
 export type PackQuestion = ScriptPack['questionnaire'][number];

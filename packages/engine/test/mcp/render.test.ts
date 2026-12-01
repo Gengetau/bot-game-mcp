@@ -41,4 +41,36 @@ describe('renderDelivery', () => {
     const r = renderDelivery({ ...delivery, target: { type: 'private', userId: '2001', name: '阿强' } }, 'text') as any;
     expect(r).toMatchObject({ to: 'private', user_id: '2001', nickname: '阿强' });
   });
+
+  it('passes optional speaker on non-mirror group deliveries and omits empty avatar_url', () => {
+    const withAvatar = renderDelivery(
+      { ...delivery, speaker: { kind: 'npc', name: '店长', avatar_url: 'https://example.org/owner.png' } } as any,
+      'onebot',
+    ) as any;
+    expect(withAvatar.speaker).toEqual({ kind: 'npc', name: '店长', avatar_url: 'https://example.org/owner.png' });
+
+    const noAvatar = renderDelivery(
+      { ...delivery, speaker: { kind: 'narrator', name: '旁白' } } as any,
+      'onebot',
+    ) as any;
+    expect(noAvatar.speaker).toEqual({ kind: 'narrator', name: '旁白' });
+    expect('avatar_url' in noAvatar.speaker).toBe(false);
+
+    const blankAvatar = renderDelivery(
+      { ...delivery, speaker: { kind: 'npc', name: '门童', avatar_url: '   ' } } as any,
+      'onebot',
+    ) as any;
+    expect(blankAvatar.speaker).toEqual({ kind: 'npc', name: '门童' });
+    expect('avatar_url' in blankAvatar.speaker).toBe(false);
+  });
+
+  it('never leaks speaker onto private, mirror, or voice deliveries', () => {
+    const speaker = { kind: 'npc', name: '店长', avatar_url: 'https://example.org/owner.png' };
+    const priv = renderDelivery({ ...delivery, target: { type: 'private', userId: '2001', name: '阿强' }, speaker } as any, 'onebot') as any;
+    const mirror = renderDelivery({ ...delivery, noGate: true, speaker } as any, 'onebot') as any;
+    const voice = renderDelivery({ ...delivery, voice: { qq: '10001', text: '嗨' }, speaker } as any, 'onebot') as any;
+    expect(priv.speaker).toBeUndefined();
+    expect(mirror.speaker).toBeUndefined();
+    expect(voice.speaker).toBeUndefined();
+  });
 });
