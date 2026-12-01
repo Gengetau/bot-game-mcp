@@ -282,16 +282,16 @@ it('retries explicitly rejected parent notices and waits to archive until the re
   } finally { await f.close(); }
 }, 25_000);
 
-it('does not repeat ambiguous parent sends across reconnect and restart', async () => {
+it.each([1503, 1400])('does not repeat ambiguous parent sends (%i) across restart', async (code) => {
   const f = await fixture();
   const open = groupPost(parent, '🎲 开局：');
   const result = groupPost(parent, '🏁 游戏结束！');
   try {
     f.gateway.replyFor = (call) => {
       if (create(call)) return { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
-      if (open(call)) f.gateway.disconnectClients();
-      // Minimal fake returns ambiguous 1400 without asserting no side effects.
-      if (open(call) || result(call)) return { status: 'failed', retcode: 1400 };
+      // Legacy generic errors and lost connections remain unknown, too.
+      if (code === 1400 && open(call)) f.gateway.disconnectClients();
+      if (open(call) || result(call)) return { status: 'failed', retcode: code };
       return undefined;
     };
     await f.start();
@@ -304,6 +304,7 @@ it('does not repeat ambiguous parent sends across reconnect and restart', async 
     const uid = Number(callText(turn).match(/@(\d+)/)?.[1]);
     f.say(uid, thread, String(f.runtime.manager.getRecord(f.game).state.bomb));
     await f.gateway.waitForCall(archive);
+    expect(f.logs.filter((line) => line.includes('父频道公告发送结果未知'))).toHaveLength(2);
     expect(f.gateway.calls.filter(open)).toHaveLength(1);
     expect(f.gateway.calls.filter(result)).toHaveLength(1);
   } finally { await f.close(); }
