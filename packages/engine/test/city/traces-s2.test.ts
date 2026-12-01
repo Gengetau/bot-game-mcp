@@ -448,7 +448,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     expect(t.c.db.scalar('SELECT COUNT(*) FROM place_traces WHERE place_id = ?', SPOT_KISSA)).toBe(50);
 
     // 过期清理后删除回复行，high_water 绝不回退
-    t.c.commit(() => pruneTraces(t.c, t.clock.t + t.c.params.eventRetentionMs + 5000));
+    t.c.commit(() => pruneTraces(t.c, t.clock.t + 14 * 24 * HOUR + 5000));
     expect(t.c.db.scalar('SELECT COUNT(*) FROM house_trace_replies')).toBe(0);
     expect(t.c.db.getMeta('trace_reply_high_water')).toBe('1');
   });
@@ -538,6 +538,86 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     const cMissing = createCity({ dbPath, now: clock.now, rng: new SeededRng('missing'), house: HOUSE });
     expect(() => cMissing.startSync()).toThrow(/归档缺失/);
     cMissing.close();
+  });
+
+  it('restores mixed-age S2 rows for fourteen days and preserves the unread cursor across replay', () => {
+    const dbPath = makeTmpDb('s2-age-window.db');
+    const clock = new FakeClock();
+    clock.t = T0;
+    const day = 24 * HOUR;
+    const open = () => createCity({
+      dbPath,
+      now: clock.now,
+      rng: new SeededRng('s2-age-window'),
+      fetchWeather: null,
+      params: { tracesEnabled: true, houseViewTraces: true },
+    });
+    const first = open();
+    try {
+      first.startSync();
+      for (const [seq, age] of [[3, 6 * day], [7, MIN], [9, 10 * day]] as const) {
+        const at = clock.t - age;
+        first.db.run(
+          `INSERT INTO place_traces(trace_id, place_id, author_id, author_name, author_origin, body, business_date, created_at_ms)
+           VALUES (?, ?, 'fixture-author', 'Fixture author', 'external', 'Fixture trace', ?, ?)`,
+          `trace-${seq}`, SPOT_KISSA, first.today(at), at,
+        );
+        first.db.run(
+          `INSERT INTO house_trace_replies(reply_seq, target_actor_id, trace_id, reply_trace_id, place_id, place_name,
+             reply_author_name, reply_origin, excerpt, created_at_ms)
+           VALUES (?, 'fixture-recipient', 'fixture-thread', ?, ?, 'Fixture place', 'Fixture author', 'external', 'Fixture reply', ?)`,
+          seq, `trace-${seq}`, SPOT_KISSA, at,
+        );
+      }
+      first.db.setMeta('trace_reply_high_water', '12');
+    } finally {
+      first.close();
+    }
+
+    const downgrade = JSON.parse(
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { encoding: 'utf8' }).trim(),
+    ) as { archive_file: string; archive_sha256: string; high_water: number };
+    expect(downgrade.high_water).toBe(12);
+    clock.t += 4 * day;
+
+    const assertRestored = (city: ReturnType<typeof open>, highWater: string) => {
+      expect(city.status).toBe('running');
+      expect(city.db.getMeta('s2_pending_restore_file')).toBeUndefined();
+      expect(city.db.getMeta('s2_pending_restore_sha256')).toBeUndefined();
+      expect(city.db.getMeta('trace_reply_high_water')).toBe(highWater);
+      expect(city.db.all<{ trace_id: string }>('SELECT trace_id FROM place_traces ORDER BY trace_id')
+        .map((r) => r.trace_id)).toEqual(['trace-3', 'trace-7']);
+      const unread = readTraceReplies(city, 2);
+      expect(unread.replies.map((r) => [r.reply_seq, r.reply_trace_id])).toEqual([[3, 'trace-3'], [7, 'trace-7']]);
+      expect(unread.next_after_seq).toBe(7);
+      expect(readTraceReplies(city, 7)).toEqual({ replies: [], next_after_seq: 7 });
+    };
+
+    const restored = open();
+    try {
+      restored.startSync();
+      assertRestored(restored, '12');
+      // The first regular prune must not silently delete what the upgrade restored.
+      restored.commit(() => pruneTraces(restored, clock.t + HOUR));
+      assertRestored(restored, '12');
+      // Replay the same archive with a newer live cursor: neither rows nor sequence can go backwards.
+      restored.db.setMeta('trace_reply_high_water', '14');
+      restored.db.setMeta('s2_pending_restore_file', downgrade.archive_file);
+      restored.db.setMeta('s2_pending_restore_sha256', downgrade.archive_sha256);
+    } finally {
+      restored.close();
+    }
+
+    const replayed = open();
+    try {
+      replayed.startSync();
+      assertRestored(replayed, '14');
+      replayed.commit(() => pruneTraces(replayed, clock.t + 4 * day));
+      expect(readTraceReplies(replayed, 2).replies.map((r) => r.reply_seq)).toEqual([7]);
+      expect(replayed.db.getMeta('trace_reply_high_water')).toBe('14');
+    } finally {
+      replayed.close();
+    }
   });
 
   it('降级后遇仅建表未调用 start() 的中断升级，再次降级必须保留原归档指针且不覆盖为空归档', async () => {

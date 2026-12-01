@@ -23,6 +23,8 @@ export const MIN_TRACE_CHARS = 4;
 export const MAX_TRACES_PER_PLACE_PER_DAY = 2;
 export const MAX_TRACES_PER_DAY = 5;
 export const PRUNE_KEEP_PER_PLACE = 50;
+// Vitality design §5.2: keep S2 trace and reply rows for a dedicated 14-day window.
+const S2_TRACE_RETENTION_MS = 14 * 86_400_000;
 
 export interface TraceSpotSpec {
   placeId: string;
@@ -541,8 +543,9 @@ export function cityPulseView(c: CityService): CityPulseResponse {
 }
 
 export function pruneTraces(c: CityService, now: number): void {
-  const cut = now - c.params.eventRetentionMs;
-  c.db.run('DELETE FROM place_traces WHERE created_at_ms <= ?', cut);
+  // Recovery can run before overdue prune jobs. Use the same row age window.
+  const traceCut = now - S2_TRACE_RETENTION_MS;
+  c.db.run('DELETE FROM place_traces WHERE created_at_ms <= ?', traceCut);
   for (const spot of TRACE_SPOTS) {
     c.db.run(
       `DELETE FROM place_traces
@@ -558,9 +561,9 @@ export function pruneTraces(c: CityService, now: number): void {
       PRUNE_KEEP_PER_PLACE,
     );
   }
-  c.db.run('DELETE FROM house_trace_replies WHERE created_at_ms <= ?', cut);
+  c.db.run('DELETE FROM house_trace_replies WHERE created_at_ms <= ?', traceCut);
   const today = c.today(now);
-  const cutDate = c.today(cut);
+  const cutDate = c.today(now - c.params.eventRetentionMs);
   const retainDate = cutDate < today ? cutDate : today;
   c.db.run('DELETE FROM place_trace_daily_usage WHERE business_date < ?', retainDate);
 }
@@ -623,7 +626,7 @@ export function installTraces(c: CityService): void {
       throw new Error('S2 降级归档格式无效，拒绝以空表启动。');
     }
 
-    const cut = now - c.params.eventRetentionMs;
+    const cut = now - S2_TRACE_RETENTION_MS;
     for (const row of parsed.place_traces) {
       if (Number(row.created_at_ms) <= cut) continue;
       c.db.run(
@@ -663,7 +666,7 @@ export function installTraces(c: CityService): void {
     }
 
     const today = c.today(now);
-    const cutDate = c.today(cut);
+    const cutDate = c.today(now - c.params.eventRetentionMs);
     const retainDate = cutDate < today ? cutDate : today;
     if (Array.isArray(parsed.place_trace_daily_usage)) {
       for (const row of parsed.place_trace_daily_usage) {
