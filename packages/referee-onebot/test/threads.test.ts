@@ -164,6 +164,80 @@ const groupPost = (group: number, phrase: string) =>
 const create = (c: ApiCall) => c.action === 'fluxer_create_thread';
 const archive = (c: ApiCall) => c.action === 'fluxer_archive_thread';
 
+it.each([0, 1403])('keeps moderation inside an actual thread, preserving parent fallback (%i)', async (capability) => {
+  const config = configSchema.parse({
+    host: '127.0.0.1', port: 0, stateFile: null, seed: 'thread-moderation',
+    refereeIds: [ref], auth: { mode: 'keys', agents: [{ key, id: ref, name: 'Test referee' }] },
+  });
+  const runtime = createRuntime(config, () => undefined);
+  const http = await startHttpServer(runtime, () => undefined);
+  const gateway = new FakeOneBot();
+  const directory = mkdtempSync(join(tmpdir(), 'thread-moderation-'));
+  const ac = new AbortController();
+  let running: Promise<void> | undefined;
+  try {
+    const actor = { id: ref, name: 'Test referee' };
+    const { summary } = runtime.manager.createGame(actor, {
+      type: 'werewolf', groupId: engineGroup, joinAs: 'referee', options: { night_timeout_s: 60 },
+    });
+    for (const uid of [human, other, 85, 86]) {
+      runtime.manager.addHuman(actor, summary.game_id, { userId: String(uid), name: 'Human ' + uid });
+    }
+    const nightPlayer = 87;
+    for (const uid of [nightPlayer, 88]) {
+      runtime.manager.joinGame({ id: String(uid), name: 'Agent ' + uid }, summary.game_id, { as: 'player' });
+    }
+    runtime.manager.startGame(actor, summary.game_id);
+    const spectator = 84;
+    const active = capability === 0 ? thread : parent;
+    gateway.replyFor = (call) => !create(call) ? undefined : capability
+      ? { status: 'failed', retcode: capability }
+      : { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
+    await gateway.start();
+    const logs: string[] = [];
+    running = runReferee({
+      url: http.url, key, onebotUrl: gateway.url, groupId: String(parent), engineGroupId: engineGroup,
+      signal: ac.signal, stepWaitSeconds: 1, sendGapMs: 0, wheelImage: false,
+      quietGraceMs: 0, threadPerGame: true, threadStateFile: join(directory, 'round.json'),
+      log: (line) => logs.push(line),
+    });
+    await gateway.waitForCall(groupPost(active, '天黑'), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // allow the first delivery batch to drain
+    const talk = (uid: number, mid: number, group: number) => gateway.emit({
+      post_type: 'message', message_type: 'group', group_id: group, user_id: uid, message_id: mid,
+      sender: { nickname: 'Fixture ' + uid }, message: [{ type: 'text', data: { text: '在这里说话' } }],
+    });
+    if (!capability) talk(spectator, 801, parent); // never moderate the parent during a threaded round
+    talk(nightPlayer, 802, active);
+    talk(spectator, 803, active);
+    for (const mid of [802, 803]) {
+      await gateway.waitForCall((c) => c.action === 'delete_msg' && c.params.message_id === mid);
+    }
+    await gateway.waitForCall(groupPost(active, '天黑后'));
+    await gateway.waitForCall(groupPost(active, '没有参加本局'));
+    runtime.manager.abortGame(actor, summary.game_id);
+    await vi.waitFor(() => expect(logs.some((l) => l.includes('消息已全部发出'))).toBe(true), { timeout: 10_000 });
+    const bans = gateway.calls.filter((c) => c.action === 'set_group_ban');
+    if (!capability) {
+      expect(bans).toEqual([]);
+      expect(gateway.calls.some((c) => c.action === 'delete_msg' && c.params.message_id === 801)).toBe(false);
+      expect(gateway.calls.filter(groupPost(parent, '没有参加本局'))).toEqual([]);
+    } else {
+      for (const uid of [nightPlayer, spectator]) {
+        expect(bans.filter((c) => c.params.user_id === uid).map((c) => c.params)).toEqual([
+          { group_id: parent, user_id: uid, duration: 3600 }, { group_id: parent, user_id: uid, duration: 0 },
+        ]);
+      }
+    }
+  } finally {
+    ac.abort();
+    await running;
+    await gateway.close();
+    await http.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it.each(['1400', 'disconnect'])('does not advance the engine on unknown create (%s) or retry it after restart', async (kind) => {
   const f = await fixture();
   const step = vi.spyOn(f.runtime.manager, 'refereeStep');

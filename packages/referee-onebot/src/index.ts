@@ -1553,7 +1553,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     ) {
       if (dedupe(`${ev.group_id}:${ev.message_id ?? `${uid}:${Date.now()}`}`)) return;
       const via = st.active;
-      const job = () => punishQuiet(via, uid, nick, ev.message_id);
+      const target = { game: st.game?.id, group: fromGroup! };
+      const job = () => punishQuiet(via, uid, nick, ev.message_id, target);
       inbound = inbound.then(job, job).catch((e) => log(`[referee] 夜间禁言失败：${errMsg(e)}`));
       return;
     }
@@ -1572,7 +1573,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     ) {
       if (dedupe(`${ev.group_id}:${ev.message_id ?? `${uid}:${Date.now()}`}`)) return;
       const via = st.active;
-      const job = () => punishSpectator(via, uid, nick, ev.message_id);
+      const target = { game: st.game?.id, group: fromGroup! };
+      const job = () => punishSpectator(via, uid, nick, ev.message_id, target);
       inbound = inbound.then(job, job).catch((e) => log(`[referee] 旁观禁言失败：${errMsg(e)}`));
       return;
     }
@@ -1633,18 +1635,29 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     return false;
   }
 
+  type ModerationTarget = { game: string | undefined; group: string };
+  const moderationCurrent = (target: ModerationTarget) =>
+    st.game?.id === target.game && gameGroup() === target.group;
+
+  // Fluxer maps set_group_ban to a community-wide timeout, even given a
+  // thread ID. Track only sanctions actually imposed on the parent route.
   /** 夜里说话的存活 AI 玩家：撤回 + 禁言到天亮（禁不了就提醒一次）。 */
-  async function punishQuiet(v: Voice, uid: string, nick: string, messageId: unknown): Promise<void> {
+  async function punishQuiet(v: Voice, uid: string, nick: string, messageId: unknown, target: ModerationTarget): Promise<void> {
+    if (!moderationCurrent(target)) return;
     if (!quiet.ids.has(uid)) return;
     const recalled = await recall(v, messageId, `${uid} 的夜间消息`);
-    if (quiet.muted.has(uid)) return;
+    if (!moderationCurrent(target)) return;
+    const mayBan = target.group === opts.groupId;
+    if (mayBan && quiet.muted.has(uid)) return;
     let banned = false;
-    try {
-      await v.onebot.call('set_group_ban', { group_id: Number(opts.groupId), user_id: Number(uid), duration: 3600 });
-      quiet.muted.add(uid);
-      banned = true;
-    } catch (e) {
-      log(`[referee] 禁言 ${uid} 失败：${errMsg(e)}`);
+    if (mayBan) {
+      try {
+        await v.onebot.call('set_group_ban', { group_id: Number(target.group), user_id: Number(uid), duration: 3600 });
+        quiet.muted.add(uid);
+        banned = true;
+      } catch (e) {
+        log(`[referee] 禁言 ${uid} 失败：${errMsg(e)}`);
+      }
     }
     log(`[referee] ${nick}(${uid}) 夜间在群里说话：${recalled ? '已撤回' : '未撤回'}，${banned ? '已禁言' : '未禁言'}`);
     if (!banned && quiet.warned.has(uid)) return;
@@ -1659,7 +1672,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             : `⚠️ ${name} 天黑后请不要在群里说话${recalled ? '（消息已撤回）' : ''}。`,
         },
       },
-    ]);
+    ], target.group);
   }
 
   /** 轮到的 bot 在群里说话：等一会儿（它可能是先调用工具、再自己发群），还没交就 @ 它提醒一次 */
@@ -1744,18 +1757,23 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   /** 没参加本局的人在群里插话：撤回 + 禁言到对局结束（禁不了就提醒一次）。 */
-  async function punishSpectator(v: Voice, uid: string, nick: string, messageId: unknown): Promise<void> {
+  async function punishSpectator(v: Voice, uid: string, nick: string, messageId: unknown, target: ModerationTarget): Promise<void> {
+    if (!moderationCurrent(target)) return;
     if (spect.ids.size === 0 || spect.ids.has(uid)) return;
     const recalled = await recall(v, messageId, `旁观者 ${uid} 的消息`);
+    if (!moderationCurrent(target)) return;
+    const mayBan = target.group === opts.groupId;
     const since = spect.muted.get(uid);
-    if (since !== undefined && Date.now() - since < (SPECT_BAN_S - 60) * 1000) return;
+    if (mayBan && since !== undefined && Date.now() - since < (SPECT_BAN_S - 60) * 1000) return;
     let banned = false;
-    try {
-      await v.onebot.call('set_group_ban', { group_id: Number(opts.groupId), user_id: Number(uid), duration: SPECT_BAN_S });
-      spect.muted.set(uid, Date.now());
-      banned = true;
-    } catch (e) {
-      log(`[referee] 禁言旁观者 ${uid} 失败：${errMsg(e)}`);
+    if (mayBan) {
+      try {
+        await v.onebot.call('set_group_ban', { group_id: Number(target.group), user_id: Number(uid), duration: SPECT_BAN_S });
+        spect.muted.set(uid, Date.now());
+        banned = true;
+      } catch (e) {
+        log(`[referee] 禁言旁观者 ${uid} 失败：${errMsg(e)}`);
+      }
     }
     log(`[referee] 没参加本局的 ${nick}(${uid}) 在群里说话：${recalled ? '已撤回' : '未撤回'}，${banned ? '已禁言' : '未禁言'}`);
     if (quiet.warned.has(uid) || spect.warned.has(uid)) return;
@@ -1770,7 +1788,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             : `⚠️ ${name} 没有参加本局，对局中请不要插话${recalled ? '（消息已撤回）' : ''}。`,
         },
       },
-    ]);
+    ], target.group);
   }
 
   /** 按引擎给的 participant_ids 更新本局参与者；对局结束（空名单）时解除所有旁观禁言。 */
