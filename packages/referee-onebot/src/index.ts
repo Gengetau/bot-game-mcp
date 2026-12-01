@@ -823,9 +823,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       await sendGroupAs(v, textMessage(text), opts.groupId, true);
       next = { ...current, [key]: 'sent' };
     } catch (e) {
-      if (e instanceof OneBotNotSent || (e instanceof OneBotActionError && [1403, 1404, 1429].includes(e.retcode))) {
-        // Permission, unsupported action or rate limit: gateway explicitly
-        // refused; revert to pending for a safe retry before continuing.
+      // The paired Fluxer gateway contract reserves 1403/1404 for
+      // confirmed rejection. It reports ambiguous upstream sends as 1503.
+      if (e instanceof OneBotNotSent || (e instanceof OneBotActionError && (e.retcode === 1403 || e.retcode === 1404))) {
+        // Revert to pending only when this request did not send.
         saveRound(current);
         throw e;
       }
