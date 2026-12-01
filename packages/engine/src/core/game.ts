@@ -32,6 +32,8 @@ import {
   type PhaseState,
   type Player,
   type Seat,
+  type TeamPrivateChannel,
+  type TeamPrivateDelivery,
   type ViewSection,
 } from './types.js';
 
@@ -85,6 +87,8 @@ export interface TellOptions {
   kind?: string;
   data?: Record<string, unknown>;
   category?: DeliveryCategory;
+  teamPrivate?: { channel: TeamPrivateChannel; kind: TeamPrivateDelivery['kind'] };
+  replayedTeamHint?: TeamPrivateDelivery;
 }
 
 const AT_RE = /\{@(\d+)\}/g;
@@ -104,6 +108,11 @@ export abstract class BaseGame<S = any, O = any> {
   abstract advance(): void;
   abstract privateView(seat: Seat): Record<string, unknown>;
   abstract publicView(): Record<string, unknown>;
+
+  /** 裁判专用；不应从玩家视图或普通事件日志调用。 */
+  refereeTeamPrivateChannels(): TeamPrivateChannel[] | undefined {
+    return undefined;
+  }
 
   // 以下是 AI 座位 MCP 视图的可选钩子（默认实现保证别的游戏的返回形状不变）。真人座位网页、观战、嵌入局仍用 privateView / publicView。
 
@@ -158,7 +167,8 @@ export abstract class BaseGame<S = any, O = any> {
     if (!ph) return;
     for (const seat of this.unresolvedSeats()) {
       const req = ph.pending[String(seat)]!;
-      this.timeoutDefault(seat, req);
+      if (req.reactionTarget !== undefined) this.onAction(seat, { action: 'vote', target: req.reactionTarget }, { via: 'relay', channel: 'group' });
+      else this.timeoutDefault(seat, req);
       // timeoutDefault 可能已经推进到新阶段；只有仍是同一阶段时才标记
       if (this.rec.phase === ph) req.done = true;
       if (this.rec.phase !== ph) return;
@@ -327,7 +337,7 @@ export abstract class BaseGame<S = any, O = any> {
     category: DeliveryCategory,
     delayMs = 0,
     image?: ImageRef,
-    extra: { mirror?: boolean; keepAt?: boolean; voice?: { qq: string; text: string } } = {},
+    extra: { mirror?: boolean; keepAt?: boolean; voice?: { qq: string; text: string }; teamPrivate?: TeamPrivateDelivery } = {},
   ): Delivery | null {
     // 统一出口：嵌入持续世界的小游戏不产生任何 QQ 消息（群消息、私聊、镜像、提醒一律不进 outbox）
     if (this.rec.delivery === 'embedded_web') return null;
@@ -357,6 +367,7 @@ export abstract class BaseGame<S = any, O = any> {
       ...(this.rec.awaitPost && target.type === 'group' ? { waitForPost: this.rec.awaitPost } : {}),
       ...(this.webStage && target.type === 'group' ? { noGate: true } : {}),
       ...(extra.voice ? { voice: extra.voice } : {}),
+      ...(target.type === 'private' && extra.teamPrivate ? { team_private: extra.teamPrivate } : {}),
     };
     if (target.type === 'group') this.rec.awaitPost = null;
     this.rec.outbox.push(delivery);
@@ -397,11 +408,21 @@ export abstract class BaseGame<S = any, O = any> {
     // 身份牌类消息打上标记：真人私聊问「我身份呢」时可以补发
     const base = opts.image ? { ...(opts.data ?? {}), image: true } : opts.data;
     const data = opts.category === 'role' ? { ...(base ?? {}), role: true } : base;
-    this.addLog(opts.kind ?? 'private', text, { type: 'seats', seats: [...seats] }, data ? { data } : {});
+    const event = this.addLog(opts.kind ?? 'private', text, { type: 'seats', seats: [...seats] }, data ? { data } : {});
+    const channel = opts.teamPrivate?.channel;
+    const teamPrivate: TeamPrivateDelivery | undefined = opts.replayedTeamHint ?? (
+      channel && opts.teamPrivate && seats.every((seat) => channel.members.some((p) => p.seat === seat))
+        ? {
+            team_id: channel.team_id, kind: opts.teamPrivate.kind, event_seq: event.seq,
+            roster_version: channel.roster_version,
+            ...(channel.chat_phase_id !== undefined ? { chat_phase_id: channel.chat_phase_id } : {}),
+          }
+        : undefined);
+    if (opts.category === 'role' && teamPrivate?.kind === 'teammate_hint') event.refereeTeamHint = teamPrivate;
     for (const seat of seats) {
       const p = this.player(seat);
       if (p.kind === 'human') {
-        this.pushDelivery({ type: 'private', userId: p.id, name: p.name, seat: p.seat }, text, opts.category ?? 'info', 0, opts.image);
+        this.pushDelivery({ type: 'private', userId: p.id, name: p.name, seat: p.seat }, text, opts.category ?? 'info', 0, opts.image, { teamPrivate });
       }
     }
   }
@@ -637,6 +658,13 @@ export abstract class BaseGame<S = any, O = any> {
   /** 框架使用：给某座位发私密回执（真人会收到私聊）。 */
   systemTell(seat: Seat, text: string, category: DeliveryCategory = 'feedback'): void {
     this.tell(seat, text, { kind: 'feedback', category });
+  }
+
+  /** 补发既有身份信息，只向已授权的本席发；原队友提示标记不换阶段或成员版本。 */
+  replayRole(seat: Seat, event: LogEntry): void {
+    this.tell(seat, '🔁 补发：' + event.text, {
+      kind: 'feedback', category: 'role', replayedTeamHint: event.refereeTeamHint,
+    });
   }
 
   /** 真人座位网页链接：身份类私密消息（问「我身份呢」时会一起补发）。 */

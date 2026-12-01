@@ -19,12 +19,13 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   bot-game-referee --url http://主机:7700/mcp --key 密钥|--key-file 文件 --onebot ws://127.0.0.1:3001/ --group 群号
                    [--onebot-token-file 文件] [--admins QQ,QQ] [--bots QQ,QQ] [--bot-commands] [--main-plays] [--options '{"nudge_ai":true}']
                    [--prefix /桌游] [--wait 25] [--auto-start 60] [--lobby-timeout 600]
-                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--follower] [--no-night-mute] [--no-spectator-mute]
+                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--embed-cards] [--follower] [--no-night-mute] [--no-spectator-mute]
                    [--key-issuer QQ --issuer-key-file 管理员密钥文件 --public-url https://主机/mcp [--max-keys 3]]
                    [--city [--city-keywords 晴空都,进城] [--city-cooldown 60] [--city-silent] [--city-open-private]]
 
   用一个或多个 OneBot v11 账号（正向 WebSocket）把引擎的消息发到群里和私聊里，转交真人消息，响应「/桌游」指令。
   它只用裁判能用的那几个工具，没有任何能影响结果的接口。
+  --reaction-vote：公开投票时真人可用数字表情投票、改票和撤票。
   --bot-commands：允许 --bots 里的账号发「/桌游 <游戏>」开房、「/桌游 开局」开局（中止仍只有管理员能用）。
   --main-plays：主账号也参赛。开房时不自动当裁判候选，由它自己的模型 join_game 报名当玩家，报名了就进抽签池；
     抽不出别的裁判（没有别的候选，或人数只够不能少一个）时，开局前把主账号改回裁判，它这局坐庄。
@@ -34,6 +35,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
     报名了的嗓子账号会进裁判抽签池，抽中谁就用谁的账号主持；抽中账号自己的模型拿不到任何该发的话。
   --engine-group ID：引擎用的对局分组；默认同 --group。可分开两个群号相同但入口不同的裁判。
   --host-id：本进程的标识（默认主机名），重启后要保持一致。--no-self-in-pool：主账号不进抽签池。
+  --embed-cards：私聊发送身份卡，并原地更新频道局面卡。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
   --follower：跟随模式，给外接 bot 用。不开房、不响应指令、不当候补，只在自己的账号报名后登记进抽签池，抽中了就用自己的账号主持。
   --thread-per-game：通过支持话题串的网关为每局创建公开话题串（默认关闭）。\n  --thread-state-file 路径：公开串状态文件，默认 ~/.local/state/botgame-referee/ 下按引擎、群、host-id 隔离。
@@ -89,12 +91,14 @@ async function main(argv: string[]): Promise<void> {
       'host-id': { type: 'string' },
       'no-self-in-pool': { type: 'boolean' },
       'wheel-font': { type: 'string' },
+      'embed-cards': { type: 'boolean' },
       'no-wheel': { type: 'boolean' },
       follower: { type: 'boolean' },
       'thread-per-game': { type: 'boolean' },
       'thread-state-file': { type: 'string' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
+      'reaction-vote': { type: 'boolean' },
       'bot-commands': { type: 'boolean' },
       'main-plays': { type: 'boolean' },
       'key-issuer': { type: 'string' },
@@ -164,6 +168,7 @@ async function main(argv: string[]): Promise<void> {
     engineGroupId,
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
+    reactionVote: Boolean(values['reaction-vote']),
     botCommands: Boolean(values['bot-commands']),
     mainPlays: Boolean(values['main-plays']),
     defaultOptions: str('options') ? JSON.parse(str('options')!) : undefined,
@@ -174,6 +179,7 @@ async function main(argv: string[]): Promise<void> {
     voices,
     hostId,
     selfInPool: !values['no-self-in-pool'],
+    embedCards: Boolean(values['embed-cards']),
     wheelImage: !values['no-wheel'],
     follower: Boolean(values.follower),
     threadPerGame: Boolean(values['thread-per-game']),
