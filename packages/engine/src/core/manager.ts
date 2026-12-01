@@ -41,6 +41,7 @@ import type {
   Player,
   RefereeDraw,
   Seat,
+  TeamPrivateChannel,
   ViewSection,
 } from './types.js';
 
@@ -117,6 +118,15 @@ export interface EventView {
   private?: true;
 }
 
+/** Only a human's unresolved, public seat vote can be represented by group reactions. */
+function reactionTargets(rec: GameRecord, player: Player, now: number): Seat[] | undefined {
+  const ph = rec.phase;
+  if (rec.status !== 'running' || rec.stage === 'web' || !ph || ph.secret || ph.deadline == null || now >= ph.deadline) return;
+  const req = ph.pending[String(player.seat)];
+  if (player.kind !== 'human' || !req || req.done || req.channel !== 'group') return;
+  return req.actions.find(action => action.action === 'vote')?.targets;
+}
+
 export interface RefereeStepResult {
   game_id: string;
   group_id: string;
@@ -125,6 +135,12 @@ export interface RefereeStepResult {
   last_seq: number;
   undelivered_later: number;
   phase: ReturnType<GameManager['phaseHeader']>;
+  /** 当前阶段实例的编号（同一轮中同名阶段也会变化）。 */
+  phase_id?: number;
+  board?: {
+    players: { seat: Seat; name: string; alive: boolean; score?: number }[];
+    score_unit?: '筹码';
+  };
   waiting_for: string[];
   next_call_hint: string;
   finished: boolean;
@@ -140,6 +156,9 @@ export interface RefereeStepResult {
   participant_ids?: string[];
   /** 本局真人玩家（网页舞台上真人在座位网页发言，裁判提醒他们时用不同的说法） */
   human_ids?: string[];
+  /** 当前存活阵营成员，仅给正在履职的本局裁判。 */
+  team_private_channels?: TeamPrivateChannel[];
+  reaction_vote?: { phase_id: number; generation: number; voters: { id: string; targets: Seat[] }[] };
 }
 
 export interface RelayResult {
@@ -1036,6 +1055,12 @@ export class GameManager {
     };
   }
 
+  private agentEventView(inst: BaseGame, seat: Seat, e: LogEntry, view: EventView): EventView {
+    const own = e.audience.type === 'seats' && e.audience.seats.includes(seat);
+    const text = inst.agentEventText(seat, { seq: view.seq, kind: e.kind, text: e.text, own, image: Boolean(e.data?.image) });
+    return text === view.text ? view : { ...view, text };
+  }
+
   // ═══════════════════════════ 网页舞台（灯下剧场） ═══════════════════════════
 
   /**
@@ -1344,12 +1369,6 @@ export class GameManager {
       const me = rec.players.find((p) => p.seat === seat)!;
       const todo = this.todoFor(rec, inst, seat);
       const upcoming = rec.phase && rec.phase.openedAt === null && rec.phase.pending[String(seat)] && !rec.phase.pending[String(seat)]!.done;
-      // 事件文字交给游戏整理（只改 text；own = 发给本座位的私密事件）。默认原样。
-      const shaped = limitedItems.map(({ e, view }) => {
-        const own = e.audience.type === 'seats' && e.audience.seats.includes(seat);
-        const text = inst.agentEventText(seat, { seq: view.seq, kind: e.kind, text: e.text, own, image: Boolean(e.data?.image) });
-        return text === view.text ? view : { ...view, text };
-      });
       return {
         ...base,
         // AI 座位用有预算的视图；真人座位网页、观战、嵌入局仍是 privateView / publicView
@@ -1357,7 +1376,7 @@ export class GameManager {
         you: { seat, name: me.name, alive: me.alive, ...inst.agentView(seat) },
         your_turn: Boolean(todo),
         todo,
-        new_events: shaped,
+        new_events: limitedItems.map(({ e, view }) => this.agentEventView(inst, seat, e, view)),
         ...(fresh.length > limited.length ? { omitted_events: fresh.length - limited.length } : {}),
         hint: (!todo && rec.status === 'running' ? inst.agentHint(seat) : null) ?? this.playerHint(rec, me, todo, Boolean(upcoming)),
       };
@@ -1486,20 +1505,23 @@ export class GameManager {
     return this.getView(actor, rec.id, opts);
   }
 
-  getLog(actor: Identity, gameId: string | undefined, opts: { sinceSeq?: number; limit?: number } = {}) {
+  getLog(actor: Identity, gameId: string | undefined, opts: { sinceSeq?: number; limit?: number; view?: 'agent' } = {}) {
     const rec = this.resolveGame(actor, gameId, 'any');
     const seat = this.agentSeatOf(rec, actor.id);
-    const events = this.visibleEvents(rec, actor, seat)
-      .map((e, i) => this.eventView(e, i + 1))
-      .filter((v) => v.seq > (opts.sinceSeq ?? 0));
+    const visible = this.visibleEvents(rec, actor, seat);
+    const start = Math.max(0, Math.floor(opts.sinceSeq ?? 0));
     const limit = Math.max(1, Math.min(opts.limit ?? 200, 1000));
-    const page = events.slice(0, limit);
+    const inst = opts.view === 'agent' && seat !== null ? this.inst(rec) : null;
+    const page = visible.slice(start, start + limit).map((e, i) => {
+      const view = this.eventView(e, start + i + 1);
+      return inst && seat !== null ? this.agentEventView(inst, seat, e, view) : view;
+    });
     return {
       game_id: rec.id,
       status: rec.status,
       complete_replay: rec.status === 'ended',
       events: page,
-      has_more: events.length > page.length,
+      has_more: visible.length > start + page.length,
       ...(rec.result ? { result: rec.result } : {}),
     };
   }
@@ -1576,10 +1598,61 @@ export class GameManager {
     return rec.players.filter((p) => p.alive && p.kind !== 'human').map((p) => p.id);
   }
 
+  updateReactionPublication(actor: Identity, gameId: string | undefined, phaseId: number, generation: number,
+    operation: 'begin' | 'finish', hostId?: string) {
+    const rec = this.resolveGame(actor, gameId, 'referee');
+    this.assertReferee(rec, actor);
+    const phase = rec.phase;
+    const now = this.now();
+    if (this.hostedElsewhere(rec, hostId) || !phase || phase.id !== phaseId || phase.deadline == null ||
+        rec.status !== 'running' || now >= phase.deadline ||
+        (phase.reactionPublication?.generation ?? 0) !== generation) return { accepted: false };
+
+    if (operation === 'begin') {
+      if (!rec.players.some(p => reactionTargets(rec, p, now)?.length)) return { accepted: false };
+      // Reserve setup time once. Repeated host restarts cannot postpone settlement indefinitely.
+      const latestDeadline = phase.reactionPublication?.latestDeadline ?? now + 30_000 + phase.timeoutMs;
+      const replaced = !!phase.reactionPublication || Object.values(phase.pending).some(req => req.reactionTarget != null);
+      for (const req of Object.values(phase.pending)) delete req.reactionTarget;
+      phase.reactionPublication = { generation: generation + 1, latestDeadline, finished: false };
+      phase.deadline = latestDeadline;
+      this.touch(rec);
+      return { accepted: true, generation: generation + 1, replaced,
+        setup_ms: Math.min(30_000, Math.max(0, latestDeadline - now - Math.min(phase.timeoutMs, 5_000))) };
+    }
+    if (!phase.reactionPublication) return { accepted: false };
+    if (!phase.reactionPublication.finished) {
+      phase.deadline = Math.min(phase.deadline, now + phase.timeoutMs);
+      phase.reactionPublication.finished = true;
+      this.touch(rec);
+    }
+    return { accepted: true };
+  }
+
+  private publicBoard(rec: GameRecord, inst: BaseGame): NonNullable<RefereeStepResult['board']> {
+    if (rec.startedAt === null) return { players: [] };
+    const view = inst.publicView() as {
+      players?: { seat: Seat; score?: number; chips?: number }[];
+      scores?: Record<string, number>;
+      quiz?: { scores?: Record<string, number> };
+    };
+    const holdem = rec.type === 'holdem';
+    const rows = Array.isArray(view.players) ? view.players : [];
+    const rowScores = Object.fromEntries(rows.map(row => [row.seat, holdem ? row.chips : row.score]));
+    const scores = holdem ? rowScores : view.scores ?? view.quiz?.scores ?? rowScores;
+    return {
+      players: rec.players.map(({ seat, name, alive }) => {
+        const score = scores[seat];
+        return { seat, name, alive, ...(typeof score === 'number' ? { score } : {}) };
+      }),
+      ...(holdem ? { score_unit: '筹码' } : {}),
+    };
+  }
+
   async refereeStep(
     actor: Identity,
     gameId: string | undefined,
-    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; inlineImages?: boolean } = {},
+    opts: { sinceSeq?: number; waitMs?: number; hostId?: string; reactionVote?: boolean; inlineImages?: boolean; includeBoard?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<RefereeStepResult> {
     const rec = this.resolveGame(actor, gameId, 'referee');
@@ -1632,6 +1705,10 @@ export class GameManager {
     if (ref) ref.lastSeenAt = this.now();
     this.touch(rec);
 
+    const voters = opts.reactionVote ? rec.players.flatMap(player => {
+      const targets = reactionTargets(rec, player, this.now());
+      return targets?.length ? [{ id: player.id, targets }] : [];
+    }) : [];
     const cursor = ref?.cursor ?? rec.outboxSeq;
     const later = rec.outbox.filter((d) => d.seq > cursor);
     const finished = rec.status !== 'running' && later.length === 0;
@@ -1647,13 +1724,22 @@ export class GameManager {
         `先按顺序发送本批消息，然后立即再次调用 referee_step(wait_seconds=25)。` +
         (left !== null ? `当前阶段约 ${left} 秒后超时，到时程序会自动托管未行动者。` : '');
     }
+    // A long-poll can overlap referee takeover. Recheck the current identity and
+    // host before exposing the new routing metadata (also excludes admin fallback).
+    const canRouteTeam = this.isReferee(rec, actor) && !this.hostedElsewhere(rec, opts.hostId);
+    const teamChannels = canRouteTeam && rec.status === 'running' ? inst.refereeTeamPrivateChannels() : undefined;
+    const visible = canRouteTeam ? deliveries : deliveries.map(({ team_private: _team, ...d }) => d);
     return {
       game_id: rec.id,
       group_id: rec.groupId,
       status: rec.status,
-      deliveries,
+      deliveries: visible,
+      ...(teamChannels ? { team_private_channels: teamChannels } : {}),
       last_seq: cursor,
+      ...(rec.phase && voters.length ? { reaction_vote: { phase_id: rec.phase.id, generation: rec.phase.reactionPublication?.generation ?? 0, voters } } : {}),
       undelivered_later: later.length,
+      ...(opts.includeBoard ? { board: this.publicBoard(rec, inst) } : {}),
+      ...(rec.phase ? { phase_id: rec.phase.id } : {}),
       phase: this.phaseHeader(rec, inst),
       waiting_for: this.refereeWaiting(rec),
       next_call_hint: hint,
@@ -1702,7 +1788,7 @@ export class GameManager {
   relayHumanMessage(
     actor: Identity,
     gameId: string | undefined,
-    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; hostId?: string },
+    msg: { userId: string; nickname?: string; text: string; channel: 'group' | 'private'; action?: ActionInput; reaction?: { phase_id: number; generation?: number; target: Seat; add: boolean }; hostId?: string },
   ): RelayResult {
     const rec = this.resolveGame(actor, gameId, 'referee');
     const userId = String(msg.userId ?? '').trim();
@@ -1713,6 +1799,7 @@ export class GameManager {
     const addressed = this.stripAddressing(String(msg.text ?? ''), rec, actor);
 
     if (rec.status === 'lobby') {
+      if (msg.reaction) return { recognized: false, accepted: false, message: '尚未开始投票。' };
       this.assertHumanRegistrar(rec, actor);
       const t = stripTrailing(normalizeText(addressed)).replace(/^[\/#！!]/u, '');
       if (/^(加入|报名|上车|参加|我要玩|我玩|join|\+1)/iu.test(t)) {
@@ -1740,6 +1827,18 @@ export class GameManager {
       return { recognized: false, accepted: false, message: '该玩家是 AI，会自己调用工具，无需转发。' };
     }
     const inst = this.inst(rec);
+    if (msg.reaction) {
+      const { phase_id, target, add } = msg.reaction;
+      const ph = rec.phase;
+      const req = ph?.pending[String(player.seat)];
+      if (!req || ph?.id !== phase_id || msg.reaction.generation !== ph.reactionPublication?.generation || msg.channel !== 'group' || !reactionTargets(rec, player, this.now())?.includes(target)) {
+        return { recognized: true, accepted: false, message: '不在有效投票范围内。' };
+      }
+      if (add) req.reactionTarget = target;
+      else if (req.reactionTarget === target) delete req.reactionTarget;
+      this.touch(rec);
+      return { recognized: true, accepted: true, message: '表情回应已处理。' };
+    }
     const channel = msg.channel === 'private' ? 'private' : 'group';
     // 网页舞台：真人的发言在座位网页上，群里只是镜像；群里说的话不算数
     if (rec.stage === 'web' && channel === 'group' && !msg.action) {
@@ -1835,13 +1934,13 @@ export class GameManager {
 
   /** 把发给这个座位的身份牌类私密消息（每种只取最新一条）重新私聊给他 */
   private resendRole(rec: GameRecord, inst: BaseGame, seat: number): number {
-    const latest = new Map<string, string>();
+    const latest = new Map<string, LogEntry>();
     for (const e of rec.log) {
       if (e.audience.type !== 'seats' || !e.audience.seats.includes(seat) || !e.data?.role) continue;
       latest.delete(e.kind); // 保持原来的先后顺序
-      latest.set(e.kind, e.text);
+      latest.set(e.kind, e);
     }
-    for (const text of latest.values()) inst.systemTell(seat, `🔁 补发：${text}`, 'role');
+    for (const event of latest.values()) inst.replayRole(seat, event);
     if (latest.size === 0) inst.systemTell(seat, '本局没有需要私聊的身份信息。', 'feedback');
     return latest.size;
   }

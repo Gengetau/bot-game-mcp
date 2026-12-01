@@ -65,8 +65,12 @@ export class FakeOneBot {
   private server: Server | null = null;
   private readonly sockets = new Set<Duplex>();
   private msgId = 0;
+  boardId?: number;
+  failureCode = 1400;
+  failureWording = '假装失败';
   private waiters: { pred: (c: ApiCall) => boolean; resolve: (c: ApiCall) => void }[] = [];
   private connWaiters: (() => void)[] = [];
+  beforeReply: ((call: ApiCall) => Promise<void>) | null = null;
   /** 对某些 action 返回失败（测试发送失败时的容错） */
   failActions = new Set<string>();
   replyFor: ((call: ApiCall) => { status: string; retcode: number; data?: unknown } | undefined) | null = null;
@@ -142,9 +146,15 @@ export class FakeOneBot {
     }
     const fail = this.failActions.has(call.action) || Boolean(this.failWhen?.(call));
     const reply = { ...(this.replyFor?.(call) ?? (fail
-      ? { status: 'failed', retcode: 1400, wording: '假装失败' }
+      ? { status: 'failed', retcode: call.action === 'set_msg_emoji_like' ? 1404 : this.failureCode, wording: this.failureWording }
       : { status: 'ok', retcode: 0, data: { message_id: ++this.msgId } })), echo: msg.echo };
-    socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
+    if (reply.status === 'ok' && 'data' in reply && call.action === 'fluxer_send_embed' && call.params.group_id) {
+      const messageId = (reply.data as { message_id?: unknown } | undefined)?.message_id;
+      if (typeof messageId === 'number') this.boardId = messageId;
+    }
+    const send = () => socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
+    if (this.beforeReply) void this.beforeReply(call).then(send);
+    else send();
   }
 
   disconnectClients(): void {
