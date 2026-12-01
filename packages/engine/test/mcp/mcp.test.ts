@@ -13,6 +13,7 @@ import { createMcpServer } from '../../src/mcp/server.js';
 import { startBridge } from '../../src/server/bridge.js';
 import { startHttpServer, type HttpHandle } from '../../src/server/http.js';
 import { createRuntime, type Runtime } from '../../src/server/runtime.js';
+import { EXPECTED_TOOLS } from './expected-tools.js';
 
 type ToolResult = { isError?: boolean; content: { type: string; text: string }[] };
 
@@ -40,32 +41,6 @@ async function connect(deps: ReturnType<typeof inMemoryDeps>, ctx: SessionContex
   await client.connect(a);
   return client;
 }
-
-const EXPECTED_TOOLS = [
-  'login',
-  'whoami',
-  'list_games',
-  'get_rules',
-  'create_game',
-  'join_game',
-  'add_human_player',
-  'leave_game',
-  'start_game',
-  'abort_game',
-  'get_my_view',
-  'speak',
-  'act',
-  'get_game_log',
-  'spectator_say',
-  'referee_step',
-  'referee_reaction_publication',
-  'relay_human_message',
-  'referee_takeover',
-  'referee_offer',
-  'issue_key',
-  'revoke_key',
-  'list_keys',
-];
 
 describe('MCP over in-memory transport', () => {
   it('exposes tools with schemas, annotations, resources and prompts', async () => {
