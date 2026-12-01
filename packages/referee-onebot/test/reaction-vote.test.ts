@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { configSchema, createRuntime, startHttpServer } from 'bot-game-mcp';
 import { runReferee } from '../src/index.js';
@@ -71,6 +74,48 @@ async function openVote(humans: string[]) {
   for (const d of rec.outbox) d.notBefore = 0;
   return { runtime, manager, group, game, ref, key, rec, phase };
 }
+
+it('routes cards and reaction voting to the public game thread after merging main', async () => {
+  const uid = '212';
+  const thread = 121;
+  const { runtime, group, key, rec, phase } = await openVote([uid]);
+  const player = rec.players.find(p => p.id === uid)!;
+  const req = phase.pending[String(player.seat)]!;
+  const target = req.actions.find(a => a.action === 'vote')!.targets![0]!;
+  const http = await startHttpServer(runtime, () => {});
+  const qq = new FakeOneBot();
+  const stateDir = mkdtempSync(join(tmpdir(), 'thread-card-vote-'));
+  const ac = new AbortController();
+  let done: Promise<void> | undefined;
+  try {
+    qq.replyFor = c => c.action === 'fluxer_create_thread'
+      ? { status: 'ok', retcode: 0, data: { thread_group_id: thread } } : undefined;
+    await qq.start();
+    done = runReferee({ url: http.url, key, groupId: group, onebotUrl: qq.url, reactionVote: true,
+      embedCards: true, threadPerGame: true, threadStateFile: join(stateDir, 'round.json'),
+      stepWaitSeconds: 1, sendGapMs: 0, signal: ac.signal, log: () => {} });
+    const seed = await qq.waitForCall(c => c.action === 'set_msg_emoji_like');
+    const card = await qq.waitForCall(c => c.action === 'fluxer_send_embed' && Boolean(c.params.group_id));
+    expect(String(card.params.group_id)).toBe(String(thread));
+    const messages = qq.calls.filter(c => c.action === 'send_group_msg' && String(c.params.group_id) === group);
+    expect(messages.map(callText)).toEqual([expect.stringContaining('开局')]);
+    const ballot = qq.calls.filter(c => c.action === 'send_group_msg' && String(c.params.group_id) === String(thread));
+    expect(ballot.some(c => callText(c).includes('投票'))).toBe(true);
+    const notice = { post_type: 'notice', notice_type: 'group_msg_emoji_like', is_add: true,
+      message_id: seed.params.message_id, user_id: uid, likes: [{ emoji_id: '1️⃣' }] };
+    qq.emit({ ...notice, group_id: group });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(req.reactionTarget).toBeUndefined();
+    qq.emit({ ...notice, group_id: thread });
+    await vi.waitFor(() => expect(req.reactionTarget).toBe(target), { timeout: 5_000 });
+  } finally {
+    ac.abort();
+    await done;
+    await qq.close();
+    await http.close();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}, 25_000);
 
 it.each(['normal', '1404', 'slow', 'slow-text', 'restart'])('plays a public vote over OneBot and MCP (%s)', async mode => {
   const uid = '212';
