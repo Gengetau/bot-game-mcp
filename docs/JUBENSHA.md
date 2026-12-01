@@ -38,7 +38,11 @@
   "title": "剧本标题",
   "players": 6,                // 玩家人数（不含 DM），必须等于 roles 数量
   "summary": "一句话简介，公开，不能剧透",
+  "narrator": { "name": "旁白", "avatar_url": "https://example.org/narrator.png" }, // 可选：自定义旁白名与头像
   "intro": "开场念白/故事背景，开局时群里播报",
+  "intro_lines": [             // 可选：开场里的具名公开 NPC / 旁白台词（播报在 intro 之后）
+    { "name": "掌柜", "text": "诸位请进。", "avatar_url": "https://example.org/host.png" }
+  ],
   "rules_note": "本剧本特有规则（可空）",
   "roles": [
     {
@@ -54,6 +58,7 @@
     {
       "title": "第一幕：案发",
       "public": "本幕开始时群里播报的公开内容（可空）",
+      "public_lines": [{ "name": "掌柜", "text": "茶已经备好。" }], // 可选：本幕具名公开 NPC / 旁白台词
       "private": { "lin": "只发给小林的线索", "zhou": "只发给周先生的线索" },
       "discuss_minutes": 10    // 本幕自由讨论时长，可省略（用开房选项 discuss_minutes）
     }
@@ -61,7 +66,12 @@
   "vote": { "question": "谁偷走了《雨窗集》？" },
   "culprits": ["lin"],         // 凶手角色 key，可多个；得票最多且唯一的人是其中之一即算破案
   "truth": "真相全文，结束时公布",
-  "endings": { "solved": "破案结局念白", "unsolved": "凶手逃脱结局念白" },
+  "endings": {
+    "solved": "破案结局念白",
+    "solved_lines": [{ "name": "掌柜", "text": "多谢诸位。" }],     // 可选
+    "unsolved": "凶手逃脱结局念白",
+    "unsolved_lines": [{ "name": "门童", "text": "人不见了。" }]    // 可选
+  },
   "images": [                 // 图片线索（可省略）。文件放在素材库里这个剧本的文件夹，file 可以带子文件夹，如 "线索/04.jpg"
     { "id": "map", "file": "地图.jpg", "caption": "图片的文字说明：AI 玩家只看得到这段，要写全图上的关键信息" }
   ],
