@@ -346,7 +346,7 @@ class OneBotActionError extends Error {
   }
 }
 
-type NpcLine = { gameId: string; name: string; content: string; avatarUrl?: string };
+type NpcLine = { gameId: string; seq?: number; name: string; content: string; avatarUrl?: string };
 
 function publicNpcLine(d: Json, gameId: string, engineGroupId: string): NpcLine | undefined {
   const speaker = d.speaker;
@@ -363,8 +363,9 @@ function publicNpcLine(d: Json, gameId: string, engineGroupId: string): NpcLine 
   if (content.startsWith(prefix) && content.slice(prefix.length).trim()) {
     content = content.slice(prefix.length);
   }
+  const seq = typeof d.seq === 'number' && Number.isSafeInteger(d.seq) && d.seq > 0 ? d.seq : undefined;
   const avatarUrl = typeof speaker.avatar_url === 'string' && speaker.avatar_url.trim() ? speaker.avatar_url.trim() : undefined;
-  return { gameId, name, content, ...(avatarUrl ? { avatarUrl } : {}) };
+  return { gameId, ...(seq !== undefined ? { seq } : {}), name, content, ...(avatarUrl ? { avatarUrl } : {}) };
 }
 
 class OneBot {
@@ -697,6 +698,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       try {
         if (line) {
           if (webhookDisabledGame !== line.gameId) {
+            if (!via.onebot.connected) throw new OneBotNotSent('OneBot 未连接');
+            markWebhookAttempting(line.gameId, line.seq);
             try {
               await via.onebot.call('fluxer_webhook_send', {
                 group_id: groupId,
@@ -704,11 +707,22 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
                 content: line.content,
                 ...(line.avatarUrl ? { avatar_url: line.avatarUrl } : {}),
               });
+              clearWebhookAttempting(line.gameId, line.seq);
               return;
             } catch (e) {
-              if (!(e instanceof OneBotActionError) || (e.retcode !== 1403 && e.retcode !== 1404)) throw e;
-              webhookDisabledGame = line.gameId;
-              log(`[referee] 对局 ${line.gameId} webhook 返回 ${e.retcode}，切换到文字`);
+              if (e instanceof OneBotNotSent) {
+                clearWebhookAttempting(line.gameId, line.seq);
+                throw e;
+              }
+              if (e instanceof OneBotActionError && (e.retcode === 1403 || e.retcode === 1404)) {
+                clearWebhookAttempting(line.gameId, line.seq);
+                webhookDisabledGame = line.gameId;
+                log(`[referee] 对局 ${line.gameId} webhook 返回 ${e.retcode}，切换到文字`);
+              } else {
+                // 1503、超时、发送后断线或其余未知错误：无法证实未发送，记录未知，不转文字也不盲重发
+                recordWebhookUnknown(line.gameId, line.seq, errMsg(e));
+                return;
+              }
             }
           }
           message = [{ type: 'text', data: { text: `【${line.name}】${line.content}` } }];
@@ -797,6 +811,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     route: 'new' | 'pending' | 'parent' | 'thread';
     group?: string;
     seq: number;
+    webhookAttemptingSeq?: number;
+    webhookUnknownSeqs?: number[];
     start?: string;
     announced?: NoticeState;
     resultAnnounced?: NoticeState;
@@ -821,7 +837,9 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (x === null) return undefined;
     if (!x || typeof x.game !== 'string' || !x.game || !Number.isSafeInteger(x.seq) || x.seq < 0
       || !['new', 'pending', 'parent', 'thread'].includes(x.route)
-      || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))) {
+      || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))
+      || (x.webhookAttemptingSeq !== undefined && (!Number.isSafeInteger(x.webhookAttemptingSeq) || x.webhookAttemptingSeq <= 0))
+      || (x.webhookUnknownSeqs !== undefined && (!Array.isArray(x.webhookUnknownSeqs) || !x.webhookUnknownSeqs.every((n: unknown) => Number.isSafeInteger(n) && Number(n) > 0)))) {
       throw new Error('话题串状态文件无效，停止以免重复建串');
     }
     return x;
@@ -837,6 +855,30 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       renameSync(tmp, journal);
     }
     round = value;
+  }
+  function markWebhookAttempting(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      saveRound({ ...round, webhookAttemptingSeq: seq });
+    }
+  }
+  function clearWebhookAttempting(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined && round.webhookAttemptingSeq === seq) {
+      saveRound({ ...round, webhookAttemptingSeq: undefined });
+    }
+  }
+  function recordWebhookUnknown(game: string, seq: number | undefined, why: string, advanceSeq = false): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      const unknown = round.webhookUnknownSeqs?.includes(seq)
+        ? round.webhookUnknownSeqs
+        : [...(round.webhookUnknownSeqs ?? []), seq];
+      saveRound({
+        ...round,
+        ...(advanceSeq ? { seq: Math.max(round.seq, seq) } : {}),
+        webhookAttemptingSeq: undefined,
+        webhookUnknownSeqs: unknown,
+      });
+    }
+    log(`[referee] 对局 ${game} webhook${seq !== undefined ? `（seq=${seq}）` : ''}发送结果未知（${why}），不转文字也不重复发送`);
   }
   const routeFor = (game: string | undefined): string | undefined => {
     if (round && round.game === game) {
@@ -1608,6 +1650,18 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     for (const d of r.deliveries ?? []) {
       const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
       if (typeof d.seq === 'number' && d.seq <= prior) continue;
+      if (opts.threadPerGame && round?.game === game && typeof d.seq === 'number') {
+        if (round.webhookUnknownSeqs?.includes(d.seq)) {
+          st.lastSeq = d.seq;
+          saveRound({ ...round, seq: d.seq, webhookAttemptingSeq: undefined });
+          continue;
+        }
+        if (round.webhookAttemptingSeq === d.seq) {
+          st.lastSeq = d.seq;
+          recordWebhookUnknown(game, d.seq, '重启前在途', true);
+          continue;
+        }
+      }
       if (!opts.threadPerGame && typeof d.seq === 'number') st.lastSeq = d.seq;
       await deliver(active, d, game, group);
       if (opts.threadPerGame && typeof d.seq === 'number') {
@@ -1616,7 +1670,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
             && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
             ? d.text.split('\n', 1)[0] : round.summary;
-          saveRound({ ...round, seq: d.seq, summary });
+          saveRound({ ...round, seq: d.seq, summary, webhookAttemptingSeq: undefined });
         }
       }
     }
