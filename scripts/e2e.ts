@@ -14,7 +14,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -22,6 +22,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { SeededRng, type Rng } from '../packages/engine/src/core/rng.js';
+import { EXPECTED_TOOLS } from '../packages/engine/test/mcp/expected-tools.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // 基础工具
@@ -1239,7 +1240,10 @@ async function scenarioStartup(env: Env): Promise<Scenario> {
   const who = await ref.call('whoami');
   sc.check('keys 模式下密钥绑定身份（裁判 bot）', who.identity?.id === env.ref.id && who.auth_mode === 'keys', JSON.stringify(who.identity));
   const tools = await ref.client!.listTools();
-  sc.check('暴露 22 个工具', tools.tools.length === 22, `实际 ${tools.tools.length}`);
+  const names = tools.tools.map(tool => tool.name).sort();
+  const expected = [...EXPECTED_TOOLS].sort();
+  sc.check('公开工具名称与清单一致', isDeepStrictEqual(names, expected),
+    `预期 ${expected.join(', ')}；实际 ${names.join(', ')}`);
   let loginRefused = false;
   try {
     await ref.call('login', { qq_id: '1', nickname: 'x' }, { retry: false });
