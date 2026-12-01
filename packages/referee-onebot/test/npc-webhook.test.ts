@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -402,4 +402,341 @@ describe('referee --npc-webhook', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each([0, 1403, 1404])(
+    'keeps webhook and 1403/1404 fallback inside the game thread when both --thread-per-game and --npc-webhook are enabled (webhook result %s)',
+    async (code) => {
+      mkdirSync(TMP_ROOT, { recursive: true });
+      const dir = mkdtempSync(join(TMP_ROOT, 'npc-webhook-thread-'));
+      writeFileSync(join(dir, 'synth.json'), JSON.stringify(SYNTH_SCRIPT));
+      const stateFile = join(dir, 'round.json');
+      const parent = 90601;
+      const thread = 90602;
+      const engineRoom = 'test:fluxer:90601';
+      const refId = '811';
+      const p1 = { id: '812', name: '玩家甲' };
+      const p2 = { id: '813', name: '玩家乙' };
+      const key = 'bgk_synthetic_dual_switch_key';
+      const config = configSchema.parse({
+        host: '127.0.0.1',
+        port: 0,
+        stateFile: null,
+        scriptsDir: dir,
+        seed: 'dual-switch-e2e',
+        refereeIds: [refId],
+        allowedGroups: [engineRoom],
+        auth: { mode: 'keys', agents: [{ key, id: refId, name: '裁判' }] },
+      });
+      const runtime = createRuntime(config, () => undefined);
+      const http = await startHttpServer(runtime, () => undefined);
+      const bot = new FakeOneBot();
+      bot.replyFor = (call) => {
+        if (call.action === 'fluxer_create_thread') return { status: 'ok', retcode: 0, data: { thread_group_id: thread } };
+        if (code && call.action === 'fluxer_webhook_send') return { status: 'failed', retcode: code };
+        return undefined;
+      };
+      await bot.start();
+      const ac = new AbortController();
+      const refTask = runReferee({
+        url: http.url,
+        key,
+        onebotUrl: bot.url,
+        groupId: String(parent),
+        engineGroupId: engineRoom,
+        threadPerGame: true,
+        threadStateFile: stateFile,
+        npcWebhook: true,
+        autoStartSeconds: 0,
+        wheelImage: false,
+        nightMute: false,
+        spectatorMute: false,
+        sendGapMs: 0,
+        stepWaitSeconds: 1,
+        signal: ac.signal,
+        log: () => undefined,
+      });
+      try {
+        await bot.waitForConnection();
+        const refActor = { id: refId, name: '裁判' };
+        const { summary } = runtime.manager.createGame(refActor, {
+          type: 'jubensha',
+          groupId: engineRoom,
+          joinAs: 'referee',
+          options: { script: 'synth_npc_e2e', stage: 'group', random_seats: false, cast: { [p1.id]: 'a', [p2.id]: 'b' } },
+        });
+        const gameId = summary.game_id;
+        runtime.manager.addHuman(refActor, gameId, { userId: p1.id, name: p1.name });
+        runtime.manager.addHuman(refActor, gameId, { userId: p2.id, name: p2.name });
+        runtime.manager.startGame(refActor, gameId);
+        const rec = runtime.manager.getRecord(gameId);
+        const inst = (runtime.manager as any).inst(rec);
+        inst.systemAnnounce('同文测试句');
+        inst.systemAnnounce('【门童】同文测试句');
+
+        const waitOpen = async (phaseKey: string, seat?: number) => {
+          await vi.waitFor(
+            () =>
+              expect(
+                rec.phase?.key === phaseKey &&
+                  rec.phase.openedAt !== null &&
+                  (seat === undefined || rec.phase.data.seat === seat),
+              ).toBe(true),
+            { timeout: 10_000 },
+          );
+        };
+        for (const [idx, p] of [p1, p2].entries()) {
+          await waitOpen('intro', idx + 1);
+          runtime.manager.relayHumanMessage(refActor, gameId, { userId: p.id, text: '大家好', channel: 'group' });
+          runtime.manager.relayHumanMessage(refActor, gameId, { userId: p.id, text: '过', channel: 'group' });
+        }
+        await waitOpen('read');
+        for (const p of [p1, p2]) runtime.manager.relayHumanMessage(refActor, gameId, { userId: p.id, text: '读完', channel: 'group' });
+        await waitOpen('discuss');
+        for (const p of [p1, p2]) runtime.manager.relayHumanMessage(refActor, gameId, { userId: p.id, text: '过', channel: 'group' });
+        await waitOpen('vote');
+        runtime.manager.relayHumanMessage(refActor, gameId, { userId: p1.id, text: '弃票', channel: 'group' });
+        runtime.manager.relayHumanMessage(refActor, gameId, { userId: p2.id, text: '投1', channel: 'group' });
+        await waitOpen('confess', 1);
+        runtime.manager.relayHumanMessage(refActor, gameId, { userId: p1.id, text: '我承认', channel: 'group' });
+        runtime.manager.relayHumanMessage(refActor, gameId, { userId: p1.id, text: '过', channel: 'group' });
+
+        await vi.waitFor(() => expect(rec.status).toBe('ended'), { timeout: 10_000 });
+        const archived = await bot.waitForCall((c) => c.action === 'fluxer_archive_thread', 10_000);
+        expect(archived.params).toEqual({ thread_group_id: thread, locked: true });
+
+        const webhooks = bot.calls.filter((c) => c.action === 'fluxer_webhook_send');
+        const parentWebhooks = webhooks.filter((c) => String(c.params.group_id) === String(parent));
+        const parentGroups = bot.calls.filter((c) => c.action === 'send_group_msg' && String(c.params.group_id) === String(parent));
+        const threadGroups = bot.calls.filter((c) => c.action === 'send_group_msg' && c.params.group_id === thread);
+
+        // 父频道绝不收任何 webhook，且只有开局和结局两条公告
+        expect(parentWebhooks).toEqual([]);
+        expect(parentGroups.map(callText)).toHaveLength(2);
+        expect(parentGroups.map(callText)[0]).toContain('🎲 开局：');
+        expect(parentGroups.map(callText)[1]).toContain('🏁 游戏结束！');
+
+        // 同文普通公告只进话题串
+        expect(threadGroups.some((c) => callText(c) === '同文测试句')).toBe(true);
+        expect(threadGroups.some((c) => callText(c) === '【门童】同文测试句')).toBe(true);
+
+        if (code === 0) {
+          expect(webhooks.map((c) => c.params)).toEqual([
+            { group_id: String(thread), name: '旁白', content: '📖 大雪封门。' },
+            { group_id: String(thread), name: '掌柜', avatar_url: 'https://example.org/host.png', content: '诸位请进。' },
+            { group_id: String(thread), name: '门童', content: '同文测试句' },
+            { group_id: String(thread), name: '旁白', content: '壁炉的火摇曳起来。' },
+            { group_id: String(thread), name: '管家', content: '热茶到了。' },
+            { group_id: String(thread), name: '旁白', content: '🎬 钥匙回到原位。' },
+            { group_id: String(thread), name: '掌柜', avatar_url: 'https://example.org/host.png', content: '辛苦各位了。' },
+          ]);
+          for (const c of webhooks) {
+            if (c.params.name !== '掌柜') expect('avatar_url' in c.params).toBe(false);
+          }
+        } else {
+          // 1403/1404：尝试与降级文字全部只在串内，父频道不受污染
+          expect(webhooks).toHaveLength(1);
+          expect(webhooks[0]!.params).toEqual({ group_id: String(thread), name: '旁白', content: '📖 大雪封门。' });
+          const threadTexts = threadGroups.map(callText);
+          expect(threadTexts).toContain('【旁白】📖 大雪封门。');
+          expect(threadTexts).toContain('【掌柜】诸位请进。');
+          expect(threadTexts).toContain('【旁白】壁炉的火摇曳起来。');
+          expect(threadTexts).toContain('【管家】热茶到了。');
+          expect(threadTexts).toContain('【旁白】🎬 钥匙回到原位。');
+          expect(threadTexts).toContain('【掌柜】辛苦各位了。');
+        }
+      } finally {
+        ac.abort();
+        await refTask;
+        await Promise.all([bot.close(), http.close()]);
+        runtime.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it('never bypasses to parent on unconfirmed thread route and preserves strict retry on unknown webhook failure', async () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    const dir = mkdtempSync(join(TMP_ROOT, 'npc-webhook-route-guard-'));
+    writeFileSync(join(dir, 'synth.json'), JSON.stringify(SYNTH_SCRIPT));
+    const stateFile = join(dir, 'round.json');
+    const parent = 90701;
+    const thread = 90702;
+    const engineRoom = 'test:fluxer:90701';
+    const refId = '821';
+    const p1 = { id: '822', name: '玩家甲' };
+    const p2 = { id: '823', name: '玩家乙' };
+    const key = 'bgk_synthetic_route_guard_key';
+    const config = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      stateFile: null,
+      scriptsDir: dir,
+      seed: 'route-guard-e2e',
+      refereeIds: [refId],
+      allowedGroups: [engineRoom],
+      auth: { mode: 'keys', agents: [{ key, id: refId, name: '裁判' }] },
+    });
+    const runtime = createRuntime(config, () => undefined);
+    const http = await startHttpServer(runtime, () => undefined);
+    const bot = new FakeOneBot();
+    await bot.start();
+    const refActor = { id: refId, name: '裁判' };
+    const { summary } = runtime.manager.createGame(refActor, {
+      type: 'jubensha',
+      groupId: engineRoom,
+      joinAs: 'referee',
+      options: { script: 'synth_npc_e2e', stage: 'group', random_seats: false, cast: { [p1.id]: 'a', [p2.id]: 'b' } },
+    });
+    const gameId = summary.game_id;
+    runtime.manager.addHuman(refActor, gameId, { userId: p1.id, name: p1.name });
+    runtime.manager.addHuman(refActor, gameId, { userId: p2.id, name: p2.name });
+    runtime.manager.startGame(refActor, gameId);
+
+    const logs: string[] = [];
+    const startRef = () => {
+      const ac = new AbortController();
+      const task = runReferee({
+        url: http.url,
+        key,
+        onebotUrl: bot.url,
+        groupId: String(parent),
+        engineGroupId: engineRoom,
+        threadPerGame: true,
+        threadStateFile: stateFile,
+        npcWebhook: true,
+        autoStartSeconds: 0,
+        wheelImage: false,
+        nightMute: false,
+        spectatorMute: false,
+        sendGapMs: 0,
+        stepWaitSeconds: 1,
+        signal: ac.signal,
+        log: (l) => logs.push(l),
+      });
+      return { ac, task };
+    };
+
+    try {
+      // 1) 建串结果未知（1400）：路由未确认，不推进引擎，不向父频道绕送 webhook 或文字
+      bot.replyFor = (call) => (call.action === 'fluxer_create_thread' ? { status: 'failed', retcode: 1400 } : undefined);
+      let ref = startRef();
+      await vi.waitFor(() => expect(logs.join('\n')).toContain('话题串创建未确认'), { timeout: 6000 });
+      expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toMatchObject({ game: gameId, route: 'pending', seq: 0 });
+      expect(bot.calls.filter((c) => c.action === 'fluxer_webhook_send')).toEqual([]);
+      expect(bot.calls.filter((c) => c.action === 'send_group_msg')).toEqual([]);
+      ref.ac.abort();
+      await ref.task;
+
+      // 2) 人工确认话题串后重启，首条 webhook 返回未知错误 1400：不切降级文字、不推进游标、不发父频道，恢复后在串内重试成功
+      writeFileSync(stateFile, JSON.stringify({ game: gameId, route: 'thread', group: String(thread), seq: 0 }));
+      let failOnce = true;
+      let failedHook = false;
+      bot.replyFor = (call) => {
+        if (call.action === 'fluxer_webhook_send' && call.params.content === '📖 大雪封门。' && failOnce) {
+          failOnce = false;
+          failedHook = true;
+          return { status: 'failed', retcode: 1400 };
+        }
+        return undefined;
+      };
+      const mark = bot.calls.length;
+      ref = startRef();
+      await vi.waitFor(() => expect(failedHook).toBe(true), { timeout: 8000 });
+      // 等待恢复后重试并完成开场旁白与掌柜台词
+      await bot.waitForCall(
+        (c) => c.action === 'fluxer_webhook_send' && c.params.group_id === String(thread) && c.params.name === '掌柜',
+        10_000,
+        mark,
+      );
+      const afterMark = bot.calls.slice(mark);
+      const introHooks = afterMark.filter((c) => c.action === 'fluxer_webhook_send' && c.params.content === '📖 大雪封门。');
+      expect(introHooks).toHaveLength(2);
+      expect(introHooks.every((c) => c.params.group_id === String(thread))).toBe(true);
+      expect(afterMark.filter((c) => c.action === 'send_group_msg' && callText(c).includes('【旁白】'))).toEqual([]);
+      expect(afterMark.filter((c) => c.action === 'send_group_msg' && String(c.params.group_id) === String(parent))).toHaveLength(1);
+      expect(JSON.parse(readFileSync(stateFile, 'utf8')).seq).toBeGreaterThanOrEqual(4);
+      ref.ac.abort();
+      await ref.task;
+    } finally {
+      await Promise.all([bot.close(), http.close()]);
+      runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('routes web stage mirrors to the thread (not webhook and not parent) when both switches are enabled', async () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    const dir = mkdtempSync(join(TMP_ROOT, 'npc-webhook-web-thread-'));
+    writeFileSync(join(dir, 'synth.json'), JSON.stringify(SYNTH_SCRIPT));
+    const stateFile = join(dir, 'round.json');
+    const parent = 90801;
+    const thread = 90802;
+    const engineRoom = 'test:fluxer:90801';
+    const refId = '831';
+    const b1 = { id: '832', name: '甲AI' };
+    const b2 = { id: '833', name: '乙AI' };
+    const key = 'bgk_synthetic_web_mirror_key';
+    const config = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      stateFile: null,
+      scriptsDir: dir,
+      seed: 'web-mirror-thread',
+      refereeIds: [refId],
+      allowedGroups: [engineRoom],
+      auth: { mode: 'keys', agents: [{ key, id: refId, name: '裁判' }] },
+    });
+    const runtime = createRuntime(config, () => undefined);
+    const http = await startHttpServer(runtime, () => undefined);
+    const bot = new FakeOneBot();
+    bot.replyFor = (call) =>
+      call.action === 'fluxer_create_thread' ? { status: 'ok', retcode: 0, data: { thread_group_id: thread } } : undefined;
+    await bot.start();
+    const ac = new AbortController();
+    const refTask = runReferee({
+      url: http.url,
+      key,
+      onebotUrl: bot.url,
+      groupId: String(parent),
+      engineGroupId: engineRoom,
+      threadPerGame: true,
+      threadStateFile: stateFile,
+      npcWebhook: true,
+      autoStartSeconds: 0,
+      wheelImage: false,
+      nightMute: false,
+      spectatorMute: false,
+      sendGapMs: 0,
+      stepWaitSeconds: 1,
+      signal: ac.signal,
+      log: () => undefined,
+    });
+    try {
+      await bot.waitForConnection();
+      const refActor = { id: refId, name: '裁判' };
+      const { summary } = runtime.manager.createGame(refActor, {
+        type: 'jubensha',
+        groupId: engineRoom,
+        joinAs: 'referee',
+        options: { script: 'synth_npc_e2e', stage: 'web', random_seats: false, cast: { [b1.id]: 'a', [b2.id]: 'b' } },
+      });
+      const gameId = summary.game_id;
+      runtime.manager.joinGame(b1, gameId, { as: 'player', selfPost: false });
+      runtime.manager.joinGame(b2, gameId, { as: 'player', selfPost: false });
+      runtime.manager.startGame(refActor, gameId);
+      const rec = runtime.manager.getRecord(gameId);
+      await vi.waitFor(() => expect(rec.phase?.key === 'intro' && rec.phase.openedAt !== null).toBe(true), { timeout: 8000 });
+      runtime.manager.act(b1, gameId, { action: 'speech', text: '网页镜像台词' });
+      await bot.waitForCall((c) => c.action === 'send_group_msg' && c.params.group_id === thread && callText(c).includes('网页镜像台词'), 8000);
+      expect(bot.calls.filter((c) => c.action === 'fluxer_webhook_send')).toEqual([]);
+      expect(bot.calls.filter((c) => c.action === 'send_group_msg' && String(c.params.group_id) === String(parent))).toHaveLength(1);
+    } finally {
+      ac.abort();
+      await refTask;
+      await Promise.all([bot.close(), http.close()]);
+      runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

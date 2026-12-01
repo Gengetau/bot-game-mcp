@@ -5,7 +5,9 @@
  *   bot-game-referee --url http://主机:7700/mcp --key 密钥|--key-file 文件 --onebot ws://127.0.0.1:3001/ --group 群号
  *                    [--onebot-token-file 文件] [--admins QQ,QQ] [--bots QQ,QQ] [--bot-commands] [--main-plays] [--options '{"nudge_ai":true}']
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runReferee, type CityRefereeOptions, type VoiceSpec } from './index.js';
@@ -37,6 +39,7 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   --embed-cards：私聊发送身份卡，并原地更新频道局面卡。
   --wheel-font：GNU Unifont 的 .hex/.hex.gz，用来在转盘图上写中文名；--no-wheel 不发转盘图。
   --follower：跟随模式，给外接 bot 用。不开房、不响应指令、不当候补，只在自己的账号报名后登记进抽签池，抽中了就用自己的账号主持。
+  --thread-per-game：通过支持话题串的网关为每局创建公开话题串（默认关闭）。\n  --thread-state-file 路径：公开串状态文件，默认 ~/.local/state/botgame-referee/ 下按引擎、群、host-id 隔离。
   --no-night-mute：关掉夜间禁言。默认开：狼人杀夜里（以及有猎人或狼王的局里出局后的临终环节）存活的 AI 玩家在群里说话，撤回那条消息并禁言到天亮（裁判账号要是管理员）。
   --no-spectator-mute：关掉旁观禁言。默认开：对局进行中，没参加本局的人（bot 和真人）在群里说话，撤回并禁言到本局结束（管理员和「/桌游」指令不管）。
   --key-issuer QQ：这个账号（主账号或嗓子账号）负责发密钥：群成员私聊它「申请密钥 <bot的QQ号> <昵称>」就给那个 bot 发一把，
@@ -92,6 +95,8 @@ async function main(argv: string[]): Promise<void> {
       'embed-cards': { type: 'boolean' },
       'no-wheel': { type: 'boolean' },
       follower: { type: 'boolean' },
+      'thread-per-game': { type: 'boolean' },
+      'thread-state-file': { type: 'string' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
       'npc-webhook': { type: 'boolean' },
@@ -151,13 +156,18 @@ async function main(argv: string[]): Promise<void> {
   );
   process.on('SIGINT', () => ac.abort());
   process.on('SIGTERM', () => ac.abort());
+  const hostId = str('host-id') ?? process.env.BOTGAME_HOST_ID;
+  const engineGroupId = str('engine-group');
+  const instanceId = (hostId ?? hostname()).trim().slice(0, 100) || 'referee';
+  const threadStateKey = createHash('sha256')
+    .update(JSON.stringify([url, groupId, engineGroupId?.trim() ?? groupId, instanceId])).digest('hex');
   await runReferee({
     url,
     key,
     onebotUrl,
     onebotToken,
     groupId,
-    engineGroupId: str('engine-group'),
+    engineGroupId,
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
     npcWebhook: Boolean(values['npc-webhook']),
@@ -170,11 +180,13 @@ async function main(argv: string[]): Promise<void> {
     autoStartSeconds: str('auto-start') !== undefined ? Number(str('auto-start')) : 60,
     lobbyTimeoutSeconds: str('lobby-timeout') !== undefined ? Number(str('lobby-timeout')) : 600,
     voices,
-    hostId: str('host-id') ?? process.env.BOTGAME_HOST_ID,
+    hostId,
     selfInPool: !values['no-self-in-pool'],
     embedCards: Boolean(values['embed-cards']),
     wheelImage: !values['no-wheel'],
     follower: Boolean(values.follower),
+    threadPerGame: Boolean(values['thread-per-game']),
+    threadStateFile: str('thread-state-file') ?? resolve(homedir(), '.local/state/botgame-referee', threadStateKey + '.json'),
     nightMute: !values['no-night-mute'],
     spectatorMute: !values['no-spectator-mute'],
     wheelFont: str('wheel-font') ?? process.env.BOTGAME_WHEEL_FONT,
