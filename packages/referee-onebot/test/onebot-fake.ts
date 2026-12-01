@@ -73,6 +73,7 @@ export class FakeOneBot {
   beforeReply: ((call: ApiCall) => Promise<void>) | null = null;
   /** 对某些 action 返回失败（测试发送失败时的容错） */
   failActions = new Set<string>();
+  replyFor: ((call: ApiCall) => { status: string; retcode: number; data?: unknown } | undefined) | null = null;
   /** 按调用内容决定是否失败（比如 @ 了某个解析不了的号） */
   failWhen: ((call: ApiCall) => boolean) | null = null;
 
@@ -144,13 +145,20 @@ export class FakeOneBot {
       else this.waiters.push(w);
     }
     const fail = this.failActions.has(call.action) || Boolean(this.failWhen?.(call));
-    const reply = fail
-      ? { status: 'failed', retcode: call.action === 'set_msg_emoji_like' ? 1404 : this.failureCode, wording: this.failureWording, echo: msg.echo }
-      : { status: 'ok', retcode: 0, data: { message_id: ++this.msgId }, echo: msg.echo };
-    if (!fail && call.action === 'fluxer_send_embed' && call.params.group_id) this.boardId = this.msgId;
+    const reply = { ...(this.replyFor?.(call) ?? (fail
+      ? { status: 'failed', retcode: call.action === 'set_msg_emoji_like' ? 1404 : this.failureCode, wording: this.failureWording }
+      : { status: 'ok', retcode: 0, data: { message_id: ++this.msgId } })), echo: msg.echo };
+    if (reply.status === 'ok' && 'data' in reply && call.action === 'fluxer_send_embed' && call.params.group_id) {
+      const messageId = (reply.data as { message_id?: unknown } | undefined)?.message_id;
+      if (typeof messageId === 'number') this.boardId = messageId;
+    }
     const send = () => socket.write(frame(1, Buffer.from(JSON.stringify(reply))));
     if (this.beforeReply) void this.beforeReply(call).then(send);
     else send();
+  }
+
+  disconnectClients(): void {
+    for (const socket of this.sockets) socket.destroy();
   }
 
   get connections(): number {

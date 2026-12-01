@@ -18,7 +18,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { dirname } from 'node:path';
 import { VERSION } from './version.js';
 import { ReactionPoll } from './reaction-vote.js';
 import { renderWheel } from './wheel.js';
@@ -31,6 +33,10 @@ export interface VoiceSpec {
 }
 
 export interface RefereeOptions {
+  /** 使用网关话题串承载每一局公开游戏消息；默认关闭。 */
+  threadPerGame?: boolean;
+  /** Stable local journal, unique to this referee and group. */
+  threadStateFile?: string;
   embedCards?: boolean;
   /** 引擎的 Streamable HTTP 地址，如 http://127.0.0.1:7700/mcp */
   url: string;
@@ -330,6 +336,8 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+class OneBotNotSent extends Error {}
+
 class OneBotActionError extends Error {
   constructor(readonly retcode: number, readonly wording: string) {
     super(`OneBot 返回 ${retcode}：${wording}`);
@@ -414,7 +422,7 @@ class OneBot {
       this.pending.delete(String(msg.echo));
       clearTimeout(p.timer);
       if (msg.status === 'ok' || msg.retcode === 0) p.resolve(msg.data);
-      else p.reject(new OneBotActionError(msg.retcode, msg.wording ?? msg.msg ?? msg.message ?? ''));
+      else p.reject(new OneBotActionError(Number(msg.retcode), msg.wording ?? msg.msg ?? msg.message ?? ''));
       return;
     }
     if (msg.post_type) {
@@ -436,7 +444,7 @@ class OneBot {
 
   call(action: string, params: Json, timeoutMs = 15_000): Promise<any> {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('OneBot 未连接'));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new OneBotNotSent('OneBot 未连接'));
     const echo = `r${++this.seq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -655,20 +663,21 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (!Array.isArray(message) || !message.some((m: Json) => m?.type === 'at')) return null;
     return message.map((m: Json) => (m?.type === 'at' ? { type: 'text', data: { text: `@${String(m.data?.qq ?? '')}` } } : m));
   };
-  const sendGroupAs = (v: Voice, message: unknown) =>
+  const sendGroupAs = (v: Voice, message: unknown, groupId = opts.groupId, strict = false) =>
     enqueue(async () => {
       const via = sendable(v);
       try {
         try {
-          await via.onebot.call('send_group_msg', { group_id: Number(opts.groupId), message });
+          await via.onebot.call('send_group_msg', { group_id: Number(groupId), message });
         } catch (e) {
           // 有一个 @ 的号解析不了（不在群里、QQ 侧查不到），整条消息都会被拒：把 @ 换成纯文字再发一次
           const plain = withoutAt(message);
-          if (!plain) throw e;
+          if (!plain || (strict && !(e instanceof OneBotActionError))) throw e;
           log(`[referee] 群消息发送失败（${via.name || via.id}）：${errMsg(e)}，去掉 @ 重发`);
-          await via.onebot.call('send_group_msg', { group_id: Number(opts.groupId), message: plain });
+          await via.onebot.call('send_group_msg', { group_id: Number(groupId), message: plain });
         }
       } catch (e) {
+        if (strict) throw e;
         log(`[referee] 群消息发送失败（${via.name || via.id}）：${errMsg(e)}`);
       }
       await pause(sendGap);
@@ -701,7 +710,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         if (Date.now() - last > 10 * 60_000) {
           askedToOpen.set(userId, Date.now());
           // 不等待：本函数正在发送队列里，等待会卡住队列
-          void sendGroupAs(via, [
+          void sendRound(via, [
             { type: 'at', data: { qq: userId } },
             {
               type: 'text',
@@ -734,6 +743,165 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       { type: 'text', data: { text: ` ${text}` } },
     ]);
 
+  type NoticeState = true | 'attempting' | 'sent' | 'unknown';
+  type RoundState = {
+    game: string;
+    route: 'new' | 'pending' | 'parent' | 'thread';
+    group?: string;
+    seq: number;
+    start?: string;
+    announced?: NoticeState;
+    resultAnnounced?: NoticeState;
+    summary?: string;
+    drained?: boolean;
+  };
+  const journal = opts.threadPerGame ? opts.threadStateFile : undefined;
+  function validThreadId(value: unknown): value is string {
+    const n = Number(value);
+    return /^\d+$/.test(String(value)) && Number.isSafeInteger(n) && n > 0 && n !== Number(opts.groupId);
+  }
+  function loadRound(): RoundState | undefined {
+    if (!journal) return undefined;
+    let raw: string;
+    try {
+      raw = readFileSync(journal, 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw e;
+    }
+    const x = JSON.parse(raw);
+    if (x === null) return undefined;
+    if (!x || typeof x.game !== 'string' || !x.game || !Number.isSafeInteger(x.seq) || x.seq < 0
+      || !['new', 'pending', 'parent', 'thread'].includes(x.route)
+      || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))) {
+      throw new Error('话题串状态文件无效，停止以免重复建串');
+    }
+    return x;
+  }
+  let round = loadRound();
+  let opening: Promise<boolean> | undefined;
+  let draining = false;
+  function saveRound(value?: RoundState): void {
+    if (journal) {
+      mkdirSync(dirname(journal), { recursive: true, mode: 0o700 });
+      const tmp = journal + '.tmp';
+      writeFileSync(tmp, JSON.stringify(value ?? null) + '\n', { mode: 0o600 });
+      renameSync(tmp, journal);
+    }
+    round = value;
+  }
+  const routeFor = (game: string | undefined): string | undefined => {
+    if (round && round.game === game) {
+      if (round.route === 'thread') return round.group;
+      if (round.route === 'parent') return opts.groupId;
+      return undefined;
+    }
+    if (!opts.threadPerGame || !game || st.game?.status === 'lobby') return opts.groupId;
+    return undefined;
+  };
+  const gameGroup = () => routeFor(st.game?.id);
+  const textMessage = (text: string) => [{ type: 'text', data: { text } }];
+  const sendRound = (v: Voice, message: unknown, group = gameGroup(), strict = false) => {
+    if (group !== undefined) return sendGroupAs(v, message, group, strict);
+    if (strict) return Promise.reject(new Error('未确认本局投递目标'));
+    return Promise.resolve();
+  };
+  const parentText = (v: Voice, text: string) => sendGroupAs(v, textMessage(text));
+  const threadName = (game: string) => '桌游 · ' + game;
+
+  async function parentNotice(v: Voice, current: RoundState, key: 'announced' | 'resultAnnounced', text: string): Promise<RoundState> {
+    if (current[key] === 'sent' || current[key] === 'unknown') return current;
+    if (current[key] === 'attempting' || current[key] === true) {
+      // After restart there is no proof that an in-flight (or legacy)
+      // request did not reach the gateway. Do not send a duplicate.
+      const unknown = { ...current, [key]: 'unknown' as const };
+      saveRound(unknown);
+      log('[referee] 父频道公告上次发送结果未知，不重复发送：' + current.game);
+      return unknown;
+    }
+    if (!sendable(v).onebot.connected) throw new Error('网关未连接，父频道公告待发');
+    saveRound({ ...current, [key]: 'attempting' });
+    let next: RoundState;
+    try {
+      await sendGroupAs(v, textMessage(text), opts.groupId, true);
+      next = { ...current, [key]: 'sent' };
+    } catch (e) {
+      // The paired Fluxer gateway contract reserves 1403/1404 for
+      // confirmed rejection. It reports ambiguous upstream sends as 1503.
+      if (e instanceof OneBotNotSent || (e instanceof OneBotActionError && (e.retcode === 1403 || e.retcode === 1404))) {
+        // Revert to pending only when this request did not send.
+        saveRound(current);
+        throw e;
+      }
+      next = { ...current, [key]: 'unknown' };
+      log('[referee] 父频道公告发送结果未知，不重复发送：' + current.game);
+    }
+    saveRound(next);
+    return next;
+  }
+
+  async function openRound(v: Voice, game: string, start?: string): Promise<boolean> {
+    if (!opts.threadPerGame) return true;
+    if (opening) return opening;
+    if (round && round.game !== game) return false;
+    if (!round) saveRound({ game, route: 'new', seq: 0, start });
+    if (round?.route === 'pending') return false;
+    opening = (async () => {
+      let current = round!;
+      if (current.route === 'new') {
+        const via = sendable(v);
+        if (!via.onebot.connected) return false; // no request sent; safe to try after reconnect
+        saveRound({ ...current, route: 'pending' });
+        try {
+          const response = await via.onebot.call('fluxer_create_thread', {
+            group_id: Number(opts.groupId), name: threadName(game), private: false,
+          });
+          const id = String(response?.thread_group_id);
+          if (!validThreadId(id)) throw new Error('网关未返回有效的独立话题串');
+          current = { ...current, route: 'thread', group: String(Number(id)) };
+        } catch (e) {
+          if (!(e instanceof OneBotActionError && (e.retcode === 1403 || e.retcode === 1404))) {
+            // The remote create may have succeeded. Never create again or fall
+            // back to the parent until the operator verifies a safe target.
+            log('[referee] 话题串创建未确认：暂停转发和推进；请核对网关是否已建串');
+            return false;
+          }
+          current = { ...current, route: 'parent' };
+          log('[referee] 话题串不可用（' + e.retcode + '），公开游戏留在父频道');
+        }
+        saveRound(current);
+      }
+      if (current.route === 'thread') {
+        current = await parentNotice(v, current, 'announced', '🎲 开局：请到「' + threadName(game) + '」继续。');
+      }
+      if (current.start) {
+        await sendGroupAs(v, textMessage(current.start), current.route === 'thread' ? current.group : opts.groupId, true);
+        saveRound({ ...current, start: undefined });
+      }
+      return true;
+    })();
+    try {
+      return await opening;
+    } finally {
+      opening = undefined;
+    }
+  }
+
+  async function closeRound(v: Voice, game: string): Promise<void> {
+    let current = round;
+    if (!current || current.game !== game || !current.drained) return;
+    if (current.route === 'thread') {
+      current = await parentNotice(v, current, 'resultAnnounced',
+        (current.summary ?? '🏁 对局已结束') + '（「' + threadName(game) + '」）');
+      try {
+        await sendable(v).onebot.call('fluxer_archive_thread', { thread_group_id: Number(current.group), locked: true });
+      } catch (e) {
+        log('[referee] 归档话题串失败：' + errMsg(e));
+      }
+    }
+    saveRound();
+  }
+
   const help = () =>
     `🎲 桌游指令（由程序主持，裁判不参与、不决定任何结果）：\n` +
     `${prefix} 狼人杀 | 谁是卧底 | 大话骰 | 数字炸弹 | 密封竞拍 | 彩牌接龙 | 诈牌酒馆 | 德州扑克 [人数] [选项，如 win_mode=all]  开房\n` +
@@ -753,9 +921,29 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   async function refreshGame(): Promise<void> {
-    const r = await main.engine.call('list_games', { group_id: engineGroupId });
-    const g = (r.games ?? []).find((x: Json) => x.status === 'lobby' || x.status === 'running');
+    let retained = round?.game;
+    const r = await main.engine.call('list_games', { group_id: engineGroupId, ...(retained ? { include_finished: true } : {}) });
+    if (opts.threadPerGame && retained !== round?.game) return; // state changed while awaiting the list
+    if (opts.threadPerGame && !Array.isArray(r.games)) throw new Error('引擎未返回有效对局列表');
+    const games: Json[] = r.games ?? [];
+    let g = retained ? games.find((x) => x.game_id === retained) : undefined;
+    if (retained && !g) {
+      // Only a successful include_finished query may evict a stale journal.
+      // Do not compete with an in-flight create, send, or archive.
+      if (opening || draining) return;
+      log('[referee] 引擎已清理旧局，移除话题串恢复记录：' + retained);
+      saveRound();
+      retained = undefined;
+      clearUndelivered();
+      st.game = null;
+      st.active = null;
+      st.lastSeq = -1;
+    }
+    g ??= games.find((x) => x.status === 'lobby' || x.status === 'running');
     if (!g) {
+      // Without include_finished, a running game can have ended since the
+      // last refresh; let the in-flight loop drain it instead of clearing.
+      if (opts.threadPerGame && st.game?.status === 'running' && st.active) return;
       if (st.game) log(`[referee] 对局 ${st.game.id} 已结束`);
       if (st.game) clearUndelivered();
       st.game = null;
@@ -772,7 +960,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     const lobby: Json[] = g.lobby ?? [];
     st.game = {
       id: String(g.game_id),
-      status: g.status,
+      status: retained && g.status !== 'lobby' ? 'running' : g.status,
       host: String(g.host ?? ''),
       players: Number(g.players ?? 0),
       min: Number(g.min_players ?? 0),
@@ -849,7 +1037,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (picked < 0) return;
     try {
       const png = renderWheel({ options: names, picked, title: '抽裁判', footer: `程序抽签 · 对局 ${gameId}`, fontPath: opts.wheelFont });
-      await sendGroupAs(main, [{ type: 'image', data: { file: `base64://${png.toString('base64')}` } }]);
+      await sendRound(main, [{ type: 'image', data: { file: `base64://${png.toString('base64')}` } }]);
     } catch (e) {
       log(`[referee] 转盘图没画出来：${errMsg(e)}`);
     }
@@ -861,10 +1049,22 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     await ensureReferee();
     await offerVoices();
     log(`[referee] 开局 ${st.game.id}（${why}）`);
-    const r = await main.engine.call('start_game', { game_id: st.game.id });
-    await postWheel(r.referee_draw, st.game.id);
-    if (r.group_message) await sendGroupAs(main, [{ type: 'text', data: { text: String(r.group_message) } }]);
-    await refreshGame();
+    const game = st.game.id;
+    const r = await main.engine.call('start_game', { game_id: game });
+    if (opts.threadPerGame) {
+      // Refresh is still required if the gateway cannot create a thread.
+      try {
+        if (await openRound(main, game, r.group_message ? String(r.group_message) : undefined)) {
+          await postWheel(r.referee_draw, game);
+        }
+      } finally {
+        await refreshGame();
+      }
+    } else {
+      await postWheel(r.referee_draw, game);
+      if (r.group_message) await parentText(main, String(r.group_message));
+      await refreshGame();
+    }
   }
 
   /**
@@ -947,7 +1147,18 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
-  async function handleCommand(uid: string, nick: string, rest: string, fromBot = false): Promise<void> {
+  async function handleCommand(uid: string, nick: string, rest: string, fromBot = false, fromGroup = opts.groupId): Promise<void> {
+    const reply = (message: unknown) => {
+      if (!opts.threadPerGame) return sendGroup(message);
+      if (!st.game) return fromGroup === opts.groupId ? sendGroup(message) : Promise.resolve();
+      const group = gameGroup();
+      if (fromGroup !== opts.groupId && fromGroup !== group) return Promise.resolve();
+      return sendRound(speaker(), message, group);
+    };
+    const say = (text: string) => reply(textMessage(text));
+    const sayTo = (user: string, text: string) => reply([
+      { type: 'at', data: { qq: user } }, { type: 'text', data: { text: ' ' + text } },
+    ]);
     const [head, ...tail] = rest.split(/\s+/).filter(Boolean);
     // bot 账号（--bot-commands）可以开房、开局，但不能中止别人的对局
     const canAdmin = fromBot || admins.size === 0 || admins.has(uid);
@@ -966,10 +1177,12 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             await say('本群现在没有对局。');
             return;
           }
-          const r = await main.engine.call('list_games', { group_id: engineGroupId });
-          const g = (r.games ?? []).find((x: Json) => x.game_id === st.game!.id) ?? {};
+          const id = st.game.id;
+          const r = await main.engine.call('list_games', { group_id: engineGroupId, ...(round?.game === id ? { include_finished: true } : {}) });
+          if (!st.game || st.game.id !== id) return;
+          const g = (r.games ?? []).find((x: Json) => x.game_id === id) ?? {};
           await say(
-            `对局 ${st.game.id}：${g.name ?? ''}，${st.game.status === 'lobby' ? '报名中' : '进行中'}，${g.players ?? 0} 人` +
+            `对局 ${st.game.id}：${g.name ?? ''}，${st.game.status === 'lobby' ? '报名中' : g.status === 'ended' || g.status === 'aborted' ? '收尾中' : '进行中'}，${g.players ?? 0} 人` +
               (g.phase ? `，当前：${g.phase}` : '') +
               (g.referee ? `，裁判：${g.referee}` : '') +
               (st.game.status === 'lobby' ? `。发「加入」报名，发「${prefix} 开局」开始。` : '。'),
@@ -1001,7 +1214,9 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           const wasLobby = st.game.status === 'lobby';
           const r = await (adminEngine ?? main.engine).call('abort_game', { game_id: st.game.id, reason: `${nick} 中止` });
           if (wasLobby) await say('已取消报名中的对局。');
-          else if (r.group_message) await say(String(r.group_message));
+          // In thread mode the engine outbox already includes the abort
+          // announcement; let the same terminal drain deliver and archive it.
+          else if (!opts.threadPerGame && r.group_message) await say(String(r.group_message));
           await refreshGame();
           return;
         }
@@ -1191,9 +1406,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     return st.active.engine.call('relay_human_message', { game_id: g.id, qq_id: uid, nickname: nick, text: cq, channel, host_id: hostId });
   }
 
-  async function handleGroup(uid: string, nick: string, cq: string): Promise<void> {
+  async function handleGroup(uid: string, nick: string, cq: string, fromGroup: string): Promise<void> {
     const plain = cqToPlain(cq);
-    if (plain.startsWith(prefix)) return follower ? undefined : handleCommand(uid, nick, plain.slice(prefix.length).trim());
+    if (plain.startsWith(prefix)) return follower ? undefined : handleCommand(uid, nick, plain.slice(prefix.length).trim(), false, fromGroup);
+    if (opts.threadPerGame && fromGroup !== gameGroup()) return;
     const r = await relay(uid, nick, cq, 'group');
     if (!r || !st.game) return;
     if (st.game.status === 'lobby') {
@@ -1204,11 +1420,16 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       }
       return;
     }
-    if (r.recognized && !r.accepted && r.message) await sayTo(uid, r.message);
+    if (r.recognized && !r.accepted && r.message) {
+      await sendRound(speaker(), [
+        { type: 'at', data: { qq: uid } },
+        { type: 'text', data: { text: ` ${r.message}` } },
+      ]);
+    }
   }
 
   async function handlePrivate(uid: string, nick: string, cq: string): Promise<void> {
-    if (!st.game || st.game.status !== 'running') return;
+    if (!st.game || st.game.status !== 'running' || (opts.threadPerGame && !gameGroup())) return;
     const r = await relay(uid, nick, cq, 'private');
     if (r?.recognized) log(`[referee] 私聊指令 ${uid}：${r.accepted ? '已接受' : '未生效'}`);
   }
@@ -1303,7 +1524,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   let poll: ReactionPoll | undefined;
   // 收到的消息按先后顺序处理，避免乱序转交
   let inbound: Promise<void> = Promise.resolve();
-  async function updatePoll(active: Voice, game: string, r: Json): Promise<void> {
+  async function updatePoll(active: Voice, game: string, r: Json, group: string): Promise<void> {
     if (!r.reaction_vote || r.finished) poll = undefined;
     else if (opts.reactionVote && (poll?.game !== game || poll.ballot.phase_id !== r.reaction_vote.phase_id)) {
       const ballot = r.reaction_vote;
@@ -1314,7 +1535,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       if (setup.accepted) {
         poll = new ReactionPoll(game, ballot, setup.generation, setup.replaced);
         try {
-          await poll.publish(opts.groupId, (action, params) => {
+          await poll.publish(group, (action, params) => {
             const remaining = setup.setup_ms - (performance.now() - startedAt);
             if (remaining <= 0) throw new Error('按钮发布时间已到');
             return active.onebot.call(action, params, Math.min(remaining, 15_000));
@@ -1322,7 +1543,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         } catch (e) {
           log(`[referee] 表情按钮不可用：${errMsg(e)}`);
           const recovery = setup.replaced ? '旧页表情票已作废，请重新投票。' : '';
-          await sendGroupAs(active, recovery + '按钮发布不全，本页已收表情票有效，可用原按钮撤票；请按本轮文字提示投票，文字票优先。');
+          await sendGroupAs(active, recovery + '按钮发布不全，本页已收表情票有效，可用原按钮撤票；请按本轮文字提示投票，文字票优先。', group);
         }
         await active.engine.call('referee_reaction_publication',
           { ...args, generation: setup.generation, operation: 'finish' });
@@ -1330,35 +1551,46 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
-  async function deliverStep(active: Voice, r: Json): Promise<void> {
+  async function deliverStep(active: Voice, game: string, r: Json, group?: string): Promise<void> {
     if (nightMute) await updateQuiet(active, r.finished ? [] : r.quiet_ids);
     // 网页舞台：游戏不在群里进行，旁观者随便聊；改管参赛 bot 别在群里说话
     updateWeb(r);
     updateTurn(r);
     if (spectatorMute) await updateSpectators(active, r.finished || r.stage === 'web' ? [] : r.participant_ids);
     for (const d of r.deliveries ?? []) {
-      if (typeof d.seq === 'number' && d.seq <= st.lastSeq) continue;
-      if (typeof d.seq === 'number') st.lastSeq = d.seq;
-      await deliver(active, d);
+      const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
+      if (typeof d.seq === 'number' && d.seq <= prior) continue;
+      if (!opts.threadPerGame && typeof d.seq === 'number') st.lastSeq = d.seq;
+      await deliver(active, d, group);
+      if (opts.threadPerGame && typeof d.seq === 'number') {
+        st.lastSeq = d.seq;
+        if (opts.threadPerGame && round?.game === game) {
+          const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
+            && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
+            ? d.text.split('\n', 1)[0] : round.summary;
+          saveRound({ ...round, seq: d.seq, summary });
+        }
+      }
     }
   }
 
   function onEvent(v: Voice, ev: Json): void {
     if (ev.post_type === 'notice' && ev.notice_type === 'group_msg_emoji_like' && poll &&
-        st.active === v && st.game?.id === poll.game && String(ev.group_id) === opts.groupId) {
+        st.active === v && st.game?.id === poll.game && String(ev.group_id) === gameGroup()) {
       const uid = String(ev.user_id);
       if (bots.has(uid) || myIds().has(uid) || !Array.isArray(ev.likes)) return;
       const current = poll;
+      const group = String(ev.group_id);
 
       for (const like of ev.likes) {
         const reaction = current.reaction(uid, ev.message_id, like?.emoji_id, ev.is_add);
         if (!reaction) continue;
         const job = async () => {
-          if (poll !== current || st.active !== v) return;
+          if (poll !== current || st.active !== v || gameGroup() !== group) return;
           const result = await v.engine.call('relay_human_message', { game_id: current.game, qq_id: uid, channel: 'group', text: '',
             host_id: hostId, reaction: { ...reaction, generation: current.generation } });
           if (!result.accepted) {
-            void sendGroupAs(v, '本次表情投票未计入：' + result.message)
+            void sendGroupAs(v, '本次表情投票未计入：' + result.message, group)
               .catch(e => log(`[referee] 拒票提示发送失败：${errMsg(e)}`));
           }
         };
@@ -1369,12 +1601,15 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (ev.post_type !== 'message') return;
     const uid = String(ev.user_id ?? '');
     if (!uid) return;
+    const fromGroup = ev.message_type === 'group' ? String(ev.group_id) : undefined;
+    const parent = fromGroup === opts.groupId;
+    const gameplay = fromGroup !== undefined && fromGroup === gameGroup();
     const nick = String(ev.sender?.card || ev.sender?.nickname || uid).trim() || uid;
-    if (ev.message_type === 'group' && String(ev.group_id) === opts.groupId) {
+    if (gameplay) {
       lastGroupPost.set(uid, Date.now());
       if (st.active && turn.ids.has(uid) && !web.ids.has(uid)) maybeRemindTurn(st.active, uid, nick, ev.message ?? ev.raw_message ?? '');
     }
-    if (ev.message_type === 'group' && String(ev.group_id) === opts.groupId && st.active && web.ids.has(uid) && !admins.has(uid)) {
+    if (gameplay && st.active && web.ids.has(uid) && !admins.has(uid)) {
       // 网页舞台：参赛 bot 在群里说话（可能把私密信息说给别的参赛 bot 听）→ 撤回 + 提醒。指令和镜像发言不算
       const plain = cqToPlain(segmentsToCq(ev.message ?? ev.raw_message ?? ''));
       if (!plain.startsWith(prefix) && !isMirrorEcho(uid, plain) && !isCityText(plain)) {
@@ -1388,14 +1623,15 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (
       nightMute &&
       ev.message_type === 'group' &&
-      String(ev.group_id) === opts.groupId &&
+      gameplay &&
       st.active &&
       quiet.ids.has(uid) &&
       Date.now() >= quiet.activeAt
     ) {
       if (dedupe(`${ev.group_id}:${ev.message_id ?? `${uid}:${Date.now()}`}`)) return;
       const via = st.active;
-      const job = () => punishQuiet(via, uid, nick, ev.message_id);
+      const target = { game: st.game?.id, group: fromGroup! };
+      const job = () => punishQuiet(via, uid, nick, ev.message_id, target);
       inbound = inbound.then(job, job).catch((e) => log(`[referee] 夜间禁言失败：${errMsg(e)}`));
       return;
     }
@@ -1403,7 +1639,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (
       spectatorMute &&
       ev.message_type === 'group' &&
-      String(ev.group_id) === opts.groupId &&
+      gameplay &&
       st.active &&
       spect.ids.size > 0 &&
       !admins.has(uid) &&
@@ -1414,7 +1650,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     ) {
       if (dedupe(`${ev.group_id}:${ev.message_id ?? `${uid}:${Date.now()}`}`)) return;
       const via = st.active;
-      const job = () => punishSpectator(via, uid, nick, ev.message_id);
+      const target = { game: st.game?.id, group: fromGroup! };
+      const job = () => punishSpectator(via, uid, nick, ev.message_id, target);
       inbound = inbound.then(job, job).catch((e) => log(`[referee] 旁观禁言失败：${errMsg(e)}`));
       return;
     }
@@ -1445,9 +1682,13 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     } else if (myIds().has(uid)) {
       return; // 本进程自己账号发的话
     } else if (ev.message_type === 'group') {
-      if (String(ev.group_id) !== opts.groupId) return;
+      if (!gameplay && !(parent && plainText.startsWith(prefix))) return;
       if (dedupe(`${ev.group_id}:${ev.message_id ?? `${uid}:${cq}`}`)) return;
-      job = () => handleGroup(uid, nick, cq);
+      const game = st.game?.id;
+      job = async () => {
+        if (!parent && (st.game?.id !== game || gameGroup() !== fromGroup)) return;
+        await handleGroup(uid, nick, cq, fromGroup!);
+      };
     } else if (ev.message_type === 'private') {
       // 夜间行动是私聊「本局裁判」：只认发给正在主持的那个账号的私聊
       if (st.active && v !== st.active) return;
@@ -1471,24 +1712,35 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     return false;
   }
 
+  type ModerationTarget = { game: string | undefined; group: string };
+  const moderationCurrent = (target: ModerationTarget) =>
+    st.game?.id === target.game && gameGroup() === target.group;
+
+  // Fluxer maps set_group_ban to a community-wide timeout, even given a
+  // thread ID. Track only sanctions actually imposed on the parent route.
   /** 夜里说话的存活 AI 玩家：撤回 + 禁言到天亮（禁不了就提醒一次）。 */
-  async function punishQuiet(v: Voice, uid: string, nick: string, messageId: unknown): Promise<void> {
+  async function punishQuiet(v: Voice, uid: string, nick: string, messageId: unknown, target: ModerationTarget): Promise<void> {
+    if (!moderationCurrent(target)) return;
     if (!quiet.ids.has(uid)) return;
     const recalled = await recall(v, messageId, `${uid} 的夜间消息`);
-    if (quiet.muted.has(uid)) return;
+    if (!moderationCurrent(target)) return;
+    const mayBan = target.group === opts.groupId;
+    if (mayBan && quiet.muted.has(uid)) return;
     let banned = false;
-    try {
-      await v.onebot.call('set_group_ban', { group_id: Number(opts.groupId), user_id: Number(uid), duration: 3600 });
-      quiet.muted.add(uid);
-      banned = true;
-    } catch (e) {
-      log(`[referee] 禁言 ${uid} 失败：${errMsg(e)}`);
+    if (mayBan) {
+      try {
+        await v.onebot.call('set_group_ban', { group_id: Number(target.group), user_id: Number(uid), duration: 3600 });
+        quiet.muted.add(uid);
+        banned = true;
+      } catch (e) {
+        log(`[referee] 禁言 ${uid} 失败：${errMsg(e)}`);
+      }
     }
     log(`[referee] ${nick}(${uid}) 夜间在群里说话：${recalled ? '已撤回' : '未撤回'}，${banned ? '已禁言' : '未禁言'}`);
     if (!banned && quiet.warned.has(uid)) return;
     quiet.warned.add(uid);
     const name = sanitizeNick(nick);
-    await sendGroupAs(v, [
+    await sendRound(v, [
       {
         type: 'text',
         data: {
@@ -1497,7 +1749,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             : `⚠️ ${name} 天黑后请不要在群里说话${recalled ? '（消息已撤回）' : ''}。`,
         },
       },
-    ]);
+    ], target.group);
   }
 
   /** 轮到的 bot 在群里说话：等一会儿（它可能是先调用工具、再自己发群），还没交就 @ 它提醒一次 */
@@ -1510,7 +1762,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       if (stopped || st.active !== v || turn.key !== key || !turn.ids.has(uid) || turn.reminded.has(uid)) return;
       turn.reminded.add(uid);
       log(`[referee] ${nick}(${uid}) 轮到它时在群里说话，但没调用工具：已提醒`);
-      sendGroupAs(v, [
+      sendRound(v, [
         { type: 'at', data: { qq: uid } },
         { type: 'text', data: { text: ' ⏰ 轮到你了，但程序没收到：在群里直接说的话不算数。发言请调用 speak 工具（投票、行动用 act），否则到时会按超时处理。' } },
       ]).catch((e) => log(`[referee] 提醒失败：${errMsg(e)}`));
@@ -1564,7 +1816,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (web.warned.has(uid)) return;
     web.warned.add(uid);
     const where = web.humans.has(uid) ? '发言请在你的座位网页上发' : '发言请用 speak';
-    await sendGroupAs(v, [
+    await sendRound(v, [
       { type: 'text', data: { text: `⚠️ ${sanitizeNick(nick)}：对局在网页上进行，${where}，不要在群里说话${recalled ? '（消息已撤回）' : ''}。` } },
     ]);
   }
@@ -1582,24 +1834,29 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
 
   /** 没参加本局的人在群里插话：撤回 + 禁言到对局结束（禁不了就提醒一次）。 */
-  async function punishSpectator(v: Voice, uid: string, nick: string, messageId: unknown): Promise<void> {
+  async function punishSpectator(v: Voice, uid: string, nick: string, messageId: unknown, target: ModerationTarget): Promise<void> {
+    if (!moderationCurrent(target)) return;
     if (spect.ids.size === 0 || spect.ids.has(uid)) return;
     const recalled = await recall(v, messageId, `旁观者 ${uid} 的消息`);
+    if (!moderationCurrent(target)) return;
+    const mayBan = target.group === opts.groupId;
     const since = spect.muted.get(uid);
-    if (since !== undefined && Date.now() - since < (SPECT_BAN_S - 60) * 1000) return;
+    if (mayBan && since !== undefined && Date.now() - since < (SPECT_BAN_S - 60) * 1000) return;
     let banned = false;
-    try {
-      await v.onebot.call('set_group_ban', { group_id: Number(opts.groupId), user_id: Number(uid), duration: SPECT_BAN_S });
-      spect.muted.set(uid, Date.now());
-      banned = true;
-    } catch (e) {
-      log(`[referee] 禁言旁观者 ${uid} 失败：${errMsg(e)}`);
+    if (mayBan) {
+      try {
+        await v.onebot.call('set_group_ban', { group_id: Number(target.group), user_id: Number(uid), duration: SPECT_BAN_S });
+        spect.muted.set(uid, Date.now());
+        banned = true;
+      } catch (e) {
+        log(`[referee] 禁言旁观者 ${uid} 失败：${errMsg(e)}`);
+      }
     }
     log(`[referee] 没参加本局的 ${nick}(${uid}) 在群里说话：${recalled ? '已撤回' : '未撤回'}，${banned ? '已禁言' : '未禁言'}`);
     if (quiet.warned.has(uid) || spect.warned.has(uid)) return;
     spect.warned.add(uid);
     const name = sanitizeNick(nick);
-    await sendGroupAs(v, [
+    await sendRound(v, [
       {
         type: 'text',
         data: {
@@ -1608,7 +1865,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             : `⚠️ ${name} 没有参加本局，对局中请不要插话${recalled ? '（消息已撤回）' : ''}。`,
         },
       },
-    ]);
+    ], target.group);
   }
 
   /** 按引擎给的 participant_ids 更新本局参与者；对局结束（空名单）时解除所有旁观禁言。 */
@@ -1665,7 +1922,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     return result;
   }
 
-  async function updateBoard(v: Voice, step: Json): Promise<void> {
+  async function updateBoard(v: Voice, step: Json, group: string): Promise<void> {
     const phase = step.phase;
     // 旧版引擎未提供 phase_id，可按显示字段识别阶段。
     const ended = step.status === 'ended' || step.status === 'aborted';
@@ -1685,7 +1942,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       if (await sendCard('edit_msg', cards.board.sender, { message_id: cards.board.id, embeds })) cards.phase = key;
     } else {
       const sender = sendable(v);
-      const response = await sendCard('fluxer_send_embed', sender, { group_id: opts.groupId, embeds });
+      const response = await sendCard('fluxer_send_embed', sender, { group_id: group, embeds });
       if (response) {
         if (typeof response.message_id === 'string' || typeof response.message_id === 'number') {
           cards.board = { sender, id: response.message_id };
@@ -1698,14 +1955,14 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
-  async function deliver(v: Voice, d: Json): Promise<void> {
+  async function deliver(v: Voice, d: Json, group?: string): Promise<void> {
     // 网页舞台的镜像发言：能用 bot 本人的号说话，就用本人的号发原文（群里看起来就是她在说）
     if (d.to === 'group' && d.voice?.qq) {
       const own = voiceOf(String(d.voice.qq));
       if (own && own.onebot.connected) {
         const text = Array.isArray(d.voice.message) ? d.voice.message.map((x: Json) => (x?.type === 'text' ? String(x.data?.text ?? '') : '')).join('') : String(d.voice.message ?? '');
         web.sent.push({ uid: own.id, text, at: Date.now() });
-        await sendGroupAs(own, d.voice.message);
+        await sendRound(own, d.voice.message, group, opts.threadPerGame);
         return;
       }
     }
@@ -1715,7 +1972,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       const until = wf.since + postWaitMs;
       while (!stopped && Date.now() < until && (lastGroupPost.get(String(wf.qq)) ?? 0) < wf.since - 1000) await pause(500);
     }
-    if (d.to === 'group') await sendGroupAs(v, d.message);
+    if (d.to === 'group') await sendRound(v, d.message, group, opts.threadPerGame);
     else if (d.to === 'private') {
       if (cards.enabled && d.category === 'role') {
         const embeds = [{ title: '身份牌', description: String(d.text ?? '') }];
@@ -1785,6 +2042,30 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
         }
         if (cards.gameId !== cur.id) cards = { gameId: cur.id, enabled: Boolean(opts.embedCards) };
         const args: Json = { game_id: cur.id, wait_seconds: recovering ? 0 : stepWait, format: 'onebot', inline_images: true, host_id: hostId };
+        // Resolve the route BEFORE the first step: referee_step advances
+        // the engine cursor and can open the next phase.
+        if (opts.threadPerGame) {
+          if (!(await openRound(active, cur.id))) {
+            await idle(1000);
+            if (!stopped) await refreshGame();
+            continue;
+          }
+          if (st.game?.id !== cur.id || st.active !== active) continue;
+          if (round?.drained) {
+            draining = true;
+            try {
+              await closeRound(active, cur.id);
+            } finally {
+              draining = false;
+            }
+            clearUndelivered();
+            st.game = null;
+            st.active = null;
+            st.lastSeq = -1;
+            continue;
+          }
+          args.since_seq = round!.seq;
+        }
         if (opts.reactionVote) args.reaction_vote = true;
         if (cards.enabled) args.include_board = true;
         let r = await active.engine.call('referee_step', args, (stepWait + 40) * 1000);
@@ -1796,6 +2077,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
           await idle(5000);
           continue;
         }
+        if (recovering && opts.threadPerGame) recovering = false;
         if (recovering) {
           recovering = false;
           // 传输失败后的第一次调用：响应若在途中丢过，引擎游标会越过没发出的消息，用 since_seq 补发
@@ -1807,24 +2089,37 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
             r = await active.engine.call('referee_step', { ...args, wait_seconds: 0, since_seq: st.lastSeq }, 30_000);
           }
         }
-        const results = await Promise.allSettled([
-          deliverStep(active, r), updatePoll(active, cur.id, r),
-        ]);
-        for (const result of results) if (result.status === 'rejected') throw result.reason;
-        if (cards.enabled) {
-          try {
-            await updateBoard(active, r);
-          } catch (e) {
-            log(`[referee] 局面卡更新失败：${errMsg(e)}`);
+        if (opts.threadPerGame && (st.game?.id !== cur.id || st.active !== active)) continue;
+        draining = opts.threadPerGame === true;
+        try {
+          const target = opts.threadPerGame ? routeFor(cur.id) : undefined;
+          if (opts.threadPerGame && target === undefined) throw new Error('未确认本局投递目标');
+          const group = target ?? opts.groupId;
+          const results = await Promise.allSettled([
+            deliverStep(active, cur.id, r, target), updatePoll(active, cur.id, r, group),
+          ]);
+          for (const result of results) if (result.status === 'rejected') throw result.reason;
+          if (cards.enabled) {
+            try {
+              await updateBoard(active, r, group);
+            } catch (e) {
+              log('[referee] 局面卡更新失败：' + errMsg(e));
+            }
           }
-        }
-        if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
-        if (r.finished) {
-          log(`[referee] 对局 ${cur.id} 结束，消息已全部发出`);
-          clearUndelivered();
-          st.game = null;
-          st.active = null;
-          st.lastSeq = -1;
+          if (quiet.ids.size > 0 && quiet.activeAt === Infinity) quiet.activeAt = Date.now() + quietGrace;
+          if (r.finished) {
+            if (opts.threadPerGame && round?.game === cur.id) {
+              saveRound({ ...round, drained: true });
+              await closeRound(active, cur.id);
+            }
+            log(`[referee] 对局 ${cur.id} 结束，消息已全部发出`);
+            clearUndelivered();
+            st.game = null;
+            st.active = null;
+            st.lastSeq = -1;
+          }
+        } finally {
+          draining = false;
         }
       } catch (e) {
         if (stopped) break;
