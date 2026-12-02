@@ -19,12 +19,13 @@ const HELP = `bot-game-referee ${VERSION} —— bot-game-mcp 的代码裁判（
   bot-game-referee --url http://主机:7700/mcp --key 密钥|--key-file 文件 --onebot ws://127.0.0.1:3001/ --group 群号
                    [--onebot-token-file 文件] [--admins QQ,QQ] [--bots QQ,QQ] [--bot-commands] [--main-plays] [--options '{"nudge_ai":true}']
                    [--prefix /桌游] [--wait 25] [--auto-start 60] [--lobby-timeout 600]
-                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--embed-cards] [--follower] [--no-night-mute] [--no-spectator-mute]
+                   [--voices voices.json] [--host-id 标识] [--no-self-in-pool] [--wheel-font unifont.hex.gz] [--no-wheel] [--embed-cards] [--npc-webhook] [--follower] [--no-night-mute] [--no-spectator-mute]
                    [--key-issuer QQ --issuer-key-file 管理员密钥文件 --public-url https://主机/mcp [--max-keys 3]]
                    [--city [--city-keywords 晴空都,进城] [--city-cooldown 60] [--city-silent] [--city-open-private]]
 
   用一个或多个 OneBot v11 账号（正向 WebSocket）把引擎的消息发到群里和私聊里，转交真人消息，响应「/桌游」指令。
   它只用裁判能用的那几个工具，没有任何能影响结果的接口。
+  --npc-webhook：用具名 webhook 发送引擎标记的公开 NPC 和旁白台词（默认关闭）。
   --reaction-vote：公开投票时真人可用数字表情投票、改票和撤票。
   --bot-commands：允许 --bots 里的账号发「/桌游 <游戏>」开房、「/桌游 开局」开局（中止仍只有管理员能用）。
   --main-plays：主账号也参赛。开房时不自动当裁判候选，由它自己的模型 join_game 报名当玩家，报名了就进抽签池；
@@ -98,6 +99,7 @@ async function main(argv: string[]): Promise<void> {
       'thread-state-file': { type: 'string' },
       'no-night-mute': { type: 'boolean' },
       'no-spectator-mute': { type: 'boolean' },
+      'npc-webhook': { type: 'boolean' },
       'reaction-vote': { type: 'boolean' },
       'bot-commands': { type: 'boolean' },
       'main-plays': { type: 'boolean' },
@@ -168,6 +170,7 @@ async function main(argv: string[]): Promise<void> {
     engineGroupId,
     admins: list(str('admins') ?? process.env.BOTGAME_ADMINS),
     bots: list(str('bots') ?? process.env.BOTGAME_BOTS),
+    npcWebhook: Boolean(values['npc-webhook']),
     reactionVote: Boolean(values['reaction-vote']),
     botCommands: Boolean(values['bot-commands']),
     mainPlays: Boolean(values['main-plays']),

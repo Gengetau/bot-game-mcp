@@ -111,6 +111,13 @@ export interface TeamPrivateDelivery {
   chat_phase_id?: number;
 }
 
+/** 公开 NPC 或旁白台词的显式说话人（供支持 webhook 的裁判使用，可选）。 */
+export interface DeliverySpeaker {
+  kind: 'npc' | 'narrator';
+  name: string;
+  avatar_url?: string;
+}
+
 /** 需要裁判发到 QQ 的消息（群消息或给真人的私聊）。 */
 export interface Delivery {
   seq: number;
@@ -125,6 +132,8 @@ export interface Delivery {
   category: DeliveryCategory;
   /** 仅裁判可读的阵营私信元数据；不进入玩家事件日志。 */
   team_private?: TeamPrivateDelivery;
+  /** 公开 NPC 或旁白台词的显式说话人（仅用于非镜像、非私聊的公开群投递）。 */
+  speaker?: DeliverySpeaker;
   /**
    * 自己发群的 bot 刚提交了发言：裁判发这条之前，最好先等这个 QQ 的发言真的出现在群里
    * （bot 发群可能比引擎记录晚几十秒），等不到也最多等到 since + 60 秒。
