@@ -14,9 +14,9 @@ import { commonOptionShape, commonOptionsHelp, secondsOption } from '../../core/
 import type { GameDefinition } from '../../core/registry.js';
 import { shuffle } from '../../core/rng.js';
 import { cleanSpeech, formatDuration, isEndSpeech, isSkipWord, normalizeText, resolveSeat, splitTrailingEnd, stripTrailing } from '../../core/text.js';
-import type { ActionInput, ActionMeta, ActionSpec, PendingRequest, Seat, ViewSection } from '../../core/types.js';
+import type { ActionInput, ActionMeta, ActionSpec, DeliverySpeaker, PendingRequest, Seat, ViewSection } from '../../core/types.js';
 import type { AssetStore } from '../../core/assets.js';
-import { actRounds, packAssets, type PackClue, type PackQuestion, type ScriptLibrary, type ScriptPack } from './pack.js';
+import { actRounds, packAssets, type PackClue, type PackPublicLine, type PackQuestion, type ScriptLibrary, type ScriptPack } from './pack.js';
 import {
   CAST_PUBLIC_INLINE,
   castNeedsClip,
@@ -62,7 +62,7 @@ import {
 } from './view-limits.js';
 
 export { directoryLibrary, emptyLibrary, memoryLibrary, packAssets, packSchema, packWarnings, parsePack } from './pack.js';
-export type { PackClue, PackQuestion, PackSummary, ScriptLibrary, ScriptPack } from './pack.js';
+export type { PackClue, PackPublicLine, PackQuestion, PackSummary, ScriptLibrary, ScriptPack } from './pack.js';
 
 const optionsSchema = z.object({
   ...commonOptionShape,
@@ -281,9 +281,33 @@ export function createJubenshaDefinition(
       this.state.agenda.unshift(...steps);
     }
 
-    private announceLong(text: string, kind = 'announce'): void {
+    private narratorSpeaker(): DeliverySpeaker {
+      const n = this.pack.narrator;
+      const name = n?.name?.trim() || '旁白';
+      const avatar = n?.avatar_url?.trim();
+      return avatar ? { kind: 'narrator', name, avatar_url: avatar } : { kind: 'narrator', name };
+    }
+
+    private announceLong(text: string, kind = 'announce', speaker?: DeliverySpeaker): void {
       // 长文本（剧本规则、幕文本、真相）只在网页上看，不往群里镜像
-      for (const part of chunkText(text)) this.announce(part, { kind, mirror: false });
+      for (const part of chunkText(text)) this.announce(part, { kind, mirror: false, ...(speaker ? { speaker } : {}) });
+    }
+
+    private formatPublicLine(line: PackPublicLine): string {
+      return line.kind === 'npc' ? `【${line.name}】${line.text}` : line.text;
+    }
+
+    private announcePublicLines(lines?: readonly PackPublicLine[]): void {
+      if (!lines?.length) return;
+      for (const line of lines) {
+        const avatar = line.avatar_url?.trim();
+        const speaker: DeliverySpeaker = { kind: line.kind, name: line.name, ...(avatar ? { avatar_url: avatar } : {}) };
+        const prefix = line.kind === 'npc' ? `【${line.name}】` : '';
+        const maxBody = Math.max(100, MAX_CHUNK - prefix.length);
+        for (const part of chunkText(line.text, maxBody)) {
+          this.announce(`${prefix}${part}`, { kind: 'narration', mirror: false, speaker });
+        }
+      }
     }
 
     private tellLong(seat: Seat, text: string, kind: string): void {
@@ -403,7 +427,8 @@ export function createJubenshaDefinition(
             : `🎬 你是本局 DM。你的视图（get_my_view 的 you）里有待答提问、角色表、凶手和目录 you.sections；主持手册、真相、FAQ 太长时只给开头，全文、各角色剧本、各幕私密内容、线索全文用 get_my_view({"section":…}) 按需取，不知道在哪一段就用 "find:关键词"。开局先读一遍主持手册。${tail}`;
         this.tell(host, brief, { kind: 'dm_brief', category: 'role' });
       }
-      if (pack.intro) this.announceLong(`📖 ${pack.intro}`, 'narration');
+      if (pack.intro) this.announceLong(`📖 ${pack.intro}`, 'narration', this.narratorSpeaker());
+      this.announcePublicLines(pack.intro_lines);
       this.announceImages(pack.intro_images, 'narration');
       this.proceed();
     }
@@ -492,7 +517,8 @@ export function createJubenshaDefinition(
       this.state.asks = {};
       this.rec.round = i + 1;
       this.announce(`🎬 ${act.title}`, { kind: 'act' });
-      if (act.public) this.announceLong(act.public, 'narration');
+      if (act.public) this.announceLong(act.public, 'narration', this.narratorSpeaker());
+      this.announcePublicLines(act.public_lines);
       this.announceImages(act.public_images, 'narration');
       for (const s of this.playerSeats()) {
         const k = this.state.cast[String(s)]!;
@@ -986,7 +1012,9 @@ export function createJubenshaDefinition(
     private finishGame(): void {
       const out = this.state.outcome ?? { solved: false, top: [] };
       const ending = out.solved ? this.pack.endings.solved : this.pack.endings.unsolved;
-      if (ending) this.announceLong(`🎬 ${ending}`, 'narration');
+      const endingLines = out.solved ? this.pack.endings.solved_lines : this.pack.endings.unsolved_lines;
+      if (ending) this.announceLong(`🎬 ${ending}`, 'narration', this.narratorSpeaker());
+      this.announcePublicLines(endingLines);
       this.announceLong(`📜 真相：\n${this.pack.truth}`, 'truth');
       this.announceImages(this.pack.truth_images, 'truth');
       if (this.state.search && this.options.reveal_unfound) {
@@ -1230,13 +1258,15 @@ export function createJubenshaDefinition(
     private dmActBody(i: number): { title: string; body: string } {
       const s = this.state;
       const a = s.pack.acts[i]!;
+      const linesText = a.public_lines?.length ? a.public_lines.map((l) => this.formatPublicLine(l)).join('\n') : '';
+      const pub = [a.public, linesText].filter(Boolean).join('\n');
       const priv = this.playerSeats()
         .map((x) => {
           const r = this.roleOf(x)!;
           return a.private[r.key] ? `\n\n【${x}号 ${r.name}·私密】\n${a.private[r.key]}` : '';
         })
         .join('');
-      return { title: `第 ${i + 1} 幕「${a.title}」${i < s.unlocked ? '' : '（还没解锁）'}`, body: `【公开】\n${a.public || '（无）'}${priv}` };
+      return { title: `第 ${i + 1} 幕「${a.title}」${i < s.unlocked ? '' : '（还没解锁）'}`, body: `【公开】\n${pub || '（无）'}${priv}` };
     }
 
     private dmClueBody(c: PackClue): { title: string; body: string } {
@@ -1315,7 +1345,9 @@ export function createJubenshaDefinition(
         out.push({ section: `role:${x}`, where: `${x}号【${r.name}】角色剧本`, text: `${r.public}\n${r.script}${r.confession ? `\n${r.confession}` : ''}` });
       }
       s.pack.acts.forEach((a, i) => {
-        out.push({ section: `act:${i + 1}`, where: `第 ${i + 1} 幕·公开`, text: a.public });
+        const linesText = a.public_lines?.length ? a.public_lines.map((l) => this.formatPublicLine(l)).join('\n') : '';
+        const pub = [a.public, linesText].filter(Boolean).join('\n');
+        out.push({ section: `act:${i + 1}`, where: `第 ${i + 1} 幕·公开`, text: pub });
         for (const x of this.playerSeats()) {
           const r = this.roleOf(x)!;
           if (a.private[r.key]) out.push({ section: `act:${i + 1}`, where: `第 ${i + 1} 幕·${x}号私密`, text: a.private[r.key]! });
@@ -1555,6 +1587,7 @@ export function createJubenshaDefinition(
             title: a.title,
             unlocked: i < s.unlocked,
             public: a.public,
+            ...(a.public_lines?.length ? { public_lines: a.public_lines } : {}),
             private: a.private,
             ...(a.public_images.length || Object.keys(a.private_images).length ? { public_images: a.public_images, private_images: a.private_images } : {}),
           })),

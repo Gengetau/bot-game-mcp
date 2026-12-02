@@ -46,6 +46,8 @@ export interface RefereeOptions {
   onebotUrl: string;
   /** OneBot access_token（作为 access_token 查询参数发送） */
   onebotToken?: string;
+  /** 用 webhook 发送带显式说话人标记的公开台词。 */
+  npcWebhook?: boolean;
   /** 只服务这个群 */
   groupId: string;
   /** Engine-side game group. Defaults to the OneBot group for existing setups. */
@@ -342,6 +344,28 @@ class OneBotActionError extends Error {
   constructor(readonly retcode: number, readonly wording: string) {
     super(`OneBot 返回 ${retcode}：${wording}`);
   }
+}
+
+type NpcLine = { gameId: string; seq?: number; name: string; content: string; avatarUrl?: string };
+
+function publicNpcLine(d: Json, gameId: string, engineGroupId: string): NpcLine | undefined {
+  const speaker = d.speaker;
+  if (d.to !== 'group' || String(d.group_id) !== engineGroupId || d.voice || d.mirror) return;
+  if (!speaker || typeof speaker !== 'object') return;
+  if (speaker.kind !== 'npc' && speaker.kind !== 'narrator') return;
+  if (typeof speaker.name !== 'string' || !speaker.name.trim()) return;
+  if (speaker.avatar_url !== undefined && typeof speaker.avatar_url !== 'string') return;
+  if (!Array.isArray(d.message) || !d.message.every((s: Json) => s?.type === 'text' && typeof s.data?.text === 'string')) return;
+  const name = speaker.name.trim();
+  let content = d.message.map((s: Json) => s.data.text).join('');
+  if (!content.trim()) return;
+  const prefix = `【${name}】`;
+  if (content.startsWith(prefix) && content.slice(prefix.length).trim()) {
+    content = content.slice(prefix.length);
+  }
+  const seq = typeof d.seq === 'number' && Number.isSafeInteger(d.seq) && d.seq > 0 ? d.seq : undefined;
+  const avatarUrl = typeof speaker.avatar_url === 'string' && speaker.avatar_url.trim() ? speaker.avatar_url.trim() : undefined;
+  return { gameId, ...(seq !== undefined ? { seq } : {}), name, content, ...(avatarUrl ? { avatarUrl } : {}) };
 }
 
 class OneBot {
@@ -663,24 +687,63 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (!Array.isArray(message) || !message.some((m: Json) => m?.type === 'at')) return null;
     return message.map((m: Json) => (m?.type === 'at' ? { type: 'text', data: { text: `@${String(m.data?.qq ?? '')}` } } : m));
   };
-  const sendGroupAs = (v: Voice, message: unknown, groupId = opts.groupId, strict = false) =>
+  const onebotGroupId = (id: string): number | string => {
+    const n = Number(id);
+    return /^\d+$/.test(id) && Number.isSafeInteger(n) ? n : id;
+  };
+  let webhookDisabledGame: string | undefined;
+  const sendGroupAs = (v: Voice, message: unknown, groupId = opts.groupId, strict = false, line?: NpcLine) =>
     enqueue(async () => {
       const via = sendable(v);
       try {
+        if (line) {
+          if (webhookDisabledGame !== line.gameId) {
+            if (!via.onebot.connected) throw new OneBotNotSent('OneBot 未连接');
+            markWebhookAttempting(line.gameId, line.seq);
+            try {
+              await via.onebot.call('fluxer_webhook_send', {
+                group_id: groupId,
+                name: line.name,
+                content: line.content,
+                ...(line.avatarUrl ? { avatar_url: line.avatarUrl } : {}),
+              });
+              // ACK 后保留在途标记并记为已确认，交由 deliverStep 用一次 saveRound 原子推进游标并清标记
+              markWebhookConfirmed(line.gameId, line.seq);
+              return;
+            } catch (e) {
+              if (e instanceof OneBotNotSent) {
+                clearWebhookAttempting(line.gameId, line.seq);
+                throw e;
+              }
+              if (e instanceof OneBotActionError && (e.retcode === 1403 || e.retcode === 1404)) {
+                clearWebhookAttempting(line.gameId, line.seq);
+                webhookDisabledGame = line.gameId;
+                log(`[referee] 对局 ${line.gameId} webhook 返回 ${e.retcode}，切换到文字`);
+              } else {
+                // 1503、超时、发送后断线或其余未知错误：无法证实未发送，记录未知，不转文字也不盲重发
+                recordWebhookUnknown(line.gameId, line.seq, errMsg(e));
+                return;
+              }
+            }
+          }
+          message = [{ type: 'text', data: { text: `【${line.name}】${line.content}` } }];
+        }
+        const targetGroup = line ? onebotGroupId(groupId) : Number(groupId);
         try {
-          await via.onebot.call('send_group_msg', { group_id: Number(groupId), message });
+          await via.onebot.call('send_group_msg', { group_id: targetGroup, message });
         } catch (e) {
           // 有一个 @ 的号解析不了（不在群里、QQ 侧查不到），整条消息都会被拒：把 @ 换成纯文字再发一次
           const plain = withoutAt(message);
           if (!plain || (strict && !(e instanceof OneBotActionError))) throw e;
           log(`[referee] 群消息发送失败（${via.name || via.id}）：${errMsg(e)}，去掉 @ 重发`);
-          await via.onebot.call('send_group_msg', { group_id: Number(groupId), message: plain });
+          await via.onebot.call('send_group_msg', { group_id: targetGroup, message: plain });
         }
       } catch (e) {
         if (strict) throw e;
         log(`[referee] 群消息发送失败（${via.name || via.id}）：${errMsg(e)}`);
+      } finally {
+        await pause(sendGap);
       }
-      await pause(sendGap);
     });
   /**
    * 私聊（好友和临时会话）都发不出去的消息先存着：QQ 只有对方先发起过临时会话才能回，
@@ -749,6 +812,9 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     route: 'new' | 'pending' | 'parent' | 'thread';
     group?: string;
     seq: number;
+    webhookAttemptingSeq?: number;
+    webhookConfirmedSeq?: number;
+    webhookUnknownSeqs?: number[];
     start?: string;
     announced?: NoticeState;
     resultAnnounced?: NoticeState;
@@ -773,7 +839,10 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     if (x === null) return undefined;
     if (!x || typeof x.game !== 'string' || !x.game || !Number.isSafeInteger(x.seq) || x.seq < 0
       || !['new', 'pending', 'parent', 'thread'].includes(x.route)
-      || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))) {
+      || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))
+      || (x.webhookAttemptingSeq !== undefined && (!Number.isSafeInteger(x.webhookAttemptingSeq) || x.webhookAttemptingSeq <= 0))
+      || (x.webhookConfirmedSeq !== undefined && (!Number.isSafeInteger(x.webhookConfirmedSeq) || x.webhookConfirmedSeq <= 0))
+      || (x.webhookUnknownSeqs !== undefined && (!Array.isArray(x.webhookUnknownSeqs) || !x.webhookUnknownSeqs.every((n: unknown) => Number.isSafeInteger(n) && Number(n) > 0)))) {
       throw new Error('话题串状态文件无效，停止以免重复建串');
     }
     return x;
@@ -790,6 +859,41 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
     round = value;
   }
+  function markWebhookAttempting(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      saveRound({ ...round, webhookAttemptingSeq: seq, webhookConfirmedSeq: undefined });
+    }
+  }
+  function markWebhookConfirmed(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      saveRound({ ...round, webhookAttemptingSeq: seq, webhookConfirmedSeq: seq });
+    }
+  }
+  function clearWebhookAttempting(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined
+      && (round.webhookAttemptingSeq === seq || round.webhookConfirmedSeq === seq)) {
+      saveRound({
+        ...round,
+        ...(round.webhookAttemptingSeq === seq ? { webhookAttemptingSeq: undefined } : {}),
+        ...(round.webhookConfirmedSeq === seq ? { webhookConfirmedSeq: undefined } : {}),
+      });
+    }
+  }
+  function recordWebhookUnknown(game: string, seq: number | undefined, why: string, advanceSeq = false): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      const unknown = round.webhookUnknownSeqs?.includes(seq)
+        ? round.webhookUnknownSeqs
+        : [...(round.webhookUnknownSeqs ?? []), seq];
+      saveRound({
+        ...round,
+        ...(advanceSeq ? { seq: Math.max(round.seq, seq) } : {}),
+        ...(round.webhookAttemptingSeq === seq ? { webhookAttemptingSeq: undefined } : {}),
+        ...(round.webhookConfirmedSeq === seq ? { webhookConfirmedSeq: undefined } : {}),
+        webhookUnknownSeqs: unknown,
+      });
+    }
+    log(`[referee] 对局 ${game} webhook${seq !== undefined ? `（seq=${seq}）` : ''}发送结果未知（${why}），不转文字也不重复发送`);
+  }
   const routeFor = (game: string | undefined): string | undefined => {
     if (round && round.game === game) {
       if (round.route === 'thread') return round.group;
@@ -801,8 +905,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   };
   const gameGroup = () => routeFor(st.game?.id);
   const textMessage = (text: string) => [{ type: 'text', data: { text } }];
-  const sendRound = (v: Voice, message: unknown, group = gameGroup(), strict = false) => {
-    if (group !== undefined) return sendGroupAs(v, message, group, strict);
+  const sendRound = (v: Voice, message: unknown, group = gameGroup(), strict = false, line?: NpcLine) => {
+    if (group !== undefined) return sendGroupAs(v, message, group, strict, line);
     if (strict) return Promise.reject(new Error('未确认本局投递目标'));
     return Promise.resolve();
   };
@@ -1560,15 +1664,52 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     for (const d of r.deliveries ?? []) {
       const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
       if (typeof d.seq === 'number' && d.seq <= prior) continue;
+      const summary = opts.threadPerGame && round?.game === game
+        ? (d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
+          && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
+          ? d.text.split('\n', 1)[0] : round.summary)
+        : undefined;
+      if (opts.threadPerGame && round?.game === game && typeof d.seq === 'number') {
+        if (round.webhookConfirmedSeq === d.seq) {
+          st.lastSeq = d.seq;
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            webhookConfirmedSeq: undefined,
+          });
+          continue;
+        }
+        if (round.webhookUnknownSeqs?.includes(d.seq)) {
+          st.lastSeq = d.seq;
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            ...(round.webhookConfirmedSeq === d.seq ? { webhookConfirmedSeq: undefined } : {}),
+          });
+          continue;
+        }
+        if (round.webhookAttemptingSeq === d.seq) {
+          st.lastSeq = d.seq;
+          recordWebhookUnknown(game, d.seq, '重启前在途', true);
+          continue;
+        }
+      }
       if (!opts.threadPerGame && typeof d.seq === 'number') st.lastSeq = d.seq;
-      await deliver(active, d, group);
+      await deliver(active, d, game, group);
       if (opts.threadPerGame && typeof d.seq === 'number') {
         st.lastSeq = d.seq;
-        if (opts.threadPerGame && round?.game === game) {
-          const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
-            && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
-            ? d.text.split('\n', 1)[0] : round.summary;
-          saveRound({ ...round, seq: d.seq, summary });
+        if (round?.game === game) {
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            ...(round.webhookConfirmedSeq === d.seq ? { webhookConfirmedSeq: undefined } : {}),
+          });
         }
       }
     }
@@ -1955,7 +2096,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     }
   }
 
-  async function deliver(v: Voice, d: Json, group?: string): Promise<void> {
+  async function deliver(v: Voice, d: Json, gameId: string, group?: string): Promise<void> {
     // 网页舞台的镜像发言：能用 bot 本人的号说话，就用本人的号发原文（群里看起来就是她在说）
     if (d.to === 'group' && d.voice?.qq) {
       const own = voiceOf(String(d.voice.qq));
@@ -1972,7 +2113,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       const until = wf.since + postWaitMs;
       while (!stopped && Date.now() < until && (lastGroupPost.get(String(wf.qq)) ?? 0) < wf.since - 1000) await pause(500);
     }
-    if (d.to === 'group') await sendRound(v, d.message, group, opts.threadPerGame);
+    if (d.to === 'group') await sendRound(v, d.message, group, opts.threadPerGame, opts.npcWebhook ? publicNpcLine(d, gameId, engineGroupId) : undefined);
     else if (d.to === 'private') {
       if (cards.enabled && d.category === 'role') {
         const embeds = [{ title: '身份牌', description: String(d.text ?? '') }];

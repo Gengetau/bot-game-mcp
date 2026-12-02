@@ -4,9 +4,19 @@
  *  - cq     CQ 码字符串，如 [CQ:at,qq=123]（go-cqhttp / NapCat / LLOneBot 等 OneBot v11 实现）
  *  - onebot OneBot v11 消息段数组 [{type:'text',data:{text}}, {type:'at',data:{qq}}]
  */
-import type { Delivery, MessageSegment } from '../core/types.js';
+import type { Delivery, DeliverySpeaker, MessageSegment } from '../core/types.js';
 
 export type DeliveryFormat = 'text' | 'cq' | 'onebot';
+
+function renderSpeaker(d: Delivery): DeliverySpeaker | undefined {
+  if (d.target.type !== 'group' || d.noGate || d.voice || !d.speaker) return undefined;
+  const { kind, name, avatar_url } = d.speaker;
+  if (kind !== 'npc' && kind !== 'narrator') return undefined;
+  if (typeof name !== 'string' || !name.trim()) return undefined;
+  if (avatar_url !== undefined && typeof avatar_url !== 'string') return undefined;
+  const avatar = typeof avatar_url === 'string' ? avatar_url.trim() : '';
+  return avatar ? { kind, name: name.trim(), avatar_url: avatar } : { kind, name: name.trim() };
+}
 
 const escapeCqText = (s: string) => s.replace(/&/g, '&amp;').replace(/\[/g, '&#91;').replace(/\]/g, '&#93;');
 const escapeCqParam = (s: string) => escapeCqText(s).replace(/,/g, '&#44;');
@@ -45,6 +55,7 @@ export function renderDelivery(d: Delivery, format: DeliveryFormat) {
     d.target.type === 'group'
       ? { seq: d.seq, to: 'group' as const, group_id: d.target.groupId }
       : { seq: d.seq, to: 'private' as const, user_id: d.target.userId, nickname: d.target.name };
+  const speaker = renderSpeaker(d);
   // text 格式本应按纯文本发送；万一接入方把它当 CQ 码字符串发，也不让其中的「[CQ:」生效
   const message =
     format === 'cq' ? toCq(d.segments) : format === 'onebot' ? toOneBot(d.segments) : d.text.replace(/\[CQ:/gi, '［CQ:');
@@ -53,6 +64,7 @@ export function renderDelivery(d: Delivery, format: DeliveryFormat) {
     category: d.category,
     message,
     ...(d.target.type === 'private' && d.team_private ? { team_private: d.team_private } : {}),
+    ...(speaker ? { speaker } : {}),
     // cq / onebot 格式也附上纯文本：私聊里不能 @，接入方可以直接发 text
     ...(format !== 'text' ? { text: d.text } : {}),
     ...(format === 'text' && d.mentions.length ? { mentions: d.mentions.map((m) => ({ qq: m.id, name: m.name })) } : {}),

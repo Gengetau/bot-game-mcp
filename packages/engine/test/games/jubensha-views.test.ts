@@ -1204,10 +1204,18 @@ describe('与改前逐条相同：get_game_log、出箱、DM 的 lookup 与取�
         const diff = got.filter((x, i) => x.sha !== want[i]!.sha).map((x) => x.kind);
         for (const k of diff) expect(CHANGED_KINDS.has(k), `座位 ${p.seat} 的 ${k} 事件文字变了`).toBe(true);
       }
-      // 出箱：条数、编号、每条都相同
+      // 出箱：条数、编号、每条内容都相同（仅公开旁白多了可选 speaker: { kind: 'narrator', name: '旁白' }）
       expect(g.rec.outbox.map((d: any) => d.seq)).toEqual(b.outbox.map((d) => d.seq));
-      g.rec.outbox.forEach((d: any, i: number) => expect(sha256(d), `出箱第 ${i} 条`).toBe(b.outbox[i]!.sha));
+      g.rec.outbox.forEach((d: any, i: number) => expect(sha256(withoutNarratorSpeaker(d)), `出箱第 ${i} 条`).toBe(b.outbox[i]!.sha));
     });
+  }
+
+  function withoutNarratorSpeaker(d: any) {
+    if (!d.speaker) return d;
+    expect(d.target.type).toBe('group');
+    expect(d.speaker).toEqual({ kind: 'narrator', name: '旁白' });
+    const { speaker: _s, ...rest } = d;
+    return rest;
   }
 
   it('真人玩家的座位网页 private 每个阶段都与改前逐字相同，也等于 fullView；发给真人的出箱每条相同', async () => {
@@ -1219,7 +1227,7 @@ describe('与改前逐条相同：get_game_log、出箱、DM 的 lookup 与取�
     web.forEach((x, i) => expect(x.sha, `阶段 ${x.tag}`).toBe(b.web[i]!.sha));
     for (const x of web) expect(x.private).toEqual(x.full);
     expect(outbox.map((d) => d.seq)).toEqual(b.outbox.map((d) => d.seq));
-    outbox.forEach((d, i) => expect(sha256(d), `出箱第 ${i} 条`).toBe(b.outbox[i]!.sha));
+    outbox.forEach((d, i) => expect(sha256(withoutNarratorSpeaker(d)), `出箱第 ${i} 条`).toBe(b.outbox[i]!.sha));
     expect(game.rec.status).toBe(b.status);
   });
 
@@ -1227,7 +1235,7 @@ describe('与改前逐条相同：get_game_log、出箱、DM 的 lookup 与取�
     const b = base2['web-human-dm'] as Base2Web;
     const { outbox } = await driveWithHuman(true);
     expect(outbox.map((d) => d.seq)).toEqual(b.outbox.map((d) => d.seq));
-    const diff = outbox.map((d, i) => (sha256(d) === b.outbox[i]!.sha ? null : d)).filter((d) => d !== null) as any[];
+    const diff = outbox.map((d, i) => (sha256(withoutNarratorSpeaker(d)) === b.outbox[i]!.sha ? null : d)).filter((d) => d !== null) as any[];
     expect(diff.length).toBeLessThanOrEqual(1);
     for (const d of diff) expect(d.text).toContain('你是本局 DM');
   });

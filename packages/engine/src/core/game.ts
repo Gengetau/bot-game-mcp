@@ -23,6 +23,7 @@ import {
   type Audience,
   type Delivery,
   type DeliveryCategory,
+  type DeliverySpeaker,
   type DeliveryTarget,
   type GameRecord,
   type GameResult,
@@ -75,6 +76,8 @@ export interface AnnounceOptions {
   data?: Record<string, unknown>;
   delayMs?: number;
   category?: DeliveryCategory;
+  /** 公开 NPC 或旁白台词的显式说话人（仅用于非镜像、非图片的公开群投递）。 */
+  speaker?: DeliverySpeaker;
   /**
    * 网页舞台时往群里镜像什么：不写 = 第一行（带图的公告不镜像）；字符串 = 这段文字；false = 不镜像。
    * 群舞台忽略这个选项。
@@ -94,6 +97,15 @@ export interface TellOptions {
 const AT_RE = /\{@(\d+)\}/g;
 /** 限时短于这个值的阶段不发过半提醒。 */
 const REMIND_MIN_MS = 60_000;
+
+function normalizeSpeaker(s?: DeliverySpeaker): DeliverySpeaker | undefined {
+  if (!s || (s.kind !== 'npc' && s.kind !== 'narrator')) return undefined;
+  const name = typeof s.name === 'string' ? s.name.trim() : '';
+  if (!name) return undefined;
+  if (s.avatar_url !== undefined && typeof s.avatar_url !== 'string') return undefined;
+  const avatar = typeof s.avatar_url === 'string' ? s.avatar_url.trim() : '';
+  return avatar ? { kind: s.kind, name, avatar_url: avatar } : { kind: s.kind, name };
+}
 
 export abstract class BaseGame<S = any, O = any> {
   constructor(
@@ -337,7 +349,13 @@ export abstract class BaseGame<S = any, O = any> {
     category: DeliveryCategory,
     delayMs = 0,
     image?: ImageRef,
-    extra: { mirror?: boolean; keepAt?: boolean; voice?: { qq: string; text: string }; teamPrivate?: TeamPrivateDelivery } = {},
+    extra: {
+      mirror?: boolean;
+      keepAt?: boolean;
+      voice?: { qq: string; text: string };
+      teamPrivate?: TeamPrivateDelivery;
+      speaker?: DeliverySpeaker;
+    } = {},
   ): Delivery | null {
     // 统一出口：嵌入持续世界的小游戏不产生任何 QQ 消息（群消息、私聊、镜像、提醒一律不进 outbox）
     if (this.rec.delivery === 'embedded_web') return null;
@@ -355,6 +373,7 @@ export abstract class BaseGame<S = any, O = any> {
     const segments: MessageSegment[] = [...(image ? [{ type: 'image' as const, asset: image.asset, caption: image.caption }] : []), ...this.toSegments(text)];
     const notBefore = Math.max(now + delayMs, this.rec.notBeforeFloor);
     this.rec.notBeforeFloor = notBefore;
+    const speaker = target.type === 'group' && !extra.mirror && !extra.voice && !image ? normalizeSpeaker(extra.speaker) : undefined;
     const delivery: Delivery = {
       seq: ++this.rec.outboxSeq,
       createdAt: now,
@@ -368,6 +387,7 @@ export abstract class BaseGame<S = any, O = any> {
       ...(this.webStage && target.type === 'group' ? { noGate: true } : {}),
       ...(extra.voice ? { voice: extra.voice } : {}),
       ...(target.type === 'private' && extra.teamPrivate ? { team_private: extra.teamPrivate } : {}),
+      ...(speaker ? { speaker } : {}),
     };
     if (target.type === 'group') this.rec.awaitPost = null;
     this.rec.outbox.push(delivery);
@@ -381,7 +401,7 @@ export abstract class BaseGame<S = any, O = any> {
     this.addLog(opts.kind ?? 'announce', text, PUBLIC, data ? { data } : {});
     const group = { type: 'group' as const, groupId: this.rec.groupId };
     if (!this.webStage) {
-      this.pushDelivery(group, text, opts.category ?? 'announce', opts.delayMs ?? 0, opts.image);
+      this.pushDelivery(group, text, opts.category ?? 'announce', opts.delayMs ?? 0, opts.image, opts.speaker ? { speaker: opts.speaker } : {});
       return;
     }
     // 先把 @ 换成名字再截第一行，免得截断落在 @ 标记中间
