@@ -707,7 +707,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
                 content: line.content,
                 ...(line.avatarUrl ? { avatar_url: line.avatarUrl } : {}),
               });
-              clearWebhookAttempting(line.gameId, line.seq);
+              // ACK 后保留在途标记并记为已确认，交由 deliverStep 用一次 saveRound 原子推进游标并清标记
+              markWebhookConfirmed(line.gameId, line.seq);
               return;
             } catch (e) {
               if (e instanceof OneBotNotSent) {
@@ -812,6 +813,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     group?: string;
     seq: number;
     webhookAttemptingSeq?: number;
+    webhookConfirmedSeq?: number;
     webhookUnknownSeqs?: number[];
     start?: string;
     announced?: NoticeState;
@@ -839,6 +841,7 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       || !['new', 'pending', 'parent', 'thread'].includes(x.route)
       || (x.route === 'thread' && (typeof x.group !== 'string' || !validThreadId(x.group)))
       || (x.webhookAttemptingSeq !== undefined && (!Number.isSafeInteger(x.webhookAttemptingSeq) || x.webhookAttemptingSeq <= 0))
+      || (x.webhookConfirmedSeq !== undefined && (!Number.isSafeInteger(x.webhookConfirmedSeq) || x.webhookConfirmedSeq <= 0))
       || (x.webhookUnknownSeqs !== undefined && (!Array.isArray(x.webhookUnknownSeqs) || !x.webhookUnknownSeqs.every((n: unknown) => Number.isSafeInteger(n) && Number(n) > 0)))) {
       throw new Error('话题串状态文件无效，停止以免重复建串');
     }
@@ -858,12 +861,22 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
   }
   function markWebhookAttempting(game: string, seq: number | undefined): void {
     if (opts.threadPerGame && round?.game === game && seq !== undefined) {
-      saveRound({ ...round, webhookAttemptingSeq: seq });
+      saveRound({ ...round, webhookAttemptingSeq: seq, webhookConfirmedSeq: undefined });
+    }
+  }
+  function markWebhookConfirmed(game: string, seq: number | undefined): void {
+    if (opts.threadPerGame && round?.game === game && seq !== undefined) {
+      saveRound({ ...round, webhookAttemptingSeq: seq, webhookConfirmedSeq: seq });
     }
   }
   function clearWebhookAttempting(game: string, seq: number | undefined): void {
-    if (opts.threadPerGame && round?.game === game && seq !== undefined && round.webhookAttemptingSeq === seq) {
-      saveRound({ ...round, webhookAttemptingSeq: undefined });
+    if (opts.threadPerGame && round?.game === game && seq !== undefined
+      && (round.webhookAttemptingSeq === seq || round.webhookConfirmedSeq === seq)) {
+      saveRound({
+        ...round,
+        ...(round.webhookAttemptingSeq === seq ? { webhookAttemptingSeq: undefined } : {}),
+        ...(round.webhookConfirmedSeq === seq ? { webhookConfirmedSeq: undefined } : {}),
+      });
     }
   }
   function recordWebhookUnknown(game: string, seq: number | undefined, why: string, advanceSeq = false): void {
@@ -874,7 +887,8 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       saveRound({
         ...round,
         ...(advanceSeq ? { seq: Math.max(round.seq, seq) } : {}),
-        webhookAttemptingSeq: undefined,
+        ...(round.webhookAttemptingSeq === seq ? { webhookAttemptingSeq: undefined } : {}),
+        ...(round.webhookConfirmedSeq === seq ? { webhookConfirmedSeq: undefined } : {}),
         webhookUnknownSeqs: unknown,
       });
     }
@@ -1650,10 +1664,32 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
     for (const d of r.deliveries ?? []) {
       const prior = opts.threadPerGame ? round!.seq : st.lastSeq;
       if (typeof d.seq === 'number' && d.seq <= prior) continue;
+      const summary = opts.threadPerGame && round?.game === game
+        ? (d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
+          && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
+          ? d.text.split('\n', 1)[0] : round.summary)
+        : undefined;
       if (opts.threadPerGame && round?.game === game && typeof d.seq === 'number') {
+        if (round.webhookConfirmedSeq === d.seq) {
+          st.lastSeq = d.seq;
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            webhookConfirmedSeq: undefined,
+          });
+          continue;
+        }
         if (round.webhookUnknownSeqs?.includes(d.seq)) {
           st.lastSeq = d.seq;
-          saveRound({ ...round, seq: d.seq, webhookAttemptingSeq: undefined });
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            ...(round.webhookConfirmedSeq === d.seq ? { webhookConfirmedSeq: undefined } : {}),
+          });
           continue;
         }
         if (round.webhookAttemptingSeq === d.seq) {
@@ -1666,11 +1702,14 @@ export async function runReferee(opts: RefereeOptions): Promise<void> {
       await deliver(active, d, game, group);
       if (opts.threadPerGame && typeof d.seq === 'number') {
         st.lastSeq = d.seq;
-        if (opts.threadPerGame && round?.game === game) {
-          const summary = d.to === 'group' && d.category === 'announce' && typeof d.text === 'string'
-            && (d.text.startsWith('🏁 游戏结束！') || d.text.startsWith('⛔ 对局 '))
-            ? d.text.split('\n', 1)[0] : round.summary;
-          saveRound({ ...round, seq: d.seq, summary, webhookAttemptingSeq: undefined });
+        if (round?.game === game) {
+          saveRound({
+            ...round,
+            seq: d.seq,
+            summary,
+            ...(round.webhookAttemptingSeq === d.seq ? { webhookAttemptingSeq: undefined } : {}),
+            ...(round.webhookConfirmedSeq === d.seq ? { webhookConfirmedSeq: undefined } : {}),
+          });
         }
       }
     }
