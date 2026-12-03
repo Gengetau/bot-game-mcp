@@ -5,7 +5,7 @@
   "description": "小屋内核与晴空都城市引擎之间的桥接接口（服务器到服务器，前缀 /city/bridge/v1，Bearer 密钥）。本文件描述引擎当前实现的请求、回执、outbox 记录、结算清单和失败码。通用约定：1）request_id 必须匹配 ^[\\w.:-]{8,160}$，重试用同一个；2）payload_hash 可选，是「请求体去掉 request_id 和 payload_hash 之后」的规范化 JSON（键按字典序、无空白）的 SHA-256 十六进制，对不上返回 400 BAD_REQUEST / payload_hash_mismatch；3）桥接回执永久保存：同一个 request_id + 同样的内容返回原回执并带 replayed: true，同一个 request_id + 不同内容返回 409 CONFLICT / request_conflict；4）执行失败不留回执，修正后可以用同一个 request_id 再试；5）所有时间是 UTC 毫秒整数；6）outbox 按 seq 递增，内核按 record_id 去重。",
   "type": "object",
   "x-protocol": "city-bridge/1",
-  "x-mappings-version": 4,
+  "x-mappings-version": 5,
   "x-endpoints": [
     {
       "method": "GET",
@@ -370,6 +370,57 @@
         "aborted"
       ]
     },
+    "VisitErrand": {
+      "description": "零模型决策的城市差事（如买菜）：到达后由引擎按清单自动执行并写 errand_completed。",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "grocery"
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "house",
+            "self"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "type": "string",
+                "minLength": 1
+              },
+              "qty": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99
+              }
+            },
+            "required": [
+              "item",
+              "qty"
+            ]
+          }
+        },
+        "stay_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "auto_return": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "items"
+      ]
+    },
     "VisitPlan": {
       "type": "object",
       "properties": {
@@ -380,7 +431,26 @@
           "$ref": "#/$defs/TimeMs"
         },
         "return_by_ms": {
+          "description": "必须晚于 start_at_ms 和现在。",
           "$ref": "#/$defs/TimeMs"
+        },
+        "handover": {
+          "description": "交接模式：house 为常规小屋门口往返；depart_station 为步行至日和坂站后在车站出城结算；arrive_station 为从日和坂站直接进城后步行回小屋门口结算。",
+          "type": "string",
+          "enum": [
+            "house",
+            "depart_station",
+            "arrive_station"
+          ]
+        },
+        "station_dwell_minutes": {
+          "description": "车站交接时的站内停留分钟数（0..30）。",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "errand": {
+          "$ref": "#/$defs/VisitErrand"
         }
       },
       "required": [
@@ -407,9 +477,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（当前锁定为 4），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（当前锁定为 5），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "const": 4
+          "const": 5
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -465,24 +535,7 @@
           ]
         },
         "plan": {
-          "type": "object",
-          "properties": {
-            "destination": {
-              "$ref": "#/$defs/PlaceId"
-            },
-            "start_at_ms": {
-              "$ref": "#/$defs/TimeMs"
-            },
-            "return_by_ms": {
-              "description": "必须晚于 start_at_ms 和现在。",
-              "$ref": "#/$defs/TimeMs"
-            }
-          },
-          "required": [
-            "destination",
-            "start_at_ms",
-            "return_by_ms"
-          ]
+          "$ref": "#/$defs/VisitPlan"
         },
         "source_hold_ref": {
           "description": "内核侧冻结（T1）的引用，只记录（最多 160 字符）。",
@@ -681,6 +734,9 @@
         },
         {
           "$ref": "#/$defs/ActionFeedback"
+        },
+        {
+          "$ref": "#/$defs/ActionDo"
         }
       ]
     },
@@ -1330,6 +1386,28 @@
         "text"
       ]
     },
+    "ActionDo": {
+      "description": "桥上一次性城市活动（仅小屋室友可用，如泡澡 onsen、看书 reading、参拜 pray、散步 stroll 等）；写 activity_done，不写 body_effect。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "do"
+        },
+        "activity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        }
+      },
+      "required": [
+        "type",
+        "activity"
+      ]
+    },
     "Receipt": {
       "description": "桥接回执。永久保存；同一个 request_id + 同样内容重发返回原回执并带 replayed: true，内容不同返回 409 CONFLICT / request_conflict。state 是处理完之后访问的状态。",
       "type": "object",
@@ -1474,7 +1552,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "const": 4
+          "const": 5
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -1659,7 +1737,7 @@
       ]
     },
     "ActPayload": {
-      "description": "动作结果；形状随动作而不同，只有 status 稳定。completed：已完成；accepted：已受理（travel、go_home）；pending：结果未知，钱已锁住等对账（buy，reason = outcome_unknown）。常见字段：travel → trip；say → message_id、heard_by；buy → order_id、item、paid_yen、purse_yen；consume → consumed、effect_id；give → given、to；go_home → returning；open_table → table_id、game、min_players、max_players；join_table → table_id、players；start_table → table_id、game、game_id；game_act → table_id、message、game_status；leave_table → table_id；auction_bid → auction_id、item_id、bid_yen、held_yen、purse_yen；auction_view → auctions。",
+      "description": "动作结果；形状随动作而不同，只有 status 稳定。completed：已完成；accepted：已受理（travel、go_home）；pending：结果未知，钱已锁住等对账（buy，reason = outcome_unknown）。常见字段：travel → trip；say → message_id、heard_by；buy → order_id、receipt_id、item_key、item、paid_yen、purse_yen；consume → consumed、effect_id；give → given、to；do → activity_id、activity、label、place、minutes、paid_yen、purse_yen；go_home → returning；open_table → table_id、game、min_players、max_players；join_table → table_id、players；start_table → table_id、game、game_id；game_act → table_id、message、game_status；leave_table → table_id；auction_bid → auction_id、item_id、bid_yen、held_yen、purse_yen；auction_view → auctions。",
       "type": "object",
       "properties": {
         "status": {
@@ -2121,6 +2199,12 @@
         },
         {
           "$ref": "#/$defs/OutboxOrderRefunded"
+        },
+        {
+          "$ref": "#/$defs/OutboxActivityDone"
+        },
+        {
+          "$ref": "#/$defs/OutboxErrandCompleted"
         }
       ]
     },
@@ -2293,6 +2377,229 @@
         }
       ]
     },
+    "OutboxActivityDone": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OutboxBase"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "activity_done"
+            },
+            "payload": {
+              "$ref": "#/$defs/ActivityDonePayload"
+            }
+          }
+        }
+      ]
+    },
+    "OutboxErrandCompleted": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OutboxBase"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "errand_completed"
+            },
+            "payload": {
+              "$ref": "#/$defs/ErrandCompletedPayload"
+            }
+          }
+        }
+      ]
+    },
+    "ActivityDonePayload": {
+      "description": "桥上一次性城市活动（do）完成记录；不写 body_effect，由内核按活动类型自行结算。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activity_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        },
+        "paid_yen": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "actor_id",
+        "activity_id",
+        "activity",
+        "label",
+        "place",
+        "place_name",
+        "minutes"
+      ],
+      "additionalProperties": true
+    },
+    "ErrandCompletedPayload": {
+      "description": "零模型决策城市差事（如买菜）执行完毕记录：包含已确认购入清单、缺货/余额不足清单、未决订单清单与钱包变化。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "partial",
+            "failed",
+            "diverted"
+          ]
+        },
+        "place": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "house",
+            "self"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "receipt_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "order_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "item_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "line_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "engine_item_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sku": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "requested_qty": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "unit_price_yen": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total_yen": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kernel": {
+                "$ref": "#/$defs/KernelItem"
+              },
+              "ingredient_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                ]
+              }
+            },
+            "required": [
+              "receipt_id",
+              "order_id",
+              "item_key",
+              "sku",
+              "type",
+              "qty"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "paid_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "purse_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "actor_id",
+        "status",
+        "place",
+        "items",
+        "missing",
+        "pending",
+        "paid_yen",
+        "purse_yen"
+      ],
+      "additionalProperties": true
+    },
     "OrderRefundedPayload": {
       "description": "访问已关单（reconcile / closed）后，结果未知的 pending 订单经管理端确认为 failed 时写入：资金已从随身钱包退回 bridge:ai-house，内核按 record_id 幂等给室友家庭钱包补回 yen；all_pending_cleared 为 true 时本次访问已无遗留未决订单。",
       "type": "object",
@@ -2358,7 +2665,8 @@
           "type": "string",
           "enum": [
             "travel",
-            "return"
+            "return",
+            "depart_station"
           ]
         },
         "line": {
@@ -2398,9 +2706,23 @@
             "required": [
               "place",
               "to",
-              "eta_ms",
               "purpose"
-            ]
+            ],
+            "if": {
+              "properties": {
+                "purpose": {
+                  "const": "depart_station"
+                }
+              },
+              "required": [
+                "purpose"
+              ]
+            },
+            "else": {
+              "required": [
+                "eta_ms"
+              ]
+            }
           }
         },
         {
@@ -2572,6 +2894,16 @@
         "order_id": {
           "type": "string"
         },
+        "receipt_id": {
+          "type": "string"
+        },
+        "item_key": {
+          "type": "string"
+        },
+        "line_index": {
+          "type": "integer",
+          "minimum": 0
+        },
         "place": {
           "$ref": "#/$defs/PlaceId"
         },
@@ -2584,6 +2916,38 @@
         "qty": {
           "type": "integer",
           "minimum": 1
+        },
+        "requested_qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit_price_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kernel": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/KernelItem"
+            }
+          ]
+        },
+        "ingredient_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "errand": {
+          "type": "boolean"
         },
         "line": {
           "type": [
@@ -2928,6 +3292,77 @@
             ]
           }
         },
+        "purchases": {
+          "description": "本次访问已确认完成的逐单购买明细（用于内核按 receipt_id / item_key 幂等入库；pending 订单绝不进入此列表）。",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "order_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "receipt_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "item_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "engine_item_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "place": {
+                "$ref": "#/$defs/PlaceId"
+              },
+              "sku": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "qty": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "yen": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kernel": {
+                "$ref": "#/$defs/KernelItem"
+              },
+              "ingredient_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                ]
+              }
+            },
+            "required": [
+              "order_id",
+              "receipt_id",
+              "item_key",
+              "engine_item_id",
+              "place",
+              "sku",
+              "type",
+              "qty",
+              "yen"
+            ]
+          }
+        },
         "notes": {
           "description": "可选的结算提示（例如未饮完的现点热饮按 disposed 处理说明）。",
           "type": "array",
@@ -3259,12 +3694,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品与效果映射表（当前锁定 version = 3），和 docs/city/mappings.json 同内容。",
+      "description": "物品与效果映射表（当前锁定 version = 5），和 docs/city/mappings.json 同内容。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "const": 4
+          "const": 5
         },
         "items": {
           "type": "array",
@@ -3420,6 +3855,10 @@
                   "riverside",
                   "promenade",
                   "theatre",
+                  "restaurant",
+                  "bathhouse",
+                  "shrine",
+                  "library",
                   "entrance"
                 ]
               },
@@ -3445,6 +3884,34 @@
                     ]
                   }
                 ]
+              },
+              "hour_windows": {
+                "description": "可选的分段营业时间窗（世界时区的 HH:MM，如午市/晚市），存在时优先于 hours 判定营业。",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "open": {
+                      "type": "string"
+                    },
+                    "close": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "open",
+                    "close"
+                  ]
+                }
+              },
+              "closed_weekdays": {
+                "description": "可选的每周公休日（0 = 周日 .. 6 = 周六，对齐世界时区本地星期）。",
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                }
               },
               "rain": {
                 "type": "string",

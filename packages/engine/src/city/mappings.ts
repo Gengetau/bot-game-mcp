@@ -33,7 +33,7 @@ export interface Mappings {
 }
 
 export const MAPPINGS: Mappings = {
-  version: 4,
+  version: 5,
   items: [
     // 双向：内核词表里有同名或同义的资源
     { kernel: { kind: 'food', item: 'cookie' }, engine_type: 'cookie', stack: true, edible: true },
@@ -47,6 +47,39 @@ export const MAPPINGS: Mappings = {
     { kernel: { kind: 'wardrobe_asset', item: '*' }, engine_type: 'apparel_bundle', stack: false, edible: false, direction: 'home' },
     // v4：城里买的透明雨伞回家变成她自己的一件配饰（内核衣柜），下雨天出门就有伞可带
     { kernel: { kind: 'garment', item: 'umbrella' }, engine_type: 'umbrella', stack: false, edible: false, direction: 'home' },
+    // v5：23 种生鲜/常备 raw 食材 1:1 映射内核食材，只回家入冰箱
+    { kernel: { kind: 'ingredient', item: 'rice' }, engine_type: 'rice', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'egg' }, engine_type: 'egg', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'pork' }, engine_type: 'pork', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'chicken' }, engine_type: 'chicken', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'beef' }, engine_type: 'beef', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'fish' }, engine_type: 'fish', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'potato' }, engine_type: 'potato', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'carrot' }, engine_type: 'carrot', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'onion' }, engine_type: 'onion', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'cabbage' }, engine_type: 'cabbage', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'tofu' }, engine_type: 'tofu', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'miso' }, engine_type: 'miso', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'curry_roux' }, engine_type: 'curry_roux', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'flour' }, engine_type: 'flour', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'pasta' }, engine_type: 'pasta', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'noodle' }, engine_type: 'noodle', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'milk' }, engine_type: 'milk', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'cheese' }, engine_type: 'cheese', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'butter' }, engine_type: 'butter', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'pumpkin' }, engine_type: 'pumpkin', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'bitter_melon' }, engine_type: 'bitter_melon', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'natto' }, engine_type: 'natto', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'green_pepper' }, engine_type: 'green_pepper', stack: true, edible: false, direction: 'home' },
+    // v5：茶叶与可带回日用食饮（回程按食材/饮品入库）
+    { kernel: { kind: 'ingredient', item: 'black_tea' }, engine_type: 'black_tea', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'bread' }, engine_type: 'bread', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'fruit' }, engine_type: 'fruit', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'pudding_cup' }, engine_type: 'pudding_cup', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'chocolate' }, engine_type: 'chocolate', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'chips' }, engine_type: 'chips', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'cola' }, engine_type: 'cola', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'ingredient', item: 'melon_soda' }, engine_type: 'melon_soda', stack: true, edible: true, direction: 'home' },
   ],
   effects: [
     { engine_kind: 'ate', engine_type: 'cookie', kernel_effect: 'snack' },
@@ -58,8 +91,21 @@ export const MAPPINGS: Mappings = {
     { engine_kind: 'drank', engine_type: 'milk_tea', kernel_effect: 'drink_tea' },
     { engine_kind: 'drank', engine_type: 'green_tea', kernel_effect: 'drink_tea' },
     { engine_kind: 'walked', min_minutes: 15, kernel_effect: 'walk_15m' },
+    { engine_kind: 'ate', engine_type: 'bread', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'fruit', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'pudding_cup', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'chocolate', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'chips', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'korokke', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'grilled_fish_set', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'bakery_set', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'ramen', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'ramen_set', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'cake_set', kernel_effect: 'snack' },
   ],
 };
+
+const FOOD_INGREDIENT_ITEMS = new Set(['cookie', 'onigiri', 'coffee', 'bread']);
 
 /** 内核资源种类 → 引擎物品类型；表里没有、或者只有「只回家」的行，返回 null（出门不能带）。 */
 export function engineTypeOf(kernel: { kind?: unknown; item?: unknown }): string | null {
@@ -71,6 +117,15 @@ export function engineTypeOf(kernel: { kind?: unknown; item?: unknown }): string
 export function kernelItemOf(engineType: string): { kind: string; item: string } | null {
   const m = MAPPINGS.items.find((i) => i.engine_type === engineType);
   return m ? { ...m.kernel } : null;
+}
+
+/** 引擎物品类型 → 内核食材 ID（用于冰箱入库与买菜差事匹配）；非食材返回 null。 */
+export function ingredientIdOf(engineType: string): string | null {
+  const k = kernelItemOf(engineType);
+  if (!k) return null;
+  if (k.kind === 'ingredient') return k.item;
+  if (k.kind === 'food' && FOOD_INGREDIENT_ITEMS.has(k.item)) return k.item;
+  return null;
 }
 
 /** 一次进食 / 饮用对应的内核效果名；表里没有返回 null（照样写 body_effect，由内核决定忽略）。 */

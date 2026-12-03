@@ -20,6 +20,8 @@ import {
   STATIONS,
   TRANSIT_EDGES,
   area,
+  bridgeActivitiesAtPlace,
+  formatPlaceHours,
   goodsForPlace,
   homeward,
   isCarryHome,
@@ -78,7 +80,7 @@ function placeCard(c: CityService, p: Place, at: number): Record<string, unknown
     area: p.area,
     type: p.type,
     indoor: p.indoor,
-    hours: p.hours ? `${p.hours.open}–${p.hours.close}` : '全天',
+    hours: formatPlaceHours(p),
     open: o.open,
     ...(o.open ? {} : { closed_reason: o.why === 'closed_rain' ? 'rain' : 'hours' }),
     fictional: p.fictional,
@@ -664,6 +666,8 @@ export function selfView(
       : canLeaveTraceForViewer(c, r, r.place_id ?? '') && !placeActions.includes('leave_trace')
         ? [...placeActions, 'leave_trace']
         : placeActions;
+  const canBridgeDo =
+    r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
   const actions = !inCity
     ? []
     : visit?.state === 'returning'
@@ -674,6 +678,7 @@ export function selfView(
           : []
         : [
             ...hereActions,
+            ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
             ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
           ];
   const control =
@@ -812,6 +817,8 @@ export function selfView(
       lockerCap--;
     } else if (exitCap > 8) {
       exitCap = Math.max(8, exitCap - 4);
+    } else if ((goodsCap ?? hereGoodsTotal) > 12) {
+      goodsCap = Math.max(12, (goodsCap ?? hereGoodsTotal) - 4);
     } else if (chatCap > 0) {
       chatCap = 0;
     } else if (itemCap > 5 && lockerCap > 5) {
