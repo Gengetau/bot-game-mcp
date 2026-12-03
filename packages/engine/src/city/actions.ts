@@ -9,7 +9,7 @@
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
-import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findGoodAtPlace, isCarryHome, itemName, itemType, place, publicPlace } from './catalog.js';
+import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findGoodAtPlace, isCarryHome, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import {
@@ -21,6 +21,7 @@ import {
   addPurchasedInstances,
   annotatePaperback,
   claimLockerDeposit,
+  cornerBooksAt,
   createLockerDeposit,
   driftBookToCorner,
   expireLockerDeposit,
@@ -45,10 +46,11 @@ import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { sanitizeSingleLineText } from './text-view.js';
 import { doLeaveTrace, pruneTraces } from './traces.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
-import { MAX_SELF_VIEW_BYTES, cityItemsPage } from './views.js';
+import { MAX_SELF_VIEW_BYTES, cityItemsPage, resolvePublicPlaceInput } from './views.js';
 import { beginReturn, bodyEffect, clearChatWake, noteSpeech, openVisitOf, outboxOrderRefunded, outboxPurchase, visitById, wake, wakeForChat, withReceipt, type BridgeReceipt, type VisitRow } from './visits.js';
 
 export const CITY_ACTIONS = [
@@ -73,12 +75,21 @@ export const CITY_ACTIONS = [
 
 // ───────────────────────── 限速 ─────────────────────────
 
-/** 滑动窗口：窗口里已经有 limit 次就拒绝，并告诉对方多久之后再来。 */
-function rateCheck(c: CityService, subject: string, bucket: string, limit: number, windowMs: number, at: number): void {
+/** 滑动窗口：窗口里已经有 limit 次就拒绝，并告诉对方多久之后以及具体何时可以再来。 */
+function rateCheck(
+  c: CityService,
+  subject: string,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+  at: number,
+  reason: string = bucket,
+  message = '动作太密了，歇一会儿再来。',
+): void {
   const rows = c.db.all<{ at: number }>('SELECT at FROM rate_log WHERE subject = ? AND bucket = ? AND at > ? ORDER BY at', subject, bucket, at - windowMs);
   if (rows.length >= limit) {
     const retryAfterMs = Math.max(1000, rows[rows.length - limit]!.at + windowMs - at);
-    throw new CityError('RATE_LIMITED', '动作太密了，歇一会儿再来。', bucket, { retryAfterMs });
+    throw new CityError('RATE_LIMITED', message, reason, { retryAfterMs, retry_at_ms: at + retryAfterMs });
   }
 }
 
@@ -114,19 +125,37 @@ function mustBeAtPlace(r: CityResident): string {
 
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
-  // 不公开的节点对谁都「不存在」：回家用 go_home
-  const dest = publicPlace(str(a.to));
-  if (!dest) throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
+  // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
+  const resolved = resolvePublicPlaceInput(str(a.to));
+  if (!resolved) throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
+  if ('ambiguous' in resolved) {
+    const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));
+    throw cityBadRequest(
+      `目的地名称匹配到多个地点：${candidates.map((x) => `${x.name}（${x.id}）`).join('、')}。请改用具体地点编号。`,
+      'ambiguous_place',
+      {
+        candidates,
+        fix: `请改用候选列表里的具体地点编号，例如 "${candidates[0]!.id}"。`,
+        example: { type: 'travel', to: candidates[0]!.id },
+      },
+    );
+  }
+  const dest = resolved.place;
   const trip = startTrip(c, r, dest.id, 'travel', at, visit);
-  return { status: 'accepted', trip: tripView(trip, c, at) };
+  return {
+    status: 'accepted',
+    ...(resolved.matchedByName ? { resolved_to: dest.id } : {}),
+    trip: tripView(trip, c, at),
+  };
 }
 
 function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null, subject: string): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
-  const text = sanitizeUserText(str(a.text)).trim();
+  // 单行剥离换行与零宽/Bidi 控制符，防止在纯文本视图里伪造段落
+  const text = sanitizeSingleLineText(sanitizeUserText(str(a.text)));
   if (!text) throw cityBadRequest('要说的话不能是空的。', 'text_empty');
   if ([...text].length > c.params.chatMaxChars) throw cityBadRequest(`一句话最多 ${c.params.chatMaxChars} 个字。`, 'text_too_long');
-  rateCheck(c, subject, 'chat', c.params.chatPerMinute, 60_000, at);
+  rateCheck(c, subject, 'chat', c.params.chatPerMinute, 60_000, at, 'chat', '说话太密了，歇一会儿再说。');
   rateNote(c, subject, 'chat', at);
   // 听众在说话的这一刻定下：同一个地点里在场的人。之后来的人听不到
   const audience = c.presentAt(placeId).filter((x) => x.resident_id !== r.resident_id);
@@ -135,8 +164,15 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   for (const id of [r.resident_id, ...audience.map((x) => x.resident_id)]) c.db.run('INSERT INTO chat_audience(resident_id, message_id) VALUES (?,?)', id, messageId);
   const projection = { from: card(r), place: placeId, text, untrusted: true, message_id: messageId };
   for (const o of audience) {
-    // 叫醒额度：说得密的时候不是每一句都叫醒对方，没叫醒的话在视图的 here.recent_chat 里
-    if (takeToken(c, o.resident_id, 'wake', c.params.wakeBurst, c.params.wakePerHour, at)) c.emitTo([o.resident_id], 'chat', projection, at);
+    // 叫醒额度：说得密的时候不是每一句都叫醒对方；没叫醒时累计漏唤醒计数供本人视图提醒
+    if (takeToken(c, o.resident_id, 'wake', c.params.wakeBurst, c.params.wakePerHour, at)) {
+      c.emitTo([o.resident_id], 'chat', projection, at);
+    } else {
+      const key = `missed_wakes:${o.resident_id}`;
+      const prev = Number(c.db.getMeta(key) ?? 0);
+      const next = (Number.isFinite(prev) && prev > 0 ? Math.floor(prev) : 0) + 1;
+      c.db.setMeta(key, String(next));
+    }
     if (visit) noteSpeech(c, visit, o, 'she', placeId, at);
     if (o.origin === 'house') {
       const theirs = openVisitOf(c, o.resident_id);
@@ -205,18 +241,26 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   };
 }
 
-/** 动作里指的是哪种物品：点名物品行（item_id）或只说类型（item）。 */
+const ITEM_ID_LIKE_RE = /^(?:it|itm|curio)[_:]/i;
+
+/**
+ * 动作里指的是哪种物品：支持 item_id（物品行编号）与 item（物品类型），且两者互认（V2.0 5.6 / #404）：
+ * 若模型把物品编号写进了 item，或把类型名（如 coffee）写进了 item_id，自动识别。
+ */
 function resolveItem(c: CityService, r: CityResident, a: Action): { what: { itemId?: string; type?: string }; type: string } {
-  const itemId = str(a.item_id);
-  if (itemId) {
-    const row = heldItems(c, r.resident_id).find((i) => i.item_id === itemId);
-    if (!row) throw cityPrecondition('你身上没有这件东西。', 'not_enough_items');
-    return { what: { itemId }, type: row.type };
+  const rawItemId = str(a.item_id).trim();
+  const rawItem = str(a.item).trim();
+  const raw = rawItemId || rawItem;
+  if (!raw) {
+    throw cityBadRequest('要说清楚是哪件东西：item_id（视图 items 里的编号）或 item（物品类型，例如 "cookie"）。', 'no_such_item');
   }
-  // 动作自己的 type 已经占用，物品类型的字段叫 item
-  const type = str(a.item);
-  if (!type || !itemType(type)) throw cityBadRequest('要说清楚是哪件东西：item_id（视图 items 里的编号）或 item（物品类型，例如 "cookie"）。', 'no_such_item');
-  return { what: { type }, type };
+  const exact = heldItems(c, r.resident_id).find((i) => i.item_id === raw);
+  if (exact) return { what: { itemId: exact.item_id }, type: exact.type };
+  if (itemType(raw)) return { what: { type: raw }, type: raw };
+  if (rawItemId || ITEM_ID_LIKE_RE.test(raw) || Boolean(c.db.get('SELECT 1 AS x FROM items WHERE item_id = ?', raw))) {
+    throw cityPrecondition('你身上没有这件东西。', 'not_enough_items');
+  }
+  throw cityBadRequest('要说清楚是哪件东西：item_id（视图 items 里的编号）或 item（物品类型，例如 "cookie"）。', 'no_such_item');
 }
 
 function doConsume(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
@@ -255,17 +299,24 @@ function mustBeAtLocker(r: CityResident): string {
   return placeId;
 }
 
-function resolveSelector(a: Action): { itemId?: string; type?: string } {
-  const itemId = str(a.item_id);
-  if (itemId) return { itemId };
-  const type = str(a.item);
-  if (type) return { type };
-  throw cityBadRequest('要说清楚是哪件东西：item_id 或 item（物品类型）。', 'no_such_item');
+/** 宽容解析物品选择器（item_id 与 item 互认，按 held / locker 匹配已有物品行或物品类型名）。 */
+function resolveSelector(c: CityService, r: CityResident, a: Action, scope: 'held' | 'locker'): { itemId?: string; type?: string } {
+  const rawItemId = str(a.item_id).trim();
+  const rawItem = str(a.item).trim();
+  const raw = rawItemId || rawItem;
+  if (!raw) throw cityBadRequest('要说清楚是哪件东西：item_id 或 item（物品类型）。', 'no_such_item');
+  const pool = scope === 'locker' ? lockerItems(c, r.resident_id) : heldItems(c, r.resident_id);
+  if (pool.some((i) => i.item_id === raw)) return { itemId: raw };
+  if (itemType(raw)) return { type: raw };
+  if (rawItemId || ITEM_ID_LIKE_RE.test(raw) || Boolean(c.db.get('SELECT 1 AS x FROM items WHERE item_id = ?', raw))) {
+    return { itemId: raw };
+  }
+  return { type: raw };
 }
 
 function doStoreLocker(c: CityService, r: CityResident, a: Action, visit: VisitRow | null): Record<string, unknown> {
   const placeId = mustBeAtLocker(r);
-  const what = resolveSelector(a);
+  const what = resolveSelector(c, r, a, 'held');
   const qty = qtyOf(a.qty, 99);
   const recipientId = a.recipient_id === undefined || a.recipient_id === null ? undefined : typeof a.recipient_id === 'string' ? a.recipient_id.trim() : null;
   if (recipientId === null) throw cityBadRequest('recipient_id 必须是居民 ID 字符串。', 'bad_recipient');
@@ -326,7 +377,7 @@ function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRo
       },
     };
   }
-  const what = resolveSelector(a);
+  const what = resolveSelector(c, r, a, 'locker');
   // 若传 item_id 但柜中没有，先做友好检查
   if (what.itemId && !lockerItems(c, r.resident_id).some((i) => i.item_id === what.itemId)) {
     throw cityPrecondition('你的储物柜里没有这件东西。', 'not_enough_items');
@@ -338,7 +389,7 @@ function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRo
 
 function doReadItem(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
-  const what = resolveSelector(a);
+  const what = resolveSelector(c, r, a, 'held');
   if (a.title !== undefined && typeof a.title !== 'string') throw cityBadRequest('title 必须是字符串。', 'bad_title');
   const annotated = annotatePaperback(
     c,
@@ -399,7 +450,7 @@ export function inspectSingleItem(c: CityService, r: CityResident, rawItemId: st
 }
 
 function doInspectItem(c: CityService, r: CityResident, a: Action): Record<string, unknown> {
-  if (a.item_id === undefined && (a.offset !== undefined || a.limit !== undefined || a.scope !== undefined)) {
+  if (a.item_id === undefined && a.item === undefined && (a.offset !== undefined || a.limit !== undefined || a.scope !== undefined)) {
     const scope = a.scope === undefined ? 'held' : a.scope;
     if (scope !== 'held' && scope !== 'locker') throw cityBadRequest('scope 只能是 held 或 locker。', 'bad_scope');
     const offset = a.offset === undefined ? 0 : Number(a.offset);
@@ -411,13 +462,30 @@ function doInspectItem(c: CityService, r: CityResident, a: Action): Record<strin
       ...cityItemsPage(c, r, scope, offset, limit, MAX_SELF_VIEW_BYTES - 128),
     };
   }
-  return { status: 'completed', ...inspectSingleItem(c, r, str(a.item_id)) };
+  const raw = str(a.item_id).trim() || str(a.item).trim();
+  if (!raw) throw cityBadRequest('inspect_item 需要传 item_id 或 item。', 'no_such_item');
+  if (itemType(raw)) {
+    const held = heldItems(c, r.resident_id).filter((i) => i.type === raw);
+    const locker = lockerItems(c, r.resident_id).filter((i) => i.type === raw);
+    const p = r.place_id && !r.trip_id ? place(r.place_id) : undefined;
+    const cornerMode = p?.id === 'ryokogai:shiorido' ? 'shelf' : p?.type === 'station' ? 'drift' : null;
+    const corner = cornerMode && p ? cornerBooksAt(c, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
+    const pick =
+      held.find((i) => i.instance === 1) ??
+      held[0] ??
+      locker.find((i) => i.instance === 1) ??
+      locker[0] ??
+      corner[0];
+    if (!pick) throw new CityError('NOT_FOUND', '找不到这件物品，或你无权查看详情。', 'no_such_item');
+    return { status: 'completed', ...inspectSingleItem(c, r, pick.item_id) };
+  }
+  return { status: 'completed', ...inspectSingleItem(c, r, raw) };
 }
 
 function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
-  const what = resolveSelector(a);
+  const what = resolveSelector(c, r, a, 'held');
   if (placeId === 'ryokogai:shiorido') {
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const res = driftBookToCorner(
@@ -472,10 +540,23 @@ function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, vis
 function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
-  const itemId = str(a.item_id).trim();
-  if (!itemId) throw cityBadRequest('take_book 需要传 item_id。', 'no_such_item');
+  const raw = str(a.item_id).trim() || str(a.item).trim();
+  if (!raw) throw cityBadRequest('take_book 需要传 item_id。', 'no_such_item');
+  const resolveBookId = (mode: 'shelf' | 'drift'): string => {
+    if (!itemType(raw)) return raw;
+    const matches = cornerBooksAt(c, mode, placeId, 5).filter((b) => b.type === raw);
+    if (matches.length === 1) return matches[0]!.item_id;
+    if (matches.length > 1) {
+      throw cityBadRequest(`架上有 ${matches.length} 本${itemName(raw)}，请指定具体的 item_id。`, 'ambiguous_item', {
+        candidates: matches.map((b) => b.item_id),
+        example: { type: 'take_book', item_id: matches[0]!.item_id },
+      });
+    }
+    return raw;
+  };
   if (placeId === 'ryokogai:shiorido') {
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
+    const itemId = resolveBookId('shelf');
     const row = c.db.get<ItemRow & Row>(
       "SELECT * FROM items WHERE item_id = ? AND state = 'shelf' AND shelf_place_id = ? AND quantity = 1",
       itemId,
@@ -507,6 +588,7 @@ function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visi
     };
   }
   if (p.type === 'station') {
+    const itemId = resolveBookId('drift');
     const taken = takeBookFromCorner(c, r.resident_id, itemId, 'drift', placeId, visit?.visit_id ?? null, at);
     return {
       status: 'completed',
@@ -566,13 +648,13 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
     case 'go_home':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
-      if (!visit) throw unknownAction(false);
+      if (!visit) throw unknownAction(c, false);
       return { status: 'accepted', returning: beginReturn(c, visit, 'self', at) || visitById(c, visit.visit_id)?.state === 'returning' };
     default:
       {
         const venueOut = typeof a.type === 'string' ? performVenueGameAction(c, r, a.type, a, at, visit) : null;
         if (venueOut) return venueOut;
-        throw unknownAction(visit !== null);
+        throw unknownAction(c, visit !== null);
       }
   }
 }
@@ -582,8 +664,15 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
   return r.controller_id?.startsWith('web:') ? 'web' : 'world_act';
 }
 
-const unknownAction = (house: boolean): CityError =>
-  cityBadRequest(`不认识的动作。能做的有：${CITY_ACTIONS.filter((x) => (house ? x !== 'update_profile' : x !== 'go_home')).join(' / ')}。`, 'unknown_action');
+const unknownAction = (c: CityService, house: boolean): CityError =>
+  cityBadRequest(
+    `不认识的动作。能做的有：${CITY_ACTIONS.filter((x) => {
+      if (house ? x === 'update_profile' : x === 'go_home') return false;
+      if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
+      return true;
+    }).join(' / ')}。`,
+    'unknown_action',
+  );
 
 // ───────────────────────── 外部 bot 的入口 ─────────────────────────
 
@@ -614,7 +703,11 @@ export function cityCommand(
       if (existing) {
         if (existing.payload_hash !== hash) throw cityConflict('这个 request_id 已经用于另一个不同的动作。', 'request_conflict');
         c.metrics.replays++;
-        return { ...parseJson<Record<string, unknown>>(existing.response as string, {}), replayed: true };
+        return {
+          ...parseJson<Record<string, unknown>>(existing.response as string, {}),
+          replayed: true,
+          replay_notice: '这是重放回执（同一个 request_id 已执行过），动作没有再做一次。',
+        };
       }
       c.assertRunning();
       const r = c.mustResident(residentId);
@@ -629,8 +722,9 @@ export function cityCommand(
         }
       }
       const subject = r.principal_id;
-      rateCheck(c, subject, 'act', c.params.externalActsPerHour, 3600_000, now);
-      rateCheck(c, subject, 'act', c.params.externalActsPerDay, 86_400_000, now);
+      // 小时上限与天上限共用 bucket='act' 流水，但原因码分开（act_hourly / act_daily）并附 retry_at_ms
+      rateCheck(c, subject, 'act', c.params.externalActsPerHour, 3600_000, now, 'act_hourly', `每小时最多执行 ${c.params.externalActsPerHour} 次动作，歇一会儿再来。`);
+      rateCheck(c, subject, 'act', c.params.externalActsPerDay, 86_400_000, now, 'act_daily', `最近 24 小时动作已达 ${c.params.externalActsPerDay} 次上限，过一会儿再来。`);
       attempted = subject;
       const result = perform(c, r, action, now, null, subject);
       rateNote(c, subject, 'act', now);
@@ -684,7 +778,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       if (visit.state === 'returning' && type !== 'say' && type !== 'go_home' && type !== 'feedback') throw new CityError('VISIT_NOT_ACTIVE', '她在回家的路上，不能再做别的。', 'returning', { state: visit.state });
       const r = c.mustResident(visit.resident_id);
       const subject = `house:${visit.actor_id}`;
-      rateCheck(c, subject, 'act', c.params.houseActsPerHour, 3600_000, now);
+      rateCheck(c, subject, 'act', c.params.houseActsPerHour, 3600_000, now, 'act_hourly', `每小时最多执行 ${c.params.houseActsPerHour} 次动作，歇一会儿再来。`);
       clearChatWake(c, visit);
       const result = perform(c, r, body.action, now, visitById(c, visitId)!, subject);
       rateNote(c, subject, 'act', now);

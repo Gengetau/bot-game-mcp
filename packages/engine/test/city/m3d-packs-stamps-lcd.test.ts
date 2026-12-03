@@ -331,14 +331,17 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
         entry: 'kumominato:station',
         client_id: 'm3d_budget_cli',
       });
-      let ctxVer = entered.data.context.version as number;
+      // V2.0 外来居民视图去掉 action_window / context / mappings_version
+      expect('action_window' in entered.data).toBe(false);
+      expect('context' in entered.data).toBe(false);
+      expect('mappings_version' in entered.data).toBe(false);
       let reqSeq = 0;
       const act = async (action: Record<string, unknown>) => {
         reqSeq += 1;
         const r = await callJson('world_act', {
           request_id: `m3d_req_${String(reqSeq).padStart(4, '0')}`,
           action_window: 'city',
-          context_version: ctxVer,
+          context_version: 0,
           action,
         });
         return r.data;
@@ -355,7 +358,6 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       await act({ type: 'travel', to: 'ryokogai:shiorido' });
       await advanceOnline(20);
       const firstShopView = await callJson('get_my_view', {});
-      ctxVer = firstShopView.data.context.version;
       expect(firstShopView.bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(firstShopView.data.here.exits.map((e: any) => e.id)).toEqual(
         expect.arrayContaining(['ryokogai:station', 'kumominato:station', 'hiyorizaka:station']),
@@ -369,8 +371,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       }
       await act({ type: 'travel', to: 'ryokogai:station' });
       await advanceOnline(10);
-      let viewCall = await callJson('get_my_view', {});
-      ctxVer = viewCall.data.context.version;
+      await callJson('get_my_view', {});
       await act({ type: 'stamp_station' });
       for (const itemId of lockerBookIds) {
         await act({ type: 'store_locker', item_id: itemId, qty: 1 });
@@ -379,7 +380,6 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       await act({ type: 'travel', to: 'ryokogai:shiorido' });
       await advanceOnline(65);
       const normalView = await callJson('get_my_view', {});
-      ctxVer = normalView.data.context.version;
       expect(normalView.bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       for (let i = 0; i < 12; i++) {
         await act({ type: 'buy', sku: 'paperback', qty: 1 });

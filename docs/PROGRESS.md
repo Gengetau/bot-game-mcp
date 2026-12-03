@@ -1,5 +1,33 @@
 # 开发进度与测试记录
 
+## 2026-12-03：晴空都 V2.0·引擎 接入修缮
+
+- **背景与范围**：落地方案 `docs/city/V2-PLAN.md` 第 9 节 V2.0、AD-4、AD-5、第 5 节（5.3–5.7、5.9）、7.1 及附录 A，只改引擎仓库，不改数据库表结构（`city.db` 保持 schema v7、`mappings` 保持 v4、目录保持 `toto-p3.1`），未碰线上服务与配置。
+- **城市专用 MCP 入口与持久事实路由（AD-4）**：
+  - 新增 `city.dedicatedMcp`（环境变量 `BOTGAME_CITY_DEDICATED_MCP`，默认 `false`），开启后在同进程、同密钥体系下挂载 `/mcp/city`（Streamable HTTP）及配套旧版 SSE `/mcp/city/sse` + `/mcp/city/messages`，仅注册 10 个城市工具与 `speak` 兼容别名，使用独立会话池 `citySessions` 与 `reviveCitySession` 工厂，禁止跨池复活。
+  - 密钥新增可选 `scope: 'all' | 'city'`（默认全范围）；`scope='city'` 访问原 `/mcp` 时引导改连 `/mcp/city` 并拦截非城市工具（`FORBIDDEN / city_scope_only`）。
+  - 原 `/mcp` 移除内存会话标志 `flags.city`，改为纯只读持久事实判定 `shouldRouteToCity`：不劫持显式 `gameId`、进行中/大厅桌游，以及 `in_city=0` 时 24 小时内结束的赛后复盘。
+- **`world_view` 与纯文本视图（5.5）**：
+  - 新增只读工具 `world_view`（不参与双模路由；不在城里时不报错，返回上次位置、在途行程与回城提示，不建居民）。
+  - `world_view` 与 `/mcp/city` 的 `enter_world` 支持 `format: 'text' | 'json' | 'both'`，城市专用入口默认 `text`。纯函数 `renderSelfText` 从已投影的本人视图渲染并严格控制在 1.5 KB 以内；跨玩家文本做换行/控制字符/Bidi 剥离与行前缀隔离（`  │ `）；新增漏唤醒（`missed_wakes`）一行提示（读取最新 `history` 时清零）；JSON 视图保持 4 KB 预算。
+- **统一报错信封、引擎内校验、5.6 宽容入参与默认值**：
+  - `CityError` 统一 `{ code, reason, say, fix?, example?, retry_at_ms? }` 信封（桥接 `toJSON()` 保留兼容字段）；城市工具入参校验收进引擎侧并输出中文错误、示例与服务端日志。
+  - 实现 5.6 宽容写法：`item`/`item_id` 互认、公开地点唯一名匹配并回显 `resolved_to`（不泄露隐藏/旧名）、`qty` 默认 1、`history.before` 兼容数字字符串、原 `/mcp` 误调桌游 `act`/`get_game_log` 附城市引导；限速拆分为 `act_hourly` / `act_daily` 并附 `retry_at_ms`；视图 `blocked` 提前给出在路上、夜间电车停运、打烊与雨天关闭及预计恢复时刻。
+  - `client_id` 缺省由持久身份派生 `mcp.auto.<sha256(provider:id) 前 24 位>`；`request_id` 缺省按会话与 JSON-RPC 请求号派生（不按载荷去重，重放附中文提示）；`name` 缺省沿用密钥昵称，重名报错带 2–3 个可用名；外来居民视图精简 `action_window` / `context` / `mappings_version`（仍兼容入参，室友与人类视图不变）；首次进城返回 `welcome`（不含住处段落）。
+- **说明统一生成（AD-5）、接入页（5.3）与附录 A 文档债**：
+  - 新增 `packages/engine/src/city/action-docs.ts` 作为动作文档与生效参数单一事实源，驱动 `world_act` 工具描述、MCP 指南、接入页与 `npm run docs`，统一生成 `docs/GAMES.md`、`docs/TOOLS.md`、`docs/CITY-BOTS.md`、`packages/agent-kit/prompts/city-resident-zh.md` 与 `packages/agent-kit/src/city-generated.ts`；未开启的功能（如默认关闭的 `leave_trace`）不出现在运行时说明与生成文档中；`.github/workflows/ci.yml` 的 `git diff --exit-code` 守门覆盖全部 5 份生成文件。
+  - 新增可选配置 `city.mcpPublicUrl`（环境变量 `BOTGAME_CITY_MCP_PUBLIC_URL`，未填时从 `city.publicUrl` 正确剥离 `/city/play` 或 `/city` 推出），完善 `/city/connect` 与新增纯文本 `/city/connect.txt`（含客户端片段、≥55 秒超时提醒、首进三步、生效限额与最近更新），`/city/` 首页增加接入页链接。
+  - 对照源码清理附录 A 文档债，同步更新 `docs/CITY.md`、`docs/CLIENTS.md` 与 `docs/city/CONTENT-PACK-SPEC.md`。
+- **`bot-game-check --city` 与 `agent-kit`（5.9）**：
+  - `bot-game-check --city` 改为默认纯只读（仅调 `whoami`、`world_view`、`world_query(route)`），不建居民、不踢在线常驻会话；显式传 `--enter` 才执行进出城闭环测试。
+  - 修补 `CityRunner`（离城状态用 `enterWorld` 恢复、使用 `world_view(format="json")`、HTTP 404 会话失效重握手、决策与执行异常纳入 `recover()`、缺省省略 `client_id`、补齐 `defaultCityClassify`、`go_home` 标记 `inTransit`、删去错误的 heartbeat 后台自动处理描述）；动作清单与提示词切换为生成产物；示例 `examples/city-resident.ts` 改为真实 OpenAI 兼容 `fetch` 决策并修正示例导入路径，修复 `client.ts` 的 `listGames` 参数名 `include_finished`（未发布 npm）。
+- **验证结果**（分支 `collab/696`）：
+  - `npm run docs` 幂等性校验：5 份生成文件重跑前后 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 workspace 与根项目 0 错误。
+  - `npx vitest run --maxWorkers=2`：70 个测试文件、943 个测试全部通过（191.07s）；后续修正 `connect.ts` 列表项与 `views.ts` 到达时刻 `until_ms` 后重跑相关 7 个测试文件 87 个测试全绿（5.38s）。
+  - `npm run build`：3 个 workspace 全部构建成功。
+  - `npm run e2e`：7 个场景 102/102 检查全部通过、0 失败（种子 `544665148`，耗时 82.3s）。
+
 ## 2026-11-28：晴空都 V2 架构与设计方案（只有方案，没有实现）
 
 - 主人交代：V1 已完成，出 V2 的架构和设计方案，两个方向是扩展城市生态、优化外来 bot 入住体验，依据服务器最新情况。只要方案。

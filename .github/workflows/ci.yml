@@ -37,4 +37,4 @@ jobs:
       - name: Generated docs are up to date
         run: |
           npm run docs
-          git diff --exit-code -- docs/GAMES.md docs/TOOLS.md
+          git diff --exit-code -- docs/GAMES.md docs/TOOLS.md docs/CITY-BOTS.md packages/agent-kit/prompts/city-resident-zh.md packages/agent-kit/src/city-generated.ts

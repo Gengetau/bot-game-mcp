@@ -32,6 +32,8 @@ export interface IssuedKey {
   key: string;
   /** 申请人（一般是 bot 主人的 QQ 号，或 bot 自己） */
   owner?: string;
+  /** 密钥权限范围：缺省或 'all' 为全工具；'city' 为仅限晴空都城市工具 */
+  scope?: 'all' | 'city';
   issuedBy: string;
   issuedAt: number;
 }
@@ -93,6 +95,7 @@ export class Authenticator {
         name: e.name,
         key: e.key,
         ...(typeof e.owner === 'string' ? { owner: e.owner } : {}),
+        ...(e.scope === 'city' || e.scope === 'all' ? { scope: e.scope } : {}),
         issuedBy: typeof e.issuedBy === 'string' ? e.issuedBy : '?',
         issuedAt: typeof e.issuedAt === 'number' ? e.issuedAt : 0,
       });
@@ -112,10 +115,25 @@ export class Authenticator {
   identityFromKey(key: string | undefined | null): Identity | null | undefined {
     if (!key) return undefined;
     for (const a of this.auth.agents) {
-      if (safeEqual(a.key, key)) return { id: a.id, name: a.name, ...(a.admin ? { admin: true } : {}), ...(a.keyIssuer ? { keyIssuer: true } : {}) };
+      if (safeEqual(a.key, key)) {
+        return {
+          id: a.id,
+          name: a.name,
+          ...(a.admin ? { admin: true } : {}),
+          ...(a.keyIssuer ? { keyIssuer: true } : {}),
+          // 默认范围不额外写字段，仅限城市的密钥显式标出 scope: 'city'
+          ...(a.scope === 'city' ? { scope: 'city' as const } : {}),
+        };
+      }
     }
     for (const a of this.issued) {
-      if (safeEqual(a.key, key)) return { id: a.id, name: a.name };
+      if (safeEqual(a.key, key)) {
+        return {
+          id: a.id,
+          name: a.name,
+          ...(a.scope === 'city' ? { scope: 'city' as const } : {}),
+        };
+      }
     }
     for (const [i, k] of this.auth.adminKeys.entries()) {
       if (safeEqual(k, key)) return { id: `admin${i + 1}`, name: `管理员${i + 1}`, admin: true };
@@ -137,7 +155,10 @@ export class Authenticator {
    * 发放（或重新发放）一把密钥。同一 QQ 号再次申请会作废旧密钥；
    * 带 owner 时，只有同一个 owner（或 force）才能重新申请别人申请过的 QQ 号。
    */
-  issueKey(actor: Identity, input: { id: string; name: string; owner?: string; force?: boolean }): { entry: Omit<IssuedKey, 'key'>; key: string; rotated: boolean } {
+  issueKey(
+    actor: Identity,
+    input: { id: string; name: string; owner?: string; force?: boolean; scope?: 'all' | 'city' },
+  ): { entry: Omit<IssuedKey, 'key'>; key: string; rotated: boolean } {
     this.requireAdmin(actor);
     const id = String(input.id ?? '').trim();
     const name = sanitizeName(String(input.name ?? ''));
@@ -145,6 +166,9 @@ export class Authenticator {
     if (!ID_RE.test(id)) throw new GameError('BAD_REQUEST', 'qq_id 只能包含字母数字（一般就是 QQ 号）。');
     if (!name) throw new GameError('BAD_REQUEST', '需要 name（bot 的群昵称）。');
     if (owner !== undefined && !ID_RE.test(owner)) throw new GameError('BAD_REQUEST', 'owner 只能包含字母数字。');
+    if (input.scope !== undefined && input.scope !== 'all' && input.scope !== 'city') {
+      throw new GameError('BAD_REQUEST', 'scope 只能是 all 或 city。');
+    }
     if (this.auth.agents.some((a) => a.id === id)) {
       throw new GameError('FORBIDDEN', `QQ ${id} 的密钥写在服务器配置文件里，不能在运行时重新发放。`);
     }
@@ -154,11 +178,14 @@ export class Authenticator {
     if (old && old.owner && owner !== undefined && old.owner !== owner && !input.force) {
       throw new GameError('FORBIDDEN', `QQ ${id} 的密钥是 ${old.owner} 申请的，只有申请人能重新申请。`, '管理员可以用 force 覆盖。');
     }
+    // 未显式传 scope 时沿用旧密钥的范围，显式传 all 时可切回全范围
+    const effectiveScope = input.scope !== undefined ? input.scope : old?.scope;
     const entry: IssuedKey = {
       id,
       name,
       key: newKey(),
       ...(owner !== undefined ? { owner } : old?.owner ? { owner: old.owner } : {}),
+      ...(effectiveScope === 'city' ? { scope: 'city' as const } : {}),
       issuedBy: actor.id,
       issuedAt: this.manager.now(),
     };
