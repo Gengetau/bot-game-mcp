@@ -24,6 +24,8 @@ export interface Identity {
   admin?: boolean;
   /** 能用 issue_key / revoke_key / list_keys 管理运行时发放的密钥（不含其他管理员权限） */
   keyIssuer?: boolean;
+  /** 密钥权限范围：不设或 'all' 为全工具；'city' 为仅限晴空都城市工具 */
+  scope?: 'all' | 'city';
 }
 
 export interface LobbyEntry {

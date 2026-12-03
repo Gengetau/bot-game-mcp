@@ -1,10 +1,12 @@
 /**
- * 晴空都城市世界的失败码。
+ * 晴空都城市世界的失败码与统一报错信封（V2.0 / AD-5）。
  *
  * 桥接协议（docs/city/bridge-v1.schema.json）里出现的码都在这里；对外一律大写。
  * 调用方只对 RECOVERING 和 RATE_LIMITED 用同一个请求号重试；CONFLICT、STALE_DOMAIN_EPOCH 之类重试也没用。
  * 「不存在」和「无权访问」统一成 NOT_FOUND：不公开的节点（小屋门口）不能被拿来枚举。
  */
+import { actionDocOf } from './action-docs.js';
+
 export type CityErrorCode =
   | 'BAD_REQUEST'
   | 'UNAUTHENTICATED'
@@ -21,6 +23,16 @@ export type CityErrorCode =
   | 'VERSION_MISMATCH'
   | 'CONTROL_LOST'
   | 'INTERNAL';
+
+export interface CityErrorEnvelope {
+  code: CityErrorCode;
+  reason: string;
+  say: string;
+  fix?: string;
+  example?: Record<string, unknown>;
+  retry_at_ms?: number;
+  [extra: string]: unknown;
+}
 
 export const CITY_HTTP_STATUS: Record<CityErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -40,6 +52,124 @@ export const CITY_HTTP_STATUS: Record<CityErrorCode, number> = {
   INTERNAL: 500,
 };
 
+interface DefaultHint {
+  fix: string;
+  example?: Record<string, unknown>;
+}
+
+const docExample = (type: string): Record<string, unknown> | undefined => actionDocOf(type)?.example;
+
+/** 按 reason 或 code 生成默认中文修法与示例（不回显用户输入，避免泄露未知或旧词）。 */
+function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | null {
+  switch (reason) {
+    case 'in_transit':
+      return { fix: '你正在路上，等到达目的地后再执行地点动作，可调用 world_wait 等待到站。', example: { wait_seconds: 30 } };
+    case 'no_such_place':
+      return { fix: '请查看当前视图 here.exits 或 world_query(what="public") 里的公开地点编号或准确店名后再出发。', example: docExample('travel') };
+    case 'ambiguous_place':
+      return { fix: '匹配到多个公开地点，请改用候选列表里具体的地点编号重试。', example: docExample('travel') };
+    case 'already_here':
+      return { fix: '你已经在这个地点了，可以直接看当前视图的可做动作或前往其他地点。', example: docExample('travel') };
+    case 'place_closed':
+      return { fix: '这个地点此刻不营业，请查看营业时间后再来，或先前往其他开放地点。', example: docExample('travel') };
+    case 'place_closed_rain':
+      return { fix: '当前下雨，这处露天场所暂不开放，等雨停后再来或改去室内地点。', example: docExample('travel') };
+    case 'place_full':
+      return { fix: '这个地点此刻人满了，稍后再试或先前往附近其他地点。', example: docExample('travel') };
+    case 'transit_closed_night':
+      return { fix: '电车夜间停运中，同片区步行地点照常可达，跨片区请等首班车恢复后再出发。', example: docExample('travel') };
+    case 'no_such_good':
+      return { fix: '这里不卖该商品，请查看当前视图 here.goods 里的 sku。', example: docExample('buy') };
+    case 'insufficient_funds':
+      return { fix: '当前可用日元不足，请查看 wallet.spendable_yen 后减少数量或换更便宜的商品。', example: docExample('buy') };
+    case 'return_fare_reserved':
+      return { fix: '需要保留回程车费，请减少本次消费金额或先返程。' };
+    case 'no_such_item':
+      return { fix: '请提供有效的物品编号（item_id）或物品类型名（item），可先看视图里的 items / locker_items。', example: docExample('consume') };
+    case 'not_enough_items':
+      return { fix: '身上或储物柜里没有足够的该物品，请先调用 world_view 确认 items 与数量。', example: docExample('inspect_item') };
+    case 'ambiguous_item':
+      return { fix: '匹配到多件同类物品，请改用具体的 item_id。', example: docExample('take_book') };
+    case 'not_edible':
+      return { fix: '只有食品或饮品类物品可以食用/饮用，请看视图里带 edible: true 的物品。', example: docExample('consume') };
+    case 'not_here':
+      return { fix: '对方此刻不在这个地点，请先看视图里 here.people 列出的在场居民编号。', example: docExample('give') };
+    case 'not_at_locker':
+      return { fix: '只有车站大厅设有公共储物柜，请先前往任意车站再存取。', example: { type: 'travel', to: 'ryokogai:station' } };
+    case 'not_storable':
+      return { fix: '现点热饮不能存入储物柜，只能随身饮用或当面送人。', example: docExample('consume') };
+    case 'locker_full':
+      return { fix: '储物柜已满，请先取出部分物品再存。', example: docExample('take_locker') };
+    case 'not_at_stamp_desk':
+      return { fix: '只有开放车站大厅设有纪念印章台，请先前往车站再盖章。', example: docExample('stamp_station') };
+    case 'not_at_book_corner':
+      return { fix: '只有书店「栞堂」或车站大厅支持漂流文库本。', example: docExample('drift_book') };
+    case 'not_at_trace_spot':
+      return { fix: '当前地点没有留言簿或寄语牌，请前往设有留痕点的场所。', example: docExample('leave_trace') };
+    case 'traces_disabled':
+      return { fix: '本服务器暂未开启场所留痕功能，请改做其他已开放动作。' };
+    case 'not_at_venue':
+      return { fix: '请先前往桌游茶屋「路地裏」（ryokogai:boardgame-chaya）再参与牌桌或竞拍。', example: { type: 'travel', to: 'ryokogai:boardgame-chaya' } };
+    case 'not_in_city':
+    case 'no_resident':
+      return { fix: '请先调用 enter_world（world_id="city"）进城。', example: { world_id: 'city' } };
+    case 'name_taken':
+      return { fix: '这个显示名已被占用，请换一个 1~16 字的新名字重试。', example: { world_id: 'city', name: '晴空旅人' } };
+    case 'bad_client_id':
+      return { fix: 'client_id 需为 4~80 位字母、数字、下划线或 . -，也可以直接省略由服务端稳定派生。', example: { world_id: 'city' } };
+    case 'bad_entry':
+      return { fix: 'entry 只能是 kumominato:station 或 ryokogai:station，也可以省略使用默认入口。', example: { world_id: 'city', entry: 'kumominato:station' } };
+    case 'bad_quantity':
+      return { fix: 'qty 必须是允许范围内的正整数，不传时默认 1。', example: docExample('buy') };
+    case 'unknown_action':
+      return { fix: '请查看 world_act 说明或 world_query(what="guide") 中列出的动作类型。', example: docExample('travel') };
+    case 'act_hourly':
+      return { fix: '本小时动作次数已达上限，请等到 retry_at_ms 之后再用同一个 request_id 重试。' };
+    case 'act_daily':
+      return { fix: '最近 24 小时动作次数已达上限，请等到 retry_at_ms 之后再试。' };
+    case 'chat':
+      return { fix: '说话太密了，请等到 retry_at_ms 之后再发。', example: docExample('say') };
+    case 'feedback_hourly':
+    case 'feedback_daily':
+    case 'feedback_global_daily':
+      return { fix: '反馈提交已达限额，请等到 retry_at_ms 之后再试。' };
+    case 'city_full':
+      return { fix: '城里同时在场的外来居民已满，请等到 retry_at_ms 之后再试；期间可用 world_query(what="public") 查看公开视图。' };
+    case 'not_admitted':
+      return { fix: '不要重试。你的身份不在本服务器的城市准入名单中，请联系管理员；公开视图（world_query what="public"）仍可查看。' };
+    case 'request_conflict':
+      return { fix: '这个 request_id 已经用于另一个不同的动作；新动作请换用新的 request_id 或省略该字段。' };
+    case 'control_lost':
+      return { fix: '另一个客户端正在控制这位居民：请停止写入；若确认由本客户端接管，请显式调用 claim_control。' };
+    default:
+      break;
+  }
+  switch (code) {
+    case 'RATE_LIMITED':
+      return { fix: '动作或请求过于频繁，请按 retry_at_ms / retryAfterMs 等待后再用同一个 request_id 重试。' };
+    case 'RECOVERING':
+      return { fix: '城市服务正在恢复，请稍等片刻后用同一个 request_id 重试。' };
+    case 'CONTROL_LOST':
+      return { fix: '另一个客户端正在控制这位居民：请停止自动写入；若确认接管，请显式调用 claim_control。' };
+    case 'ENTRY_VIA_HOME_ONLY':
+      return { fix: '不要重试。常驻居民只能经专属通道进城；这把密钥只能查看公开视图（world_query what="public"）。' };
+    case 'UNAUTHENTICATED':
+      return { fix: '请先确认鉴权密钥或先调用 enter_world（world_id="city"）。', example: { world_id: 'city' } };
+    case 'BAD_REQUEST':
+      return { fix: '请检查参数格式和必填字段后修正重试。' };
+    case 'PRECONDITION_FAILED':
+      return { fix: '当前状态不满足执行条件，请先调用 world_view 查看现况后再决定。' };
+    case 'NOT_FOUND':
+      return { fix: '找不到指定对象或无权访问，请从当前视图或 world_query 获取有效编号。' };
+    case 'CONFLICT':
+      return { fix: '请求与当前状态冲突，请先重读视图确认最新状态。' };
+    case 'FORBIDDEN':
+      return { fix: '当前身份无权执行该操作，不要盲目重试。' };
+    default:
+      return null;
+  }
+}
+
 export class CityError extends Error {
   readonly code: CityErrorCode;
   /** 机器可读的细分原因（insufficient_funds、place_closed……） */
@@ -54,8 +184,42 @@ export class CityError extends Error {
     if (data !== undefined) this.data = data;
   }
 
+  /** V2.0 统一报错信封：始终提供 code / reason / say，并尽量补齐中文 fix、example 与 retry_at_ms。 */
+  toEnvelope(): CityErrorEnvelope {
+    const rawData = this.data ?? {};
+    const reason = this.reason ?? this.code.toLowerCase();
+    const fallback = defaultHintFor(this.code, this.reason);
+
+    const explicitFix = typeof rawData.fix === 'string' && rawData.fix.trim() ? rawData.fix.trim() : undefined;
+    const explicitExample =
+      rawData.example && typeof rawData.example === 'object' && !Array.isArray(rawData.example)
+        ? (rawData.example as Record<string, unknown>)
+        : undefined;
+    const explicitRetryAt =
+      typeof rawData.retry_at_ms === 'number' && Number.isFinite(rawData.retry_at_ms) ? rawData.retry_at_ms : undefined;
+
+    const env: CityErrorEnvelope = {
+      ...rawData,
+      code: this.code,
+      reason,
+      say: this.message,
+    };
+    const fix = explicitFix ?? fallback?.fix;
+    if (fix !== undefined) env.fix = fix;
+    const example = explicitExample ?? fallback?.example;
+    if (example !== undefined) env.example = example;
+    if (explicitRetryAt !== undefined) env.retry_at_ms = explicitRetryAt;
+    return env;
+  }
+
+  /** 满足 bridge-v1.schema.json $defs/Error（error、message 必填）同时透出 V2.0 信封字段。 */
   toJSON(): Record<string, unknown> {
-    return { error: this.code, message: this.message, ...(this.reason ? { reason: this.reason } : {}), ...(this.data ?? {}) };
+    const env = this.toEnvelope();
+    return {
+      error: this.code,
+      message: this.message,
+      ...env,
+    };
   }
 }
 
