@@ -11,6 +11,7 @@ import { sha256 } from '../core/ids.js';
 import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isStorable, itemName, itemType } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import type { CityService } from './service.js';
+import { sanitizeSingleLineText } from './text-view.js';
 
 /** 外部 bot 首次进城的发放来源 */
 export const MINT = 'sys:mint';
@@ -212,10 +213,11 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const src = raw as Record<string, unknown>;
   const out: Record<string, unknown> = { untrusted: true };
-  if (typeof src.title === 'string') out.title = sanitizeUserText(src.title).trim().slice(0, 40);
-  if (typeof src.summary === 'string') out.summary = sanitizeUserText(src.summary).trim().slice(0, 300);
+  // 跨玩家可见书名、摘要与扉页批注统一剥离换行及零宽/Bidi 控制符
+  if (typeof src.title === 'string') out.title = [...sanitizeSingleLineText(sanitizeUserText(src.title))].slice(0, 40).join('');
+  if (typeof src.summary === 'string') out.summary = [...sanitizeSingleLineText(sanitizeUserText(src.summary))].slice(0, 300).join('');
   if (typeof src.author_id === 'string') out.author_id = src.author_id.slice(0, 64);
-  if (typeof src.author_name === 'string') out.author_name = sanitizeUserText(src.author_name).trim().slice(0, 24);
+  if (typeof src.author_name === 'string') out.author_name = [...sanitizeSingleLineText(sanitizeUserText(src.author_name))].slice(0, 24).join('');
   if (typeof src.created_at_ms === 'number' && Number.isSafeInteger(src.created_at_ms)) out.created_at_ms = src.created_at_ms;
   if (typeof src.reading_progress === 'number' && Number.isSafeInteger(src.reading_progress) && src.reading_progress >= 0) {
     out.reading_progress = src.reading_progress;
@@ -226,9 +228,9 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
     for (const item of src.flyleaf.slice(-MAX_FLYLEAF_ENTRIES)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
-      const cleanNote = [...sanitizeUserText(typeof rec.note === 'string' ? rec.note : '').trim()].slice(0, MAX_FLYLEAF_NOTE_CHARS).join('');
+      const cleanNote = [...sanitizeSingleLineText(sanitizeUserText(typeof rec.note === 'string' ? rec.note : ''))].slice(0, MAX_FLYLEAF_NOTE_CHARS).join('');
       if (!cleanNote) continue;
-      const byName = [...sanitizeUserText(typeof rec.by_name === 'string' ? rec.by_name : '').trim()].slice(0, 24).join('') || '匿名旅人';
+      const byName = [...sanitizeSingleLineText(sanitizeUserText(typeof rec.by_name === 'string' ? rec.by_name : ''))].slice(0, 24).join('') || '匿名旅人';
       cleanEntries.push({
         ...(typeof rec.by_id === 'string' ? { by_id: rec.by_id.slice(0, 64) } : {}),
         by_name: byName,
@@ -708,7 +710,7 @@ function appendFlyleafNote(
     ...prev,
     {
       by_id: entry.byId,
-      by_name: [...sanitizeUserText(entry.byName).trim()].slice(0, 24).join('') || '旅人',
+      by_name: [...sanitizeSingleLineText(sanitizeUserText(entry.byName))].slice(0, 24).join('') || '旅人',
       note: entry.note,
       place_id: entry.placeId,
       at_ms: entry.at,
@@ -721,7 +723,7 @@ function appendFlyleafNote(
 export function cleanFlyleafInput(rawNote: unknown): string {
   if (rawNote === undefined || rawNote === null) return '';
   if (typeof rawNote !== 'string') throw cityBadRequest('note 必须是字符串。', 'bad_note');
-  const cleaned = sanitizeUserText(rawNote).trim();
+  const cleaned = sanitizeSingleLineText(sanitizeUserText(rawNote));
   if ([...cleaned].length > MAX_FLYLEAF_NOTE_CHARS) {
     throw cityBadRequest(`扉页批注最多 ${MAX_FLYLEAF_NOTE_CHARS} 个字。`, 'text_too_long');
   }
@@ -754,7 +756,7 @@ export function annotatePaperback(
   const cleanNote = cleanFlyleafInput(opts.note);
   let cleanTitle = '';
   if (opts.title !== undefined) {
-    cleanTitle = sanitizeUserText(opts.title).trim();
+    cleanTitle = sanitizeSingleLineText(sanitizeUserText(opts.title));
     if ([...cleanTitle].length > 40) throw cityBadRequest('书名最多 40 个字。', 'text_too_long');
   }
 

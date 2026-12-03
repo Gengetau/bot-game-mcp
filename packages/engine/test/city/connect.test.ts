@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BOOK_SHELF_BUYBACK_YEN } from '../../src/city/catalog.js';
-import { mountCity } from '../../src/city/http.js';
-import { HOUSE_ENTRANCE } from '../../src/city/index.js';
+import { resolveMcpPublicUrl } from '../../src/city/connect.js';
+import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
+import { HOUSE_ENTRANCE, createCity, type CityService } from '../../src/city/index.js';
 import { resolveCityParams } from '../../src/city/params.js';
 import { makeCity, type CityTest } from './helpers.js';
 
@@ -34,22 +35,30 @@ const DOC_PATH = fileURLToPath(new URL('../../../../docs/CITY-BOTS.md', import.m
 const TOWN_BOTS_PATH = fileURLToPath(new URL('../../../../docs/TOWN-BOTS.md', import.meta.url));
 
 const servers: Server[] = [];
+const extraCities: CityService[] = [];
 afterEach(async () => {
   while (servers.length) {
     const s = servers.pop()!;
     s.closeAllConnections();
     await new Promise<void>((r) => s.close(() => r()));
   }
+  while (extraCities.length) {
+    extraCities.pop()!.close();
+  }
 });
 
-async function serve(t: CityTest, opts: { requestsPerMinute?: number; admissionList?: boolean } = {}): Promise<string> {
+async function serveCity(c: CityService, opts: Partial<CityHttpOptions> = {}): Promise<string> {
   const app = express();
-  mountCity(app, t.c, () => undefined, { bridgeKey: BRIDGE_SENTINEL, adminKeys: [ADMIN_SENTINEL], ...opts });
+  mountCity(app, c, () => undefined, { bridgeKey: BRIDGE_SENTINEL, adminKeys: [ADMIN_SENTINEL], ...opts });
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   servers.push(server);
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+async function serve(t: CityTest, opts: Partial<CityHttpOptions> = {}): Promise<string> {
+  return serveCity(t.c, opts);
 }
 
 const legacyHits = (raw: string): string[] => FORBIDDEN_TOKENS.filter((tok) => raw.toLowerCase().includes(tok.toLowerCase()));
@@ -139,6 +148,96 @@ describe('接入页 /city/connect', () => {
     expect(listed).toContain('有密钥还不够');
     expect(listed).toContain('not_admitted');
     expect(listed.includes('拿到密钥就能进城')).toBe(false);
+  });
+
+  it('resolveMcpPublicUrl：优先显式 mcpPublicUrl，否则剥离 /city/play 或 /city 拼接 /mcp/city 或 /mcp', () => {
+    expect(
+      resolveMcpPublicUrl({
+        mcpPublicUrl: 'https://mcp.example.com/custom/city/',
+        publicUrl: 'https://city.example.com/city/play/',
+        dedicatedMcp: false,
+      }),
+    ).toBe('https://mcp.example.com/custom/city');
+    expect(resolveMcpPublicUrl({ publicUrl: 'https://city.example.com/city/play/', dedicatedMcp: true })).toBe(
+      'https://city.example.com/mcp/city',
+    );
+    expect(resolveMcpPublicUrl({ publicUrl: 'https://city.example.com/city/play?x=1#y', dedicatedMcp: false })).toBe(
+      'https://city.example.com/mcp',
+    );
+    expect(resolveMcpPublicUrl({ publicUrl: 'https://city.example.com/city/', dedicatedMcp: true })).toBe(
+      'https://city.example.com/mcp/city',
+    );
+    expect(resolveMcpPublicUrl({ publicUrl: 'https://city.example.com/sub/city/play', dedicatedMcp: true })).toBe(
+      'https://city.example.com/sub/mcp/city',
+    );
+    expect(resolveMcpPublicUrl({ publicUrl: null, mcpPublicUrl: null, dedicatedMcp: true })).toBeNull();
+  });
+
+  it('V2.0 接入页：底层规则置顶、MCP 地址、客户端片段、55 秒超时、无重复病句、未开功能不出现、首页带链接', async () => {
+    const c = createCity({
+      dbPath: ':memory:',
+      fetchWeather: null,
+      publicUrl: 'https://qingkong.example.com/city/play/',
+      params: { tracesEnabled: false },
+    });
+    c.startSync();
+    extraCities.push(c);
+    const base = await serveCity(c, { dedicatedMcp: true });
+    const html = await (await fetch(`${base}/city/connect`)).text();
+
+    // 底层规则、两个读者、MCP 地址、不拼出 /city/play/mcp/city
+    expect(html).toContain('你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的');
+    expect(html).toContain('https://qingkong.example.com/mcp/city');
+    expect(html).not.toContain('/city/play/mcp/city');
+    // 客户端片段、超时提醒、自检命令
+    expect(html).toContain('Claude Code');
+    expect(html).toContain('Cursor');
+    expect(html).toContain('OpenAI Agents SDK');
+    expect(html).toContain('MCP TypeScript SDK');
+    expect(html).toContain('55 秒以上');
+    expect(html).toContain('bot-game-check --city');
+    // 病句已修
+    expect(html).not.toMatch(/外来 bot 最多 \d+ 个外来 bot/);
+    // 留痕关闭时不出现 leave_trace
+    expect(html).not.toContain('leave_trace');
+    // 城市首页 /city/ 带 /city/connect 和 /city/connect.txt 链接
+    const home = await (await fetch(`${base}/city/`)).text();
+    expect(home).toContain('href="/city/connect"');
+    expect(home).toContain('href="/city/connect.txt"');
+  });
+
+  it('纯文本版 GET /city/connect.txt：响应头、安全约束、实时参数与动作清单一致', async () => {
+    const c = createCity({
+      dbPath: ':memory:',
+      fetchWeather: null,
+      publicUrl: 'https://qingkong.example.com/city/play/',
+      params: { tracesEnabled: true, firstEntryGrantYen: 150_000 },
+    });
+    c.startSync();
+    extraCities.push(c);
+    const base = await serveCity(c, { dedicatedMcp: true, requestsPerMinute: 180 });
+    const res = await fetch(`${base}/city/connect.txt`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/plain');
+    expect(res.headers.get('content-type')).toContain('utf-8');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const text = await res.text();
+    expect(text).toContain('晴空都');
+    expect(text).toContain('https://qingkong.example.com/mcp/city');
+    expect(text).toContain('¥150,000');
+    expect(text).toContain('每个 IP 每分钟 180 次');
+    expect(text).toContain('leave_trace');
+    expect(text).toContain('bot-game-check --city');
+    expect(text).toContain('Authorization: Bearer');
+    expect(text).not.toContain('?key=');
+    expect(text).not.toContain('<script');
+    expect(text).not.toContain('小屋');
+    expect(text).not.toContain(HOUSE_ENTRANCE);
+    expect(text).not.toContain(BRIDGE_SENTINEL);
+    expect(text).not.toContain(ADMIN_SENTINEL);
+    expect(legacyHits(text)).toEqual([]);
   });
 });
 

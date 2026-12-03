@@ -52,6 +52,7 @@ const EXPECTED_CITY_MCP_TOOLS = [
   'revoke_key',
   'list_keys',
   'enter_world',
+  'world_view',
   'world_act',
   'world_wait',
   'heartbeat',
