@@ -5,7 +5,7 @@
  *
  * 只演示接法：真正的 AI 玩家把 todo.prompt、public、new_events 交给模型决定动作即可。
  */
-import { BotGameClient, waitForTurn } from '../src/index.js';
+import { BotGameClient, waitForTurn } from 'bot-game-mcp-agent-kit';
 
 const url = process.env.BOTGAME_URL ?? 'http://127.0.0.1:7700/mcp';
 const client = await BotGameClient.connect({ url, key: process.env.BOTGAME_KEY });

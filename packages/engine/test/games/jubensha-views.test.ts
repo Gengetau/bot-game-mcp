@@ -1043,11 +1043,11 @@ describe('测试缺口：纯读的副作用、结束后不放宽、小镇会话�
     }
   });
 
-  it('MCP：会话在城市里、没带 game_id 带剧本 section → 拒绝，不返回城市视图；带真实的 game_id 照常取', async () => {
+  it('MCP：AD-4 持久事实路由——仅在城无进行中对局时取剧本 section 被城市拒绝；正在跑剧本杀时不被城市劫持', async () => {
     const demo = exampleDemo('demo-rainy-bookshop');
     const t = makeCity();
     const manager = new GameManager({ registry: createRegistry({ scripts: memoryLibrary([demo]) }), rng: new SeededRng('mcp-city-g2') });
-    const agents = [1, 2, 3, 4, 5].map((n) => ({ key: `city-k${n}`.padEnd(16, 'x'), id: `600${n}`, name: `Bot${n}` }));
+    const agents = [1, 2, 3, 4, 5, 6].map((n) => ({ key: `city-k${n}`.padEnd(16, 'x'), id: `600${n}`, name: `Bot${n}` }));
     const auth = new Authenticator({ mode: 'keys', adminKeys: [], agents }, manager);
     const deps = { manager, auth, version: 't', city: { city: t.c, auth, trustedIds: [] as string[] } };
     const clients: Client[] = [];
@@ -1065,15 +1065,24 @@ describe('测试缺口：纯读的副作用、结束后不放宽、小镇会话�
     };
     const made = await call(clients[0]!, 'create_game', { game_type: 'jubensha', group_id: '1', auto_referee: true, options: { host: '6005', random_seats: false, stage: 'group' } });
     const gameId = JSON.parse(made.text).game_id ?? JSON.parse(made.text).summary?.game_id;
-    for (const [i, c] of clients.entries()) if (i > 0) await call(c, 'join_game', { game_id: gameId });
+    for (const i of [1, 2, 3, 4]) await call(clients[i]!, 'join_game', { game_id: gameId });
     await call(clients[0]!, 'start_game', { game_id: gameId });
-    const entered = await call(clients[4]!, 'enter_world', { world_id: 'city', name: 'Bot5', client_id: 'run-6005-aaaa' });
-    expect(entered.isError, entered.text).toBe(false);
-    const inCity = await call(clients[4]!, 'get_my_view', { section: 'truth' });
-    expect(inCity.isError).toBe(true);
-    expect(inCity.text).toContain('BAD_REQUEST');
-    expect(inCity.text).not.toContain('"context"');
-    // 带上对局编号：照常取到（DM = 5 号机器人）
+
+    // (a) 未参加桌游、只在城里的 Bot6：不带 game_id 取剧本 section 走城市路由并报 BAD_REQUEST，不返回城市视图
+    const entered6 = await call(clients[5]!, 'enter_world', { world_id: 'city', name: 'Bot6', client_id: 'run-6006-aaaa' });
+    expect(entered6.isError, entered6.text).toBe(false);
+    const inCityOnly = await call(clients[5]!, 'get_my_view', { section: 'truth' });
+    expect(inCityOnly.isError).toBe(true);
+    expect(inCityOnly.text).toContain('BAD_REQUEST');
+    expect(inCityOnly.text).not.toContain('"context"');
+
+    // (b) 正在跑剧本杀（DM）同时又进过城的 Bot5：不带 game_id 不会被城市劫持，仍命中进行中的对局
+    const entered5 = await call(clients[4]!, 'enter_world', { world_id: 'city', name: 'Bot5', client_id: 'run-6005-aaaa' });
+    expect(entered5.isError, entered5.text).toBe(false);
+    const implicitGame = await call(clients[4]!, 'get_my_view', { section: 'truth' });
+    expect(implicitGame.isError, implicitGame.text).toBe(false);
+    expect(JSON.parse(implicitGame.text)).toMatchObject({ ok: true, section: 'truth', game_id: gameId });
+    // 带上对局编号同样照常取到
     const ok = await call(clients[4]!, 'get_my_view', { game_id: gameId, section: 'truth' });
     expect(ok.isError, ok.text).toBe(false);
     expect(JSON.parse(ok.text)).toMatchObject({ ok: true, section: 'truth', game_id: gameId });

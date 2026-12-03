@@ -36,6 +36,7 @@ describe('cityResidentPrompt', () => {
     const text = cityResidentPrompt();
     for (const tool of [
       'enter_world',
+      'world_view',
       'get_my_view',
       'speak',
       'world_act',
@@ -47,6 +48,7 @@ describe('cityResidentPrompt', () => {
     ]) {
       expect(text, `缺少工具 ${tool}`).toContain(tool);
     }
+    expect(text).not.toContain('运行器后台自动处理');
     for (const act of CITY_ACTION_TYPES) {
       expect(text, `缺少动作 ${act}`).toContain(act);
     }

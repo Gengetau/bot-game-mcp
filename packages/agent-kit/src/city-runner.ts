@@ -19,6 +19,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   CityClientError,
+  CityNetworkError,
+  CityRateLimitedError,
   isCityDiscardError,
   isFatalCityEnterError,
   toCityError,
@@ -31,6 +33,7 @@ import {
   type CityEvent,
   type CityHeartbeatResult,
   type CityView,
+  type CityViewOptions,
   type CityWaitOptions,
   type CityWaitResult,
 } from './city.js';
@@ -66,7 +69,8 @@ export type EventClass = 'urgent' | 'normal' | 'ignore';
 /** CityRunner 依赖的最小城市客户端端口（CityClient 满足；单测可注入桩实现）。 */
 export interface CityPort {
   enterWorld(opts?: CityEnterOptions): Promise<CityEnterResult>;
-  view(opts?: { cursor?: string; waitSeconds?: number; resetCursor?: boolean; signal?: AbortSignal }): Promise<CityView>;
+  view(opts?: CityViewOptions): Promise<CityView>;
+  viewText?(opts?: Omit<CityViewOptions, 'resetCursor'>): Promise<string>;
   wait(opts?: CityWaitOptions): Promise<CityWaitResult>;
   act(action: CityAction, opts?: CityActOptions): Promise<CityActResult>;
   heartbeat(opts?: { signal?: AbortSignal }): Promise<CityHeartbeatResult>;
@@ -80,9 +84,9 @@ export interface CityClassifyContext {
 }
 
 /**
- * 晴空都城市世界默认事件分级器（对齐计划书 §五 M1-B）：
- *  - urgent：收到礼物、邀约、面向本人的交易报价、同行现场搭话、轮到本人的桌游回合；
- *  - normal：you_arrived、trip_stopped、weather、他人进出（arrived / left）、订单/委托结算、离线留言/明信片；
+ * 晴空都城市世界默认事件分级器（对齐计划书 §五 M1-B 与 V2.0）：
+ *  - urgent：收到礼物、邀约/赴约提醒、面向本人的当面交易报价、同行现场搭话、门前敲门、茶屋开局或轮到本人的桌游回合；
+ *  - normal：you_arrived、trip_stopped、weather、他人进出（arrived / left）、竞拍结算、活动完成/中断、门前便签、信箱/信件、交易/邀约状态变化、茶屋散局；
  *  - ignore：自身回显、trip_progress（途经换乘站）、control（运行器内部处理）及其他无关事件。
  */
 export function defaultCityClassify(ev: CityEvent, ctx: CityClassifyContext): EventClass {
@@ -101,11 +105,25 @@ export function defaultCityClassify(ev: CityEvent, ctx: CityClassifyContext): Ev
       return 'urgent';
     }
 
+    case 'door_knock': {
+      const from = ev.from as { id?: string } | undefined;
+      if (from?.id === ctx.residentId) return 'ignore';
+      return 'urgent';
+    }
+
+    case 'door_note': {
+      const from = ev.from as { id?: string } | undefined;
+      if (from?.id === ctx.residentId) return 'ignore';
+      return 'normal';
+    }
+
     case 'gift_received':
     case 'appointment_proposed':
     case 'appointment_soon':
+    case 'appointment_reminded':
     case 'invite':
     case 'game_started':
+    case 'table_started':
       return 'urgent';
 
     case 'game':
@@ -117,6 +135,13 @@ export function defaultCityClassify(ev: CityEvent, ctx: CityClassifyContext): Ev
       return offer.to?.id === ctx.residentId ? 'urgent' : 'normal';
     }
 
+    case 'trade_offer': {
+      const offer = (ev.offer ?? ev) as { from?: { id?: string }; to?: { id?: string } };
+      if (offer.from?.id === ctx.residentId) return 'ignore';
+      if (offer.to?.id && offer.to.id !== ctx.residentId) return 'normal';
+      return 'urgent';
+    }
+
     case 'you_arrived':
     case 'trip_stopped':
     case 'weather':
@@ -125,8 +150,20 @@ export function defaultCityClassify(ev: CityEvent, ctx: CityClassifyContext): Ev
     case 'order_resolved':
     case 'craft_completed':
     case 'work_completed':
+    case 'activity_completed':
+    case 'activity_interrupted':
+    case 'auction_settled':
+    case 'auction_closed':
+    case 'inbox_item':
+    case 'letter_received':
     case 'postcard_received':
     case 'message_received':
+    case 'trade_accepted':
+    case 'trade_cancelled':
+    case 'appointment_accepted':
+    case 'appointment_declined':
+    case 'appointment_cancelled':
+    case 'table_ended':
     case 'game_ended':
     case 'game_out':
       return 'normal';
@@ -287,6 +324,8 @@ export interface CityRunnerTuning {
   idleLeaveMs: number | null;
   /** 预算耗尽且当前不在乘车途中时是否主动调 leave_world 休息（默认 false：安静旁观等电车到站与预算恢复） */
   leaveOnBudgetExhausted: boolean;
+  /** 在场租约过期（away）或视图返回 in_city=false 时是否自动重新 enterWorld 回到城里（默认 false：进入 away 被动等待外部 resume()） */
+  autoReenter: boolean;
   /** 单次决策最多顺序提交几个动作，默认 4 */
   maxActionsPerDecision: number;
   /** 两次决策之间最多保留多少条事件摘要，默认 80 */
@@ -312,6 +351,7 @@ export const DEFAULT_CITY_TUNING: CityRunnerTuning = {
   decideOnStart: true,
   idleLeaveMs: null,
   leaveOnBudgetExhausted: false,
+  autoReenter: false,
   maxActionsPerDecision: 4,
   backlogLimit: 80,
   classify: defaultCityClassify,
@@ -435,6 +475,19 @@ const emptyStats = (): CityResidentStats => ({
 
 const isAbort = (e: unknown): boolean => e instanceof Error && (e.name === 'AbortError' || /aborted/i.test(e.message));
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+function isViewInCity(v: CityView): boolean {
+  if (typeof v.in_city === 'boolean') return v.in_city;
+  if (typeof v.me?.in_city === 'boolean') return v.me.in_city;
+  return true;
+}
+
+function isRecoverableCityError(e: unknown): e is CityClientError {
+  return (
+    e instanceof CityClientError &&
+    (e.code === 'network' || e.code === 'unauthenticated' || e.code === 'recovering' || e.code === 'rate_limited')
+  );
+}
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
@@ -669,19 +722,88 @@ class CityResidentWorker implements CityResidentHandle {
   }
 
   async resume(opts: { claim?: boolean } = {}): Promise<void> {
-    if (this.status !== 'control_lost' && this.status !== 'away') return;
-    if (opts.claim !== false) {
-      await this.city.claimControl();
-    }
-    const fresh = await this.city.view({ resetCursor: !this.cursor });
-    this.adoptView(fresh);
-    if (!fresh.control.mine) {
-      this.setPassive('control_lost');
+    if (this.stopped) return;
+    if (this.status === 'away' || this.status === 'left') {
+      // 不在城状态（away / left）必须先 enterWorld 重新入城，避免直接调 claimControl 撞 not_in_city
+      const entered = await this.city.enterWorld({
+        ...this.spec.profile,
+        claim: opts.claim ?? false,
+      });
+      this.adoptView(entered, !this.residentId);
+      this.residentId = entered.resident_id ?? entered.me?.id ?? this.residentId;
+      this.name = entered.me?.name ?? this.name;
+      if (entered.cursor && (!this.cursor || this.status === 'left')) {
+        this.cursor = entered.cursor;
+      }
+      if (!entered.control.mine) {
+        this.setPassive('control_lost');
+        await this.saveJournal();
+        return;
+      }
+      this.status = 'running';
+      this.pending = null;
+      this.lastActivityAt = this.clock.now();
+      this.addTrigger('resume', 'urgent');
+      await this.saveJournal();
+      for (const w of this.resumeWaiters.splice(0)) w();
       return;
     }
+
+    if (this.status !== 'control_lost') return;
+
+    let enteredFallback = false;
+    if (opts.claim !== false) {
+      try {
+        await this.city.claimControl();
+      } catch (e) {
+        const ce = toCityError(e, 'claim_control');
+        // control_lost 期间若居民已离线/不在城，claimControl 会返回 not_in_city（或 unauthenticated），自动回退到 enterWorld
+        if (
+          ce instanceof CityClientError &&
+          ((ce.code === 'precondition_failed' && ce.reason === 'not_in_city') || ce.code === 'unauthenticated')
+        ) {
+          const entered = await this.city.enterWorld({
+            ...this.spec.profile,
+            claim: true,
+          });
+          enteredFallback = true;
+          this.adoptView(entered, !this.residentId);
+          this.residentId = entered.resident_id ?? entered.me?.id ?? this.residentId;
+          this.name = entered.me?.name ?? this.name;
+          if (!this.cursor && entered.cursor) this.cursor = entered.cursor;
+          if (!entered.control.mine) {
+            this.setPassive('control_lost');
+            await this.saveJournal();
+            return;
+          }
+        } else {
+          throw ce;
+        }
+      }
+    }
+
+    if (!enteredFallback) {
+      let fresh = await this.city.view({ resetCursor: !this.cursor });
+      if (!isViewInCity(fresh)) {
+        fresh = await this.city.enterWorld({
+          ...this.spec.profile,
+          claim: opts.claim !== false,
+        });
+      }
+      this.adoptView(fresh, !this.residentId);
+      if (!this.cursor && fresh.cursor) this.cursor = fresh.cursor;
+      if (!fresh.control.mine) {
+        this.setPassive('control_lost');
+        await this.saveJournal();
+        return;
+      }
+    }
+
     this.status = 'running';
     this.pending = null;
+    this.lastActivityAt = this.clock.now();
     this.addTrigger('resume', 'urgent');
+    await this.saveJournal();
     for (const w of this.resumeWaiters.splice(0)) w();
   }
 
@@ -690,14 +812,21 @@ class CityResidentWorker implements CityResidentHandle {
   private async main(): Promise<void> {
     await this.bootstrap();
     while (!this.stopped) {
-      if (this.status === 'control_lost' || this.status === 'away') {
+      if (this.status === 'control_lost' || this.status === 'left') {
         await this.waitPassive();
         continue;
       }
-      if (this.status === 'left') return;
+      if (this.status === 'away') {
+        if (this.t.autoReenter) {
+          await this.reenterFromAway();
+        } else {
+          await this.waitPassive();
+        }
+        continue;
+      }
 
       await this.maybeStartDecision();
-      if ((this.status as CityResidentStatus) === 'left' || (this.status as CityResidentStatus) === 'control_lost') {
+      if ((this.status as CityResidentStatus) !== 'running') {
         continue;
       }
 
@@ -717,13 +846,38 @@ class CityResidentWorker implements CityResidentHandle {
           await this.checkControl();
         }
         await this.checkIdleLeave();
-        if ((this.status as CityResidentStatus) === 'left') return;
       } catch (e) {
         if (this.stopped || isAbort(e)) break;
         await this.recover(e);
       }
     }
     await this.inflight?.catch(() => undefined);
+  }
+
+  private async reenterFromAway(): Promise<void> {
+    try {
+      const entered = await this.city.enterWorld({
+        ...this.spec.profile,
+        claim: this.spec.profile?.claim ?? false,
+      });
+      this.adoptView(entered, !this.residentId);
+      this.residentId = entered.resident_id ?? entered.me?.id ?? this.residentId;
+      this.name = entered.me?.name ?? this.name;
+      if (!this.cursor && entered.cursor) this.cursor = entered.cursor;
+      if (!entered.control.mine) {
+        this.setPassive('control_lost');
+      } else {
+        this.status = 'running';
+        this.netFails = 0;
+        this.lastActivityAt = this.clock.now();
+      }
+      await this.saveJournal();
+    } catch (e) {
+      if (this.stopped || isAbort(e)) return;
+      const ce = toCityError(e, 'enter_world');
+      if (isFatalCityEnterError(ce)) throw ce;
+      await this.recover(ce);
+    }
   }
 
   private async bootstrap(): Promise<void> {
@@ -757,6 +911,16 @@ class CityResidentWorker implements CityResidentHandle {
         const wait = Math.min(this.t.reconnectMaxMs, this.t.reconnectBaseMs * 2 ** Math.min(attempt, 16));
         this.log(`进入晴空都失败（${errText(ce)}），${wait}ms 后重试`);
         await this.sleepQuiet(wait);
+        if (!this.stopped && this.spec.reconnect && ce instanceof CityClientError && ce.code === 'network') {
+          try {
+            const next = await this.spec.reconnect();
+            const prev = this.city;
+            this.city = next;
+            void prev.close?.()?.catch?.(() => undefined);
+          } catch {
+            /* 重建失败继续退避重试 */
+          }
+        }
       }
     }
     if (this.stopped || !entered) return;
@@ -790,14 +954,20 @@ class CityResidentWorker implements CityResidentHandle {
     this.inTransit = Boolean(v.location && 'in_transit' in v.location && v.location.in_transit);
   }
 
-  private setPassive(reason: 'control_lost' | 'away'): void {
+  private setPassive(reason: 'control_lost' | 'away' | 'left'): void {
     if (this.status === reason) return;
     this.status = reason;
     if (reason === 'control_lost') this.stats.controlLost++;
     this.pending = null;
     this.pendingResume = null;
     this.js.pending = null;
-    this.log(reason === 'control_lost' ? '感知失去控制权（mine=false / CONTROL_LOST），立即停写且不自动抢权' : '居民已不在城内，停止写入');
+    this.log(
+      reason === 'control_lost'
+        ? '感知失去控制权（mine=false / CONTROL_LOST），立即停写且不自动抢权'
+        : reason === 'left'
+          ? '已主动离城休息，等待外部 resume() 重新入城'
+          : '居民已不在城内，停止写入',
+    );
   }
 
   private async waitPassive(): Promise<void> {
@@ -812,6 +982,10 @@ class CityResidentWorker implements CityResidentHandle {
     this.verifyControl = false;
     const v = await this.city.view({ signal: this.ac.signal });
     this.adoptView(v);
+    if (!isViewInCity(v)) {
+      this.setPassive('away');
+      return;
+    }
     if (!v.control.mine) {
       this.setPassive('control_lost');
     }
@@ -877,8 +1051,10 @@ class CityResidentWorker implements CityResidentHandle {
       this.stats.resyncs++;
       const v = await this.city.view({ resetCursor: true, signal: this.ac.signal });
       this.adoptView(v);
-      this.cursor = v.cursor;
-      if (!v.control.mine) {
+      if (v.cursor) this.cursor = v.cursor;
+      if (!isViewInCity(v)) {
+        this.setPassive('away');
+      } else if (!v.control.mine) {
         this.setPassive('control_lost');
       }
       await this.saveJournal();
@@ -932,9 +1108,14 @@ class CityResidentWorker implements CityResidentHandle {
       try {
         await this.city.leaveWorld({ signal: this.ac.signal });
       } catch (e) {
-        this.log(`空闲离城失败：${errText(e)}`);
+        const ce = toCityError(e, 'leave_world');
+        if (ce instanceof CityClientError && ce.code === 'control_lost') {
+          this.setPassive('control_lost');
+          return;
+        }
+        this.log(`空闲离城失败：${errText(ce)}`);
       }
-      this.status = 'left';
+      this.setPassive('left');
     }
   }
 
@@ -961,9 +1142,16 @@ class CityResidentWorker implements CityResidentHandle {
       if (this.t.leaveOnBudgetExhausted && !this.inTransit) {
         try {
           await this.city.leaveWorld({ signal: this.ac.signal });
-          this.status = 'left';
+          this.setPassive('left');
         } catch (e) {
-          this.log(`预算耗尽主动离城失败：${errText(e)}`);
+          const ce = toCityError(e, 'leave_world');
+          if (ce instanceof CityClientError && ce.code === 'control_lost') {
+            this.setPassive('control_lost');
+          } else if (isRecoverableCityError(ce)) {
+            await this.recover(ce);
+          } else {
+            this.log(`预算耗尽主动离城失败：${errText(ce)}`);
+          }
         }
       }
       return;
@@ -971,11 +1159,9 @@ class CityResidentWorker implements CityResidentHandle {
 
     this.pending = null;
     const snapshot = p;
-    this.inflight = this.decideOnce(snapshot)
-      .catch((e) => this.log(`决策异常：${errText(e)}`))
-      .finally(() => {
-        this.inflight = null;
-      });
+    this.inflight = this.decideOnce(snapshot).finally(() => {
+      this.inflight = null;
+    });
     await this.inflight;
   }
 
@@ -995,137 +1181,166 @@ class CityResidentWorker implements CityResidentHandle {
     const results: CityActResult[] = [];
     let modelCalled = false;
 
-    try {
-      release = await this.sem.acquire(this.ac.signal);
-      view = await this.city.view({ signal: this.ac.signal });
-      this.adoptView(view);
-
-      if (!view.control.mine) {
-        this.setPassive('control_lost');
-        outcome = 'control_lost';
-        return;
-      }
-
-      // 在途电车/步行期间外部 Bot 无法做任何动作（can 为空）：不白耗模型调用，等 you_arrived 再决策
-      if (this.inTransit && view.can.length === 0) {
-        this.stats.skipped++;
-        return;
-      }
-
-      const startedAt = this.clock.now();
-      if (!this.tryConsumeBudget(startedAt)) {
-        this.stats.budgetBlocked++;
-        return;
-      }
-
-      this.lastDecisionAt = startedAt;
-      this.stats.decisions++;
-      modelCalled = true;
-      events = this.backlog.splice(0);
-
-      let memory: unknown;
+    const runAttempt = async (): Promise<unknown> => {
       try {
-        memory = await this.spec.memory?.load?.({ residentId: this.residentId, view, events });
-      } catch (e) {
-        this.log(`读取记忆失败（已忽略）：${errText(e)}`);
-      }
-      await this.saveJournal();
+        release = await this.sem.acquire(this.ac.signal);
+        view = await this.city.view({ signal: this.ac.signal });
+        this.adoptView(view);
 
-      const ctx: CityDecisionContext = {
-        decisionId,
-        residentId: this.residentId,
-        name: this.name,
-        triggers,
-        view,
-        events,
-        budget: this.budget(),
-        memory,
-        signal: ctrl.signal,
-      };
+        if (!isViewInCity(view)) {
+          this.setPassive('away');
+          outcome = 'noop';
+          return null;
+        }
 
-      try {
-        decision = await this.withTimeout(this.spec.decide(ctx), this.t.decideTimeoutMs, ctrl);
-        this.failStreak = 0;
+        if (!view.control.mine) {
+          this.setPassive('control_lost');
+          outcome = 'control_lost';
+          return null;
+        }
+
+        // 在途电车/步行期间外部 Bot 无法做任何动作（can 为空）：不白耗模型调用，等 you_arrived 再决策
+        if (this.inTransit && view.can.length === 0) {
+          this.stats.skipped++;
+          return null;
+        }
+
+        const startedAt = this.clock.now();
+        if (!this.tryConsumeBudget(startedAt)) {
+          this.stats.budgetBlocked++;
+          return null;
+        }
+
+        this.lastDecisionAt = startedAt;
+        this.stats.decisions++;
+        modelCalled = true;
+        events = this.backlog.splice(0);
+
+        let memory: unknown;
+        try {
+          memory = await this.spec.memory?.load?.({ residentId: this.residentId, view, events });
+        } catch (e) {
+          this.log(`读取记忆失败（已忽略）：${errText(e)}`);
+        }
+        await this.saveJournal();
+
+        const ctx: CityDecisionContext = {
+          decisionId,
+          residentId: this.residentId,
+          name: this.name,
+          triggers,
+          view,
+          events,
+          budget: this.budget(),
+          memory,
+          signal: ctrl.signal,
+        };
+
+        try {
+          decision = await this.withTimeout(this.spec.decide(ctx), this.t.decideTimeoutMs, ctrl);
+          this.failStreak = 0;
+        } catch (e) {
+          if (this.stopped) return null;
+          const timedOut = e instanceof DecideTimeout;
+          this.stats.failures++;
+          if (timedOut) this.stats.timeouts++;
+          this.failStreak++;
+          this.backoffUntil =
+            this.clock.now() + Math.min(this.t.failureBackoffMaxMs, this.t.failureBackoffBaseMs * 2 ** (this.failStreak - 1));
+          outcome = timedOut ? 'timeout' : 'failed';
+          error = errText(e);
+          this.log(`决策${timedOut ? '超时' : '失败'}：${error}`);
+          return null;
+        } finally {
+          release?.();
+          release = null;
+        }
+
+        const rawActions = decision?.actions ?? [];
+        const wantLeave = Boolean(decision?.leave) || rawActions.some((a) => a.type === 'leave_world');
+        const filteredActions = rawActions.filter((a) => a.type !== 'leave_world').slice(0, this.t.maxActionsPerDecision);
+
+        if (filteredActions.length === 0 && !wantLeave) {
+          this.stats.noops++;
+          outcome = 'noop';
+          return null;
+        }
+
+        if (filteredActions.length > 0) {
+          const pending: CityPendingDecision = {
+            decisionId,
+            actions: filteredActions,
+            ...(wantLeave ? { leave: true } : {}),
+            done: 0,
+            createdAt: this.clock.now(),
+          };
+          this.js.pending = pending;
+          await this.saveJournal();
+          const execRes = await this.execute(pending, view, results);
+          outcome = execRes.outcome;
+          error = execRes.error;
+          if (outcome !== 'executed') return execRes.recoveryError ?? null;
+        }
+
+        if (wantLeave && this.status === 'running') {
+          await this.city.leaveWorld({ signal: this.ac.signal });
+          this.setPassive('left');
+          outcome = 'executed';
+        }
+        return null;
       } catch (e) {
-        if (this.stopped) return;
-        const timedOut = e instanceof DecideTimeout;
+        if (this.stopped || isAbort(e)) return null;
+        const ce = toCityError(e, 'decide');
+        if (ce instanceof CityClientError && ce.code === 'control_lost') {
+          this.setPassive('control_lost');
+          outcome = 'control_lost';
+          return null;
+        }
+        if (ce instanceof CityClientError && (ce.code === 'entry_via_home_only' || ce.code === 'forbidden' || ce.code === 'city_disabled')) {
+          throw ce;
+        }
+        if (isRecoverableCityError(ce)) {
+          // 传输断连 / 会话过期（HTTP 404）/ 服务端恢复或限流：统一交给 recover() 重连退避，避免引擎重启后每次决策死循环失败
+          outcome = 'failed';
+          error = errText(ce);
+          this.stats.failures++;
+          this.log(`执行流程需恢复：${error}`);
+          if (!modelCalled) {
+            for (const tr of triggers) this.addTrigger(tr, 'urgent');
+          }
+          return ce;
+        }
+        outcome = 'failed';
+        error = errText(ce);
         this.stats.failures++;
-        if (timedOut) this.stats.timeouts++;
-        this.failStreak++;
-        this.backoffUntil =
-          this.clock.now() + Math.min(this.t.failureBackoffMaxMs, this.t.failureBackoffBaseMs * 2 ** (this.failStreak - 1));
-        outcome = timedOut ? 'timeout' : 'failed';
-        error = errText(e);
-        this.log(`决策${timedOut ? '超时' : '失败'}：${error}`);
-        return;
+        this.log(`执行流程错误：${error}`);
+        return null;
       } finally {
         release?.();
-        release = null;
-      }
-
-      const rawActions = decision?.actions ?? [];
-      const wantLeave = Boolean(decision?.leave) || rawActions.some((a) => a.type === 'leave_world');
-      const filteredActions = rawActions.filter((a) => a.type !== 'leave_world').slice(0, this.t.maxActionsPerDecision);
-
-      if (filteredActions.length === 0 && !wantLeave) {
-        this.stats.noops++;
-        outcome = 'noop';
-        return;
-      }
-
-      if (filteredActions.length > 0) {
-        const pending: CityPendingDecision = {
-          decisionId,
-          actions: filteredActions,
-          ...(wantLeave ? { leave: true } : {}),
-          done: 0,
-          createdAt: this.clock.now(),
-        };
-        this.js.pending = pending;
-        await this.saveJournal();
-        const execRes = await this.execute(pending, view, results);
-        outcome = execRes.outcome;
-        error = execRes.error;
-        if (outcome !== 'executed') return;
-      }
-
-      if (wantLeave && this.status === 'running') {
-        await this.city.leaveWorld({ signal: this.ac.signal });
-        this.status = 'left';
-        outcome = 'executed';
-      }
-    } catch (e) {
-      if (this.stopped || isAbort(e)) return;
-      const ce = toCityError(e, 'decide');
-      if (ce instanceof CityClientError && ce.code === 'control_lost') {
-        this.setPassive('control_lost');
-        outcome = 'control_lost';
-        return;
-      }
-      outcome = 'failed';
-      error = errText(ce);
-      this.stats.failures++;
-      this.log(`执行流程错误：${error}`);
-    } finally {
-      release?.();
-      this.ac.signal.removeEventListener('abort', onStop);
-      if (modelCalled && this.spec.memory?.save) {
-        try {
-          await this.spec.memory.save({
-            residentId: this.residentId,
-            decisionId,
-            at: this.clock.now(),
-            triggers,
-            events,
-            decision,
-            outcome,
-            results,
-            ...(error ? { error } : {}),
-          });
-        } catch (e) {
-          this.log(`保存记忆失败（已忽略）：${errText(e)}`);
+        this.ac.signal.removeEventListener('abort', onStop);
+        if (modelCalled && this.spec.memory?.save) {
+          try {
+            await this.spec.memory.save({
+              residentId: this.residentId,
+              decisionId,
+              at: this.clock.now(),
+              triggers,
+              events,
+              decision,
+              outcome,
+              results,
+              ...(error ? { error } : {}),
+            });
+          } catch (e) {
+            this.log(`保存记忆失败（已忽略）：${errText(e)}`);
+          }
         }
       }
+    };
+
+    const recoveryErr = await runAttempt();
+    if (recoveryErr && !this.stopped) {
+      await this.recover(recoveryErr);
     }
   }
 
@@ -1133,14 +1348,29 @@ class CityResidentWorker implements CityResidentHandle {
     pending: CityPendingDecision,
     firstView: CityView,
     results: CityActResult[],
-  ): Promise<{ outcome: CityMemorySaveEntry['outcome']; error?: string }> {
+  ): Promise<{ outcome: CityMemorySaveEntry['outcome']; error?: string; recoveryError?: unknown }> {
     let view = firstView;
     const startIdx = pending.done;
     for (let i = startIdx; i < pending.actions.length; i++) {
       if (this.stopped) return { outcome: 'partial', error: 'stopped' };
       if (i > startIdx) {
-        view = await this.city.view({ signal: this.ac.signal });
+        try {
+          view = await this.city.view({ signal: this.ac.signal });
+        } catch (rawErr) {
+          const e = toCityError(rawErr, 'world_view');
+          if (e instanceof CityClientError && e.code === 'control_lost') {
+            this.setPassive('control_lost');
+            return { outcome: 'control_lost', error: 'control_lost' };
+          }
+          this.pendingResume = pending;
+          this.stats.failures++;
+          return { outcome: 'partial', error: errText(e), ...(isRecoverableCityError(e) ? { recoveryError: e } : {}) };
+        }
         this.adoptView(view);
+        if (!isViewInCity(view)) {
+          this.setPassive('away');
+          return { outcome: 'partial', error: 'away' };
+        }
         if (!view.control.mine) {
           this.setPassive('control_lost');
           return { outcome: 'control_lost', error: 'control_lost' };
@@ -1158,13 +1388,13 @@ class CityResidentWorker implements CityResidentHandle {
       try {
         const res = await this.city.act(action, {
           requestId,
-          actionWindow: view.action_window,
-          contextVersion: view.context.version,
+          ...(view.action_window !== undefined ? { actionWindow: view.action_window } : {}),
+          ...(view.context?.version !== undefined ? { contextVersion: view.context.version } : {}),
           signal: this.ac.signal,
         });
         results.push(res);
         this.stats.actions++;
-        if (action.type === 'travel') {
+        if (action.type === 'travel' || action.type === 'go_home') {
           this.inTransit = true;
         }
         pending.done = i + 1;
@@ -1183,10 +1413,10 @@ class CityResidentWorker implements CityResidentHandle {
           await this.saveJournal();
           return { outcome: 'discarded', error: (e as CityClientError).code };
         }
-        // 网络或临时不可用：保留 pending 供重连后用同一 requestId 幂等续跑
+        // 网络或临时不可用：保留 pending 供重连后用同一 requestId 幂等续跑，并上抛给 recover() 重连
         this.pendingResume = pending;
         this.stats.failures++;
-        return { outcome: 'partial', error: errText(e) };
+        return { outcome: 'partial', error: errText(e), ...(isRecoverableCityError(e) ? { recoveryError: e } : {}) };
       }
     }
     this.js.pending = null;
@@ -1204,17 +1434,56 @@ class CityResidentWorker implements CityResidentHandle {
       await this.saveJournal();
       return;
     }
-    const view = await this.city.view({ signal: this.ac.signal });
+    let view: CityView;
+    try {
+      view = await this.city.view({ signal: this.ac.signal });
+    } catch (e) {
+      if (this.stopped || isAbort(e)) return;
+      const ce = toCityError(e, 'world_view');
+      if (isRecoverableCityError(ce)) {
+        this.pendingResume = pending;
+        await this.recover(ce);
+        return;
+      }
+      if (ce instanceof CityClientError && ce.code === 'control_lost') {
+        this.setPassive('control_lost');
+        return;
+      }
+      throw ce;
+    }
     this.adoptView(view);
+    if (!isViewInCity(view)) {
+      if (this.t.autoReenter) {
+        this.pendingResume = pending;
+        this.status = 'away';
+      } else {
+        this.setPassive('away');
+      }
+      return;
+    }
     if (!view.control.mine) {
       this.setPassive('control_lost');
       return;
     }
     const results: CityActResult[] = [];
     const r = await this.execute(pending, view, results);
+    if (r.recoveryError && !this.stopped) {
+      await this.recover(r.recoveryError);
+      return;
+    }
     if (r.outcome === 'executed' && pending.leave && this.status === 'running') {
-      await this.city.leaveWorld({ signal: this.ac.signal });
-      this.status = 'left';
+      try {
+        await this.city.leaveWorld({ signal: this.ac.signal });
+        this.setPassive('left');
+      } catch (e) {
+        if (this.stopped || isAbort(e)) return;
+        const ce = toCityError(e, 'leave_world');
+        if (isRecoverableCityError(ce)) {
+          await this.recover(ce);
+        } else if (ce instanceof CityClientError && ce.code === 'control_lost') {
+          this.setPassive('control_lost');
+        }
+      }
     }
   }
 
@@ -1225,31 +1494,50 @@ class CityResidentWorker implements CityResidentHandle {
         this.setPassive('control_lost');
         return;
       }
-      if (ce.code === 'entry_via_home_only' || ce.code === 'forbidden') {
+      if (ce.code === 'entry_via_home_only' || ce.code === 'forbidden' || ce.code === 'city_disabled') {
         throw ce;
+      }
+      if (ce.code === 'precondition_failed' && ce.reason === 'not_in_city') {
+        if (this.t.autoReenter) {
+          await this.reenterFromAway();
+        } else {
+          this.setPassive('away');
+        }
+        return;
       }
       if (ce.code === 'unauthenticated') {
         try {
-          const r = await this.city.enterWorld({ ...this.spec.profile, claim: false });
-          this.adoptView(r);
+          const r = await this.city.enterWorld({ ...this.spec.profile, claim: this.spec.profile?.claim ?? false });
+          this.adoptView(r, !this.residentId);
+          if (!this.cursor && r.cursor) this.cursor = r.cursor;
           if (!r.control.mine) this.setPassive('control_lost');
+          this.netFails = 0;
           return;
         } catch (e2) {
           const ce2 = toCityError(e2, 'enter_world');
           if (isFatalCityEnterError(ce2)) throw ce2;
+          // enterWorld 仍因会话过期或网络错误失败时，继续走下面的重连重握手路径
         }
       }
       if (ce.code === 'recovering' || ce.code === 'rate_limited') {
-        const retryMs = typeof ce.data.retryAfterMs === 'number' ? ce.data.retryAfterMs : 2_000;
+        const retryMs =
+          typeof ce.data.retryAfterMs === 'number'
+            ? ce.data.retryAfterMs
+            : ce.retryAtMs !== undefined
+              ? Math.max(0, ce.retryAtMs - this.clock.now())
+              : ce instanceof CityRateLimitedError && ce.retryAfterMs !== undefined
+                ? ce.retryAfterMs
+                : 2_000;
         await this.sleepQuiet(Math.max(500, retryMs));
         return;
       }
     }
 
     this.stats.reconnects++;
+    const sessionExpired = ce instanceof CityNetworkError && ce.sessionExpired;
     const wait = Math.min(this.t.reconnectMaxMs, this.t.reconnectBaseMs * 2 ** Math.min(this.netFails, 16));
     this.netFails++;
-    this.log(`连接中断（${errText(ce)}），${wait}ms 后重连`);
+    this.log(`${sessionExpired ? 'MCP 会话已失效（需重新握手）' : '连接中断'}（${errText(ce)}），${wait}ms 后重连`);
     await this.sleepQuiet(wait);
     if (this.stopped) return;
 
@@ -1259,9 +1547,12 @@ class CityResidentWorker implements CityResidentHandle {
         const prev = this.city;
         this.city = next;
         void prev.close?.()?.catch?.(() => undefined);
-        const entered = await this.city.enterWorld({ ...this.spec.profile, claim: false });
-        this.adoptView(entered);
+        const entered = await this.city.enterWorld({ ...this.spec.profile, claim: this.spec.profile?.claim ?? false });
+        this.adoptView(entered, !this.residentId);
+        if (!this.cursor && entered.cursor) this.cursor = entered.cursor;
         if (!entered.control.mine) this.setPassive('control_lost');
+        else this.status = 'running';
+        this.netFails = 0;
         return;
       } catch (e2) {
         const ce2 = toCityError(e2, 'enter_world');
@@ -1272,14 +1563,27 @@ class CityResidentWorker implements CityResidentHandle {
 
     try {
       const v = await this.city.view({ signal: this.ac.signal });
-      this.adoptView(v);
-      if (!v.control.mine) this.setPassive('control_lost');
-    } catch (e3) {
-      const ce3 = toCityError(e3, 'get_my_view');
-      if (ce3 instanceof CityClientError && ce3.code === 'unauthenticated') {
-        const r = await this.city.enterWorld({ ...this.spec.profile, claim: false });
-        this.adoptView(r);
+      if (!isViewInCity(v)) {
+        const r = await this.city.enterWorld({ ...this.spec.profile, claim: this.spec.profile?.claim ?? false });
+        this.adoptView(r, !this.residentId);
+        if (!this.cursor && r.cursor) this.cursor = r.cursor;
         if (!r.control.mine) this.setPassive('control_lost');
+        else this.status = 'running';
+      } else {
+        this.adoptView(v, !this.residentId);
+        if (!v.control.mine) this.setPassive('control_lost');
+      }
+      this.netFails = 0;
+    } catch (e3) {
+      const ce3 = toCityError(e3, 'world_view');
+      if (isFatalCityEnterError(ce3)) throw ce3;
+      if (ce3 instanceof CityClientError && ce3.code === 'unauthenticated') {
+        const r = await this.city.enterWorld({ ...this.spec.profile, claim: this.spec.profile?.claim ?? false });
+        this.adoptView(r, !this.residentId);
+        if (!this.cursor && r.cursor) this.cursor = r.cursor;
+        if (!r.control.mine) this.setPassive('control_lost');
+        else this.status = 'running';
+        this.netFails = 0;
       }
     }
   }

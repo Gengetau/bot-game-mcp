@@ -99,7 +99,11 @@ describe('F1：每个写请求都重复发送两次', () => {
     b.go('kumominato:muginohi');
     const first = b.act({ type: 'buy', sku: 'melon_pan' }, 'req-same-0001');
     const again = b.act({ type: 'buy', sku: 'melon_pan' }, 'req-same-0001');
-    expect(again).toEqual({ ...first, replayed: true });
+    expect(again).toEqual({
+      ...first,
+      replayed: true,
+      replay_notice: '这是重放回执（同一个 request_id 已执行过），动作没有再做一次。',
+    });
     expect(b.view().wallet.yen).toBe(200_000 - 230);
     rejects(() => b.act({ type: 'buy', sku: 'cream_bun' }, 'req-same-0001'), 'CONFLICT', 'request_conflict');
   });
@@ -512,9 +516,10 @@ describe('F15：外部 bot 的动作上限', () => {
       b.act({ type: 'say', text: `第 ${i + 1} 句` });
     }
     t.clock.advance(11_000);
-    const e = rejects(() => b.act({ type: 'say', text: '第 61 句' }), 'RATE_LIMITED', 'act');
+    const e = rejects(() => b.act({ type: 'say', text: '第 61 句' }), 'RATE_LIMITED', 'act_hourly');
     expect(e.data!.retryAfterMs).toBeGreaterThan(40 * MIN);
     expect(e.data!.retryAfterMs).toBeLessThanOrEqual(HOUR);
+    expect(e.data!.retry_at_ms).toBe(t.clock.t + (e.data!.retryAfterMs as number));
     // 她照常能做事
     expect(k.act({ type: 'say', text: '我不受影响' }).payload.status).toBe('completed');
     // 过了窗口 bot 又能动
@@ -526,7 +531,7 @@ describe('F15：外部 bot 的动作上限', () => {
     const t = makeCity();
     const b = t.bot('小B', { entry: 'ryokogai:station' });
     for (let i = 0; i < 60; i++) rejects(() => b.act({ type: 'buy', sku: 'nothing' }), 'PRECONDITION_FAILED', 'no_such_good');
-    rejects(() => b.act({ type: 'buy', sku: 'nothing' }), 'RATE_LIMITED', 'act');
+    rejects(() => b.act({ type: 'buy', sku: 'nothing' }), 'RATE_LIMITED', 'act_hourly');
     // 被限速的那一次本身不再累计；重放不算
     expect(t.c.db.scalar("SELECT COUNT(*) FROM rate_log WHERE bucket = 'act'")).toBe(60);
     expect(t.balance(`acct:${b.id}`)).toBe(200_000);

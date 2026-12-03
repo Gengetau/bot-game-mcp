@@ -6,6 +6,9 @@
     "paths": {
       "bot-game-mcp": [
         "../engine/src/index.ts"
+      ],
+      "bot-game-mcp-agent-kit": [
+        "./src/index.ts"
       ]
     }
   },
