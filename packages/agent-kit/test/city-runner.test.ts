@@ -8,6 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   CityControlLostError,
+  CityNetworkError,
+  CityPreconditionError,
   CityRunner,
   SlidingWindowBudgetPool,
   defaultCityClassify,
@@ -400,5 +402,295 @@ describe('CityRunner：事件分级、3s–10s 短窗合并、预算治理与 CO
     await runner.stop({ leave: true });
     expect(port.leaveCalls).toBe(1);
     expect(handle.status).toBe('left');
+  });
+
+  it('V2.0：defaultCityClassify 覆盖竞拍结算、活动、敲门/便签、信箱/信件、交易、邀约与茶屋事件', () => {
+    const ctx = { residentId: 'res_me' };
+    // urgent
+    expect(defaultCityClassify({ type: 'door_knock', at: 1, from: { id: 'res_other' } }, ctx)).toBe('urgent');
+    expect(defaultCityClassify({ type: 'door_knock', at: 1, from: { id: 'res_me' } }, ctx)).toBe('ignore');
+    expect(defaultCityClassify({ type: 'trade_offer', at: 1, from: { id: 'res_other' }, to: { id: 'res_me' } }, ctx)).toBe('urgent');
+    expect(defaultCityClassify({ type: 'trade_offer', at: 1, from: { id: 'res_me' }, to: { id: 'res_other' } }, ctx)).toBe('ignore');
+    expect(defaultCityClassify({ type: 'appointment_reminded', at: 1 }, ctx)).toBe('urgent');
+    expect(defaultCityClassify({ type: 'table_started', at: 1 }, ctx)).toBe('urgent');
+
+    // normal
+    for (const type of [
+      'auction_settled',
+      'auction_closed',
+      'activity_completed',
+      'activity_interrupted',
+      'door_note',
+      'inbox_item',
+      'letter_received',
+      'trade_accepted',
+      'trade_cancelled',
+      'appointment_accepted',
+      'appointment_declined',
+      'appointment_cancelled',
+      'table_ended',
+    ]) {
+      expect(defaultCityClassify({ type, at: 1 }, ctx), `事件 ${type} 应归类为 normal`).toBe('normal');
+    }
+  });
+
+  it('V2.0：away 与 left 状态通过 resume() 先 enterWorld 再续跑，不直接调 claimControl 撞 not_in_city', async () => {
+    const clock = new ManualClock();
+    const port = new FakeCityPort(clock);
+    let enterCalls = 0;
+    let present = true;
+    const origEnter = port.enterWorld.bind(port);
+    port.enterWorld = async (opts) => {
+      enterCalls += 1;
+      present = true;
+      return origEnter(opts);
+    };
+    const origWait = port.wait.bind(port);
+    port.wait = async (opts) => {
+      const r = await origWait(opts);
+      return { ...r, present };
+    };
+
+    let decideMode: 'noop' | 'leave' = 'noop';
+    let decideCount = 0;
+    const runner = new CityRunner({ clock, decideOnStart: false, minIntervalMs: 0, waitSeconds: 1 });
+    const handle = runner.add({
+      city: port,
+      profile: { name: '小旅' },
+      decide: () => {
+        decideCount += 1;
+        return decideMode === 'leave' ? { leave: true } : null;
+      },
+    });
+    await clock.flushMicrotasks();
+    expect(enterCalls).toBe(1);
+
+    // 1. 模拟在场租约过期 -> present=false -> 进入 away
+    present = false;
+    await clock.advance(2_000);
+    expect(handle.status).toBe('away');
+    expect(port.claimCalls).toBe(0);
+
+    // resume() 对 away 必须调 enterWorld 而非 claimControl
+    await handle.resume();
+    await clock.advance(1_000);
+    expect(enterCalls).toBe(2);
+    expect(port.claimCalls).toBe(0);
+    expect(handle.status).toBe('running');
+    expect(decideCount).toBe(1);
+
+    // 2. 模拟模型主动 leave: true -> 进入 left
+    decideMode = 'leave';
+    port.emit({ type: 'gift_received', from: { id: 'res_2', name: '甲' } });
+    await clock.advance(2_000);
+    expect(handle.status).toBe('left');
+    expect(port.leaveCalls).toBe(1);
+
+    // resume() 对 left 同样先调 enterWorld 并无缝恢复运行
+    decideMode = 'noop';
+    await handle.resume();
+    await clock.advance(1_000);
+    expect(enterCalls).toBe(3);
+    expect(port.claimCalls).toBe(0);
+    expect(handle.status).toBe('running');
+    expect(decideCount).toBe(3);
+
+    await runner.stop();
+  });
+
+  it('V2.0：autoReenter=true 时遇到 away 自动 enterWorld 回到城里；control_lost 下 claimControl 撞 not_in_city 回退到 enterWorld', async () => {
+    const clock = new ManualClock();
+    const port = new FakeCityPort(clock);
+    let enterCalls = 0;
+    let forceAwayOnce = true;
+    const origEnter = port.enterWorld.bind(port);
+    port.enterWorld = async (opts) => {
+      enterCalls += 1;
+      return origEnter(opts);
+    };
+    const origWait = port.wait.bind(port);
+    port.wait = async (opts) => {
+      const r = await origWait(opts);
+      if (forceAwayOnce) {
+        forceAwayOnce = false;
+        return { ...r, present: false };
+      }
+      return r;
+    };
+
+    const runner = new CityRunner({ clock, decideOnStart: false, autoReenter: true, waitSeconds: 1, minIntervalMs: 0 });
+    const handle = runner.add({ city: port, profile: { name: '小旅' }, decide: () => null });
+    await clock.flushMicrotasks();
+    expect(enterCalls).toBe(1);
+
+    // wait 返回 present: false -> autoReenter=true 自动重新 enterWorld 保持 running
+    await clock.advance(2_000);
+    expect(enterCalls).toBe(2);
+    expect(handle.status).toBe('running');
+    await runner.stop();
+
+    // control_lost 时 resume({ claim: true }) 若 claimControl 撞 not_in_city 自动回退到 enterWorld
+    const port2 = new FakeCityPort(clock);
+    port2.controlMine = false;
+    let p2Enters = 0;
+    const origEnter2 = port2.enterWorld.bind(port2);
+    port2.enterWorld = async (opts) => {
+      p2Enters += 1;
+      if (opts?.claim) port2.controlMine = true;
+      return origEnter2(opts);
+    };
+    port2.claimControl = async () => {
+      port2.claimCalls += 1;
+      throw new CityPreconditionError('precondition_failed', '你当前不在城里', { tool: 'claim_control', reason: 'not_in_city' });
+    };
+
+    const runner2 = new CityRunner({ clock, decideOnStart: false, minIntervalMs: 0 });
+    const handle2 = runner2.add({ city: port2, profile: { name: '小旅' }, decide: () => null });
+    await clock.flushMicrotasks();
+    expect(handle2.status).toBe('control_lost');
+
+    await handle2.resume({ claim: true });
+    await clock.advance(1_000);
+    expect(port2.claimCalls).toBe(1);
+    expect(p2Enters).toBe(2);
+    expect(handle2.status).toBe('running');
+    await runner2.stop();
+  });
+
+  it('V2.0：decideOnce 里 view() 遇 HTTP 404 Session not found 纳入 recover() 自动重握手恢复，不陷入失败死循环', async () => {
+    const clock = new ManualClock();
+    const port1 = new FakeCityPort(clock);
+    const port2 = new FakeCityPort(clock);
+    let viewFailOnce = true;
+    port1.view = async () => {
+      if (viewFailOnce) {
+        viewFailOnce = false;
+        throw new CityNetworkError('network', 'world_view：Session not found', {
+          tool: 'world_view',
+          reason: 'session_expired',
+          sessionExpired: true,
+        });
+      }
+      return port1.buildView();
+    };
+
+    let reconnectCalls = 0;
+    let decideCalls = 0;
+    const runner = new CityRunner({
+      clock,
+      decideOnStart: true,
+      minIntervalMs: 0,
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 500,
+      waitSeconds: 1,
+    });
+    const handle = runner.add({
+      city: port1,
+      reconnect: async () => {
+        reconnectCalls += 1;
+        return port2;
+      },
+      decide: () => {
+        decideCalls += 1;
+        return { actions: [{ type: 'say', text: '重连回来了' }] };
+      },
+    });
+
+    await clock.advance(1_500);
+    expect(reconnectCalls).toBe(1);
+    expect(handle.stats.reconnects).toBe(1);
+    expect(handle.status).toBe('running');
+    expect(decideCalls).toBe(1);
+    expect(port2.acts).toHaveLength(1);
+    expect(port2.acts[0]!.action).toEqual({ type: 'say', text: '重连回来了' });
+
+    await runner.stop();
+  });
+
+  it('V2.0：execute 中 world_act 遇 Session not found 触发重握手，并用同一 request_id 幂等续跑未完成动作', async () => {
+    const clock = new ManualClock();
+    const port1 = new FakeCityPort(clock);
+    const port2 = new FakeCityPort(clock);
+    let firstActReqId = '';
+    port1.actHook = (_action, reqId) => {
+      firstActReqId = reqId;
+      throw new CityNetworkError('network', 'world_act：Session not found', {
+        tool: 'world_act',
+        reason: 'session_expired',
+        sessionExpired: true,
+        requestId: reqId,
+      });
+    };
+
+    let reconnectCalls = 0;
+    let decideCalls = 0;
+    const runner = new CityRunner({
+      clock,
+      decideOnStart: true,
+      minIntervalMs: 0,
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 500,
+      waitSeconds: 1,
+    });
+    const handle = runner.add({
+      city: port1,
+      reconnect: async () => {
+        reconnectCalls += 1;
+        return port2;
+      },
+      decide: () => {
+        decideCalls += 1;
+        return { actions: [{ type: 'buy', sku: 'coffee', qty: 1 }] };
+      },
+    });
+
+    await clock.advance(1_500);
+    expect(reconnectCalls).toBe(1);
+    expect(decideCalls).toBe(1); // 模型不重复调用，直接幂等续跑 pending
+    expect(port2.acts).toHaveLength(1);
+    expect(port2.acts[0]!.requestId).toBe(firstActReqId);
+    expect(port2.acts[0]!.action).toEqual({ type: 'buy', sku: 'coffee', qty: 1 });
+    expect(handle.status).toBe('running');
+
+    await runner.stop();
+  });
+
+  it('V2.0：安全处理缺省 action_window/context 的视图，且提交 go_home 同步标记 inTransit=true', async () => {
+    const clock = new ManualClock();
+    const port = new FakeCityPort(clock);
+    const origBuild = port.buildView.bind(port);
+    port.buildView = () => {
+      const v = origBuild();
+      delete v.action_window;
+      delete v.context;
+      delete v.mappings_version;
+      return v;
+    };
+
+    let decideCalls = 0;
+    const runner = new CityRunner({ clock, decideOnStart: true, minIntervalMs: 0, waitSeconds: 1 });
+    const handle = runner.add({
+      city: port,
+      decide: () => {
+        decideCalls += 1;
+        return {
+          actions: [{ type: 'go_home' }],
+        };
+      },
+    });
+
+    await clock.advance(500);
+    expect(decideCalls).toBe(1);
+    expect(port.acts).toHaveLength(1);
+    expect(port.acts[0]!.action).toEqual({ type: 'go_home' });
+
+    // go_home 后已标记 inTransit=true；若视图 can 为空且再次收到事件，跳过决策不白耗模型
+    port.inTransit = true;
+    port.emit({ type: 'gift_received', from: { id: 'res_2', name: '甲' } });
+    await clock.advance(1_000);
+    expect(decideCalls).toBe(1);
+    expect(handle.stats.skipped).toBe(1);
+
+    await runner.stop();
   });
 });

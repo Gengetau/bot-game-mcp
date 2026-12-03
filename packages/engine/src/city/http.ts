@@ -4,6 +4,7 @@
  *  公开（不用登录，只有公开投影）：
  *   GET  /city/                          文字版的城市页面（服务器直接渲染，没有脚本）
  *   GET  /city/connect                   外来 bot 接入说明（服务器直接渲染；只有说明，不显示也不生成任何密钥）
+ *   GET  /city/connect.txt               外来 bot 接入说明纯文本版（可直接整页交给 AI 模型）
  *   GET  /city/api/public                公开视图（JSON）
  *   GET  /city/api/ready                 就绪探针：只回 {status}；status 为 running 时 200，
  *                                        recovering / degraded / closed 时 503；不带数据、不要凭据、不缓存
@@ -48,7 +49,7 @@ import {
   station,
 } from './catalog.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
-import { renderConnectPage } from './connect.js';
+import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
 import { MAPPINGS } from './mappings.js';
 import { latestReconcile } from './reconcile.js';
 import {
@@ -83,6 +84,10 @@ export interface CityHttpOptions {
   authRequestsPerMinute?: number;
   /** 有没有设城市准入名单（config.city.allowedAgents），只用来让接入页写对口径 */
   admissionList?: boolean;
+  /** 接入页显示的 MCP 公网地址（可选，未填时从 c.publicUrl 推导） */
+  mcpPublicUrl?: string | null | undefined;
+  /** 是否已挂载城市专用入口 /mcp/city（用于接入页拼地址与说明） */
+  dedicatedMcp?: boolean | undefined;
 }
 
 const MAX_WAIT_MS = 50_000;
@@ -251,7 +256,7 @@ export function renderCityPage(c: CityService): string {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 城市页面</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
-<body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。</p>
+<body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small><a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${areas}
 <section><h2>电车</h2><p><small>${esc(v.transit.note)}（规则版本 ${esc(v.transit.rule_version)}）</small></p><ul>${edges}</ul></section>
@@ -303,13 +308,32 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
   });
 
+  const connectOpts = (): ConnectPageOptions => ({
+    requestsPerMinute: opts.requestsPerMinute ?? 240,
+    admissionList: opts.admissionList === true,
+    mcpPublicUrl: opts.mcpPublicUrl ?? null,
+    publicUrl: c.publicUrl,
+    dedicatedMcp: opts.dedicatedMcp === true,
+  });
+
   app.get(['/city/connect', '/city/connect/'], guard, (_req, res) => {
     try {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(renderConnectPage(c.params, { requestsPerMinute: opts.requestsPerMinute ?? 240, admissionList: opts.admissionList === true }));
+      res.send(renderConnectPage(c.params, connectOpts()));
+    } catch (e) {
+      sendError(res, e, log);
+    }
+  });
+
+  app.get('/city/connect.txt', guard, (_req, res) => {
+    try {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(renderConnectText(c.params, connectOpts()));
     } catch (e) {
       sendError(res, e, log);
     }

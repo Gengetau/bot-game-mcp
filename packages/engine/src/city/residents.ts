@@ -15,6 +15,7 @@ import { publicPlace } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
+import { sanitizeSingleLineText } from './text-view.js';
 
 export interface CityPrincipal {
   principal_id: string;
@@ -37,11 +38,19 @@ export function card(r: Pick<CityResident, 'resident_id' | 'name'> & { bio?: str
   return { id: r.resident_id, name: r.name, ...(r.bio ? { bio: r.bio } : {}) };
 }
 
-const cleanName = (raw: unknown, max = 16): string => sanitizeName(String(raw ?? '').replace(/\p{Cf}/gu, ''), max).trim();
-const cleanBio = (raw: unknown): string => sanitizeUserText(String(raw ?? '')).replace(/\s+/g, ' ').trim().slice(0, 80);
+// 跨玩家昵称与简介在写入前统一剥离换行符及零宽/Bidi 控制符，防止纯文本视图定界符欺骗
+const cleanName = (raw: unknown, max = 16): string =>
+  sanitizeName(sanitizeSingleLineText(raw).replace(/\p{Cf}/gu, ''), max).trim();
+const cleanBio = (raw: unknown): string =>
+  [...sanitizeSingleLineText(sanitizeUserText(String(raw ?? '')))].slice(0, 80).join('').trim();
 const skeleton = (name: string): string => name.normalize('NFKC').toLowerCase();
 
 const RAW_CLIENT_ID_RE = /^[\w.-]{4,80}$/;
+
+/** V2.0（AD-4）：未显式传 client_id 时按持久身份确定性派生默认客户端标识，满足 4..80 正则且不含冒号。 */
+export function defaultMcpClientId(provider: 'qq' | 'open', identityId: string): string {
+  return `mcp:mcp.auto.${sha256(`${provider}:${identityId}`).slice(0, 24)}`;
+}
 
 export function normalizeClientId(channel: 'mcp' | 'web', raw: unknown): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -55,6 +64,35 @@ export function normalizeClientId(channel: 'mcp' | 'web', raw: unknown): string 
 function nameTaken(c: CityService, name: string, exceptId?: string): boolean {
   const key = skeleton(name);
   return c.db.all<Row>('SELECT resident_id, name FROM residents').some((row) => row.resident_id !== exceptId && skeleton(String(row.name)) === key);
+}
+
+/** 重名时生成 2~3 个当前未被占用的可用候选显示名（每个 <= 16 字）。 */
+function suggestAvailableNames(c: CityService, desired: string, exceptId?: string, count = 3): string[] {
+  const base = cleanName(desired, 16) || '旅人';
+  const baseChars = [...base];
+  const suffixes = ['·晴', '·光', '·云', '2', '3', '·二', '·三', '4', '5', '6', '7', '8', '9'];
+  const out: string[] = [];
+  const seen = new Set<string>([skeleton(base)]);
+
+  const tryCandidate = (suffix: string) => {
+    const sufChars = [...suffix];
+    const maxPrefix = Math.max(1, 16 - sufChars.length);
+    const cand = cleanName(`${baseChars.slice(0, maxPrefix).join('')}${suffix}`, 16);
+    if (!cand) return;
+    const key = skeleton(cand);
+    if (seen.has(key) || nameTaken(c, cand, exceptId)) return;
+    seen.add(key);
+    out.push(cand);
+  };
+
+  for (const s of suffixes) {
+    if (out.length >= count) break;
+    tryCandidate(s);
+  }
+  for (let n = 10; out.length < count && n < 200; n++) {
+    tryCandidate(String(n));
+  }
+  return out;
 }
 
 function upsertPrincipal(c: CityService, provider: string, subject: string, kind: 'human' | 'agent', name: string): CityPrincipal {
@@ -324,7 +362,15 @@ export function enterCity(
       const rawName = principal.kind === 'human' && principal.provider !== 'dev' ? input.name : (input.name ?? principal.display_name);
       const name = cleanName(rawName);
       if (name.length < 1) throw cityBadRequest('第一次进城需要 name（1~16 个字的显示名）。', 'name_required');
-      if (nameTaken(c, name)) throw cityPrecondition('这个名字已经有人用了，换一个。', 'name_taken');
+      if (nameTaken(c, name)) {
+        const suggestions = suggestAvailableNames(c, name, undefined, 3);
+        const sample = suggestions[0] ?? '晴空旅人';
+        throw cityPrecondition('这个名字已经有人用了，换一个。', 'name_taken', {
+          suggestions,
+          fix: `换一个未被占用的显示名，例如：${suggestions.join('、')}。`,
+          example: { world_id: c.worldId, name: sample },
+        });
+      }
       const id = c.id('res');
       c.db.run(
         'INSERT INTO residents(resident_id, principal_id, name, bio, origin, in_city, created_at, last_seen_at) VALUES (?,?,?,?,?,0,?,?)',
@@ -348,7 +394,13 @@ export function enterCity(
     const wasActive = r.in_city === 1 && r.present_until > now;
     if (!wasPresent && expectedOrigin === 'external') {
       const others = c.db.scalar("SELECT COUNT(*) FROM residents WHERE origin = 'external' AND in_city = 1 AND resident_id <> ?", r.resident_id);
-      if (others >= c.params.maxPresentExternal) throw cityPrecondition('城里现在人满了，过一会儿再来。', 'city_full', { retryAfterMs: 60_000 });
+      if (others >= c.params.maxPresentExternal) {
+        const retryAfterMs = 60_000;
+        throw cityPrecondition('城里现在人满了，过一会儿再来。', 'city_full', {
+          retryAfterMs,
+          retry_at_ms: now + retryAfterMs,
+        });
+      }
     }
     // 第一次进城落在入口车站；之后回来还在上次离开的地方（在路上的行程照常到站）
     let placeId = r.place_id;
@@ -473,7 +525,15 @@ export function updateResidentProfile(c: CityService, r: CityResident, input: { 
   if (input.name !== undefined) {
     nextName = cleanName(input.name, 16);
     if (nextName.length < 1) throw cityBadRequest('显示名需要 1~16 个字。', 'name_required');
-    if (nameTaken(c, nextName, r.resident_id)) throw cityPrecondition('这个名字已经有人用了，换一个。', 'name_taken');
+    if (nameTaken(c, nextName, r.resident_id)) {
+      const suggestions = suggestAvailableNames(c, nextName, r.resident_id, 3);
+      const sample = suggestions[0] ?? '晴空旅人';
+      throw cityPrecondition('这个名字已经有人用了，换一个。', 'name_taken', {
+        suggestions,
+        fix: `换一个未被占用的显示名，例如：${suggestions.join('、')}。`,
+        example: { type: 'update_profile', name: sample },
+      });
+    }
   }
   const nextBio = input.bio !== undefined ? cleanBio(input.bio) : r.bio;
   c.db.run('UPDATE residents SET name = ?, bio = ?, revision = revision + 1 WHERE resident_id = ?', nextName, nextBio, r.resident_id);

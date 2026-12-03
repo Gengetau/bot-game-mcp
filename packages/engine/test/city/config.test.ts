@@ -25,16 +25,59 @@ const keys = { auth: { mode: 'keys', agents: [{ key: 'k'.repeat(24), id: '7001',
 const nia = { actorId: 'nia', name: '妮娅', qqIds: ['3001'] };
 
 describe('city 配置', () => {
-  it('默认不开；数据库是独立的文件；没有桥接密钥', () => {
+  it('默认不开；数据库是独立的文件；没有桥接密钥；专用入口默认关', () => {
     const c = load({}).city;
-    expect(c).toMatchObject({ enabled: false, dbFile: './data/city.db', weather: true, house: [], params: {} });
+    expect(c).toMatchObject({
+      enabled: false,
+      dbFile: './data/city.db',
+      publicUrl: null,
+      dedicatedMcp: false,
+      mcpPublicUrl: null,
+      weather: true,
+      house: [],
+      params: {},
+    });
     expect(c.bridgeKey).toBeUndefined();
     expect(c.allowedAgents).toBeUndefined();
   });
 
-  it('环境变量：开关、数据库路径、桥接密钥', () => {
-    const c = load({}, { BOTGAME_CITY: '1', BOTGAME_CITY_DB: '/tmp/x/city.db', BOTGAME_CITY_BRIDGE_KEY: 'b'.repeat(32) }).city;
-    expect(c).toMatchObject({ enabled: true, dbFile: '/tmp/x/city.db', bridgeKey: 'b'.repeat(32) });
+  it('环境变量：开关、数据库路径、桥接密钥、城市专用入口与公网 MCP 地址', () => {
+    const c = load(
+      {},
+      {
+        BOTGAME_CITY: '1',
+        BOTGAME_CITY_DB: '/tmp/x/city.db',
+        BOTGAME_CITY_BRIDGE_KEY: 'b'.repeat(32),
+        BOTGAME_CITY_DEDICATED_MCP: 'true',
+        BOTGAME_CITY_MCP_PUBLIC_URL: 'https://city.example.com/mcp/city',
+      },
+    ).city;
+    expect(c).toMatchObject({
+      enabled: true,
+      dbFile: '/tmp/x/city.db',
+      bridgeKey: 'b'.repeat(32),
+      dedicatedMcp: true,
+      mcpPublicUrl: 'https://city.example.com/mcp/city',
+    });
+  });
+
+  it('密钥范围 scope 支持 city / all，缺省合法，非法值拒绝', () => {
+    const cfg = load({
+      auth: {
+        mode: 'keys',
+        agents: [
+          { key: 'a'.repeat(24), id: '7001', name: '通用Bot' },
+          { key: 'b'.repeat(24), id: '7002', name: '城市Bot', scope: 'city' },
+          { key: 'c'.repeat(24), id: '7003', name: '全能Bot', scope: 'all' },
+        ],
+      },
+    });
+    expect(cfg.auth.agents.map((a) => a.scope)).toEqual([undefined, 'city', 'all']);
+    expect(() =>
+      load({
+        auth: { mode: 'keys', agents: [{ key: 'd'.repeat(24), id: '7004', name: '坏范围', scope: 'invalid' }] },
+      }),
+    ).toThrow(/scope/);
   });
 
   it('桥接密钥太短拒绝启动', () => {

@@ -10,7 +10,7 @@ export { GameRunner, type EmbeddedSeatView } from './core/runner.js';
 export { CryptoRng, SeededRng, type Rng } from './core/rng.js';
 export { FileStateStore, MemoryStateStore, type StateStore, type PersistedState } from './core/store.js';
 export { createRegistry } from './games/index.js';
-export { createMcpServer, SERVER_INSTRUCTIONS, type ServerDeps } from './mcp/server.js';
+export { createMcpServer, createCityMcpServer, SERVER_INSTRUCTIONS, CITY_SERVER_INSTRUCTIONS, type ServerDeps } from './mcp/server.js';
 export { Authenticator, extractKey, type SessionContext } from './mcp/auth.js';
 export { renderDelivery, toCq, toOneBot, type DeliveryFormat } from './mcp/render.js';
 export { loadConfig, configSchema, type BotGameConfig } from './config.js';
@@ -40,5 +40,6 @@ export {
   type CityParams,
 } from './city/index.js';
 export { mountCity, type CityHttpOptions } from './city/http.js';
-export { CITY_GUIDE, cityPolicy, type CityDeps } from './mcp/city.js';
+export { resolveMcpPublicUrl, renderConnectPage, renderConnectText, type ConnectPageOptions, type McpUrlResolveOptions } from './city/connect.js';
+export { CITY_DEDICATED_TOOLS, CITY_GUIDE, cityPolicy, shouldRouteToCity, type CityDeps } from './mcp/city.js';
 export * as city from './city/index.js';

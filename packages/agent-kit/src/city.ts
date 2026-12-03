@@ -12,28 +12,15 @@
  *  - 门禁硬拦截：ENTRY_VIA_HOME_ONLY / FORBIDDEN / UNAUTHENTICATED / PRECONDITION_FAILED 原样抛出，不盲目重试。
  */
 import { randomUUID } from 'node:crypto';
+import { GENERATED_CITY_ACTION_TYPES } from './city-generated.js';
 import { BotGameClient, ToolError, parseToolErrorText, type BotGameClientOptions, type ToolCaller } from './client.js';
 
 // ───────────────────────── 类型 ─────────────────────────
 
 export const CITY_WORLD_ID = 'city';
 
-/** 外部 Bot / 人类居民在晴空都可用的结构化动作类型（M1 基线 + M1-D 储物柜/资料）。 */
-export const CITY_ACTION_TYPES = [
-  'travel',
-  'say',
-  'buy',
-  'consume',
-  'give',
-  'read_item',
-  'inspect_item',
-  'drift_book',
-  'take_book',
-  'store_locker',
-  'take_locker',
-  'stamp_station',
-  'update_profile',
-] as const;
+/** 外部 Bot / 人类居民在晴空都可用的结构化动作类型（由 npm run docs 从引擎动作定义生成）。 */
+export const CITY_ACTION_TYPES = GENERATED_CITY_ACTION_TYPES;
 
 export type CityActionType = (typeof CITY_ACTION_TYPES)[number];
 
@@ -154,6 +141,10 @@ export interface CityView {
   world_id: string;
   at_ms: number;
   local_time: string;
+  /** 不在城里时（V2.0 world_view 不报错）顶层或 me.in_city 为 false */
+  in_city?: boolean;
+  /** 不在城里时上次所在地点（可能是 { id, name, area } 对象、地点字符串或 null） */
+  last_place?: { id: string; name: string; area?: string } | string | null;
   me: {
     id: string;
     name: string;
@@ -162,7 +153,7 @@ export interface CityView {
     in_city: boolean;
     [k: string]: unknown;
   };
-  /** 控制权状态（M1-D 起服务端返回；旧基线缺省归一化为 { epoch: 0, mine: true }） */
+  /** 控制权状态（M1-D 起服务端返回；旧基线缺省归一化为 { epoch: 0, mine: true }，in_city=false 归一化为 mine: false） */
   control: CityControlState;
   location:
     | { place: string | null; in_transit?: false }
@@ -186,15 +177,34 @@ export interface CityView {
   pending_orders?: { order_id: string; what: string; yen: number }[];
   here: CityHereView | null;
   can: string[];
-  mappings_version: number;
-  action_window: string;
-  context: { version: number };
+  /** V2.0 起提前列出的不可行动作及原因 */
+  blocked?: Array<{ action?: string; reason: string; say: string; until_ms?: number; fix?: unknown; [k: string]: unknown }>;
+  /** V2.0 起漏唤醒计数 */
+  missed_wakes?: number;
+  /** V2.0 首次进城欢迎信息 */
+  welcome?: Record<string, unknown>;
+  /** V2.0 外来居民视图已省略这三个字段，保留为可选以兼容室友/人类与旧版引擎 */
+  mappings_version?: number;
+  action_window?: string;
+  context?: { version: number };
   cursor: string;
   note?: string;
   new_events?: CityEvent[];
   more?: boolean;
   resync?: boolean;
   [k: string]: unknown;
+}
+
+export interface CityViewOptions {
+  cursor?: string;
+  waitSeconds?: number;
+  resetCursor?: boolean;
+  section?: string;
+  page?: number;
+  offset?: number;
+  itemOffset?: number;
+  lockerOffset?: number;
+  signal?: AbortSignal;
 }
 
 export interface CityEnterOptions {
@@ -267,7 +277,7 @@ export interface CityClaimResult {
   control: CityControlState;
 }
 
-export type CityQueryWhat = 'public' | 'residents' | 'history' | 'route' | 'stamps';
+export type CityQueryWhat = 'public' | 'residents' | 'history' | 'route' | 'stamps' | 'guide';
 
 export interface CityItemSelector {
   /** 指定具名实例件 ID（优先） */
@@ -299,6 +309,10 @@ export interface CityErrorInit {
   reason?: string;
   data?: Record<string, unknown>;
   hint?: string;
+  fix?: string;
+  example?: Record<string, unknown>;
+  retryAtMs?: number;
+  sessionExpired?: boolean;
   requestId?: string;
   cause?: unknown;
 }
@@ -308,6 +322,9 @@ export class CityClientError extends Error {
   readonly reason: string | undefined;
   readonly data: Record<string, unknown>;
   readonly hint: string | undefined;
+  readonly fix: string | undefined;
+  readonly example: Record<string, unknown> | undefined;
+  readonly retryAtMs: number | undefined;
   requestId: string | undefined;
 
   constructor(
@@ -321,6 +338,19 @@ export class CityClientError extends Error {
     this.reason = init.reason;
     this.data = init.data ?? {};
     this.hint = init.hint;
+    this.fix = init.fix ?? (typeof this.data.fix === 'string' ? this.data.fix : undefined) ?? init.hint;
+    this.example =
+      init.example ??
+      (this.data.example && typeof this.data.example === 'object' && !Array.isArray(this.data.example)
+        ? (this.data.example as Record<string, unknown>)
+        : undefined);
+    this.retryAtMs =
+      init.retryAtMs ??
+      (typeof this.data.retry_at_ms === 'number' && Number.isFinite(this.data.retry_at_ms)
+        ? this.data.retry_at_ms
+        : typeof this.data.retryAtMs === 'number' && Number.isFinite(this.data.retryAtMs)
+          ? this.data.retryAtMs
+          : undefined);
     this.requestId = init.requestId;
   }
 
@@ -333,10 +363,16 @@ export class CityClientError extends Error {
 /** 503 RECOVERING：引擎启动恢复或数据库暂不可写，须带原 request_id 退避重试 */
 export class CityRecoveringError extends CityClientError {}
 
-/** 429 RATE_LIMITED：触发动作或聊天频率上限，按 retryAfterMs 等待后带原 request_id 重试 */
+/** 429 RATE_LIMITED：触发动作或聊天频率上限，按 retryAfterMs（或 retry_at_ms 换算）等待后带原 request_id 重试 */
 export class CityRateLimitedError extends CityClientError {
   get retryAfterMs(): number | undefined {
-    return typeof this.data.retryAfterMs === 'number' ? this.data.retryAfterMs : undefined;
+    if (typeof this.data.retryAfterMs === 'number' && Number.isFinite(this.data.retryAfterMs)) {
+      return this.data.retryAfterMs;
+    }
+    if (this.retryAtMs !== undefined) {
+      return Math.max(0, this.retryAtMs - Date.now());
+    }
+    return undefined;
   }
 }
 
@@ -378,8 +414,16 @@ export class CityInternalError extends CityClientError {}
 /** 引擎未开启晴空都城市模块 */
 export class CityDisabledError extends CityClientError {}
 
-/** 传输层超时、断连或回包丢失：未知服务端是否已落盘，必须带原 request_id 重试 */
-export class CityNetworkError extends CityClientError {}
+/** 传输层超时、断连、会话过期（HTTP 404 / -32001）或回包丢失：未知服务端是否已落盘，必须带原 request_id 重试或重握手 */
+export class CityNetworkError extends CityClientError {
+  /** 为 true 表示 MCP 会话在服务端已失效（HTTP 404 / -32001 / Session not found），须重建连接重新握手 */
+  readonly sessionExpired: boolean;
+
+  constructor(code: CityErrorCode, message: string, init: CityErrorInit) {
+    super(code, message, init);
+    this.sessionExpired = Boolean(init.sessionExpired);
+  }
+}
 
 const CITY_ERROR_CLASSES: Record<CityErrorCode, new (code: CityErrorCode, message: string, init: CityErrorInit) => CityClientError> = {
   recovering: CityRecoveringError,
@@ -428,6 +472,8 @@ function mapRawCityCode(rawUpper: string): CityErrorCode {
   }
 }
 
+const SESSION_EXPIRED_RE = /session\s+not\s+found|会话已过期|"-32001"|code["']?\s*:\s*-32001/i;
+
 /** 将底层异常转换为结构化 CityClientError；AbortError 原样保留不转换。 */
 export function toCityError(e: unknown, tool: string, requestId?: string): unknown {
   if (e instanceof CityClientError) {
@@ -438,38 +484,64 @@ export function toCityError(e: unknown, tool: string, requestId?: string): unkno
     return e;
   }
   if (e instanceof ToolError) {
-    if (!e.code && /Tool \S+ not found/i.test(e.raw ?? e.message)) {
+    const rawText = e.raw ?? e.message;
+    if (!e.code && /Tool \S+ not found/i.test(rawText)) {
       return new CityDisabledError('city_disabled', '引擎未开启晴空都城市模块（city.enabled）。', {
         tool,
         ...(requestId ? { requestId } : {}),
         cause: e,
       });
     }
-    const parsed = parseToolErrorText(e.raw ?? e.message);
+    if (!e.code && SESSION_EXPIRED_RE.test(rawText)) {
+      return new CityNetworkError('network', `${tool}：${e.message}`, {
+        tool,
+        reason: 'session_expired',
+        sessionExpired: true,
+        ...(requestId ? { requestId } : {}),
+        cause: e,
+      });
+    }
+    const parsed = parseToolErrorText(rawText);
     const rawUpper = (e.code ?? parsed.code ?? '').toUpperCase();
     if (rawUpper === 'NOT_FOUND' && tool === 'enter_world') {
       return new CityDisabledError('city_disabled', parsed.message || '引擎未开启晴空都城市世界（world_id="city"）。', {
         tool,
         data: parsed.data,
         ...(parsed.hint ? { hint: parsed.hint } : {}),
+        ...(parsed.fix ? { fix: parsed.fix } : {}),
+        ...(parsed.example ? { example: parsed.example } : {}),
+        ...(parsed.retryAtMs !== undefined ? { retryAtMs: parsed.retryAtMs } : {}),
         ...(requestId ? { requestId } : {}),
         cause: e,
       });
     }
     const code = mapRawCityCode(rawUpper);
     const { reason, ...rest } = parsed.data;
+    const effectiveReason = typeof reason === 'string' ? reason : parsed.reason;
     const Cls = CITY_ERROR_CLASSES[code];
     return new Cls(code, parsed.message, {
       tool,
-      ...(typeof reason === 'string' ? { reason } : {}),
+      ...(effectiveReason ? { reason: effectiveReason } : {}),
       data: rest,
       ...(parsed.hint ? { hint: parsed.hint } : {}),
+      ...(parsed.fix ? { fix: parsed.fix } : {}),
+      ...(parsed.example ? { example: parsed.example } : {}),
+      ...(parsed.retryAtMs !== undefined ? { retryAtMs: parsed.retryAtMs } : {}),
       ...(requestId ? { requestId } : {}),
       cause: e,
     });
   }
   const msg = e instanceof Error ? e.message : String(e);
-  const mcpCode = (e as { code?: unknown } | null)?.code;
+  const rawObj = e as { code?: unknown; status?: unknown; statusCode?: unknown } | null;
+  const mcpCode = rawObj?.code;
+  const httpStatus =
+    typeof rawObj?.status === 'number'
+      ? rawObj.status
+      : typeof rawObj?.statusCode === 'number'
+        ? rawObj.statusCode
+        : typeof mcpCode === 'number'
+          ? mcpCode
+          : undefined;
   if (mcpCode === -32602 && /not found/i.test(msg)) {
     return new CityDisabledError('city_disabled', '引擎未开启晴空都城市模块（工具不存在）。', {
       tool,
@@ -477,8 +549,10 @@ export function toCityError(e: unknown, tool: string, requestId?: string): unkno
       cause: e,
     });
   }
+  const sessionExpired = httpStatus === 404 || mcpCode === -32001 || SESSION_EXPIRED_RE.test(msg);
   return new CityNetworkError('network', `${tool}：${msg}`, {
     tool,
+    ...(sessionExpired ? { reason: 'session_expired', sessionExpired: true } : {}),
     ...(requestId ? { requestId } : {}),
     cause: e,
   });
@@ -503,7 +577,7 @@ export function isFatalCityEnterError(e: unknown): boolean {
 // ───────────────────────── CityClient ─────────────────────────
 
 export interface CityClientOptions {
-  /** 客户端稳定标识（4~60 位字母数字或 ._-）；重连沿用同一 clientId 可无缝续持控制权 */
+  /** 客户端稳定标识（4~80 位字母数字或 ._-）；省略时交由服务端按持久身份稳定派生 */
   clientId?: string;
   /** 世界 ID，固定默认 "city" */
   worldId?: string;
@@ -545,21 +619,37 @@ const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   });
 
 function normalizeView<T extends Record<string, any>>(raw: T): T & CityView {
+  const inCity =
+    typeof raw.in_city === 'boolean'
+      ? raw.in_city
+      : typeof raw.me?.in_city === 'boolean'
+        ? raw.me.in_city
+        : true;
   const controlRaw = raw.control as { epoch?: unknown; mine?: unknown } | undefined;
   const control: CityControlState =
     controlRaw && typeof controlRaw.epoch === 'number' && typeof controlRaw.mine === 'boolean'
       ? { epoch: controlRaw.epoch, mine: controlRaw.mine }
-      : { epoch: 0, mine: true };
+      : { epoch: 0, mine: inCity };
+  const items = Array.isArray(raw.items) ? (raw.items as CityItemView[]) : [];
   const lockerItems = Array.isArray(raw.locker_items) ? (raw.locker_items as CityLockerItemView[]) : [];
+  const can = Array.isArray(raw.can) ? (raw.can as string[]) : [];
+  const cursor = typeof raw.cursor === 'string' ? raw.cursor : '';
   return {
     ...raw,
+    ...(typeof raw.in_city === 'boolean' ? { in_city: raw.in_city } : inCity === false ? { in_city: false } : {}),
     control,
+    location: raw.location ?? null,
+    here: raw.here ?? null,
+    items,
     locker_items: lockerItems,
+    can,
+    cursor,
   } as T & CityView;
 }
 
 export class CityClient {
-  readonly clientId: string;
+  /** 显式传入的客户端稳定标识；未传入时为 undefined，enter_world 省略 client_id 交由服务端按持久身份派生 */
+  readonly clientId: string | undefined;
   readonly worldId: string;
   readonly state: CityClientState = {
     residentId: null,
@@ -583,9 +673,13 @@ export class CityClient {
 
   constructor(caller: ToolCaller | BotGameClient, opts: CityClientOptions = {}) {
     this.caller = caller as ToolCaller;
-    this.clientId = opts.clientId ?? `cc-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    if (!/^[\w.-]{4,60}$/.test(this.clientId)) {
-      throw new Error('clientId 需要 4~60 位字母、数字或 ._-');
+    if (opts.clientId !== undefined) {
+      if (!/^[\w.-]{4,80}$/.test(opts.clientId)) {
+        throw new Error('clientId 需要 4~80 位字母、数字或 ._-');
+      }
+      this.clientId = opts.clientId;
+    } else {
+      this.clientId = undefined;
     }
     this.worldId = opts.worldId ?? CITY_WORLD_ID;
     this.o = {
@@ -626,12 +720,17 @@ export class CityClient {
 
   private applyView(v: CityView, adoptCursor: boolean): void {
     this.lastView = v;
-    this.state.residentId = v.me?.id ?? this.state.residentId;
-    this.state.actionWindow = v.action_window ?? this.state.actionWindow;
-    this.state.contextVersion = v.context?.version ?? this.state.contextVersion;
-    this.state.controlEpoch = v.control.epoch;
-    this.state.controlMine = v.control.mine;
-    if (adoptCursor || !this.state.cursor) {
+    if (v.me?.id) this.state.residentId = v.me.id;
+    if (typeof v.action_window === 'string' && v.action_window.length > 0) {
+      this.state.actionWindow = v.action_window;
+    }
+    if (typeof v.context?.version === 'number') {
+      this.state.contextVersion = v.context.version;
+    }
+    const inCity = v.in_city ?? v.me?.in_city ?? true;
+    this.state.controlEpoch = v.control?.epoch ?? this.state.controlEpoch;
+    this.state.controlMine = inCity ? Boolean(v.control?.mine) : false;
+    if (typeof v.cursor === 'string' && v.cursor.length > 0 && (adoptCursor || !this.state.cursor)) {
       this.state.cursor = v.cursor;
     }
   }
@@ -640,15 +739,17 @@ export class CityClient {
 
   /**
    * 进入晴空都（world_id = "city"）。
-   * 首次进城需传 name，发放一次性启动日元；后续重入回到原地点或在途电车。
+   * 首次进城可省略 name（默认用密钥昵称），发放一次性启动日元；后续重入回到原地点或在途电车。
    * 默认 claim = false：若已有另一活跃客户端持有控制权，返回 control.mine === false（只读旁观，不暗抢）。
+   * 显式传 format="json" 保证连城市专用入口 /mcp/city 时仍返回类型化 JSON 视图。
    */
   async enterWorld(opts: CityEnterOptions = {}): Promise<CityEnterResult> {
     const raw = await this.raw<Record<string, any>>(
       'enter_world',
       {
         world_id: this.worldId,
-        client_id: this.clientId,
+        format: 'json',
+        ...(this.clientId !== undefined ? { client_id: this.clientId } : {}),
         ...(opts.name !== undefined ? { name: opts.name } : {}),
         ...(opts.bio !== undefined ? { bio: opts.bio } : {}),
         ...(opts.entry !== undefined ? { entry: opts.entry } : {}),
@@ -667,14 +768,20 @@ export class CityClient {
     return this.enterWorld(opts);
   }
 
-  /** 读取本人视图（selfView）。resetCursor=true 时将本地等待游标同步到视图最新水位。 */
-  async view(opts: { cursor?: string; waitSeconds?: number; resetCursor?: boolean; signal?: AbortSignal } = {}): Promise<CityView> {
+  /** 读取本人 JSON 视图（world_view format="json"）。resetCursor=true 时将本地等待游标同步到视图最新水位。 */
+  async view(opts: CityViewOptions = {}): Promise<CityView> {
     const waitSec = opts.waitSeconds !== undefined ? Math.max(0, Math.min(50, Math.floor(opts.waitSeconds))) : undefined;
     const raw = await this.raw<Record<string, any>>(
-      'get_my_view',
+      'world_view',
       {
+        format: 'json',
         ...(opts.cursor ? { cursor: opts.cursor } : {}),
         ...(waitSec !== undefined && waitSec > 0 ? { wait_seconds: waitSec } : {}),
+        ...(opts.section !== undefined ? { section: opts.section } : {}),
+        ...(opts.page !== undefined ? { page: opts.page } : {}),
+        ...(opts.offset !== undefined ? { offset: opts.offset } : {}),
+        ...(opts.itemOffset !== undefined ? { item_offset: opts.itemOffset } : {}),
+        ...(opts.lockerOffset !== undefined ? { locker_offset: opts.lockerOffset } : {}),
       },
       {
         timeoutMs: waitSec ? Math.max(this.o.timeoutMs, (waitSec + 30) * 1000) : this.o.timeoutMs,
@@ -684,6 +791,31 @@ export class CityClient {
     const v = normalizeView(raw);
     this.applyView(v, Boolean(opts.resetCursor));
     return v;
+  }
+
+  /** 读取本人文字视图（world_view format="text"），返回引擎排版的 <=1.5 KB 纯文本，适合直接发给大模型。 */
+  async viewText(opts: Omit<CityViewOptions, 'resetCursor'> = {}): Promise<string> {
+    const waitSec = opts.waitSeconds !== undefined ? Math.max(0, Math.min(50, Math.floor(opts.waitSeconds))) : undefined;
+    const args: Record<string, unknown> = {
+      format: 'text',
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+      ...(waitSec !== undefined && waitSec > 0 ? { wait_seconds: waitSec } : {}),
+      ...(opts.section !== undefined ? { section: opts.section } : {}),
+      ...(opts.page !== undefined ? { page: opts.page } : {}),
+      ...(opts.offset !== undefined ? { offset: opts.offset } : {}),
+      ...(opts.itemOffset !== undefined ? { item_offset: opts.itemOffset } : {}),
+      ...(opts.lockerOffset !== undefined ? { locker_offset: opts.lockerOffset } : {}),
+    };
+    const timeoutMs = waitSec ? Math.max(this.o.timeoutMs, (waitSec + 30) * 1000) : this.o.timeoutMs;
+    try {
+      if (this.caller.callRaw) {
+        return await this.caller.callRaw('world_view', args, timeoutMs, opts.signal);
+      }
+      const res = await this.caller.call<unknown>('world_view', args, timeoutMs, opts.signal);
+      return typeof res === 'string' ? res : JSON.stringify(res);
+    } catch (e) {
+      throw toCityError(e, 'world_view');
+    }
   }
 
   /** 长轮询本人私有事件并续在场租约。 */
@@ -748,10 +880,10 @@ export class CityClient {
     return this.leaveWorld(opts);
   }
 
-  /** 查询公开城市视图、在场居民、聊天历史或路线票价预览。 */
+  /** 查询公开城市视图、在场居民、聊天历史、路线票价预览、印章帐或指南。 */
   query<T = any>(
     what: CityQueryWhat,
-    opts: { before?: number | string; limit?: number; from?: string; to?: string; signal?: AbortSignal } = {},
+    opts: { before?: number | string; limit?: number; from?: string; to?: string; section?: string; signal?: AbortSignal } = {},
   ): Promise<T> {
     return this.raw<T>(
       'world_query',
@@ -762,6 +894,7 @@ export class CityClient {
         ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
         ...(opts.from !== undefined ? { from: opts.from } : {}),
         ...(opts.to !== undefined ? { to: opts.to } : {}),
+        ...(opts.section !== undefined ? { section: opts.section } : {}),
       },
       { ...(opts.signal ? { signal: opts.signal } : {}) },
     );
@@ -790,6 +923,10 @@ export class CityClient {
           if (e instanceof CityControlLostError && e.control) {
             this.state.controlEpoch = e.control.epoch;
           }
+          throw e;
+        }
+        // HTTP 404 / -32001 表示当前 MCP 会话在服务端已失效，按 MCP 规范须重握手建立新会话，原会话重试必败，直接上抛交由上层重连
+        if (e instanceof CityNetworkError && e.sessionExpired) {
           throw e;
         }
         const canRetry =
