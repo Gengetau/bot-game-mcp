@@ -228,6 +228,37 @@ export function outboxOrderRefunded(
   return outbox(c, visit, 'order_refunded', at, data, `${visit.visit_id}:refund:${data.order_id}`);
 }
 
+/**
+ * 访问关单（reconcile / closed）后，家用买菜差事的未决订单确认为 completed 时写入幂等补结算事件：
+ * record_id 为 <visit_id>:order_completed:<order_id>，携带原订单/回执/件标识、食材 ID、数量与金额，
+ * 供内核逐件补入公共冰箱并在 all_pending_cleared=true 时收口访问；引擎侧记为 returned 不留储物柜。
+ */
+export function outboxOrderCompleted(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    order_id: string;
+    receipt_id: string;
+    item_key: string;
+    engine_item_id: string;
+    place: string;
+    sku: string;
+    type: string;
+    ingredient_id: string;
+    qty: number;
+    yen: number;
+    unit_price_yen: number;
+    all_pending_cleared: boolean;
+    line_index?: number;
+    kernel?: { kind: string; item: string };
+    errand?: true;
+    payer?: 'house' | 'self';
+  },
+): string {
+  return outbox(c, visit, 'order_completed', at, data, `${visit.visit_id}:order_completed:${data.order_id}`);
+}
+
 /** 身体效果：吃喝、步行、活动。effect_id = <visit_id>:<引擎记录号>，内核按它去重。返回 effect_id。 */
 export function bodyEffect(c: CityService, visit: VisitRow, at: number, effect: { engine_kind: 'ate' | 'drank' | 'walked'; engine_type?: string; qty?: number; minutes?: number; kernel_effect: string | null }): string {
   const effectId = nextRecordId(c, visit);
@@ -570,11 +601,15 @@ export function executeGroceryErrand(
         );
 
       if (c.failpoints.purchaseUnknown?.({ residentId: r.resident_id, sku: good.sku })) {
+        // 预先分配回执号，确保关单后若确认为 completed，补结算事件与原差事待决条目保持同一回执标识
+        const pendingReceiptId = c.id('rcpt');
+        const pendingIngredientId = ingredientIdOf(good.type);
         hold(c, r.resident_id, total);
         insertOrder('pending');
         c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
         pending.push({
           line_index: lineIndex,
+          receipt_id: pendingReceiptId,
           order_id: orderId,
           item_key: itemKey,
           item: req.item,
@@ -585,6 +620,7 @@ export function executeGroceryErrand(
           unit_price_yen: good.priceYen,
           held_yen: total,
           yen: total,
+          ...(pendingIngredientId ? { ingredient_id: pendingIngredientId } : {}),
           reason: 'outcome_unknown',
         });
         continue;

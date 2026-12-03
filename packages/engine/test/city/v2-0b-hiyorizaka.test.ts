@@ -17,6 +17,7 @@ import {
   ingredientIdOf,
   kernelItemOf,
   ledgerImbalance,
+  lockerItems,
   openAt,
   place,
   placeOpen,
@@ -24,6 +25,7 @@ import {
   publicCityView,
   publicPlaces,
   readOutbox,
+  resolvePendingOrder,
   runReconcile,
   sceneView,
   validateCatalog,
@@ -561,6 +563,165 @@ describe('V2.0b 3：买菜差事（plan.errand，零模型决策）与直接 buy
     expect(nia.release().state).toBe('reconcile');
     expect(ledgerImbalance(t.c)).toBe(0);
     expect(runReconcile(t.c, 'v20b-errand-pending').ok).toBe(true);
+  });
+
+  it('c2) 关单后家用差事 pending 订单确认成功：发幂等 order_completed 且不留城市储物柜；确认失败继续走 order_refunded', () => {
+    const t = makeCity({ at: jst('2026-11-17', 10, 0) });
+    // 两笔 pending（牛奶和鸡蛋），第一笔关单后确认成功，第二笔关单后分别验证补结算与退款收口
+    t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'milk' || sku === 'egg';
+    const nia = t.kernel('nia');
+
+    departWithPlan(nia, {
+      yen: 3000,
+      to: 'hiyorizaka:supermarket',
+      errand: {
+        kind: 'grocery',
+        payer: 'house',
+        items: [
+          { item: 'tofu', qty: 1 },
+          { item: 'milk', qty: 2 },
+          { item: 'egg', qty: 3 },
+        ],
+      },
+    });
+
+    t.run(20 * MIN);
+    nia.pull();
+    t.c.failpoints.purchaseUnknown = undefined;
+
+    const ec = nia.records('errand_completed')[0]!;
+    expect(ec.status).toBe('partial');
+    expect(ec.pending).toHaveLength(2);
+    const pendingMilk = ec.pending.find((p: any) => p.sku === 'milk');
+    const pendingEgg = ec.pending.find((p: any) => p.sku === 'egg');
+    expect(typeof pendingMilk.receipt_id).toBe('string');
+    expect(pendingMilk.item_key).toBe(`${pendingMilk.order_id}:1`);
+    expect(typeof pendingEgg.receipt_id).toBe('string');
+    expect(pendingEgg.item_key).toBe(`${pendingEgg.order_id}:2`);
+
+    expect(nia.release().state).toBe('reconcile');
+    const firstVisitId = nia.visitId;
+    const niaResidentId = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'nia')!.resident_id);
+
+    // 1) 第一笔（milk）关单后确认成功：写幂等 order_completed（all_pending_cleared: false），食材记为 returned 绝不入储物柜
+    const r1 = resolvePendingOrder(t.c, String(pendingMilk.order_id), 'completed');
+    expect(r1).toMatchObject({ order_id: pendingMilk.order_id, status: 'completed', visit_state: 'reconcile', reconcile_ok: true });
+    expect(lockerItems(t.c, niaResidentId).some((it) => it.type === 'milk')).toBe(false);
+
+    // 重复确认同一订单被拒绝，outbox 只有一条 order_completed
+    expect(() => resolvePendingOrder(t.c, String(pendingMilk.order_id), 'completed')).toThrow();
+
+    const out1 = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === firstVisitId && rec.kind === 'order_completed');
+    expect(out1).toHaveLength(1);
+    expectSchemaValid('OutboxRecord', out1[0], 'post-close order_completed (1st)');
+    expect(out1[0]).toMatchObject({
+      kind: 'order_completed',
+      record_id: `${firstVisitId}:order_completed:${pendingMilk.order_id}`,
+      payload: {
+        actor_id: 'nia',
+        order_id: pendingMilk.order_id,
+        receipt_id: pendingMilk.receipt_id,
+        item_key: pendingMilk.item_key,
+        line_index: 1,
+        place: 'hiyorizaka:supermarket',
+        sku: 'milk',
+        type: 'milk',
+        ingredient_id: 'milk',
+        kernel: { kind: 'ingredient', item: 'milk' },
+        qty: 2,
+        yen: 520,
+        unit_price_yen: 260,
+        errand: true,
+        payer: 'house',
+        all_pending_cleared: false,
+      },
+    });
+    expect(typeof (out1[0] as any).payload.engine_item_id).toBe('string');
+    const returnedRow = t.c.db.get<{ state: string; quantity: number }>('SELECT state, quantity FROM items WHERE item_id = ?', (out1[0] as any).payload.engine_item_id)!;
+    expect(returnedRow).toEqual({ state: 'returned', quantity: 2 });
+
+    // 2) 第二笔（egg）关单后确认失败：继续走原 order_refunded 退款流程并收口 visit 为 closed
+    const r2 = resolvePendingOrder(t.c, String(pendingEgg.order_id), 'failed');
+    expect(r2).toMatchObject({ order_id: pendingEgg.order_id, status: 'failed', visit_state: 'closed', reconcile_ok: true });
+    const refunds = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === firstVisitId && rec.kind === 'order_refunded');
+    expect(refunds).toHaveLength(1);
+    expectSchemaValid('OutboxRecord', refunds[0], 'post-close order_refunded');
+    expect(refunds[0]).toMatchObject({
+      record_id: `${firstVisitId}:refund:${pendingEgg.order_id}`,
+      payload: { actor_id: 'nia', order_id: pendingEgg.order_id, yen: 96, all_pending_cleared: true },
+    });
+
+    // 下次进城查储物柜：既没有 milk 也没有 egg，杜绝同批食材同时留柜又入库
+    nia.depart({ yen: 1000, items: [], to: 'hiyorizaka:station' });
+    t.run(20 * MIN);
+    expect((nia.view() as any).locker_items).toEqual([]);
+    nia.act({ type: 'go_home' });
+    t.run(20 * MIN);
+    expect(nia.release().state).toBe('closed');
+    expect(ledgerImbalance(t.c)).toBe(0);
+    expect(runReconcile(t.c, 'v20b-errand-postclose-resolved').ok).toBe(true);
+  });
+
+  it('c3) 无 plan.errand 经 visitAct(buy) 购买食材在关单后确认成功：还原原回执号发 order_completed 不留柜；自费差事仍进储物柜', () => {
+    const t = makeCity({ at: jst('2026-11-17', 10, 0) });
+    const nia = t.kernel('nia');
+    const claire = t.kernel('claire');
+
+    // A) 模拟内核未传 plan.errand、直接通过 visitAct(buy) 买 v5 食材 milk 遇 pending 后关单
+    nia.depart({ yen: 2000, items: [], to: 'hiyorizaka:supermarket' });
+    t.run(8 * MIN);
+    t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'milk';
+    const actRcpt = nia.act({ type: 'buy', sku: 'milk', qty: 2 });
+    t.c.failpoints.purchaseUnknown = undefined;
+    expect(actRcpt.payload).toMatchObject({ status: 'pending', receipt_id: actRcpt.receipt_id });
+    const milkOrderId = String(actRcpt.payload.order_id);
+    nia.act({ type: 'go_home' });
+    t.run(10 * MIN);
+    expect(nia.release().state).toBe('reconcile');
+    const niaVisitId = nia.visitId;
+
+    const res = resolvePendingOrder(t.c, milkOrderId, 'completed');
+    expect(res).toMatchObject({ order_id: milkOrderId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
+    const recs = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === niaVisitId && rec.kind === 'order_completed');
+    expect(recs).toHaveLength(1);
+    expectSchemaValid('OutboxRecord', recs[0], 'visitAct post-close order_completed');
+    expect(recs[0]).toMatchObject({
+      record_id: `${niaVisitId}:order_completed:${milkOrderId}`,
+      payload: {
+        actor_id: 'nia',
+        order_id: milkOrderId,
+        receipt_id: actRcpt.receipt_id,
+        item_key: `${milkOrderId}:0`,
+        ingredient_id: 'milk',
+        qty: 2,
+        yen: 520,
+        all_pending_cleared: true,
+      },
+    });
+    const niaRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'nia')!.resident_id);
+    expect(lockerItems(t.c, niaRid)).toEqual([]);
+
+    // B) 显式自费差事（payer: 'self'）关单后确认成功：走个人储物柜，不发家用 order_completed
+    t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'egg';
+    departWithPlan(claire, {
+      yen: 1000,
+      to: 'hiyorizaka:supermarket',
+      errand: { kind: 'grocery', payer: 'self', items: [{ item: 'egg', qty: 2 }] },
+    });
+    t.run(20 * MIN);
+    claire.pull();
+    t.c.failpoints.purchaseUnknown = undefined;
+    const claireOrdId = String(claire.settlement!.pending[0]!.order_id);
+    expect(claire.release().state).toBe('reconcile');
+    const claireVisitId = claire.visitId;
+
+    const claireRes = resolvePendingOrder(t.c, claireOrdId, 'completed');
+    expect(claireRes).toMatchObject({ order_id: claireOrdId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
+    const claireCompleted = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === claireVisitId && rec.kind === 'order_completed');
+    expect(claireCompleted).toEqual([]);
+    const claireRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'claire')!.resident_id);
+    expect(lockerItems(t.c, claireRid)).toEqual([expect.objectContaining({ type: 'egg', quantity: 2 })]);
+    expect(runReconcile(t.c, 'v20b-self-vs-house-pending').ok).toBe(true);
   });
 
   it('d) stay_minutes > 0 时停在超市可被外部 bot 搭话唤醒 wakeForChat，到期后自动回家', () => {
