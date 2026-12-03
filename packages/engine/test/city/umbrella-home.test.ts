@@ -8,8 +8,8 @@ import { MAPPINGS, engineTypeOf, kernelItemOf } from '../../src/city/mappings.js
 import { MIN, makeCity } from './helpers.js';
 
 describe('mappings v4：城里买的雨伞带回家', () => {
-  it('映射表 v4 有雨伞这一行，只回家', () => {
-    expect(MAPPINGS.version).toBe(4);
+  it('映射表包含雨伞这一行，只回家', () => {
+    expect(MAPPINGS.version).toBe(5);
     expect(kernelItemOf('umbrella')).toEqual({ kind: 'garment', item: 'umbrella' });
     expect(engineTypeOf({ kind: 'garment', item: 'umbrella' })).toBeNull();
     // 文库本、明信片、笔记本这一版还不回家

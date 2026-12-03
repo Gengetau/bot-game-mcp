@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ITEM_TYPES } from '../../src/city/catalog.js';
-import { MAPPINGS, engineTypeOf, kernelItemOf } from '../../src/city/mappings.js';
+import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf } from '../../src/city/mappings.js';
 
 const file = new URL('../../../../docs/city/mappings.json', import.meta.url);
 
@@ -51,5 +51,46 @@ describe('docs/city/mappings.json', () => {
     expect(kernelItemOf('coffee')).toBeNull();
     expect(engineTypeOf({ kind: 'food', item: 'no-such' })).toBeNull();
     expect(kernelItemOf('no-such')).toBeNull();
+  });
+
+  it('v5 新增 23 种 raw 食材与 8 种日用食饮映射（direction=home）及 ingredientIdOf', () => {
+    expect(MAPPINGS.version).toBe(5);
+    const rawIngredients = [
+      'rice', 'egg', 'pork', 'chicken', 'beef', 'fish', 'potato', 'carrot',
+      'onion', 'cabbage', 'tofu', 'miso', 'curry_roux', 'flour', 'pasta',
+      'noodle', 'milk', 'cheese', 'butter', 'pumpkin', 'bitter_melon', 'natto',
+      'green_pepper',
+    ];
+    const dailyIngredients = [
+      'bread', 'fruit', 'pudding_cup', 'chocolate', 'chips', 'black_tea', 'cola', 'melon_soda',
+    ];
+    expect(rawIngredients).toHaveLength(23);
+    expect(dailyIngredients).toHaveLength(8);
+
+    for (const id of [...rawIngredients, ...dailyIngredients]) {
+      const row = MAPPINGS.items.find((m) => m.engine_type === id);
+      expect(row, `缺少 v5 映射 ${id}`).toBeDefined();
+      expect(row).toMatchObject({
+        kernel: { kind: 'ingredient', item: id },
+        engine_type: id,
+        stack: true,
+        direction: 'home',
+      });
+      expect(kernelItemOf(id)).toEqual({ kind: 'ingredient', item: id });
+      expect(engineTypeOf({ kind: 'ingredient', item: id })).toBeNull();
+      expect(ingredientIdOf(id)).toBe(id);
+    }
+
+    // 兼容既有 kind='food' 的基础食材映射
+    expect(ingredientIdOf('cookie')).toBe('cookie');
+    expect(ingredientIdOf('onigiri')).toBe('onigiri');
+    expect(ingredientIdOf('coffee_beans')).toBe('coffee');
+    expect(ingredientIdOf('melon_pan')).toBe('bread');
+    expect(ingredientIdOf('cream_bun')).toBe('bread');
+
+    // 非食材返回 null
+    for (const nonIng of ['green_tea', 'cheesecake', 'umbrella', 'apparel_bundle', 'coffee', 'paperback', 'no-such']) {
+      expect(ingredientIdOf(nonIng), nonIng).toBeNull();
+    }
   });
 });

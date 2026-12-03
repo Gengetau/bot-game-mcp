@@ -410,8 +410,9 @@ describe('V2.0 5.6 宽容入参：item/item_id 互认、地点名匹配、qty �
     expect(resolvePublicPlaceInput('喫茶灯')).toMatchObject({ place: { id: KISSA }, matchedByName: true });
     expect(resolvePublicPlaceInput('栞堂')).toMatchObject({ place: { id: 'ryokogai:shiorido' }, matchedByName: true });
 
+    // 三片站前便利店 + V2.0b 日和坂坂上便利店，共 4 处含「便利店」
     const amb = resolvePublicPlaceInput('便利店');
-    expect(amb && 'ambiguous' in amb ? amb.ambiguous.length : 0).toBe(3);
+    expect(amb && 'ambiguous' in amb ? amb.ambiguous.length : 0).toBe(4);
 
     expect(resolvePublicPlaceInput(HOUSE_ENTRANCE)).toBeNull();
     expect(resolvePublicPlaceInput('小屋门口')).toBeNull();
@@ -426,7 +427,7 @@ describe('V2.0 5.6 宽容入参：item/item_id 互认、地点名匹配、qty �
     t.run(go.trip.ends_at_ms - t.clock.t);
     const ambErr = rejects(() => a.act({ type: 'travel', to: '便利店' }), 'BAD_REQUEST', 'ambiguous_place');
     expect(Array.isArray(ambErr.data?.candidates)).toBe(true);
-    expect((ambErr.data!.candidates as unknown[]).length).toBe(3);
+    expect((ambErr.data!.candidates as unknown[]).length).toBe(4);
 
     // 隐藏节点绝不泄露
     const hiddenErr = rejects(() => a.act({ type: 'travel', to: '小屋门口' }), 'NOT_FOUND', 'no_such_place');

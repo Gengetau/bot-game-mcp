@@ -25,7 +25,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.1';
+export const CITY_CATALOG_VERSION = 'toto-p3.2';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -36,6 +36,8 @@ export const MAX_FLYLEAF_NOTE_CHARS = 50;
 
 /** 小屋门口：交接点（规格 3.1）。不公开。 */
 export const HOUSE_ENTRANCE = 'hiyorizaka:ai-house:entrance';
+/** 日和坂站：一日游与过夜进出城的车站交接点。 */
+export const HOUSE_STATION = 'hiyorizaka:station';
 
 export type { CityContentPack, DistrictSpec, OpennessLevel, PackPrototypeSpec, StationStampSpec, TransportKind, WardSpec };
 export { MOUNTED_CONTENT_PACKS };
@@ -321,6 +323,46 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'notebook', name: '笔记本', kind: 'thing' },
   { type: 'apparel_bundle', name: '服饰礼盒', kind: 'thing' },
   { type: 'antique_curio', name: '古董旧物', kind: 'thing' },
+  // ── v2.0b：23 种生鲜/常备 raw 食材 ──
+  { type: 'rice', name: '大米', kind: 'thing' },
+  { type: 'egg', name: '鸡蛋', kind: 'thing' },
+  { type: 'pork', name: '猪肉', kind: 'thing' },
+  { type: 'chicken', name: '鸡肉', kind: 'thing' },
+  { type: 'beef', name: '牛肉', kind: 'thing' },
+  { type: 'fish', name: '鲜鱼', kind: 'thing' },
+  { type: 'potato', name: '土豆', kind: 'thing' },
+  { type: 'carrot', name: '胡萝卜', kind: 'thing' },
+  { type: 'onion', name: '洋葱', kind: 'thing' },
+  { type: 'cabbage', name: '卷心菜', kind: 'thing' },
+  { type: 'tofu', name: '豆腐', kind: 'thing' },
+  { type: 'miso', name: '味噌', kind: 'thing' },
+  { type: 'curry_roux', name: '咖喱块', kind: 'thing' },
+  { type: 'flour', name: '面粉', kind: 'thing' },
+  { type: 'pasta', name: '意面', kind: 'thing' },
+  { type: 'noodle', name: '面条', kind: 'thing' },
+  { type: 'milk', name: '牛奶', kind: 'thing' },
+  { type: 'cheese', name: '奶酪', kind: 'thing' },
+  { type: 'butter', name: '黄油', kind: 'thing' },
+  { type: 'pumpkin', name: '南瓜', kind: 'thing' },
+  { type: 'bitter_melon', name: '苦瓜', kind: 'thing' },
+  { type: 'natto', name: '纳豆', kind: 'thing' },
+  { type: 'green_pepper', name: '青椒', kind: 'thing' },
+  // ── v2.0b：8 种可带回日用食饮 ──
+  { type: 'bread', name: '面包', kind: 'food' },
+  { type: 'fruit', name: '水果', kind: 'food' },
+  { type: 'pudding_cup', name: '布丁杯', kind: 'food' },
+  { type: 'chocolate', name: '巧克力', kind: 'food' },
+  { type: 'chips', name: '薯片', kind: 'food' },
+  { type: 'black_tea', name: '红茶', kind: 'thing' },
+  { type: 'cola', name: '可乐', kind: 'drink' },
+  { type: 'melon_soda', name: '蜜瓜苏打', kind: 'drink' },
+  // ── v2.0b：6 种店铺现食 / 堂食 ──
+  { type: 'korokke', name: '可乐饼', kind: 'food' },
+  { type: 'grilled_fish_set', name: '烤鱼定食', kind: 'food', carry_home: false },
+  { type: 'bakery_set', name: '堂食面包套餐', kind: 'food', carry_home: false },
+  { type: 'ramen', name: '拉面', kind: 'food', carry_home: false },
+  { type: 'ramen_set', name: '拉面饺子套餐', kind: 'food', carry_home: false },
+  { type: 'cake_set', name: '蛋糕套餐', kind: 'food', carry_home: false },
 ];
 
 export const ITEM_TYPES: readonly ItemType[] = [
@@ -401,7 +443,20 @@ export function isMuginohiEveningDiscount(minuteOfDay?: number): boolean {
   return minuteOfDay !== undefined && minuteOfDay >= 19 * 60 + 30;
 }
 
-export type PlaceType = 'station' | 'cafe' | 'shop' | 'park' | 'plaza' | 'riverside' | 'promenade' | 'theatre' | 'entrance';
+export type PlaceType =
+  | 'station'
+  | 'cafe'
+  | 'shop'
+  | 'park'
+  | 'plaza'
+  | 'riverside'
+  | 'promenade'
+  | 'theatre'
+  | 'restaurant'
+  | 'bathhouse'
+  | 'shrine'
+  | 'library'
+  | 'entrance';
 /** 雨天策略：none 不受影响；notice 照常开放但提示；closed 下雨时关闭（已经在里面的人不赶，只是不能再进） */
 export type RainPolicy = 'none' | 'notice' | 'closed';
 
@@ -414,6 +469,10 @@ export interface Place {
   indoor: boolean;
   /** 营业时间（世界时区的 HH:MM）；null = 全天。close 小于 open 表示跨过午夜 */
   hours: { open: string; close: string } | null;
+  /** 分段营业时间窗（世界时区的 HH:MM，如拉面店午晚两市）；设置时优先于 hours */
+  hourWindows?: readonly { open: string; close: string }[];
+  /** 每周公休日（0 = 周日 … 6 = 周六，严格对齐 core/time.ts localParts().weekday；注意不同于 Python weekday 的 0 = 周一） */
+  closedWeekdays?: readonly number[];
   capacity: number;
   /** 最近的车站，和从车站走过来要几分钟（车站自己是 0） */
   station: string;
@@ -503,6 +562,291 @@ const BASE_PLACES: readonly Place[] = [
     goods: [],
     actions: BASE_ACTIONS,
     blurb: '河堤上的步道，天晴的傍晚能看到很远的桥。下雨时堤上很滑，不开放。',
+    source: 'prototype-spaces',
+    fictional: false,
+  },
+  {
+    id: 'hiyorizaka:bookshop',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:ekimae',
+    name: '站前书店',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '10:00', close: '21:00' },
+    capacity: 28,
+    station: 'st:hiyorizaka',
+    walkMinutes: 4,
+    rain: 'none',
+    goods: [
+      { sku: 'paperback', type: 'paperback', name: '文库本', priceYen: 800 },
+      { sku: 'notebook', type: 'notebook', name: '笔记本', priceYen: 600 },
+      { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '车站出口拐个弯就到的小书店，门口摆着当月新刊与文具架，雨天也常有人进来翻两页书。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:shotengai',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:ekimae',
+    name: '日和通商店街',
+    type: 'shop',
+    indoor: false,
+    hours: { open: '10:00', close: '20:00' },
+    capacity: 60,
+    station: 'st:hiyorizaka',
+    walkMinutes: 4,
+    rain: 'none',
+    goods: [
+      { sku: 'black_tea', type: 'black_tea', name: '红茶', priceYen: 420 },
+      { sku: 'cabbage', type: 'cabbage', name: '卷心菜', priceYen: 195 },
+      { sku: 'carrot', type: 'carrot', name: '胡萝卜', priceYen: 75 },
+      { sku: 'fish', type: 'fish', name: '鲜鱼', priceYen: 480 },
+      { sku: 'fruit', type: 'fruit', name: '水果', priceYen: 200 },
+      { sku: 'onion', type: 'onion', name: '洋葱', priceYen: 80 },
+      { sku: 'potato', type: 'potato', name: '土豆', priceYen: 85 },
+      { sku: 'pumpkin', type: 'pumpkin', name: '南瓜', priceYen: 260 },
+      { sku: 'korokke', type: 'korokke', name: '可乐饼', priceYen: 120 },
+      { sku: 'grilled_fish_set', type: 'grilled_fish_set', name: '烤鱼定食', priceYen: 800 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '从站前一路延伸到坡脚的老商店街，八百屋、鲜鱼摊、炸物铺和小食堂挨在一起，傍晚最有烟火气。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:bakery',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '面包房「小麦坡」',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '08:00', close: '19:00' },
+    closedWeekdays: [1],
+    capacity: 16,
+    station: 'st:hiyorizaka',
+    walkMinutes: 7,
+    rain: 'none',
+    goods: [
+      { sku: 'bread', type: 'bread', name: '面包', priceYen: 60 },
+      { sku: 'melon_pan', type: 'melon_pan', name: '菠萝包', priceYen: 220 },
+      { sku: 'cream_bun', type: 'cream_bun', name: '奶油面包', priceYen: 240 },
+      { sku: 'bakery_set', type: 'bakery_set', name: '堂食面包套餐', priceYen: 600 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '坡道半腰的木框小面包房，早上刚出炉时整条巷子都是黄油香，靠窗留着两张可以堂食的小桌。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:ramen-shop',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:ekimae',
+    name: '拉面店「坂の湯气」',
+    type: 'restaurant',
+    indoor: true,
+    hours: { open: '11:00', close: '22:00' },
+    hourWindows: [
+      { open: '11:00', close: '14:00' },
+      { open: '17:00', close: '22:00' },
+    ],
+    capacity: 14,
+    station: 'st:hiyorizaka',
+    walkMinutes: 6,
+    rain: 'none',
+    goods: [
+      { sku: 'ramen', type: 'ramen', name: '拉面', priceYen: 950 },
+      { sku: 'ramen_set', type: 'ramen_set', name: '拉面饺子套餐', priceYen: 1200 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '挂着藏青暖帘的窄门面拉面店，吧台后一直冒着热汤白气，分午市与晚市两段营业。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:sento',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '钱汤「日和汤」',
+    type: 'bathhouse',
+    indoor: true,
+    hours: { open: '15:00', close: '23:00' },
+    closedWeekdays: [4],
+    capacity: 24,
+    station: 'st:hiyorizaka',
+    walkMinutes: 9,
+    rain: 'none',
+    goods: [
+      { sku: 'milk', type: 'milk', name: '牛奶', priceYen: 260 },
+      { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '带老式砖砌烟囱的街坊澡堂，池水清亮，泡完澡可以在番台旁的冷柜拿一瓶冰牛奶。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:supermarket',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '超市',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '09:00', close: '22:00' },
+    capacity: 50,
+    station: 'st:hiyorizaka',
+    walkMinutes: 8,
+    rain: 'none',
+    goods: [
+      { sku: 'rice', type: 'rice', name: '大米', priceYen: 680 },
+      { sku: 'egg', type: 'egg', name: '鸡蛋', priceYen: 32 },
+      { sku: 'pork', type: 'pork', name: '猪肉', priceYen: 720 },
+      { sku: 'chicken', type: 'chicken', name: '鸡肉', priceYen: 510 },
+      { sku: 'beef', type: 'beef', name: '牛肉', priceYen: 980 },
+      { sku: 'fish', type: 'fish', name: '鲜鱼', priceYen: 480 },
+      { sku: 'potato', type: 'potato', name: '土豆', priceYen: 85 },
+      { sku: 'carrot', type: 'carrot', name: '胡萝卜', priceYen: 75 },
+      { sku: 'onion', type: 'onion', name: '洋葱', priceYen: 80 },
+      { sku: 'cabbage', type: 'cabbage', name: '卷心菜', priceYen: 195 },
+      { sku: 'tofu', type: 'tofu', name: '豆腐', priceYen: 120 },
+      { sku: 'miso', type: 'miso', name: '味噌', priceYen: 320 },
+      { sku: 'curry_roux', type: 'curry_roux', name: '咖喱块', priceYen: 280 },
+      { sku: 'flour', type: 'flour', name: '面粉', priceYen: 280 },
+      { sku: 'pasta', type: 'pasta', name: '意面', priceYen: 250 },
+      { sku: 'noodle', type: 'noodle', name: '面条', priceYen: 160 },
+      { sku: 'milk', type: 'milk', name: '牛奶', priceYen: 260 },
+      { sku: 'cheese', type: 'cheese', name: '奶酪', priceYen: 340 },
+      { sku: 'butter', type: 'butter', name: '黄油', priceYen: 480 },
+      { sku: 'pumpkin', type: 'pumpkin', name: '南瓜', priceYen: 260 },
+      { sku: 'bitter_melon', type: 'bitter_melon', name: '苦瓜', priceYen: 220 },
+      { sku: 'natto', type: 'natto', name: '纳豆', priceYen: 120 },
+      { sku: 'green_pepper', type: 'green_pepper', name: '青椒', priceYen: 45 },
+      { sku: 'bread', type: 'bread', name: '面包', priceYen: 60 },
+      { sku: 'onigiri', type: 'onigiri', name: '饭团', priceYen: 170 },
+      { sku: 'fruit', type: 'fruit', name: '水果', priceYen: 200 },
+      { sku: 'pudding_cup', type: 'pudding_cup', name: '布丁杯', priceYen: 160 },
+      { sku: 'chocolate', type: 'chocolate', name: '巧克力', priceYen: 180 },
+      { sku: 'cookie', type: 'cookie', name: '曲奇', priceYen: 230 },
+      { sku: 'black_tea', type: 'black_tea', name: '红茶', priceYen: 420 },
+      { sku: 'coffee_beans', type: 'coffee_beans', name: '咖啡豆', priceYen: 520 },
+      { sku: 'cola', type: 'cola', name: '可乐', priceYen: 160 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '住宅区主路旁的中型生鲜超市，生鲜蔬果、肉蛋乳品与日常粮油一应俱全，傍晚常能遇到下班采买的街坊。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:konbini',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '坂上便利店',
+    type: 'shop',
+    indoor: true,
+    hours: null,
+    capacity: 20,
+    station: 'st:hiyorizaka',
+    walkMinutes: 9,
+    rain: 'none',
+    goods: [
+      { sku: 'bread', type: 'bread', name: '面包', priceYen: 60 },
+      { sku: 'chips', type: 'chips', name: '薯片', priceYen: 170 },
+      { sku: 'chocolate', type: 'chocolate', name: '巧克力', priceYen: 180 },
+      { sku: 'cola', type: 'cola', name: '可乐', priceYen: 160 },
+      { sku: 'cookie', type: 'cookie', name: '曲奇', priceYen: 230 },
+      { sku: 'curry_roux', type: 'curry_roux', name: '咖喱块', priceYen: 280 },
+      { sku: 'egg', type: 'egg', name: '鸡蛋', priceYen: 32 },
+      { sku: 'melon_soda', type: 'melon_soda', name: '蜜瓜苏打', priceYen: 160 },
+      { sku: 'milk', type: 'milk', name: '牛奶', priceYen: 260 },
+      { sku: 'natto', type: 'natto', name: '纳豆', priceYen: 120 },
+      { sku: 'noodle', type: 'noodle', name: '面条', priceYen: 160 },
+      { sku: 'onigiri', type: 'onigiri', name: '饭团', priceYen: 170 },
+      { sku: 'pudding_cup', type: 'pudding_cup', name: '布丁杯', priceYen: 160 },
+      { sku: 'tofu', type: 'tofu', name: '豆腐', priceYen: 120 },
+      { sku: 'umbrella', type: 'umbrella', name: '透明雨伞', priceYen: 550 },
+      { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '日和坂坡上的二十四小时便利店，深夜也亮着白灯，零嘴饮料、应急食材与透明雨伞随时都能买到。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:park',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '坂上公园',
+    type: 'park',
+    indoor: false,
+    hours: null,
+    capacity: 80,
+    station: 'st:hiyorizaka',
+    walkMinutes: 19,
+    rain: 'notice',
+    goods: [],
+    actions: BASE_ACTIONS,
+    blurb: '坡顶一带被樱木与长椅围起来的小公园，晴天晒太阳很舒服，傍晚能望见坡下的屋顶灯火。',
+    source: 'prototype-spaces',
+    fictional: false,
+  },
+  {
+    id: 'hiyorizaka:cafe',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    name: '巷口咖啡店',
+    type: 'cafe',
+    indoor: true,
+    hours: { open: '08:00', close: '19:00' },
+    capacity: 14,
+    station: 'st:hiyorizaka',
+    walkMinutes: 15,
+    rain: 'none',
+    goods: [
+      { sku: 'coffee', type: 'coffee', name: '手冲咖啡', priceYen: 500 },
+      { sku: 'cake_set', type: 'cake_set', name: '蛋糕套餐', priceYen: 950 },
+      { sku: 'coffee_beans', type: 'coffee_beans', name: '咖啡豆', priceYen: 520 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '通往浮光川巷口的安静小咖啡店，木桌配手冲咖啡和现切蛋糕，适合带本书坐一个下午。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:shrine',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '日和神社',
+    type: 'shrine',
+    indoor: false,
+    hours: { open: '06:00', close: '17:00' },
+    capacity: 50,
+    station: 'st:hiyorizaka',
+    walkMinutes: 22,
+    rain: 'notice',
+    goods: [],
+    actions: BASE_ACTIONS,
+    blurb: '石阶之上藏在樟树影里的安静神社，朱红鸟居后挂着绘马架，晨间常能听见清脆的风铃声。',
+    source: 'prototype-spaces',
+    fictional: false,
+  },
+  {
+    id: 'hiyorizaka:library',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    name: '区立图书馆',
+    type: 'library',
+    indoor: true,
+    hours: { open: '09:00', close: '20:00' },
+    closedWeekdays: [1],
+    capacity: 60,
+    station: 'st:hiyorizaka',
+    walkMinutes: 15,
+    rain: 'none',
+    goods: [],
+    actions: BASE_ACTIONS,
+    blurb: '浮光川畔明亮安静的社区图书馆，两层阅览室窗外就是河岸树影，周一闭馆整理书架。',
     source: 'prototype-spaces',
     fictional: false,
   },
@@ -860,8 +1204,80 @@ export const STATION_STAMPS: readonly StationStampSpec[] = [
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.stamps ?? []),
 ];
 
-/** 不经过车站的步行近路（无向）。小屋在日和坂站和浮光川之间，去河岸不用绕回站前。 */
-export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[] = [{ a: HOUSE_ENTRANCE, b: 'hiyorizaka:fukogawa-riverbank', minutes: 9 }];
+/** 不经过车站的步行近路（无向）。小屋在日和坂坡上与浮光川之间，去周边日常地点不用绕回站前。 */
+export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[] = [
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:fukogawa-riverbank', minutes: 9 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:shotengai', minutes: 9 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:bakery', minutes: 7 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:ramen-shop', minutes: 10 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:sento', minutes: 4 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:supermarket', minutes: 6 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:konbini', minutes: 4 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:park', minutes: 7 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:cafe', minutes: 8 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:shrine', minutes: 10 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:library', minutes: 6 },
+];
+
+/** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
+export interface BridgeActivityDef {
+  id: string;
+  label: string;
+  places: readonly string[];
+  costYen: number;
+  defaultMinutes: number;
+}
+
+export const BRIDGE_ACTIVITIES: readonly BridgeActivityDef[] = [
+  { id: 'onsen', label: '泡澡', places: ['hiyorizaka:sento'], costYen: 520, defaultMinutes: 60 },
+  { id: 'bath', label: '泡澡', places: ['hiyorizaka:sento'], costYen: 520, defaultMinutes: 60 },
+  {
+    id: 'reading',
+    label: '看书',
+    places: ['hiyorizaka:library', 'hiyorizaka:cafe', 'hiyorizaka:bookshop', 'ryokogai:kissa-tomoshibi', 'ryokogai:shiorido'],
+    costYen: 0,
+    defaultMinutes: 30,
+  },
+  { id: 'library_visit', label: '去图书馆', places: ['hiyorizaka:library'], costYen: 0, defaultMinutes: 60 },
+  { id: 'cafe_time', label: '咖啡店坐坐', places: ['hiyorizaka:cafe', 'ryokogai:kissa-tomoshibi'], costYen: 0, defaultMinutes: 30 },
+  { id: 'pray', label: '参拜', places: ['hiyorizaka:shrine'], costYen: 0, defaultMinutes: 15 },
+  { id: 'worship', label: '参拜', places: ['hiyorizaka:shrine'], costYen: 0, defaultMinutes: 15 },
+  { id: 'sightseeing', label: '观光', places: ['hiyorizaka:shrine', 'kumominato:southern-terrace'], costYen: 0, defaultMinutes: 30 },
+  {
+    id: 'stroll',
+    label: '散步',
+    places: [
+      'hiyorizaka:park',
+      'hiyorizaka:fukogawa-riverbank',
+      'hiyorizaka:shrine',
+      'hiyorizaka:shotengai',
+      'hiyorizaka:bookshop',
+      'hiyorizaka:ekimae-plaza',
+      'ryokogai:minami-park',
+      'ryokogai:shiorido',
+      'kumominato:southern-terrace',
+    ],
+    costYen: 0,
+    defaultMinutes: 20,
+  },
+  {
+    id: 'sunbathing',
+    label: '晒太阳',
+    places: ['hiyorizaka:park', 'hiyorizaka:fukogawa-riverbank', 'ryokogai:minami-park'],
+    costYen: 0,
+    defaultMinutes: 30,
+  },
+];
+
+const BRIDGE_ACTIVITY_BY_ID = new Map(BRIDGE_ACTIVITIES.map((a) => [a.id, a]));
+
+export function findBridgeActivity(id: string): BridgeActivityDef | undefined {
+  return BRIDGE_ACTIVITY_BY_ID.get(id);
+}
+
+export function bridgeActivitiesAtPlace(placeId: string): readonly BridgeActivityDef[] {
+  return BRIDGE_ACTIVITIES.filter((a) => a.places.includes(placeId));
+}
 
 const PLACE_BY_ID = new Map(PLACES.map((p) => [p.id, p]));
 const STATION_BY_ID = new Map(STATIONS.map((s) => [s.id, s]));
@@ -970,16 +1386,43 @@ export function homeward(fromId: string): { fareYen: number; minutes: number } {
   return r ? { fareYen: r.fareYen, minutes: r.minutes } : { fareYen: 0, minutes: 0 };
 }
 
-/** 营业时间判断：minuteOfDay 是世界时区里这一刻是当天第几分钟。 */
+/** 营业时间判断：minuteOfDay 是世界时区里这一刻是当天第几分钟；weekday 为 0=周日..6=周六（对齐 core/time.ts localParts().weekday）。 */
 export function clockMinutes(hhmm: string): number {
   return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 }
 
-export function openAt(p: Place, minuteOfDay: number): boolean {
-  if (!p.hours) return true;
-  const o = clockMinutes(p.hours.open);
-  const c = clockMinutes(p.hours.close);
+function inTimeWindow(w: { open: string; close: string }, minuteOfDay: number): boolean {
+  const o = clockMinutes(w.open);
+  const c = clockMinutes(w.close);
   return o <= c ? minuteOfDay >= o && minuteOfDay < c : minuteOfDay >= o || minuteOfDay < c;
+}
+
+export function openAt(p: Place, minuteOfDay: number, weekday?: number): boolean {
+  if (weekday !== undefined && p.closedWeekdays?.includes(weekday)) return false;
+  if (p.hourWindows && p.hourWindows.length > 0) {
+    return p.hourWindows.some((w) => inTimeWindow(w, minuteOfDay));
+  }
+  if (!p.hours) return true;
+  return inTimeWindow(p.hours, minuteOfDay);
+}
+
+const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
+/** 将地点的营业时间、分段时段与公休日格式化为展示文案。 */
+export function formatPlaceHours(p: Place): string {
+  const base =
+    p.hourWindows && p.hourWindows.length > 0
+      ? p.hourWindows.map((w) => `${w.open}–${w.close}`).join('、')
+      : p.hours
+        ? `${p.hours.open}–${p.hours.close}`
+        : '全天';
+  if (p.closedWeekdays && p.closedWeekdays.length > 0) {
+    const days = p.closedWeekdays
+      .map((d) => WEEKDAY_ZH[d])
+      .filter((s): s is (typeof WEEKDAY_ZH)[number] => Boolean(s));
+    if (days.length > 0) return `${base}（${days.join('、')}公休）`;
+  }
+  return base;
 }
 
 /** 铁道运营时间窗判断：first <= last 为日内区间 [first, last)，first > last 为跨午夜区间 [first, 24:00) ∪ [00:00, last)。 */
@@ -1073,7 +1516,22 @@ export function validateCatalog(): string[] {
     if (!NEIGHBORHOODS.some((n) => n.id === p.neighborhood && n.area === p.area)) problems.push(`地点 ${p.id} 的街区不存在`);
     if (!STATION_BY_ID.has(p.station)) problems.push(`地点 ${p.id} 的车站不存在`);
     if (!sourceIds.has(p.source)) problems.push(`地点 ${p.id} 的来源不存在`);
-    if (p.hours && !(/^\d\d:\d\d$/.test(p.hours.open) && /^\d\d:\d\d$/.test(p.hours.close))) problems.push(`地点 ${p.id} 的营业时间格式不对`);
+    if (p.hours && !(validClock(p.hours.open) && validClock(p.hours.close))) problems.push(`地点 ${p.id} 的营业时间格式不对`);
+    if (p.hourWindows !== undefined) {
+      if (p.hourWindows.length === 0) problems.push(`地点 ${p.id} 的分段营业时间不能为空`);
+      for (const w of p.hourWindows) {
+        if (!w || !validClock(w.open) || !validClock(w.close) || w.open === w.close) {
+          problems.push(`地点 ${p.id} 的分段营业时间格式不对`);
+        }
+      }
+    }
+    if (p.closedWeekdays !== undefined) {
+      for (const d of p.closedWeekdays) {
+        if (!Number.isInteger(d) || d < 0 || d > 6) {
+          problems.push(`地点 ${p.id} 的公休日星期值不对：${String(d)}`);
+        }
+      }
+    }
     dup(p.goods.map((g) => g.sku), `地点 ${p.id} 的商品`);
     for (const g of p.goods) {
       if (!ITEM_BY_TYPE.has(g.type)) problems.push(`地点 ${p.id} 的商品 ${g.sku} 的物品类型不存在`);
@@ -1084,6 +1542,21 @@ export function validateCatalog(): string[] {
   for (const g of ALL_VENDING_GOODS) {
     if (!ITEM_BY_TYPE.has(g.type)) problems.push(`售货机商品 ${g.sku} 的物品类型不存在`);
     if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`售货机商品 ${g.sku} 价格不是正整数日元`);
+  }
+  for (const s of WALK_SHORTCUTS) {
+    if (!PLACE_BY_ID.has(s.a) || !PLACE_BY_ID.has(s.b)) problems.push(`步行近路 ${s.a} ↔ ${s.b} 的地点不存在`);
+    if (!Number.isInteger(s.minutes) || s.minutes <= 0) problems.push(`步行近路 ${s.a} ↔ ${s.b} 的耗时不对`);
+  }
+  dup(BRIDGE_ACTIVITIES.map((a) => a.id), '桥上动作');
+  for (const act of BRIDGE_ACTIVITIES) {
+    if (!Number.isInteger(act.costYen) || act.costYen < 0) problems.push(`桥上动作 ${act.id} 的费用不对`);
+    if (!Number.isInteger(act.defaultMinutes) || act.defaultMinutes <= 0) problems.push(`桥上动作 ${act.id} 的默认时长不对`);
+    for (const pid of act.places) {
+      if (!PLACE_BY_ID.has(pid)) problems.push(`桥上动作 ${act.id} 的地点 ${pid} 不存在`);
+    }
+  }
+  if (!PLACE_BY_ID.get(HOUSE_STATION) || PLACE_BY_ID.get(HOUSE_STATION)?.type !== 'station') {
+    problems.push('日和坂站交接点必须存在且为车站');
   }
   if (!PLACE_BY_ID.get(HOUSE_ENTRANCE)?.hidden) problems.push('小屋门口必须是不公开的节点');
   return problems;

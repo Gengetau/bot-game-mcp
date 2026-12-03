@@ -9,9 +9,11 @@
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
+import { localParts } from '../core/time.js';
 import {
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
+  HOUSE_STATION,
   TRANSIT_DEFAULT_HOURS,
   homeward,
   openAt,
@@ -30,7 +32,22 @@ import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { wakeTracesSummary } from './traces.js';
-import { addWalk, afterMove, lastTrainSafeDepartMs, openVisitOf, outboxPurchase, progress, settle, transitWindowAt, visitById, wake, type VisitRow } from './visits.js';
+import {
+  addWalk,
+  afterMove,
+  completeStationDeparture,
+  executeGroceryErrand,
+  lastTrainSafeDepartMs,
+  openVisitOf,
+  outboxPurchase,
+  progress,
+  settle,
+  transitWindowAt,
+  visitById,
+  wake,
+  type VisitPlan,
+  type VisitRow,
+} from './visits.js';
 import { isRaining } from './weather.js';
 
 const MISSED_LAST_TRAIN_NOTE = '错过终电（铁道夜间停运），已按夜间无列车兜底归家，未搭乘停运列车、未扣回程车费。';
@@ -90,9 +107,10 @@ export function spendable(c: CityService, r: CityResident): { yen: number; retur
   return { yen: Math.max(0, w.available), returnReserveYen: 0 };
 }
 
-/** 这个地点这一刻开不开（营业时间 + 雨天策略）。 */
+/** 这个地点这一刻开不开（营业时间 + 星期公休 + 雨天策略）。 */
 export function placeOpen(c: CityService, p: Place, at: number): { open: boolean; why?: 'closed_hours' | 'closed_rain' } {
-  if (!openAt(p, c.minuteOfDay(at))) return { open: false, why: 'closed_hours' };
+  const weekday = localParts(c.params.timezone, at).weekday;
+  if (!openAt(p, c.minuteOfDay(at), weekday)) return { open: false, why: 'closed_hours' };
   if (p.rain === 'closed' && isRaining(c, p.area)) return { open: false, why: 'closed_rain' };
   return { open: true };
 }
@@ -398,7 +416,7 @@ function finishTrip(c: CityService, trip: TripRow, status: TripRow['status'], at
   return c.mustResident(trip.resident_id);
 }
 
-function announceArrival(c: CityService, r: CityResident, placeId: string, at: number): void {
+export function announceArrival(c: CityService, r: CityResident, placeId: string, at: number): void {
   if (place(placeId)?.hidden || !r.in_city) return;
   const others = c.presentAt(placeId).filter((x) => x.resident_id !== r.resident_id);
   c.emitTo(others.map((x) => x.resident_id), 'arrived', { who: card(r), place: placeId }, at);
@@ -472,6 +490,27 @@ export function installTrips(c: CityService): void {
     progress(c, visit, 'arrived_place', at, { place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) });
     if (trip.purpose === 'return') {
       if (arriveAt === HOUSE_ENTRANCE) settle(c, visit, at);
+      return;
+    }
+    const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+    // a) 一日游/过夜经日和坂站出城交接：不发 decision_wake('arrived')，停留后或立即在站内结算
+    if (plan.handover === 'depart_station' && dest.id === HOUSE_STATION && arriveAt === HOUSE_STATION) {
+      const dwell = typeof plan.station_dwell_minutes === 'number' && plan.station_dwell_minutes > 0 ? plan.station_dwell_minutes : 0;
+      if (dwell > 0) {
+        const due = Math.min(at + dwell * 60_000, visit.return_by_ms);
+        c.reschedule('visit_return', `visit:${visit.visit_id}:return`, due, { visitId: visit.visit_id, reason: 'station_depart' });
+      } else {
+        completeStationDeparture(c, visit, at);
+      }
+      return;
+    }
+    // b) 买菜差事：零模型决策照单购买后自动返家（同一访问只自动执行一次）
+    if (
+      plan.errand?.kind === 'grocery' &&
+      dest.id === plan.destination &&
+      !c.db.get("SELECT 1 AS x FROM bridge_outbox WHERE visit_id = ? AND kind = 'errand_completed'", visit.visit_id)
+    ) {
+      executeGroceryErrand(c, r, visit, plan.errand, arriveAt, at, diverted);
       return;
     }
     const tracesSummary = !diverted ? wakeTracesSummary(c, arriveAt, at) : undefined;
