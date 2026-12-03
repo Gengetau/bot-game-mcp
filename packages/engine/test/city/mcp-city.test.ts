@@ -59,7 +59,12 @@ let seq = 0;
 const rid = () => `mcp-city-${String(++seq).padStart(6, '0')}`;
 const act = async (client: Client, action: Record<string, unknown>): Promise<any> => {
   const v = await call(client, 'get_my_view');
-  return call(client, 'world_act', { request_id: rid(), action_window: v.action_window, context_version: v.context.version, action });
+  return call(client, 'world_act', {
+    request_id: rid(),
+    ...(v.action_window !== undefined ? { action_window: v.action_window } : {}),
+    ...(v.context?.version !== undefined ? { context_version: v.context.version } : {}),
+    action,
+  });
 };
 
 describe('晴空都 MCP 入口', () => {
@@ -79,7 +84,10 @@ describe('晴空都 MCP 入口', () => {
     expect((await call(b, 'enter_world', { world_id: 'city' })).granted_yen).toBeUndefined();
 
     const view = await call(b, 'get_my_view');
-    expect(view).toMatchObject({ world_id: 'city', action_window: 'city', context: { version: 0 } });
+    expect(view).toMatchObject({ world_id: 'city' });
+    expect(view.action_window).toBeUndefined();
+    expect(view.context).toBeUndefined();
+    expect(view.mappings_version).toBeUndefined();
     expect(view.here.exits.map((x: any) => x.id)).toContain(KISSA);
     const go = await act(b, { type: 'travel', to: KISSA });
     expect(go).toMatchObject({ ok: true, status: 'accepted', trip: { to: KISSA, minutes: 6 } });
@@ -109,8 +117,10 @@ describe('晴空都 MCP 入口', () => {
 
     expect(await call(b, 'leave_world')).toEqual({ ok: true });
     expect(t.c.mustResident(entered.resident_id).in_city).toBe(0);
-    // 离开后这个会话不再在城市上下文里
-    expect((await fails(b, 'get_my_view')).code).not.toBe('INTERNAL');
+    // V2.0 AD-4：没有进行中或近期结束桌游时，离开后仍按持久事实走城市路由（不误抛桌游 NOT_FOUND）
+    const leftView = await call(b, 'get_my_view');
+    expect(leftView).toMatchObject({ world_id: 'city', me: { in_city: false }, location: null });
+    expect((await fails(b, 'speak', { text: '离开后说话' })).reason).toBe('not_in_city');
   });
 
   it('F16：室友在 QQ 侧的密钥进不了城，只能看公开视图', async () => {

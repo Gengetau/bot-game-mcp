@@ -46,6 +46,7 @@ export function createCity(opts: CityOptions): CityService {
   return c;
 }
 
+export * from './action-docs.js';
 export * from './actions.js';
 export * from './catalog.js';
 export { CITY_SCHEMA_VERSION } from './db.js';
@@ -59,6 +60,7 @@ export * from './reconcile.js';
 export * from './residents.js';
 export * from './service.js';
 export * from './stamps.js';
+export * from './text-view.js';
 export * from './traces.js';
 export * from './trips.js';
 export * from './venue-games.js';

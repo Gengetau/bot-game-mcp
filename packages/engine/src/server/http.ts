@@ -1,7 +1,9 @@
 /**
  * HTTP 服务：
- *  - POST/GET/DELETE {path}   Streamable HTTP（MCP 2025-03-26 起的标准远程传输）
- *  - GET /sse + POST /messages 旧版 HTTP+SSE 传输（兼容老客户端）
+ *  - POST/GET/DELETE {path}             Streamable HTTP（MCP 2025-03-26 起的标准远程传输）
+ *  - POST/GET/DELETE {path}/city        晴空都城市专用 MCP 入口（需开启 city.enabled 与 city.dedicatedMcp）
+ *  - GET /sse + POST /messages          旧版 HTTP+SSE 传输（兼容老客户端）
+ *  - GET {path}/city/sse + POST {path}/city/messages  城市专用旧版 HTTP+SSE 传输（随 dedicatedMcp 与 legacySse 开启）
  *  - GET /health               健康检查
  *  - GET /api/games[/:id]      只读公开观战接口（只含公开信息）
  *  - GET /web/...               网页舞台「灯下剧场」（见 web.ts；按每局的观战令牌访问，只读）
@@ -18,7 +20,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { extractKey, type SessionContext } from '../mcp/auth.js';
 import { cityPolicy } from '../mcp/city.js';
-import { createMcpServer } from '../mcp/server.js';
+import { createCityMcpServer, createMcpServer } from '../mcp/server.js';
 import type { Runtime } from './runtime.js';
 import { stderrLog } from './log.js';
 import { mountWeb } from './web.js';
@@ -46,7 +48,12 @@ function jsonRpcError(res: Response, status: number, message: string, code = -32
 export async function startHttpServer(rt: Runtime, log: (msg: string) => void = stderrLog): Promise<HttpHandle> {
   const { config, manager, auth } = rt;
   const app = createMcpExpressApp({ host: config.host, allowedHosts: config.allowedHosts });
+  // 通用会话池与城市专用会话池物理隔离，绝不互相复活或串用工具集
   const sessions = new Map<string, Session>();
+  const citySessions = new Map<string, Session>();
+  const mcpBase = config.path.replace(/\/+$/, '') || '/mcp';
+  // 停机关闭期间拒绝在残留 keep-alive 连接上复活或新建会话，避免阻止 server.close()
+  let closing = false;
 
   /** 解析请求身份；keys 模式下无效/缺失密钥直接 401。返回 false 表示已响应。 */
   function authenticate(req: Request, res: Response): { ok: true; ctx: SessionContext; key?: string } | { ok: false } {
@@ -75,87 +82,182 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
    * 接回重启前的会话：用原来的会话 ID 新建一个已初始化的传输。
    * SDK 没有公开「跳过 initialize」的接口，只能直接设置内部状态（SDK 1.x 的 WebStandard 传输）。
    */
-  async function reviveSession(sid: string, ctx: SessionContext, key: string | undefined): Promise<Session | undefined> {
-    if (!/^[0-9a-f-]{8,64}$/i.test(sid) || sessions.size >= 10_000) return undefined;
-    const server = createMcpServer(deps, ctx);
+  async function reviveInPool(
+    pool: Map<string, Session>,
+    otherPool: Map<string, Session>,
+    factory: (ctx: SessionContext) => McpServer,
+    tag: string,
+    sid: string,
+    ctx: SessionContext,
+    key: string | undefined,
+  ): Promise<Session | undefined> {
+    if (!/^[0-9a-f-]{8,64}$/i.test(sid) || pool.size >= 10_000 || otherPool.has(sid)) return undefined;
+    const server = factory(ctx);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => sid });
     const inner = (transport as unknown as { _webStandardTransport?: { sessionId?: string; _initialized?: boolean } })._webStandardTransport;
     if (!inner || !('_initialized' in inner)) return undefined;
     inner.sessionId = sid;
     inner._initialized = true;
     transport.onclose = () => {
-      if (sessions.get(sid)?.transport === transport) sessions.delete(sid);
+      if (pool.get(sid)?.transport === transport) pool.delete(sid);
     };
     await server.connect(transport);
     const s: Session = { transport, server, ctx, key, lastSeen: Date.now() };
-    sessions.set(sid, s);
-    log(`[mcp] 接回会话 ${sid.slice(0, 8)} ${ctx.identity ? `${ctx.identity.name}(${ctx.identity.id})` : ''}`);
+    pool.set(sid, s);
+    log(`[${tag}] 接回会话 ${sid.slice(0, 8)} ${ctx.identity ? `${ctx.identity.name}(${ctx.identity.id})` : ''}`);
     return s;
   }
 
-  // ───────── Streamable HTTP ─────────
-  const handleMcp = async (req: Request, res: Response) => {
-    try {
-      const sid = req.header('mcp-session-id');
-      if (sid) {
-        let s = sessions.get(sid);
-        if (!s && req.method !== 'DELETE') {
-          // 引擎重启后内存里的会话都没了：带有效密钥的请求原地接回同一个会话 ID，客户端不用重新 initialize
-          const a = authenticate(req, res);
-          if (!a.ok) return;
-          if (a.ctx.identity) s = await reviveSession(sid, a.ctx, a.key);
-        }
-        if (!s || !(s.transport instanceof StreamableHTTPServerTransport)) {
-          jsonRpcError(res, 404, 'Session not found（会话已过期，请重新初始化）', -32001);
-          return;
-        }
-        const key = extractKey(req.headers, req.query as Record<string, unknown>);
-        if (s.key !== undefined && key !== s.key) {
-          jsonRpcError(res, 403, 'Forbidden: 会话与密钥不匹配');
-          return;
-        }
-        if (s.key !== undefined && auth.identityFromKey(s.key) === null) {
-          // 密钥在会话期间被作废/轮换：立刻失效
-          sessions.delete(sid);
-          void s.transport.close().catch(() => undefined);
-          jsonRpcError(res, 401, 'Unauthorized: 密钥已失效');
-          return;
-        }
-        s.lastSeen = Date.now();
-        await s.transport.handleRequest(req, res, req.body);
+  const reviveSession = (sid: string, ctx: SessionContext, key: string | undefined) =>
+    reviveInPool(sessions, citySessions, (c) => createMcpServer(deps, c), 'mcp', sid, ctx, key);
+
+  const reviveCitySession = (sid: string, ctx: SessionContext, key: string | undefined) =>
+    reviveInPool(citySessions, sessions, (c) => createCityMcpServer(deps, c), 'mcp/city', sid, ctx, key);
+
+  function makeStreamableHandler(opts: {
+    pool: Map<string, Session>;
+    otherPool: Map<string, Session>;
+    createServer: (ctx: SessionContext) => McpServer;
+    revive: (sid: string, ctx: SessionContext, key: string | undefined) => Promise<Session | undefined>;
+    tag: string;
+  }) {
+    const { pool, otherPool, createServer, revive, tag } = opts;
+    return async (req: Request, res: Response) => {
+      if (closing) {
+        jsonRpcError(res, 503, 'Service Unavailable: 服务器正在关闭');
         return;
       }
-      if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
-        jsonRpcError(res, 400, 'Bad Request: 缺少有效的 Mcp-Session-Id（请先发送 initialize）');
-        return;
+      try {
+        const sid = req.header('mcp-session-id');
+        if (sid) {
+          let s = pool.get(sid);
+          if (!s && req.method !== 'DELETE') {
+            if (otherPool.has(sid)) {
+              jsonRpcError(res, 404, 'Session not found（该会话属于另一个 MCP 入口，请发往原入口）', -32001);
+              return;
+            }
+            // 引擎重启后内存里的会话都没了：带有效密钥的请求原地接回同一个会话 ID，客户端不用重新 initialize
+            const a = authenticate(req, res);
+            if (!a.ok) return;
+            if (a.ctx.identity) s = await revive(sid, a.ctx, a.key);
+          }
+          if (!s || !(s.transport instanceof StreamableHTTPServerTransport)) {
+            jsonRpcError(res, 404, 'Session not found（会话已过期，请重新初始化）', -32001);
+            return;
+          }
+          const key = extractKey(req.headers, req.query as Record<string, unknown>);
+          if (s.key !== undefined && key !== s.key) {
+            jsonRpcError(res, 403, 'Forbidden: 会话与密钥不匹配');
+            return;
+          }
+          if (s.key !== undefined && auth.identityFromKey(s.key) === null) {
+            // 密钥在会话期间被作废/轮换：立刻失效
+            pool.delete(sid);
+            void s.transport.close().catch(() => undefined);
+            jsonRpcError(res, 401, 'Unauthorized: 密钥已失效');
+            return;
+          }
+          s.lastSeen = Date.now();
+          await s.transport.handleRequest(req, res, req.body);
+          return;
+        }
+        if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
+          jsonRpcError(res, 400, 'Bad Request: 缺少有效的 Mcp-Session-Id（请先发送 initialize）');
+          return;
+        }
+        const a = authenticate(req, res);
+        if (!a.ok) return;
+        const server = createServer(a.ctx);
+        const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (id) => {
+            pool.set(id, { transport, server, ctx: a.ctx, key: a.key, lastSeen: Date.now() });
+            log(`[${tag}] 新会话 ${id.slice(0, 8)} ${a.ctx.identity ? `${a.ctx.identity.name}(${a.ctx.identity.id})` : '(未登录)'}`);
+          },
+        });
+        transport.onclose = () => {
+          if (transport.sessionId) pool.delete(transport.sessionId);
+        };
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (e) {
+        log(`[${tag}] 请求处理出错：${e instanceof Error ? e.stack : String(e)}`);
+        if (!res.headersSent) jsonRpcError(res, 500, 'Internal server error', -32603);
       }
-      const a = authenticate(req, res);
-      if (!a.ok) return;
-      const server = createMcpServer(deps, a.ctx);
-      const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (id) => {
-          sessions.set(id, { transport, server, ctx: a.ctx, key: a.key, lastSeen: Date.now() });
-          log(`[mcp] 新会话 ${id.slice(0, 8)} ${a.ctx.identity ? `${a.ctx.identity.name}(${a.ctx.identity.id})` : '(未登录)'}`);
-        },
-      });
-      transport.onclose = () => {
-        if (transport.sessionId) sessions.delete(transport.sessionId);
-      };
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (e) {
-      log(`[mcp] 请求处理出错：${e instanceof Error ? e.stack : String(e)}`);
-      if (!res.headersSent) jsonRpcError(res, 500, 'Internal server error', -32603);
-    }
-  };
+    };
+  }
+
+  // ───────── Streamable HTTP（通用入口） ─────────
+  const handleMcp = makeStreamableHandler({
+    pool: sessions,
+    otherPool: citySessions,
+    createServer: (ctx) => createMcpServer(deps, ctx),
+    revive: reviveSession,
+    tag: 'mcp',
+  });
   app.post(config.path, handleMcp);
   app.get(config.path, handleMcp);
   app.delete(config.path, handleMcp);
 
+  // ───────── Streamable HTTP + SSE（城市专用入口，默认关闭） ─────────
+  if (rt.city && config.city.dedicatedMcp) {
+    const cityPath = `${mcpBase}/city`;
+    const handleCityMcp = makeStreamableHandler({
+      pool: citySessions,
+      otherPool: sessions,
+      createServer: (ctx) => createCityMcpServer(deps, ctx),
+      revive: reviveCitySession,
+      tag: 'mcp/city',
+    });
+    app.post(cityPath, handleCityMcp);
+    app.get(cityPath, handleCityMcp);
+    app.delete(cityPath, handleCityMcp);
+
+    if (config.legacySse) {
+      const citySsePath = `${mcpBase}/city/sse`;
+      const cityMessagesPath = `${mcpBase}/city/messages`;
+      app.get(citySsePath, async (req, res) => {
+        if (closing) {
+          res.status(503).send('Server closing');
+          return;
+        }
+        const a = authenticate(req, res);
+        if (!a.ok) return;
+        const transport = new SSEServerTransport(cityMessagesPath, res);
+        const ctx: SessionContext = { ...a.ctx, transport: 'sse' };
+        const server = createCityMcpServer(deps, ctx);
+        citySessions.set(transport.sessionId, { transport, server, ctx, key: a.key, lastSeen: Date.now() });
+        res.on('close', () => {
+          citySessions.delete(transport.sessionId);
+          void server.close().catch(() => undefined);
+        });
+        try {
+          await server.connect(transport);
+          log(`[sse/city] 新会话 ${transport.sessionId.slice(0, 8)} ${ctx.identity ? `${ctx.identity.name}(${ctx.identity.id})` : '(未登录)'}`);
+        } catch (e) {
+          log(`[sse/city] 连接失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+      });
+      app.post(cityMessagesPath, async (req, res) => {
+        const sid = String(req.query.sessionId ?? '');
+        const s = citySessions.get(sid);
+        if (!s || !(s.transport instanceof SSEServerTransport)) {
+          res.status(404).send('Session not found');
+          return;
+        }
+        s.lastSeen = Date.now();
+        await s.transport.handlePostMessage(req, res, req.body);
+      });
+    }
+  }
+
   // ───────── 旧版 HTTP+SSE ─────────
   if (config.legacySse) {
     app.get('/sse', async (req, res) => {
+      if (closing) {
+        res.status(503).send('Server closing');
+        return;
+      }
       const a = authenticate(req, res);
       if (!a.ok) return;
       const transport = new SSEServerTransport('/messages', res);
@@ -187,7 +289,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
 
   // ───────── 其他 ─────────
   app.get('/health', (_req, res) => {
-    res.json({ ok: true, name: 'bot-game-mcp', version: rt.version, sessions: sessions.size, auth_mode: auth.mode });
+    res.json({ ok: true, name: 'bot-game-mcp', version: rt.version, sessions: sessions.size + citySessions.size, auth_mode: auth.mode });
   });
 
   if (config.publicApi) {
@@ -215,17 +317,25 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
 
   const closeWeb = config.web ? mountWeb(app, manager, log) : () => undefined;
   const closeCity = rt.city
-    ? mountCity(app, rt.city, log, { bridgeKey: config.city.bridgeKey, adminKeys: config.auth.adminKeys, admissionList: config.city.allowedAgents !== undefined })
+    ? mountCity(app, rt.city, log, {
+        bridgeKey: config.city.bridgeKey,
+        adminKeys: config.auth.adminKeys,
+        admissionList: config.city.allowedAgents !== undefined,
+        mcpPublicUrl: config.city.mcpPublicUrl,
+        dedicatedMcp: config.city.dedicatedMcp,
+      })
     : () => undefined;
 
-  // 空闲会话清理
+  // 空闲会话清理（通用会话池与城市专用会话池同步清理）
   const idleMs = config.sessionIdleMinutes * 60_000;
   const sweeper = setInterval(() => {
     const now = Date.now();
-    for (const [id, s] of sessions) {
-      if (now - s.lastSeen > idleMs) {
-        sessions.delete(id);
-        void s.transport.close().catch(() => undefined);
+    for (const pool of [sessions, citySessions]) {
+      for (const [id, s] of pool) {
+        if (now - s.lastSeen > idleMs) {
+          pool.delete(id);
+          void s.transport.close().catch(() => undefined);
+        }
       }
     }
   }, 60_000);
@@ -242,13 +352,17 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
   return {
     server,
     url,
-    sessions: () => sessions.size,
+    sessions: () => sessions.size + citySessions.size,
     async close() {
+      closing = true;
       clearInterval(sweeper);
       closeWeb();
       closeCity();
-      for (const s of sessions.values()) await s.transport.close().catch(() => undefined);
-      sessions.clear();
+      for (const pool of [sessions, citySessions]) {
+        for (const s of pool.values()) await s.transport.close().catch(() => undefined);
+        pool.clear();
+      }
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

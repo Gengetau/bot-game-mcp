@@ -12,17 +12,16 @@
 
 | 层级 | 实体类型 | ID 命名规范（正则） | 示例 | 职责与可见性 |
 |---|---|---|---|---|
-| **L1 城市大区（可选）** | `Ward` | `^ward:[a-z0-9-]+$`（架空大区标识，严禁暴露 `mun:13xxx` 等现实行政代码） | `ward:hokubu`<br>`ward:toshin`（R0 可为空数组 `WARDS = []`） | 可选的架空方位/大区分组；公开视图与前端不得暴露现实行政区名 |
+| **L1 城市大区（可选）** | `Ward` | `^ward:[a-z0-9-]+$`（架空大区标识，严禁暴露现实行政区划代码） | `ward:hokubu`<br>`ward:toshin`（R0 可为空数组 `WARDS = []`） | 可选的架空方位/大区分组；公开视图与前端不得暴露现实行政区名 |
 | **L2 交通骨架** | `TransitLine` & `StationComplex` | 线路：`^line:[a-z0-9-]+:[a-z0-9-]+$`<br>车站：`^st:[a-z0-9-]+$`<br>交通边：`^te:[a-z0-9-]+$` | `line:toto-rail:hokkan`<br>`line:toto-rail:seikan`<br>`st:hiyorizaka`、`st:ryokogai`、`st:kumominato`<br>`te:hiyorizaka-ryokogai` | 承载晴空都铁道、地铁、巴士与航路拓扑；车站综合体通过 `placeId` 显式指向站内大厅 `Place`，**严禁通过字符串拼接 `${area}:station` 反推！** |
 | **L3 生活街区** | `District` | `^dist:[a-z0-9-]+$`（对应 `AreaId`：`hiyorizaka` / `ryokogai` / `kumominato`） | `dist:hiyorizaka`、`dist:ryokogai`、`dist:kumominato` | 玩家感知的街区单元；绑定可选 `wardId`、主枢纽车站 `hubStationId`、天气代表点 `weatherPoint` 与**三级开放状态 `openness`** |
 | **L4 具体场所** | `Place` | `^[a-z0-9-]+:[a-z0-9:-]+$` | `hiyorizaka:station`<br>`ryokogai:kissa-tomoshibi`<br>`kumominato:muginohi`<br>`hiyorizaka:ai-house:entrance`（隐藏） | 居民实际驻留、交谈、消费、工作、制作、探索与存取储物柜的最小位置粒度（无帧级坐标） |
 
 ### 1.1 R0 架空 ID 铁律与车站解耦规范
 
-1. **R0 架空地点与车站 ID 锁定**：R0 已开放 17 个公开 `Place.id`、隐藏交接节点 `hiyorizaka:ai-house:entrance` 与 3 个 `StationComplex.id`（`st:hiyorizaka`、`st:ryokogai`、`st:kumominato`），以 `docs/city/rename-r0.json` 为唯一权威来源。
+1. **架空地点与车站 ID 锁定**：当前开放 18 个公开 `Place.id`（含桌游茶屋 `ryokogai:boardgame-chaya`，与 `catalog.ts` 的 `publicPlaces().length === 18` 一致）、隐藏交接节点 `hiyorizaka:ai-house:entrance` 与 3 个 `StationComplex.id`（`st:hiyorizaka`、`st:ryokogai`、`st:kumominato`），以 `docs/city/rename-r0.json` 与 `docs/city/rename-r1.json` 为权威改名来源。
 2. **消除 `${area}:station` 硬编码**：
-   - 现行 `packages/engine/src/city/trips.ts` 中的 `PLACE_OF_STATION(p: Place)` 写死了 `` `${p.area}:station` ``。当同一街区存在多个车站或站名与街区前缀不同时（如竹芝栈桥、押上/浅草多站）即会失效。
-   - **M1 统一改为**：`station(p.station)?.placeId ?? null`，完全由 `Place.station -> StationComplex.placeId` 引用关系解析。
+   - `packages/engine/src/city/trips.ts` 中的 `PLACE_OF_STATION(p: Place)` 已统一改为通过 `station(p.station)?.placeId ?? null` 解析（不再拼接 `${p.area}:station`），完全由 `Place.station -> StationComplex.placeId` 引用关系确定车站大厅，以支持同一街区多车站或站名与街区前缀不同的扩展场景。
 
 ---
 
@@ -32,23 +31,22 @@
 
 | 开放状态 | 界面展示标签 | 晴空都总览 / 目录可见 | 电车换乘经过 | `travel` 驻留与街区生活 | 典型代表 |
 |---|---|---|---|---|---|
-| `cataloged` | **已收录** | 可见（大区归属、站名、线路归属、数据来源） | 不可作为换乘段 | **拒绝**（`422 PRECONDITION_FAILED / area_not_open`） | 远郊及岛屿未开放骨架站 |
+| `cataloged` | **已收录** | 可见（大区归属、站名、线路归属、数据来源） | 不可作为换乘段 | **拒绝**（规划态原因码：`422 PRECONDITION_FAILED / area_not_open`，**当前代码尚未实现该原因码**，现行开放的三片区均为 `livable`） | 远郊及岛屿未开放骨架站 |
 | `transitable` | **可经过** | 可见 | **允许**作为多段行程的途经站或换乘站，可停靠站内大厅 | 仅车站大厅可达，无街区内部店铺/活动 | 跨线联络换乘枢纽节点 |
-| `livable` | **可生活** | 可见（含天气、营业、在场人数、街区事件） | **允许** | **完整开放**（商店、餐饮、工坊、公园、委托、活动与共建） | R0 开放三片区：**日和坂、棱光街、云港**（后续内容包经主人定名后挂载） |
+| `livable` | **可生活** | 可见（含天气、营业、在场人数、街区事件） | **允许** | **完整开放**（商店、餐饮、工坊、公园、委托、活动与共建） | 当前开放三片区：**日和坂、棱光街、云港**（共 18 处公开地点；后续内容包经主人定名后挂载） |
 
 ---
 
 ## 3. 可解释交通模型与上下文瘦身规范
 
-### 3.1 行程分段与换乘计费模型（M1 兼容 → M4 扩展）
+### 3.1 行程分段与换乘计费模型（现行实现与后续规划）
 
 - **分段模型（`Leg`）**：
-  - `mode`：M1 为 `'walk' | 'train'`；M4 扩充 `transport_kind: 'rail' | 'subway' | 'monorail' | 'bus' | 'ferry' | 'airport_link'` 与站内换乘步行段 `'transfer_walk'`。
-  - 每段行程固定记录 `depart_at_ms`、`arrive_at_ms`、`minutes`、`fare_yen`、`operator`、`line`、`rule_version`、`source: 'simulated'`。
-- **多段换乘计费规则（M4 落地，M0 预留字段）**：
-  - `TransitEdge` 预留 `operator: string`（如 `'toto-rail'`、`'toto-metro'`）与 `distanceKm?: number`（营业里程，精确到 0.1 km）。
-  - **同运营商连续乘车**：合并累计 `distanceKm` 后按该运营商运价档查一次通算票价（同属 `toto-rail` 干线网按累计里程通算，不重复起算初乘费）。
-  - **跨运营商换乘**：在换乘站切分计费段，按各运营商区间分别计费相加。
+  - `mode`：现行为 `'walk' | 'train'`；后续规划扩充 `transport_kind: 'rail' | 'subway' | 'monorail' | 'bus' | 'ferry' | 'airport_link'` 与站内换乘步行段 `'transfer_walk'`。
+  - 每段行程固定记录 `depart_at_ms`、`arrive_at_ms`、`minutes`、`fare_yen`、`line`、`rule_version`、`source: 'simulated'`（`TransitEdge` 已预留 `operator`、`transportKind`、`distanceKm` 字段）。
+- **计费规则（现行实现 vs 后续规划）**：
+  - **现行实现（`catalog.ts` `planRoute`）**：每条 `TransitEdge` 写死本段模拟票价 `fareYen`，跨段行程总车费直接按经过的各条边票价相加（`legs.reduce((n, l) => n + l.fareYen, 0)`），不设 IC 差价与换乘通算折扣。
+  - **后续规划（并非当前实现）**：`TransitEdge` 预留 `operator: string`（如 `'toto-rail'`、`'toto-metro'`）与 `distanceKm?: number`（营业里程，精确到 0.1 km），未来如需引入同运营商按累计里程通算、跨运营商换乘切分计费段，可在不改扣费键的前提下切换计费实现。
   - **扣费幂等键**：保持 `trip:<trip_id>:leg:<n>` 永久唯一，任何进程重启补跑绝不二次扣费。
 
 ### 3.2 `selfView.here.exits` 上下文瘦身铁律
@@ -66,7 +64,7 @@
 
 ### 4.1 内容包模块结构
 
-自 M4 起，目录数据由编译管线 `scripts/city-data/` 生成只读内容包（存放在 `packages/engine/src/city/packs/`），新增一个普通生活街区只需挂载一份符合下述接口的标准包，**零修改 `ledger.ts`、`visits.ts`、`residents.ts` 核心状态机**：
+现行内容包直接作为只读 TypeScript 模块维护在 `packages/engine/src/city/packs/`（原规划的独立编译管线目录 `scripts/city-data/` **尚不存在**；新增一个普通生活街区只需挂载一份符合下述接口的标准包，**零修改 `ledger.ts`、`visits.ts`、`residents.ts` 核心状态机**）：
 
 ```ts
 export interface CityContentPack {
@@ -123,7 +121,7 @@ export interface CityContentPack {
    - 城内所有具体店铺、商品价格、营业时间、兼职委托与制作配方一律为虚构设定，必须显式标记 `fictional: true`、`source: 'fictional'`；
    - 所有耗时与车费一律标记 `source: 'simulated'` 与 `FARE_RULE_VERSION`；
    - 日和坂 AI 小屋保持为虚构旧洋房，交接节点 `hiyorizaka:ai-house:entrance` 标记 `hidden: true`，不对应真实门牌地址。
-3. **目录不可变与历史账单可解释（Schema v5 `catalog_versions`）**：
+3. **目录不可变与历史账单可解释（Schema v3 起新增 `catalog_versions`，现行库版本 v7）**：
    - 内容包改动任何票价、耗时或商品价格时，必须升级 `CITY_CATALOG_VERSION`（及 `FARE_RULE_VERSION`）；
    - 引擎启动时将当前生效的目录版本摘要写入 `catalog_versions(catalog_version, fare_rule_version, summary_json, activated_at)`，使历史 `visits`、`trips` 与 `orders` 引用的旧版本号始终可查、可一键回退上一版目录包。
 

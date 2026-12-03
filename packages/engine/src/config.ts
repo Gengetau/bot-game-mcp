@@ -18,6 +18,8 @@ const agentKeySchema = z.object({
   admin: z.boolean().optional(),
   /** 只能管理运行时发放的密钥（issue_key / revoke_key / list_keys），没有其他管理员权限 */
   keyIssuer: z.boolean().optional(),
+  /** 密钥权限范围：all（默认，全工具）或 city（仅晴空都城市工具） */
+  scope: z.enum(['all', 'city']).optional(),
 });
 
 export const configSchema = z.object({
@@ -96,6 +98,10 @@ export const configSchema = z.object({
       dbFile: z.string().default('./data/city.db'),
       /** 晴空都人类网页端的公网地址（如 https://example.com/city/play/），用来拼登录链接；不填只返回票据 */
       publicUrl: z.string().url().nullable().default(null),
+      /** 是否挂载城市专用 MCP 入口 /mcp/city（及配套 SSE /mcp/city/sse + /mcp/city/messages）。默认关，便于分步切换 */
+      dedicatedMcp: z.boolean().default(false),
+      /** 接入页显示的 MCP 公网地址（可选；不填时从 city.publicUrl 剥离末尾 /city/play 或 /city 后拼接 /mcp/city 或 /mcp） */
+      mcpPublicUrl: z.string().url().nullable().default(null),
       /** 为 true 时，city_issue_ticket（给真人签登录票据）只有管理员能调，可信账号（refereeIds）也被拒 */
       adminOnlyTickets: z.boolean().default(false),
       /** 本机试玩登录：任何人输入名字就能以真人身份进入。只该在本机或隔离测试打开 */
@@ -127,7 +133,18 @@ export const configSchema = z.object({
         )
         .default([]),
     })
-    .default({ enabled: false, dbFile: './data/city.db', publicUrl: null, adminOnlyTickets: false, devLogin: false, params: {}, weather: true, house: [] }),
+    .default({
+      enabled: false,
+      dbFile: './data/city.db',
+      publicUrl: null,
+      dedicatedMcp: false,
+      mcpPublicUrl: null,
+      adminOnlyTickets: false,
+      devLogin: false,
+      params: {},
+      weather: true,
+      house: [],
+    }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
   lobbyTtlMinutes: z.number().int().min(1).default(120),
   idleGameTtlMinutes: z.number().int().min(5).default(360),
@@ -171,6 +188,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_DB ||
     env.BOTGAME_CITY_BRIDGE_KEY ||
     env.BOTGAME_CITY_PUBLIC_URL !== undefined ||
+    env.BOTGAME_CITY_DEDICATED_MCP !== undefined ||
+    env.BOTGAME_CITY_MCP_PUBLIC_URL !== undefined ||
     env.BOTGAME_CITY_ADMIN_ONLY_TICKETS !== undefined ||
     env.BOTGAME_CITY_DEV_LOGIN !== undefined
   ) {
@@ -179,6 +198,10 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_DB) raw.city.dbFile = env.BOTGAME_CITY_DB;
     if (env.BOTGAME_CITY_BRIDGE_KEY) raw.city.bridgeKey = env.BOTGAME_CITY_BRIDGE_KEY;
     if (env.BOTGAME_CITY_PUBLIC_URL !== undefined) raw.city.publicUrl = env.BOTGAME_CITY_PUBLIC_URL || null;
+    if (env.BOTGAME_CITY_DEDICATED_MCP !== undefined) {
+      raw.city.dedicatedMcp = env.BOTGAME_CITY_DEDICATED_MCP === '1' || env.BOTGAME_CITY_DEDICATED_MCP === 'true';
+    }
+    if (env.BOTGAME_CITY_MCP_PUBLIC_URL !== undefined) raw.city.mcpPublicUrl = env.BOTGAME_CITY_MCP_PUBLIC_URL || null;
     if (env.BOTGAME_CITY_ADMIN_ONLY_TICKETS !== undefined) {
       raw.city.adminOnlyTickets = env.BOTGAME_CITY_ADMIN_ONLY_TICKETS === '1' || env.BOTGAME_CITY_ADMIN_ONLY_TICKETS === 'true';
     }

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig, startHttpServer, createRuntime, type HttpHandle, type Runtime } from 'bot-game-mcp';
 import {
+  CITY_ACTION_TYPES,
   CityBadRequestError,
   CityClient,
   CityConflictError,
@@ -24,6 +25,7 @@ import {
   CityRecoveringError,
   CityUnauthenticatedError,
   ToolError,
+  toCityError,
   type ToolCaller,
 } from '../src/index.js';
 
@@ -195,6 +197,209 @@ describe('CityClient：结构化错误与 request_id 幂等重试', () => {
     expect(log[2]!.args.action).toEqual({ type: 'take_locker', item: 'umbrella', qty: 2 });
     expect(log[3]!.args).toEqual({ world_id: 'city', what: 'route', from: 'hiyorizaka:station', to: 'ryokogai:station' });
   });
+
+  it('V2.0：CITY_ACTION_TYPES 涵盖茶屋、竞拍、留痕、反馈等全量外部动作', () => {
+    for (const act of [
+      'travel',
+      'say',
+      'buy',
+      'consume',
+      'give',
+      'read_item',
+      'inspect_item',
+      'drift_book',
+      'take_book',
+      'store_locker',
+      'take_locker',
+      'stamp_station',
+      'leave_trace',
+      'update_profile',
+      'feedback',
+      'open_table',
+      'join_table',
+      'start_table',
+      'game_act',
+      'leave_table',
+      'auction_bid',
+      'auction_view',
+    ]) {
+      expect(CITY_ACTION_TYPES, `缺少外部动作 ${act}`).toContain(act);
+    }
+  });
+
+  it('V2.0：clientId 默认 undefined 且 enter_world 省略 client_id 并传 format=json；显式传支持到 80 字符', async () => {
+    const log: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const caller: ToolCaller = {
+      async call(name, args = {}): Promise<any> {
+        log.push({ name, args });
+        return {
+          ok: true,
+          world_id: 'city',
+          created: false,
+          resident_id: 'res_1',
+          me: { id: 'res_1', name: '旅人', origin: 'external', in_city: true },
+          control: { epoch: 1, mine: true },
+          location: { place: 'ryokogai:station' },
+          wallet: { yen: 1000, held_yen: 0, spendable_yen: 1000 },
+          items: [],
+          locker_items: [],
+          here: null,
+          can: ['say'],
+          cursor: 'r1.aaa',
+        };
+      },
+    };
+    const defaultClient = new CityClient(caller);
+    expect(defaultClient.clientId).toBeUndefined();
+    await defaultClient.enterWorld({ name: '旅人' });
+    expect(log[0]!.name).toBe('enter_world');
+    expect('client_id' in log[0]!.args).toBe(false);
+    expect(log[0]!.args.format).toBe('json');
+
+    // 显式传 80 字符合法 clientId
+    const longId = 'c'.repeat(80);
+    const explicitClient = new CityClient(caller, { clientId: longId });
+    expect(explicitClient.clientId).toBe(longId);
+    await explicitClient.enterWorld();
+    expect(log[1]!.args.client_id).toBe(longId);
+    expect(log[1]!.args.format).toBe('json');
+
+    // 超过 80 字符拒绝
+    expect(() => new CityClient(caller, { clientId: 'c'.repeat(81) })).toThrow();
+    expect(() => new CityClient(caller, { clientId: 'abc' })).toThrow();
+  });
+
+  it('V2.0：view() 改调 world_view(format="json")、支持 section/page/offset 与缺省字段/in_city=false，viewText() 走 callRaw', async () => {
+    const calls: Array<{ kind: 'call' | 'callRaw'; name: string; args: Record<string, unknown> }> = [];
+    const caller: ToolCaller = {
+      async call(name, args = {}): Promise<any> {
+        calls.push({ kind: 'call', name, args });
+        if (args.section === 'items') {
+          return {
+            world_id: 'city',
+            in_city: false,
+            note: '你现在不在城里',
+          };
+        }
+        return {
+          world_id: 'city',
+          at_ms: 1000,
+          local_time: '14:00',
+          me: { id: 'res_v2', name: '小旅', origin: 'external', in_city: true },
+          control: { epoch: 2, mine: true },
+          location: { place: 'ryokogai:station' },
+          wallet: { yen: 5000, held_yen: 0, spendable_yen: 5000 },
+          items: [],
+          locker_items: [],
+          here: null,
+          can: ['say'],
+          cursor: 'r9.sig',
+        };
+      },
+      async callRaw(name, args = {}) {
+        calls.push({ kind: 'callRaw', name, args });
+        return '【晴空都】周六 14:32\n你在：喫茶「灯」';
+      },
+    };
+    const client = new CityClient(caller);
+    const v = await client.view({ page: 2, offset: 10 });
+    expect(calls[0]).toEqual({
+      kind: 'call',
+      name: 'world_view',
+      args: { format: 'json', page: 2, offset: 10 },
+    });
+    expect(v.action_window).toBeUndefined();
+    expect(v.context).toBeUndefined();
+    expect(v.mappings_version).toBeUndefined();
+    expect(client.state.cursor).toBe('r9.sig');
+    expect(client.state.controlMine).toBe(true);
+
+    // in_city: false 视图不会崩，controlMine 置 false 且不覆盖已有 cursor
+    const awayView = await client.view({ section: 'items' });
+    expect(awayView.in_city).toBe(false);
+    expect(awayView.control.mine).toBe(false);
+    expect(client.state.controlMine).toBe(false);
+    expect(client.state.cursor).toBe('r9.sig');
+
+    // viewText 走 callRaw 并传 format: 'text'
+    const txt = await client.viewText({ section: 'items', page: 1 });
+    expect(txt).toContain('【晴空都】');
+    expect(calls[2]).toEqual({
+      kind: 'callRaw',
+      name: 'world_view',
+      args: { format: 'text', section: 'items', page: 1 },
+    });
+
+    // query('guide') 透传 what 和 section
+    await client.query('guide', { section: 'actions' });
+    expect(calls[3]).toEqual({
+      kind: 'call',
+      name: 'world_query',
+      args: { world_id: 'city', what: 'guide', section: 'actions' },
+    });
+  });
+
+  it('V2.0：CityClientError 透出 fix/example/retryAtMs，CityRateLimitedError 可从 retry_at_ms 换算 retryAfterMs', async () => {
+    const futureAt = Date.now() + 2500;
+    const err = toCityError(
+      makeError(
+        'RATE_LIMITED',
+        '本小时动作已达上限',
+        {
+          code: 'RATE_LIMITED',
+          reason: 'act_hourly',
+          say: '本小时动作已达上限',
+          fix: '等到可重试时刻再发',
+          example: { type: 'say', text: '稍后再见' },
+          retry_at_ms: futureAt,
+        },
+        '等到可重试时刻再发',
+      ),
+      'world_act',
+      'req-rl-001',
+    );
+    expect(err).toBeInstanceOf(CityRateLimitedError);
+    const rl = err as CityRateLimitedError;
+    expect(rl.reason).toBe('act_hourly');
+    expect(rl.fix).toBe('等到可重试时刻再发');
+    expect(rl.example).toEqual({ type: 'say', text: '稍后再见' });
+    expect(rl.retryAtMs).toBe(futureAt);
+    expect(rl.retryAfterMs).toBeGreaterThan(1500);
+    expect(rl.retryAfterMs).toBeLessThanOrEqual(2600);
+  });
+
+  it('V2.0：toCityError 识别 HTTP 404 / -32001 / Session not found 为 sessionExpired 的 CityNetworkError', async () => {
+    const err404 = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint: Session not found'), { code: 404 });
+    const c1 = toCityError(err404, 'world_wait');
+    expect(c1).toBeInstanceOf(CityNetworkError);
+    expect((c1 as CityNetworkError).sessionExpired).toBe(true);
+    expect((c1 as CityNetworkError).code).toBe('network');
+
+    const err32001 = Object.assign(new Error('JSON-RPC error'), { code: -32001 });
+    const c2 = toCityError(err32001, 'world_view');
+    expect(c2).toBeInstanceOf(CityNetworkError);
+    expect((c2 as CityNetworkError).sessionExpired).toBe(true);
+
+    const errMsg = new Error('Session not found（会话已过期，请重新初始化）');
+    const c3 = toCityError(errMsg, 'world_act', 'req-expired-1');
+    expect(c3).toBeInstanceOf(CityNetworkError);
+    expect((c3 as CityNetworkError).sessionExpired).toBe(true);
+    expect((c3 as CityNetworkError).requestId).toBe('req-expired-1');
+
+    // sessionExpired 时 callIdempotentWrite 不在死会话上白等重试，立即抛出以便上层重连握手
+    let attempts = 0;
+    const client = new CityClient(
+      {
+        async call() {
+          attempts += 1;
+          throw err404;
+        },
+      },
+      { maxRetries: 3, sleep: async () => undefined },
+    );
+    await expect(client.say('测试')).rejects.toMatchObject({ code: 'network', sessionExpired: true });
+    expect(attempts).toBe(1);
+  });
 });
 
 describe('CityClient：真实隔离引擎（town.enabled=false, city.enabled=true）端到端回归', () => {
@@ -272,6 +477,15 @@ describe('CityClient：真实隔离引擎（town.enabled=false, city.enabled=tru
     expect(terrace.status).toBe('accepted');
     const inTransitView = await extBot.view();
     expect(inTransitView.location).toMatchObject({ in_transit: true });
+    expect(inTransitView.action_window).toBeUndefined();
+    expect(inTransitView.context).toBeUndefined();
+    expect(inTransitView.mappings_version).toBeUndefined();
+
+    // 文字视图与 guide 查询联调
+    const textView = await extBot.viewText();
+    expect(textView).toContain('【晴空都】');
+    const guide = await extBot.query('guide');
+    expect(Array.isArray(guide.sections)).toBe(true);
 
     const leftRes = await extBot.leaveWorld();
     expect(leftRes.ok).toBe(true);

@@ -90,8 +90,9 @@ function nextFeedbackId(c: CityService, at: number): string {
   return `${prefix}${String(n).padStart(2, '0')}`;
 }
 
-function rateLimited(message: string, reason: string, retryAfterMs: number): CityError {
-  return new CityError('RATE_LIMITED', message, reason, { retryAfterMs: Math.max(1000, retryAfterMs) });
+function rateLimited(message: string, reason: string, retryAfterMs: number, at: number): CityError {
+  const wait = Math.max(1000, retryAfterMs);
+  return new CityError('RATE_LIMITED', message, reason, { retryAfterMs: wait, retry_at_ms: at + wait });
 }
 
 /** 一位居民（外部 bot、真人或室友）作为提交者。 */
@@ -153,15 +154,15 @@ export function recordFeedback(c: CityService, who: FeedbackSubmitter, input: Fe
   const dayAgo = at - 86_400_000;
   const mineHour = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE subject = ? AND at > ? ORDER BY at', who.subject, hourAgo);
   if (mineHour.length >= p.feedbackPerHour) {
-    throw rateLimited(`一小时最多提 ${p.feedbackPerHour} 条反馈，过一会儿再提。`, 'feedback_hourly', mineHour[mineHour.length - p.feedbackPerHour]!.at + 3600_000 - at);
+    throw rateLimited(`一小时最多提 ${p.feedbackPerHour} 条反馈，过一会儿再提。`, 'feedback_hourly', mineHour[mineHour.length - p.feedbackPerHour]!.at + 3600_000 - at, at);
   }
   const mineDay = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE subject = ? AND at > ? ORDER BY at', who.subject, dayAgo);
   if (mineDay.length >= p.feedbackPerDay) {
-    throw rateLimited(`一天最多提 ${p.feedbackPerDay} 条反馈，明天再提。`, 'feedback_daily', mineDay[mineDay.length - p.feedbackPerDay]!.at + 86_400_000 - at);
+    throw rateLimited(`一天最多提 ${p.feedbackPerDay} 条反馈，明天再提。`, 'feedback_daily', mineDay[mineDay.length - p.feedbackPerDay]!.at + 86_400_000 - at, at);
   }
   const allDay = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE at > ? ORDER BY at', dayAgo);
   if (allDay.length >= p.feedbackGlobalPerDay) {
-    throw rateLimited('今天全城收到的反馈已经满了，明天再提。', 'feedback_global_daily', allDay[allDay.length - p.feedbackGlobalPerDay]!.at + 86_400_000 - at);
+    throw rateLimited('今天全城收到的反馈已经满了，明天再提。', 'feedback_global_daily', allDay[allDay.length - p.feedbackGlobalPerDay]!.at + 86_400_000 - at, at);
   }
 
   const placeId = who.placeId && place(who.placeId) ? who.placeId : null;

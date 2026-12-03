@@ -30,33 +30,100 @@ export class ToolError extends Error {
   }
 }
 
-/** 引擎返回的错误文本：「❌ 消息\n{json 细节}\n💡 提示\n(code: X)」。 */
-export function parseToolErrorText(raw: string): { message: string; data: Record<string, unknown>; hint?: string; code?: string } {
-  const lines = raw.replace(/^❌\s*/, '').split('\n');
-  const message = (lines[0] ?? raw).trim();
+export interface ParsedToolError {
+  message: string;
+  data: Record<string, unknown>;
+  hint?: string;
+  code?: string;
+  reason?: string;
+  say?: string;
+  fix?: string;
+  example?: Record<string, unknown>;
+  retryAtMs?: number;
+}
+
+/**
+ * 解析引擎返回的错误文本：
+ *  - 兼容多行格式「❌ 消息\n{json 信封或细节}\n💡 提示\n(code: X)」；
+ *  - 兼容 V2.0 统一报错信封（code / reason / say / fix / example / retry_at_ms），以及纯 JSON 文本。
+ */
+export function parseToolErrorText(raw: string): ParsedToolError {
+  const trimmed = raw.trim();
+  let message = '';
   let data: Record<string, unknown> = {};
   let hint: string | undefined;
   let code: string | undefined;
-  for (const line of lines.slice(1)) {
-    const t = line.trim();
-    if (t.startsWith('{') && t.endsWith('}')) {
-      try {
-        data = JSON.parse(t) as Record<string, unknown>;
-      } catch {
-        /* 不是 JSON 就忽略 */
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
       }
-    } else if (t.startsWith('💡')) hint = t.replace(/^💡\s*/, '');
-    else {
-      const m = /^\(code: ([A-Z_]+)\)$/.exec(t);
-      if (m) code = m[1];
+    } catch {
+      /* 非完整 JSON 时按普通文本行解析 */
     }
   }
-  return { message, data, ...(hint ? { hint } : {}), ...(code ? { code } : {}) };
+
+  if (Object.keys(data).length === 0) {
+    const lines = raw.replace(/^❌\s*/, '').split('\n');
+    message = (lines[0] ?? raw).trim();
+    for (const line of lines.slice(1)) {
+      const t = line.trim();
+      if (t.startsWith('{') && t.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(t);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            data = parsed as Record<string, unknown>;
+          }
+        } catch {
+          /* 不是 JSON 就忽略 */
+        }
+      } else if (t.startsWith('💡')) hint = t.replace(/^💡\s*/, '');
+      else {
+        const m = /^\(code: ([A-Z_]+)\)$/.exec(t);
+        if (m) code = m[1];
+      }
+    }
+  }
+
+  const say = typeof data.say === 'string' ? data.say : undefined;
+  const reason = typeof data.reason === 'string' ? data.reason : undefined;
+  const fixFromData = typeof data.fix === 'string' ? data.fix : undefined;
+  const fix = fixFromData ?? hint;
+  const effectiveHint = hint ?? fixFromData;
+  const effectiveCode = code ?? (typeof data.code === 'string' ? data.code : undefined);
+  const example =
+    data.example && typeof data.example === 'object' && !Array.isArray(data.example)
+      ? (data.example as Record<string, unknown>)
+      : undefined;
+  const retryAtMs =
+    typeof data.retry_at_ms === 'number' && Number.isFinite(data.retry_at_ms)
+      ? data.retry_at_ms
+      : typeof data.retryAtMs === 'number' && Number.isFinite(data.retryAtMs)
+        ? data.retryAtMs
+        : undefined;
+  if (!message) {
+    message = say ?? (typeof data.message === 'string' ? data.message : trimmed);
+  }
+
+  return {
+    message,
+    data,
+    ...(effectiveHint ? { hint: effectiveHint } : {}),
+    ...(effectiveCode ? { code: effectiveCode } : {}),
+    ...(reason ? { reason } : {}),
+    ...(say ? { say } : {}),
+    ...(fix ? { fix } : {}),
+    ...(example ? { example } : {}),
+    ...(retryAtMs !== undefined ? { retryAtMs } : {}),
+  };
 }
 
 /** 持续世界客户端需要的最小调用能力（BotGameClient 满足它，测试里可以换成假的）。 */
 export interface ToolCaller {
   call<T = any>(name: string, args?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<T>;
+  callRaw?(name: string, args?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<string>;
   close?(): Promise<void>;
 }
 
@@ -119,11 +186,20 @@ export class BotGameClient {
     return new BotGameClient(client, opts.timeoutMs ?? 60_000);
   }
 
-  /** 调用任意工具，返回解析后的 JSON；引擎拒绝时抛 ToolError。 */
-  async call<T = any>(name: string, args: Record<string, unknown> = {}, timeoutMs = this.timeoutMs, signal?: AbortSignal): Promise<T> {
+  /** 调用任意工具并返回原始文本（不做 JSON.parse，供文字视图等纯文本返回使用）；引擎拒绝时抛 ToolError。 */
+  async callRaw(name: string, args: Record<string, unknown> = {}, timeoutMs = this.timeoutMs, signal?: AbortSignal): Promise<string> {
     const res: any = await this.client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, ...(signal ? { signal } : {}) });
     const text: string = res?.content?.[0]?.text ?? '';
-    if (res?.isError) throw new ToolError(text.replace(/^❌\s*/, '').split('\n')[0] ?? text, name, /\(code: ([A-Z_]+)\)/.exec(text)?.[1], text);
+    if (res?.isError) {
+      const parsed = parseToolErrorText(text);
+      throw new ToolError(parsed.message || text, name, parsed.code, text);
+    }
+    return text;
+  }
+
+  /** 调用任意工具，返回解析后的 JSON；引擎拒绝时抛 ToolError。 */
+  async call<T = any>(name: string, args: Record<string, unknown> = {}, timeoutMs = this.timeoutMs, signal?: AbortSignal): Promise<T> {
+    const text = await this.callRaw(name, args, timeoutMs, signal);
     try {
       return JSON.parse(text) as T;
     } catch {
@@ -136,7 +212,7 @@ export class BotGameClient {
   }
 
   listGames(groupId?: string, includeFinished = false) {
-    return this.call('list_games', { ...(groupId ? { group_id: groupId } : {}), ...(includeFinished ? { all: true } : {}) });
+    return this.call('list_games', { ...(groupId ? { group_id: groupId } : {}), ...(includeFinished ? { include_finished: true } : {}) });
   }
 
   getRules(gameType?: string) {
