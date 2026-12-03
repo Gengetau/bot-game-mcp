@@ -2649,7 +2649,7 @@
       "additionalProperties": true
     },
     "OrderCompletedPayload": {
-      "description": "访问已关单（reconcile / closed）后，家用买菜差事结果未知的 pending 食材订单经管理端确认为 completed 时写入：record_id 为 <visit_id>:order_completed:<order_id>，引擎侧将该批食材记为 returned（绝不存入城市储物柜），内核按 record_id / (visit_id, receipt_id, item_key) 幂等补入公共冰箱；all_pending_cleared 为 true 时本次访问已无遗留未决订单。",
+      "description": "访问已关单（reconcile / closed）后，仅当原访问明确记录家用买菜差事且付款方为 house（plan.errand.kind === 'grocery' && plan.errand.payer === 'house'）的结果未知 pending 食材订单经管理端确认为 completed 时写入：record_id 为 <visit_id>:order_completed:<order_id>，引擎侧将该批食材记为 returned（绝不存入城市储物柜），内核按 record_id / (visit_id, receipt_id, item_key) 幂等补入公共冰箱；自费购买不发此事件而保留个人储物柜归属；all_pending_cleared 为 true 时本次访问已无遗留未决订单。",
       "type": "object",
       "properties": {
         "actor_id": {
@@ -2707,14 +2707,10 @@
           "minimum": 0
         },
         "errand": {
-          "type": "boolean"
+          "const": true
         },
         "payer": {
-          "type": "string",
-          "enum": [
-            "house",
-            "self"
-          ]
+          "const": "house"
         },
         "all_pending_cleared": {
           "type": "boolean"
@@ -2731,6 +2727,8 @@
         "ingredient_id",
         "qty",
         "yen",
+        "errand",
+        "payer",
         "all_pending_cleared"
       ],
       "additionalProperties": true

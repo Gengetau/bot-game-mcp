@@ -229,7 +229,7 @@ export function outboxOrderRefunded(
 }
 
 /**
- * 访问关单（reconcile / closed）后，家用买菜差事的未决订单确认为 completed 时写入幂等补结算事件：
+ * 访问关单（reconcile / closed）后，原访问明确记录家用买菜差事且付款方为 house 的未决订单确认为 completed 时写入幂等补结算事件：
  * record_id 为 <visit_id>:order_completed:<order_id>，携带原订单/回执/件标识、食材 ID、数量与金额，
  * 供内核逐件补入公共冰箱并在 all_pending_cleared=true 时收口访问；引擎侧记为 returned 不留储物柜。
  */
@@ -250,10 +250,10 @@ export function outboxOrderCompleted(
     yen: number;
     unit_price_yen: number;
     all_pending_cleared: boolean;
+    errand: true;
+    payer: 'house';
     line_index?: number;
     kernel?: { kind: string; item: string };
-    errand?: true;
-    payer?: 'house' | 'self';
   },
 ): string {
   return outbox(c, visit, 'order_completed', at, data, `${visit.visit_id}:order_completed:${data.order_id}`);

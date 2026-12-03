@@ -662,12 +662,51 @@ describe('V2.0b 3：买菜差事（plan.errand，零模型决策）与直接 buy
     expect(runReconcile(t.c, 'v20b-errand-postclose-resolved').ok).toBe(true);
   });
 
-  it('c3) 无 plan.errand 经 visitAct(buy) 购买食材在关单后确认成功：还原原回执号发 order_completed 不留柜；自费差事仍进储物柜', () => {
+  it('c3) 相同食材按付款归属严格隔离：家用差事(payer=house)迟到确认走 order_completed 入公共冰箱；自费闲逛/自费差事/未声明 payer=house 均保留个人储物柜不发 order_completed', () => {
     const t = makeCity({ at: jst('2026-11-17', 10, 0) });
     const nia = t.kernel('nia');
     const claire = t.kernel('claire');
+    const niaRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'nia')!.resident_id);
+    const claireRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'claire')!.resident_id);
 
-    // A) 模拟内核未传 plan.errand、直接通过 visitAct(buy) 买 v5 食材 milk 遇 pending 后关单
+    // A) 家用差事（明确 plan.errand.kind='grocery' 且 payer='house'）买 milk×2 遇 pending 后关单确认成功 -> 发 order_completed + returned，绝不留储物柜
+    t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'milk';
+    departWithPlan(nia, {
+      yen: 2000,
+      to: 'hiyorizaka:supermarket',
+      errand: { kind: 'grocery', payer: 'house', items: [{ item: 'milk', qty: 2 }] },
+    });
+    t.run(20 * MIN);
+    nia.pull();
+    t.c.failpoints.purchaseUnknown = undefined;
+    const houseOrdId = String(nia.settlement!.pending[0]!.order_id);
+    const housePending = nia.records('errand_completed')[0]!.pending[0];
+    expect(nia.release().state).toBe('reconcile');
+    const houseVisitId = nia.visitId;
+
+    const houseRes = resolvePendingOrder(t.c, houseOrdId, 'completed');
+    expect(houseRes).toMatchObject({ order_id: houseOrdId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
+    const houseCompleted = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === houseVisitId && rec.kind === 'order_completed');
+    expect(houseCompleted).toHaveLength(1);
+    expectSchemaValid('OutboxRecord', houseCompleted[0], 'household errand post-close order_completed');
+    expect(houseCompleted[0]).toMatchObject({
+      record_id: `${houseVisitId}:order_completed:${houseOrdId}`,
+      payload: {
+        actor_id: 'nia',
+        order_id: houseOrdId,
+        receipt_id: housePending.receipt_id,
+        item_key: housePending.item_key,
+        ingredient_id: 'milk',
+        qty: 2,
+        yen: 520,
+        errand: true,
+        payer: 'house',
+        all_pending_cleared: true,
+      },
+    });
+    expect(lockerItems(t.c, niaRid)).toEqual([]);
+
+    // B) 正常自费闲逛（无 plan.errand）购买相同食材 milk×2 遇 pending 后关单确认成功 -> 严禁按食材类型推断为家用，保留个人储物柜，绝不发 order_completed
     nia.depart({ yen: 2000, items: [], to: 'hiyorizaka:supermarket' });
     t.run(8 * MIN);
     t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'milk';
@@ -678,49 +717,38 @@ describe('V2.0b 3：买菜差事（plan.errand，零模型决策）与直接 buy
     nia.act({ type: 'go_home' });
     t.run(10 * MIN);
     expect(nia.release().state).toBe('reconcile');
-    const niaVisitId = nia.visitId;
+    const leisureVisitId = nia.visitId;
 
-    const res = resolvePendingOrder(t.c, milkOrderId, 'completed');
-    expect(res).toMatchObject({ order_id: milkOrderId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
-    const recs = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === niaVisitId && rec.kind === 'order_completed');
-    expect(recs).toHaveLength(1);
-    expectSchemaValid('OutboxRecord', recs[0], 'visitAct post-close order_completed');
-    expect(recs[0]).toMatchObject({
-      record_id: `${niaVisitId}:order_completed:${milkOrderId}`,
-      payload: {
-        actor_id: 'nia',
-        order_id: milkOrderId,
-        receipt_id: actRcpt.receipt_id,
-        item_key: `${milkOrderId}:0`,
-        ingredient_id: 'milk',
-        qty: 2,
-        yen: 520,
-        all_pending_cleared: true,
-      },
-    });
-    const niaRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'nia')!.resident_id);
-    expect(lockerItems(t.c, niaRid)).toEqual([]);
+    const leisureRes = resolvePendingOrder(t.c, milkOrderId, 'completed');
+    expect(leisureRes).toMatchObject({ order_id: milkOrderId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
+    const leisureCompleted = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === leisureVisitId && rec.kind === 'order_completed');
+    expect(leisureCompleted).toEqual([]);
+    expect(lockerItems(t.c, niaRid)).toEqual([expect.objectContaining({ type: 'milk', quantity: 2 })]);
 
-    // B) 显式自费差事（payer: 'self'）关单后确认成功：走个人储物柜，不发家用 order_completed
-    t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'egg';
-    departWithPlan(claire, {
-      yen: 1000,
-      to: 'hiyorizaka:supermarket',
-      errand: { kind: 'grocery', payer: 'self', items: [{ item: 'egg', qty: 2 }] },
-    });
-    t.run(20 * MIN);
-    claire.pull();
-    t.c.failpoints.purchaseUnknown = undefined;
-    const claireOrdId = String(claire.settlement!.pending[0]!.order_id);
-    expect(claire.release().state).toBe('reconcile');
-    const claireVisitId = claire.visitId;
+    // C) 显式自费差事（payer: 'self'）与未显式声明 payer='house' 的差事买相同食材 milk×2：均保留个人储物柜，不发家用 order_completed
+    for (const errand of [
+      { kind: 'grocery' as const, payer: 'self' as const, items: [{ item: 'milk', qty: 2 }] },
+      { kind: 'grocery' as const, items: [{ item: 'milk', qty: 2 }] },
+    ]) {
+      t.c.failpoints.purchaseUnknown = ({ sku }) => sku === 'milk';
+      departWithPlan(claire, {
+        yen: 2000,
+        to: 'hiyorizaka:supermarket',
+        errand,
+      });
+      t.run(20 * MIN);
+      claire.pull();
+      t.c.failpoints.purchaseUnknown = undefined;
+      const claireOrdId = String(claire.settlement!.pending[0]!.order_id);
+      expect(claire.release().state).toBe('reconcile');
+      const claireVisitId = claire.visitId;
 
-    const claireRes = resolvePendingOrder(t.c, claireOrdId, 'completed');
-    expect(claireRes).toMatchObject({ order_id: claireOrdId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
-    const claireCompleted = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === claireVisitId && rec.kind === 'order_completed');
-    expect(claireCompleted).toEqual([]);
-    const claireRid = String(t.c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', 'claire')!.resident_id);
-    expect(lockerItems(t.c, claireRid)).toEqual([expect.objectContaining({ type: 'egg', quantity: 2 })]);
+      const claireRes = resolvePendingOrder(t.c, claireOrdId, 'completed');
+      expect(claireRes).toMatchObject({ order_id: claireOrdId, status: 'completed', visit_state: 'closed', reconcile_ok: true });
+      const claireCompleted = readOutbox(t.c, 0, 200).records.filter((rec: any) => rec.visit_id === claireVisitId && rec.kind === 'order_completed');
+      expect(claireCompleted).toEqual([]);
+    }
+    expect(lockerItems(t.c, claireRid)).toEqual([expect.objectContaining({ type: 'milk', quantity: 4 })]);
     expect(runReconcile(t.c, 'v20b-self-vs-house-pending').ok).toBe(true);
   });
 
