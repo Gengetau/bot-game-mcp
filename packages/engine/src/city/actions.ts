@@ -61,6 +61,7 @@ import {
   outboxActivityDone,
   outboxOrderCompleted,
   outboxOrderRefunded,
+  outboxOrderResolved,
   outboxPurchase,
   visitById,
   wake,
@@ -1058,9 +1059,9 @@ export function resolvePendingOrder(
         );
         resolvedItemId = ids[0] ?? null;
       } else if (visitClosed) {
-        if (!isCarryHome(itemTyp)) addDisposed(c, r.resident_id, itemTyp, qty, visit!.visit_id);
+        if (!isCarryHome(itemTyp)) resolvedItemId = addDisposed(c, r.resident_id, itemTyp, qty, visit!.visit_id);
         else if (postCloseHomeGrocery) resolvedItemId = addReturned(c, r.resident_id, itemTyp, qty, visit!.visit_id);
-        else addPlainToLocker(c, r.resident_id, itemTyp, qty, visit!.visit_id);
+        else resolvedItemId = addPlainToLocker(c, r.resident_id, itemTyp, qty, visit!.visit_id);
       } else {
         resolvedItemId = addPlain(c, r.resident_id, itemTyp, qty, visit?.visit_id ?? null, 'acquired');
       }
@@ -1105,6 +1106,27 @@ export function resolvePendingOrder(
           ...(kernel ? { kernel } : {}),
           errand: true,
           payer: 'house',
+        });
+      } else if (visit && visitClosed) {
+        // 自费/非家用未决订单关单后确认成功：物品仅留引擎侧（locker 或 disposed），
+        // 发幂等 order_resolved 通知内核只收口（all_pending_cleared=true 时关 reconcile）、绝不入库也不退款。
+        const meta = lookupPendingOrderMeta(c, visit.visit_id, orderId);
+        const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit.visit_id);
+        const delivery: 'locker' | 'disposed' = !resolvedGood?.assetId && !isCarryHome(itemTyp) ? 'disposed' : 'locker';
+        outboxOrderResolved(c, visit, now, {
+          order_id: orderId,
+          receipt_id: meta.receiptId,
+          item_key: meta.itemKey,
+          ...(resolvedItemId ? { engine_item_id: resolvedItemId } : {}),
+          ...(meta.lineIndex !== undefined ? { line_index: meta.lineIndex } : {}),
+          outcome: 'completed',
+          delivery,
+          place: String(o.place_id),
+          sku: String(o.sku),
+          type: itemTyp,
+          qty,
+          yen,
+          all_pending_cleared: leftPending === 0,
         });
       }
     } else if (visitClosed) {

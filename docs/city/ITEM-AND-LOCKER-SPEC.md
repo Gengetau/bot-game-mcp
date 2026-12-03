@@ -193,9 +193,10 @@
    - `unhold(resident_id, order.yen)`；
    - 记平衡账 `cause_key = 'order:<order_id>'`：`acct:<resident_id> (-yen)` → `sys:shops (+yen)`；
    - 发放商品：若该居民此刻在城（`in_city = 1`），物品入 `state = 'held'`；若该室友已返家不在城（访问已 `reconcile / closed`）：
-     - 若商品 `carry_home === false` 则直接记 `disposed`；
-     - 若原访问明确记录为家用买菜差事且付款方为 `house`（`plan.errand.kind === 'grocery' && plan.errand.payer === 'house'`），引擎直接将食材记为 `state = 'returned'`（**绝不同时存入城市储物柜**），并写入一条幂等 `bridge_outbox` **`order_completed`**（`record_id = '<visit_id>:order_completed:<order_id>'`，载荷含 `actor_id`、`order_id`、`receipt_id`、`item_key`、`engine_item_id`、`place`、`sku`、`type`、`ingredient_id`、`kernel`、`qty`、`yen`、`unit_price_yen`、`errand: true`、`payer: 'house'`、`all_pending_cleared`），供内核逐件幂等补入公共冰箱并在 `all_pending_cleared === true` 时收口 `reconcile → closed`；严禁按商品类型反向推断付款账户；
-     - 其余普通外出、自费闲逛或未显式声明 `payer: 'house'` 的购买直接入该居民个人城市储物柜（`state = 'locker'`，保留个人归属、下次进城可取），绝不误入公共冰箱也绝不凭空丢物；
+     - 若原访问明确记录为家用买菜差事且付款方为 `house`（`plan.errand.kind === 'grocery' && plan.errand.payer === 'house'`）且商品为可带回食材，引擎直接将食材记为 `state = 'returned'`（**绝不同时存入城市储物柜**），并写入一条幂等 `bridge_outbox` **`order_completed`**（`record_id = '<visit_id>:order_completed:<order_id>'`，载荷含 `actor_id`、`order_id`、`receipt_id`、`item_key`、`engine_item_id`、`place`、`sku`、`type`、`ingredient_id`、`kernel`、`qty`、`yen`、`unit_price_yen`、`errand: true`、`payer: 'house'`、`all_pending_cleared`），供内核逐件幂等补入公共冰箱并在 `all_pending_cleared === true` 时收口 `reconcile → closed`；严禁按商品类型反向推断付款账户；
+     - 其余普通外出、自费闲逛、自费差事（`payer: 'self'`）、未显式声明 `payer: 'house'` 的订单以及非回向/不可带回商品：
+       - 若商品 `carry_home === false` 则记为 `state = 'disposed'`（`delivery: 'disposed'`），否则直接入该居民个人城市储物柜（`state = 'locker'`，`delivery: 'locker'`，保留个人归属、下次进城可取），**绝不同时写 `returned`、绝不发 `order_completed`**；
+       - 同时写入一条幂等 `bridge_outbox` 终态通知 **`order_resolved`**（`record_id = '<visit_id>:order_resolved:<order_id>'`，载荷含 `actor_id`、`order_id`、`receipt_id`、`item_key`、`engine_item_id`、`outcome: 'completed'`、`delivery: 'locker' | 'disposed'`、`place`、`sku`、`type`、`qty`、`yen`、`all_pending_cleared`），通知内核按 `record_id` 幂等只收口（`all_pending_cleared === true` 时关闭 `reconcile → closed`）、**绝不入库、绝不退款**；
    - 更新 `orders.status = 'completed'`。
 2. **若裁定为 `'failed'`（店家未成交，解锁退款）**：
    - `unhold(resident_id, order.yen)`，更新 `orders.status = 'failed'`；

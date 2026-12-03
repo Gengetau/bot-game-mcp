@@ -767,5 +767,52 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, errand: false } });
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, payer: 'self' } });
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, all_pending_cleared: 'yes' } });
+
+    // OutboxOrderResolved（关单后非家用/自费未决订单确认成功终态通知事件：内核只收口、不入库）正反例
+    const orderResolvedRec = {
+      seq: 23,
+      visit_id: 'v-nia-leisure-1',
+      kind: 'order_resolved',
+      record_id: 'v-nia-leisure-1:order_resolved:ord_010',
+      occurred_at_ms: 1_794_905_000_000,
+      payload: {
+        actor_id: 'nia',
+        order_id: 'ord_010',
+        receipt_id: 'rcpt_010',
+        item_key: 'ord_010:0',
+        engine_item_id: 'it_010',
+        line_index: 0,
+        outcome: 'completed',
+        delivery: 'locker',
+        place: 'hiyorizaka:supermarket',
+        sku: 'milk',
+        type: 'milk',
+        qty: 2,
+        yen: 520,
+        all_pending_cleared: true,
+      },
+    };
+    expectValid('OutboxRecord', orderResolvedRec);
+    const orderResolvedDisposed = clone(orderResolvedRec) as any;
+    delete orderResolvedDisposed.payload.line_index;
+    orderResolvedDisposed.payload.delivery = 'disposed';
+    orderResolvedDisposed.payload.place = 'hiyorizaka:cafe';
+    orderResolvedDisposed.payload.sku = 'coffee';
+    orderResolvedDisposed.payload.type = 'coffee';
+    orderResolvedDisposed.payload.qty = 1;
+    orderResolvedDisposed.payload.yen = 480;
+    orderResolvedDisposed.payload.all_pending_cleared = false;
+    expectValid('OutboxRecord', orderResolvedDisposed);
+    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'outcome', 'delivery', 'place', 'sku', 'type', 'qty', 'yen', 'all_pending_cleared']) {
+      const bad = clone(orderResolvedRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, outcome: 'failed' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, delivery: 'returned' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, delivery: 'fridge' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, qty: 0 } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, yen: -1 } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, all_pending_cleared: 'yes' } });
   });
 });

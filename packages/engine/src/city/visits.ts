@@ -259,6 +259,35 @@ export function outboxOrderCompleted(
   return outbox(c, visit, 'order_completed', at, data, `${visit.visit_id}:order_completed:${data.order_id}`);
 }
 
+/**
+ * 访问关单（reconcile / closed）后，非家用买菜差事（自费闲逛、自费差事、未显式声明 payer=house 或非回向/不可带回商品）
+ * 的未决订单确认为 completed 时写入幂等终态通知事件：
+ * record_id 为 <visit_id>:order_resolved:<order_id>，物品仅留在引擎侧（个人储物柜 locker 或已处理 disposed），
+ * 通知内核只收口（all_pending_cleared=true 时将 reconcile 置为 closed）、绝不入库也不退款。
+ */
+export function outboxOrderResolved(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    order_id: string;
+    receipt_id: string;
+    item_key: string;
+    engine_item_id?: string;
+    line_index?: number;
+    outcome: 'completed';
+    delivery: 'locker' | 'disposed';
+    place: string;
+    sku: string;
+    type: string;
+    qty: number;
+    yen: number;
+    all_pending_cleared: boolean;
+  },
+): string {
+  return outbox(c, visit, 'order_resolved', at, data, `${visit.visit_id}:order_resolved:${data.order_id}`);
+}
+
 /** 身体效果：吃喝、步行、活动。effect_id = <visit_id>:<引擎记录号>，内核按它去重。返回 effect_id。 */
 export function bodyEffect(c: CityService, visit: VisitRow, at: number, effect: { engine_kind: 'ate' | 'drank' | 'walked'; engine_type?: string; qty?: number; minutes?: number; kernel_effect: string | null }): string {
   const effectId = nextRecordId(c, visit);

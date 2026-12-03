@@ -2204,6 +2204,9 @@
           "$ref": "#/$defs/OutboxOrderCompleted"
         },
         {
+          "$ref": "#/$defs/OutboxOrderResolved"
+        },
+        {
           "$ref": "#/$defs/OutboxActivityDone"
         },
         {
@@ -2226,7 +2229,7 @@
           "type": "string"
         },
         "record_id": {
-          "description": "形如 <visit_id>:e<n>（visit_settled 是 <visit_id>:settled；order_refunded 是 <visit_id>:refund:<order_id>；order_completed 是 <visit_id>:order_completed:<order_id>；body_effect 的 record_id 等于 effect_id）。",
+          "description": "形如 <visit_id>:e<n>（visit_settled 是 <visit_id>:settled；order_refunded 是 <visit_id>:refund:<order_id>；order_completed 是 <visit_id>:order_completed:<order_id>；order_resolved 是 <visit_id>:order_resolved:<order_id>；body_effect 的 record_id 等于 effect_id）。",
           "type": "string",
           "minLength": 1
         },
@@ -2392,6 +2395,23 @@
             },
             "payload": {
               "$ref": "#/$defs/OrderCompletedPayload"
+            }
+          }
+        }
+      ]
+    },
+    "OutboxOrderResolved": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OutboxBase"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "order_resolved"
+            },
+            "payload": {
+              "$ref": "#/$defs/OrderResolvedPayload"
             }
           }
         }
@@ -2729,6 +2749,83 @@
         "yen",
         "errand",
         "payer",
+        "all_pending_cleared"
+      ],
+      "additionalProperties": true
+    },
+    "OrderResolvedPayload": {
+      "description": "访问已关单（reconcile / closed）后，非家用买菜差事（自费闲逛、自费差事、未声明 payer=house 或非回向/不可带回商品）的未决 pending 订单经管理端确认为 completed 时写入：record_id 为 <visit_id>:order_resolved:<order_id>，物品仅留在引擎侧（delivery 为 locker 个人城市储物柜或 disposed 现场处理，绝不写 returned 也不发 order_completed）；内核收到后按 record_id 幂等记录且绝不入库、绝不退款，当 all_pending_cleared 为 true 时将 reconcile 访问收口为 closed。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "order_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engine_item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outcome": {
+          "const": "completed"
+        },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "locker",
+            "disposed"
+          ]
+        },
+        "place": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "all_pending_cleared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actor_id",
+        "order_id",
+        "receipt_id",
+        "item_key",
+        "outcome",
+        "delivery",
+        "place",
+        "sku",
+        "type",
+        "qty",
+        "yen",
         "all_pending_cleared"
       ],
       "additionalProperties": true
