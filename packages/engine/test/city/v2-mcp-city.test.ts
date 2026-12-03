@@ -299,11 +299,14 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     expect(crossToCity.status).toBe(404);
     expect(http.sessions()).toBe(2);
 
-    // 配套 SSE：/mcp/city/sse + /mcp/city/messages
+    // 配套 SSE：/mcp/city/sse + /mcp/city/messages（标准 SSEClientTransport 按约定通过请求头附带凭据）
     const sseClient = new Client({ name: 'city-sse', version: '1.0.0' });
     const sseUrl = new URL(`${baseUrl}/mcp/city/sse`);
-    sseUrl.searchParams.set('key', KEY_CITY);
-    await sseClient.connect(new SSEClientTransport(sseUrl));
+    await sseClient.connect(
+      new SSEClientTransport(sseUrl, {
+        requestInit: { headers: { Authorization: `Bearer ${KEY_CITY}` } },
+      }),
+    );
     expect((await sseClient.listTools()).tools).toHaveLength(11);
     const sseWho = await callJson(sseClient, 'whoami');
     expect(sseWho).toMatchObject({ identity: { id: CITY_BOT.id, scope: 'city' }, endpoint: '/mcp/city' });
@@ -690,5 +693,322 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
 
     // 推进一下时间避免未使用警告
     env.t.run(MIN);
+  });
+
+  it('重启或淘汰后严格按签名校验入口与身份：绝不把城市会话复活成通用会话，也不猜归属不明的会话 ID', async () => {
+    const dir = makeTempDir('v2-revive-sign-');
+    const dbFile = join(dir, 'city.db');
+    const makeCfg = (port: number) =>
+      configSchema.parse({
+        host: '127.0.0.1',
+        port,
+        stateFile: null,
+        settingsFile: null,
+        legacySse: false,
+        auth: {
+          mode: 'keys',
+          agents: [
+            { key: KEY_B, id: B.id, name: B.name },
+            { key: KEY_CITY, id: CITY_BOT.id, name: CITY_BOT.name, scope: 'city' },
+          ],
+          issuedKeysFile: null,
+        },
+        city: { enabled: true, dedicatedMcp: true, dbFile, weather: false },
+      });
+
+    let rt = createRuntime(makeCfg(0), () => undefined);
+    await waitCityReady(rt);
+    let http: HttpHandle = await startHttpServer(rt, () => undefined);
+    const port = Number(new URL(http.url).port);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await http.close().catch(() => undefined);
+      rt.close();
+    });
+
+    // 用 all 范围密钥在 /mcp/city 建城市会话，同时在 /mcp 建通用会话
+    const cityAllTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/city`), {
+      requestInit: { headers: { Authorization: `Bearer ${KEY_B}` } },
+    });
+    const cityAllClient = new Client({ name: 'city-all', version: '1.0.0' });
+    await cityAllClient.connect(cityAllTransport);
+    cleanups.push(() => cityAllClient.close().catch(() => undefined));
+    const cityAllSid = cityAllTransport.sessionId!;
+
+    const genTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${KEY_B}` } },
+    });
+    const genClient = new Client({ name: 'gen-all', version: '1.0.0' });
+    await genClient.connect(genTransport);
+    cleanups.push(() => genClient.close().catch(() => undefined));
+    const genSid = genTransport.sessionId!;
+
+    // 重启引擎，两套内存会话池都为空
+    await http.close();
+    rt.close();
+    rt = createRuntime(makeCfg(port), () => undefined);
+    await waitCityReady(rt);
+    for (let i = 0; ; i++) {
+      try {
+        http = await startHttpServer(rt, () => undefined);
+        break;
+      } catch (e) {
+        if (i >= 20 || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+
+    const postMcp = (path: string, key: string, sid: string) =>
+      fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: `Bearer ${key}`,
+          'mcp-session-id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+
+    // 1. 城市会话 ID 重启后误发到 /mcp（即使同密钥有 all 权限）：必须 404 拒绝，绝不复活成通用会话
+    expect((await postMcp('/mcp', KEY_B, cityAllSid)).status).toBe(404);
+    // 2. 通用会话 ID 重启后误发到 /mcp/city：必须 404 拒绝
+    expect((await postMcp('/mcp/city', KEY_B, genSid)).status).toBe(404);
+    // 3. 换用另一把合法密钥拿别人的城市会话 ID 到 /mcp/city：身份签名不匹配，必须 404 拒绝
+    expect((await postMcp('/mcp/city', KEY_CITY, cityAllSid)).status).toBe(404);
+    // 4. 归属不明/伪造的 UUID 会话 ID 带合法密钥：必须 404 拒绝，不按请求路径猜测复活
+    expect((await postMcp('/mcp', KEY_B, 'deadbeef-1234-5678-90ab-cdef01234567')).status).toBe(404);
+    expect((await postMcp('/mcp/city', KEY_B, 'deadbeef-1234-5678-90ab-cdef01234567')).status).toBe(404);
+    expect(http.sessions()).toBe(0);
+
+    // 5. 原会话 ID + 原入口 + 原密钥仍可正常复活并保留原入口工具集
+    const revivedCityTools = await cityAllClient.listTools().catch(() => cityAllClient.listTools());
+    expect(revivedCityTools.tools).toHaveLength(11);
+    const revivedGenTools = await genClient.listTools().catch(() => genClient.listTools());
+    expect(revivedGenTools.tools.length).toBeGreaterThan(25);
+  });
+
+  it('城市 SSE 消息分发复核凭据与撤销状态：缺/错密钥 403，撤销密钥后立即 401 并关闭会话', async () => {
+    const dir = makeTempDir('v2-sse-revoke-');
+    const dbFile = join(dir, 'city.db');
+    const issuedFile = join(dir, 'issued.json');
+    const cfg = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      stateFile: null,
+      settingsFile: null,
+      legacySse: true,
+      auth: {
+        mode: 'keys',
+        adminKeys: [KEY_ADMIN],
+        agents: [{ key: KEY_B, id: B.id, name: B.name }],
+        issuedKeysFile: issuedFile,
+      },
+      city: { enabled: true, dedicatedMcp: true, dbFile, weather: false },
+    });
+
+    const rt = createRuntime(cfg, () => undefined);
+    await waitCityReady(rt);
+    const http = await startHttpServer(rt, () => undefined);
+    const baseUrl = http.url.replace(/\/mcp$/, '');
+    cleanups.push(async () => {
+      await http.close().catch(() => undefined);
+      rt.close();
+    });
+
+    const admin = rt.auth.identityFromKey(KEY_ADMIN)!;
+    const issued = rt.auth.issueKey(admin, { id: '8899', name: '临时SSE旅人', scope: 'city' });
+
+    // 标准 SSEClientTransport 通过请求头附带凭据连接 /mcp/city/sse
+    const transport = new SSEClientTransport(new URL(`${baseUrl}/mcp/city/sse`), {
+      requestInit: { headers: { Authorization: `Bearer ${issued.key}` } },
+    });
+    const sseClient = new Client({ name: 'city-sse-revoke', version: '1.0.0' });
+    await sseClient.connect(transport);
+    cleanups.push(() => sseClient.close().catch(() => undefined));
+
+    expect((await callJson(sseClient, 'whoami')).identity.id).toBe('8899');
+    expect(http.sessions()).toBe(1);
+
+    // 获取该 SSE 会话的实际 endpoint URL（包含 sessionId）
+    const endpointUrl = (transport as unknown as { _endpoint: URL })._endpoint;
+    expect(endpointUrl.pathname).toBe('/mcp/city/messages');
+    expect(endpointUrl.searchParams.get('sessionId')).toBeTruthy();
+
+    // 不带凭据或带错密钥向 /mcp/city/messages 发消息：必须 403
+    const noKeyRes = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 91, method: 'tools/list' }),
+    });
+    expect(noKeyRes.status).toBe(403);
+
+    const wrongKeyRes = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY_B}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 92, method: 'tools/list' }),
+    });
+    expect(wrongKeyRes.status).toBe(403);
+    expect(http.sessions()).toBe(1);
+
+    // 管理员撤销密钥：已打开的标准 SSE 客户端再调工具必须立刻被 401 拒绝并关闭会话
+    expect(rt.auth.revokeKey(admin, '8899')).toBe(true);
+    await expect(sseClient.callTool({ name: 'whoami', arguments: {} })).rejects.toThrow(/HTTP 401/);
+    expect(http.sessions()).toBe(0);
+
+    // 会话已被销毁，后续再发返回 404
+    const afterClosedRes = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${issued.key}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 94, method: 'tools/list' }),
+    });
+    expect(afterClosedRes.status).toBe(404);
+  });
+
+  it('world_view 纯只读不触发 touchPresence 续租，world_wait 与 heartbeat 仍正常续租', async () => {
+    const env = makeInMemoryEnv();
+    const { client } = await env.connect(B, 'city');
+    const entered = await callJson(client, 'enter_world', { entry: 'ryokogai:station', format: 'json' });
+    const residentId = entered.resident_id as string;
+    const leaseMs = env.t.c.params.presenceLeaseMs;
+
+    // 推进一半租约（剩余 50% <= 60% 续租阈值）
+    env.t.run(Math.floor(leaseMs * 0.5));
+    const beforeRes = env.t.c.db.get<{ present_until: number; last_seen_at: number }>(
+      'SELECT present_until, last_seen_at FROM residents WHERE resident_id = ?',
+      residentId,
+    )!;
+    const beforeJob = env.t.c.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${residentId}`,
+    )!;
+
+    // 调用 world_view（默认视图 + 分段视图）绝不能续租或改写到期任务
+    const view1 = await callJson(client, 'world_view', { format: 'json' });
+    expect(view1.me.in_city).toBe(true);
+    await callJson(client, 'world_view', { section: 'items' });
+
+    const afterViewRes = env.t.c.db.get<{ present_until: number; last_seen_at: number }>(
+      'SELECT present_until, last_seen_at FROM residents WHERE resident_id = ?',
+      residentId,
+    )!;
+    const afterViewJob = env.t.c.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${residentId}`,
+    )!;
+    expect(afterViewRes).toEqual(beforeRes);
+    expect(afterViewJob).toEqual(beforeJob);
+
+    // world_wait 必须保留明确续租行为
+    await callJson(client, 'world_wait', { cursor: view1.cursor, wait_seconds: 0 });
+    const afterWaitRes = env.t.c.db.get<{ present_until: number; last_seen_at: number }>(
+      'SELECT present_until, last_seen_at FROM residents WHERE resident_id = ?',
+      residentId,
+    )!;
+    const afterWaitJob = env.t.c.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${residentId}`,
+    )!;
+    expect(afterWaitRes.present_until).toBeGreaterThan(beforeRes.present_until);
+    expect(afterWaitRes.last_seen_at).toBeGreaterThan(beforeRes.last_seen_at);
+    expect(afterWaitJob.due_at).toBe(afterWaitRes.present_until);
+
+    // heartbeat 同样必须保留明确续租行为
+    env.t.run(MIN);
+    await callJson(client, 'heartbeat');
+    const afterHbRes = env.t.c.db.get<{ present_until: number; last_seen_at: number }>(
+      'SELECT present_until, last_seen_at FROM residents WHERE resident_id = ?',
+      residentId,
+    )!;
+    const afterHbJob = env.t.c.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${residentId}`,
+    )!;
+    expect(afterHbRes.present_until).toBeGreaterThan(afterWaitRes.present_until);
+    expect(afterHbJob.due_at).toBe(afterHbRes.present_until);
+  });
+
+  it('resolveRequestId 保留 JSON-RPC 请求号原始类型：数字 42 与字符串 "42" 不碰撞，同类型重放保持幂等', async () => {
+    const dir = makeTempDir('v2-reqid-type-');
+    const dbFile = join(dir, 'city.db');
+    const cfg = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      stateFile: null,
+      settingsFile: null,
+      legacySse: false,
+      auth: { mode: 'keys', agents: [{ key: KEY_B, id: B.id, name: B.name }], issuedKeysFile: null },
+      city: { enabled: true, dedicatedMcp: true, dbFile, weather: false },
+    });
+    const rt = createRuntime(cfg, () => undefined);
+    await waitCityReady(rt);
+    const http = await startHttpServer(rt, () => undefined);
+    const cityUrl = `${http.url}/city`;
+    cleanups.push(async () => {
+      await http.close().catch(() => undefined);
+      rt.close();
+    });
+
+    const parseRpcBody = async (res: Response): Promise<any> => {
+      const ct = res.headers.get('content-type') ?? '';
+      const raw = await res.text();
+      if (ct.includes('text/event-stream')) {
+        const dataLines = raw
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim())
+          .filter(Boolean);
+        return JSON.parse(dataLines[dataLines.length - 1]!);
+      }
+      return JSON.parse(raw);
+    };
+
+    // 初始化会话并进城
+    const initRes = await fetch(cityUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${KEY_B}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'reqid-test', version: '1.0.0' } },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const sid = initRes.headers.get('mcp-session-id')!;
+    expect(sid).toBeTruthy();
+
+    const rpcCall = async (rpcId: number | string, name: string, args: Record<string, unknown>) => {
+      const res = await fetch(cityUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: `Bearer ${KEY_B}`,
+          'mcp-session-id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method: 'tools/call', params: { name, arguments: args } }),
+      });
+      expect(res.status).toBe(200);
+      const body = await parseRpcBody(res);
+      return JSON.parse(body.result.content[0].text);
+    };
+
+    await rpcCall(2, 'enter_world', { entry: 'ryokogai:station', format: 'json' });
+
+    // 数字请求号 42 与字符串请求号 "42" 必须派生不同的 request_id，各自独立执行
+    const numRes = await rpcCall(42, 'world_act', { action: { type: 'say', text: '数字请求号' } });
+    const strRes = await rpcCall('42', 'world_act', { action: { type: 'say', text: '字符串请求号' } });
+    expect(numRes.ok).toBe(true);
+    expect(strRes.ok).toBe(true);
+    expect(numRes.request_id).not.toBe(strRes.request_id);
+    expect(numRes.replayed).toBeUndefined();
+    expect(strRes.replayed).toBeUndefined();
+
+    // 真正的传输重放（同一会话 + 同一数字请求号 42）返回相同 request_id 并标记 replayed
+    const replayRes = await rpcCall(42, 'world_act', { action: { type: 'say', text: '数字请求号' } });
+    expect(replayRes.request_id).toBe(numRes.request_id);
+    expect(replayRes.replayed).toBe(true);
+    expect(typeof replayRes.replay_notice).toBe('string');
   });
 });
