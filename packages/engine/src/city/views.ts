@@ -21,7 +21,9 @@ import {
   STATIONS,
   TRANSIT_EDGES,
   area,
+  bridgeActivitiesAtPlace,
   clockMinutes,
+  formatPlaceHours,
   goodsForPlace,
   homeward,
   isCarryHome,
@@ -133,15 +135,22 @@ export function clearMissedWakes(c: CityService, residentId: string): void {
 }
 
 function nextPlaceOpenMs(c: CityService, p: Place, at: number): number | undefined {
-  if (!p.hours) return undefined;
-  const openMin = clockMinutes(p.hours.open);
+  const windows = p.hourWindows && p.hourWindows.length > 0 ? p.hourWindows : p.hours ? [p.hours] : [];
+  if (windows.length === 0) return undefined;
   const lp = localParts(c.params.timezone, at);
-  if (openAt(p, lp.hour * 60 + lp.minute)) return undefined;
-  const oh = Math.floor(openMin / 60);
-  const om = openMin % 60;
-  const todayOpen = localToUtc(c.params.timezone, lp.date, oh, om);
-  if (todayOpen > at) return todayOpen;
-  return localToUtc(c.params.timezone, nextDate(lp.date, 1), oh, om);
+  if (openAt(p, lp.hour * 60 + lp.minute, lp.weekday)) return undefined;
+  // 按日推进（最多 8 天）同时兼容分段营业（如拉面店午休后 17:00）与星期公休（周一/周四）
+  for (let offset = 0; offset <= 7; offset++) {
+    const dateStr = offset === 0 ? lp.date : nextDate(lp.date, offset);
+    const weekday = (lp.weekday + offset) % 7;
+    if (p.closedWeekdays && p.closedWeekdays.includes(weekday)) continue;
+    for (const w of windows) {
+      const openMin = clockMinutes(w.open);
+      const cand = localToUtc(c.params.timezone, dateStr, Math.floor(openMin / 60), openMin % 60);
+      if (cand > at) return cand;
+    }
+  }
+  return undefined;
 }
 
 function nextTransitOpenMs(c: CityService, hours: TransitHours, at: number): number | undefined {
@@ -205,7 +214,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
           action: here.actions.includes('buy') ? 'buy' : 'here',
           target: here.id,
           reason: 'place_closed',
-          say: `${here.name}现在不营业${here.hours ? `（营业时间 ${here.hours.open}–${here.hours.close}）` : ''}。`,
+          say: `${here.name}现在不营业${here.hours || (here.hourWindows && here.hourWindows.length > 0) ? `（营业时间 ${formatPlaceHours(here)}）` : ''}。`,
           ...(until !== undefined ? { until_ms: until } : {}),
         });
       }
@@ -305,7 +314,7 @@ function placeCard(c: CityService, p: Place, at: number): Record<string, unknown
     area: p.area,
     type: p.type,
     indoor: p.indoor,
-    hours: p.hours ? `${p.hours.open}–${p.hours.close}` : '全天',
+    hours: formatPlaceHours(p),
     open: o.open,
     ...(o.open ? {} : { closed_reason: o.why === 'closed_rain' ? 'rain' : 'hours' }),
     fictional: p.fictional,
@@ -910,6 +919,8 @@ export function selfView(
       : canLeaveTraceForViewer(c, r, r.place_id ?? '') && !placeActions.includes('leave_trace')
         ? [...placeActions, 'leave_trace']
         : placeActions;
+  const canBridgeDo =
+    r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
   const actions = !inCity
     ? []
     : visit?.state === 'returning'
@@ -920,6 +931,7 @@ export function selfView(
           : []
         : [
             ...hereActions,
+            ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
             ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
           ];
   const control =
@@ -1074,10 +1086,13 @@ export function selfView(
       itemCap--;
     } else if (lockerCap > 6) {
       lockerCap--;
+    } else if (exitCap > 8) {
+      // 日和坂扩充至 15 处后站内出口较多，先收紧多余出口与长货架，再清空剩余 1~2 条受阻提示（blocked）
+      exitCap = Math.max(8, exitCap - 4);
+    } else if ((goodsCap ?? hereGoodsTotal) > 12) {
+      goodsCap = Math.max(12, (goodsCap ?? hereGoodsTotal) - 4);
     } else if (blockedCap > 0) {
       blockedCap = 0;
-    } else if (exitCap > 8) {
-      exitCap = Math.max(8, exitCap - 4);
     } else if (chatCap > 0) {
       chatCap = 0;
     } else if (itemCap > 5 && lockerCap > 5) {

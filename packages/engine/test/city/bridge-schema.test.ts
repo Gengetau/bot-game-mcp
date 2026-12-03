@@ -66,7 +66,7 @@ describe('bridge-v1.schema.json 本身', () => {
       'PrepareRequest', 'CommitRequest', 'AbortRequest', 'ReturnRequest', 'ReleaseRequest', 'ActRequest', 'Action', 'Receipt',
       'PreparePayload', 'CommitPayload', 'AbortPayload', 'ReturnRequestPayload', 'ReleasePayload', 'ActPayload', 'VisitState',
       'VisitDescription', 'OutboxPage', 'OutboxRecord', 'Settlement', 'WeatherResponse', 'WeatherSnapshot', 'ReconcileResponse', 'Catalog', 'Error',
-      'ActionLeaveTrace', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
+      'ActionLeaveTrace', 'ActionDo', 'OutboxActivityDone', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
@@ -191,6 +191,8 @@ describe('协议产物和 schema 对得上', () => {
       { type: 'auction_bid', auction_id: 'auc_1', yen: 650 },
       { type: 'auction_view' },
       { type: 'auction_view', auction_id: 'auc_1' },
+      { type: 'do', activity: 'onsen' },
+      { type: 'do', activity: 'reading', minutes: 45 },
     ]) {
       expectValid('Action', action);
     }
@@ -516,5 +518,301 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('VisitState', 'finished');
     expectInvalid('Settlement', { settlement_id: 's' });
     expectInvalid('WeatherSnapshot', { area: 'osaka' });
+  });
+
+  it('V2.0b：ActionDo、OutboxActivityDone、OutboxErrandCompleted、VisitPlan.errand / handover、Settlement.purchases 正反例', () => {
+    // ActionDo 正反例
+    expectValid('Action', { type: 'do', activity: 'onsen' });
+    expectValid('Action', { type: 'do', activity: 'reading', minutes: 1 });
+    expectValid('Action', { type: 'do', activity: 'stroll', minutes: 240 });
+    expectValid('ActRequest', { request_id: 'act-do-0001', domain_epoch: 1, action: { type: 'do', activity: 'onsen', minutes: 60 } });
+    for (const badDo of [
+      { type: 'do' },
+      { type: 'do', activity: '' },
+      { type: 'do', activity: 'onsen', minutes: 0 },
+      { type: 'do', activity: 'onsen', minutes: 241 },
+      { type: 'do', activity: 'onsen', minutes: 30.5 },
+    ]) {
+      expectInvalid('Action', badDo);
+    }
+
+    // VisitPlan.handover / station_dwell_minutes / errand（含 PrepareRequest.plan）正反例
+    const basePlan = {
+      destination: 'hiyorizaka:station',
+      start_at_ms: 1_794_900_000_000,
+      return_by_ms: 1_794_910_000_000,
+    };
+    expectValid('VisitPlan', { ...basePlan, handover: 'house' });
+    expectValid('VisitPlan', { ...basePlan, handover: 'depart_station', station_dwell_minutes: 0 });
+    expectValid('VisitPlan', { ...basePlan, handover: 'arrive_station', station_dwell_minutes: 30 });
+    const goodErrandPlan = {
+      ...basePlan,
+      destination: 'hiyorizaka:supermarket',
+      errand: {
+        kind: 'grocery',
+        payer: 'house',
+        items: [
+          { item: 'egg', qty: 12 },
+          { item: 'black_tea', qty: 20 },
+        ],
+        stay_minutes: 15,
+        auto_return: true,
+      },
+    };
+    expectValid('VisitPlan', goodErrandPlan);
+    expectValid('PrepareRequest', { ...prep, plan: goodErrandPlan });
+    expectValid('VisitPlan', { ...basePlan, destination: 'hiyorizaka:supermarket', errand: { kind: 'grocery', items: [{ item: 'milk', qty: 1 }] } });
+
+    expectInvalid('VisitPlan', { ...basePlan, handover: 'teleport' });
+    expectInvalid('VisitPlan', { ...basePlan, handover: 'depart_station', station_dwell_minutes: -1 });
+    expectInvalid('VisitPlan', { ...basePlan, handover: 'depart_station', station_dwell_minutes: 31 });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'shopping', items: [{ item: 'egg', qty: 1 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', items: [] } });
+    expectInvalid('VisitPlan', {
+      ...basePlan,
+      errand: { kind: 'grocery', items: Array.from({ length: 31 }, (_, i) => ({ item: `item_${i}`, qty: 1 })) },
+    });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', items: [{ item: '', qty: 1 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', items: [{ item: 'egg', qty: 0 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', items: [{ item: 'egg', qty: 100 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', payer: 'stranger', items: [{ item: 'egg', qty: 1 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', stay_minutes: -1, items: [{ item: 'egg', qty: 1 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', stay_minutes: 121, items: [{ item: 'egg', qty: 1 }] } });
+    expectInvalid('VisitPlan', { ...basePlan, errand: { kind: 'grocery', auto_return: 'yes', items: [{ item: 'egg', qty: 1 }] } });
+    expectInvalid('PrepareRequest', { ...prep, plan: { ...basePlan, handover: 'invalid_mode' } });
+
+    // OutboxActivityDone 正反例
+    const actDoneRec = {
+      seq: 20,
+      visit_id: 'v-nia-act-1',
+      kind: 'activity_done',
+      record_id: 'v-nia-act-1:e3',
+      occurred_at_ms: 1_794_901_000_000,
+      payload: {
+        actor_id: 'nia',
+        activity_id: 'act_001',
+        activity: 'onsen',
+        label: '泡澡',
+        place: 'hiyorizaka:sento',
+        place_name: '钱汤「日和汤」',
+        minutes: 60,
+        paid_yen: 520,
+      },
+    };
+    expectValid('OutboxRecord', actDoneRec);
+    const actDoneFree = clone(actDoneRec) as any;
+    delete actDoneFree.payload.paid_yen;
+    expectValid('OutboxRecord', actDoneFree);
+    for (const key of ['actor_id', 'activity_id', 'activity', 'label', 'place', 'place_name', 'minutes']) {
+      const bad = clone(actDoneRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...actDoneRec, payload: { ...actDoneRec.payload, minutes: 0 } });
+    expectInvalid('OutboxRecord', { ...actDoneRec, payload: { ...actDoneRec.payload, minutes: 241 } });
+    expectInvalid('OutboxRecord', { ...actDoneRec, payload: { ...actDoneRec.payload, paid_yen: -1 } });
+
+    // OutboxErrandCompleted 正反例
+    const errandRec = {
+      seq: 21,
+      visit_id: 'v-nia-errand-1',
+      kind: 'errand_completed',
+      record_id: 'v-nia-errand-1:e4',
+      occurred_at_ms: 1_794_902_000_000,
+      payload: {
+        actor_id: 'nia',
+        status: 'completed',
+        place: 'hiyorizaka:supermarket',
+        payer: 'house',
+        items: [
+          {
+            receipt_id: 'rcpt_001',
+            order_id: 'ord_001',
+            item_key: 'ord_001:0',
+            line_index: 0,
+            engine_item_id: 'itm_001',
+            sku: 'egg',
+            type: 'egg',
+            requested_qty: 12,
+            qty: 12,
+            unit_price_yen: 32,
+            total_yen: 384,
+            kernel: { kind: 'ingredient', item: 'egg' },
+            ingredient_id: 'egg',
+          },
+        ],
+        missing: [],
+        pending: [],
+        paid_yen: 384,
+        purse_yen: 4616,
+      },
+    };
+    expectValid('OutboxRecord', errandRec);
+    expectValid('OutboxRecord', {
+      ...errandRec,
+      payload: {
+        actor_id: 'nia',
+        status: 'diverted',
+        place: 'hiyorizaka:station',
+        reason: 'place_closed',
+        items: [],
+        missing: [{ item: 'egg', qty: 12, reason: 'place_closed' }],
+        pending: [],
+        paid_yen: 0,
+        purse_yen: 5000,
+      },
+    });
+    for (const key of ['actor_id', 'status', 'place', 'items', 'missing', 'pending', 'paid_yen', 'purse_yen']) {
+      const bad = clone(errandRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...errandRec, payload: { ...errandRec.payload, status: 'cancelled' } });
+    expectInvalid('OutboxRecord', { ...errandRec, payload: { ...errandRec.payload, payer: 'other' } });
+    expectInvalid('OutboxRecord', { ...errandRec, payload: { ...errandRec.payload, paid_yen: -10 } });
+
+    // Settlement.purchases 正反例
+    const settlementWithPurchases = {
+      settlement_id: 'set_v20b_1',
+      visit_id: 'v-nia-errand-1',
+      actor_id: 'nia',
+      cutoff_seq: 21,
+      carry_yen: 5000,
+      purse_final_yen: 4616,
+      items: [
+        { engine_item_id: 'itm_001', origin_ref: null, type: 'egg', qty: 12, fate: 'back', kernel: { kind: 'ingredient', item: 'egg' } },
+      ],
+      consumed: [],
+      given: [],
+      pending: [],
+      spend_summary: [{ what: '鸡蛋', yen: -384 }],
+      purchases: [
+        {
+          order_id: 'ord_001',
+          receipt_id: 'rcpt_001',
+          item_key: 'ord_001:0',
+          engine_item_id: 'itm_001',
+          place: 'hiyorizaka:supermarket',
+          sku: 'egg',
+          type: 'egg',
+          qty: 12,
+          yen: 384,
+          kernel: { kind: 'ingredient', item: 'egg' },
+          ingredient_id: 'egg',
+        },
+        {
+          order_id: 'ord_002',
+          receipt_id: 'rcpt_002',
+          item_key: 'ord_002:0',
+          engine_item_id: null,
+          place: 'hiyorizaka:supermarket',
+          sku: 'milk',
+          type: 'milk',
+          qty: 1,
+          yen: 260,
+        },
+      ],
+      settled_at_ms: 1_794_903_000_000,
+    };
+    expectValid('Settlement', settlementWithPurchases);
+    for (const key of ['order_id', 'receipt_id', 'item_key', 'engine_item_id', 'place', 'sku', 'type', 'qty', 'yen']) {
+      const bad = clone(settlementWithPurchases) as any;
+      delete bad.purchases[0][key];
+      expectInvalid('Settlement', bad);
+    }
+    expectInvalid('Settlement', {
+      ...settlementWithPurchases,
+      purchases: [{ ...settlementWithPurchases.purchases[0], qty: 0 }],
+    });
+    expectInvalid('Settlement', {
+      ...settlementWithPurchases,
+      purchases: [{ ...settlementWithPurchases.purchases[0], yen: -1 }],
+    });
+
+    // OutboxOrderCompleted（关单后家用差事未决订单确认成功补结算事件）正反例
+    const orderCompletedRec = {
+      seq: 22,
+      visit_id: 'v-nia-errand-1',
+      kind: 'order_completed',
+      record_id: 'v-nia-errand-1:order_completed:ord_009',
+      occurred_at_ms: 1_794_904_000_000,
+      payload: {
+        actor_id: 'nia',
+        order_id: 'ord_009',
+        receipt_id: 'rcpt_009',
+        item_key: 'ord_009:1',
+        engine_item_id: 'it_009',
+        line_index: 1,
+        place: 'hiyorizaka:supermarket',
+        sku: 'milk',
+        type: 'milk',
+        ingredient_id: 'milk',
+        kernel: { kind: 'ingredient', item: 'milk' },
+        qty: 2,
+        yen: 520,
+        unit_price_yen: 260,
+        errand: true,
+        payer: 'house',
+        all_pending_cleared: true,
+      },
+    };
+    expectValid('OutboxRecord', orderCompletedRec);
+    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'place', 'sku', 'type', 'ingredient_id', 'qty', 'yen', 'errand', 'payer', 'all_pending_cleared']) {
+      const bad = clone(orderCompletedRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, qty: 0 } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, yen: -1 } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, errand: false } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, payer: 'self' } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, all_pending_cleared: 'yes' } });
+
+    // OutboxOrderResolved（关单后非家用/自费未决订单确认成功终态通知事件：内核只收口、不入库）正反例
+    const orderResolvedRec = {
+      seq: 23,
+      visit_id: 'v-nia-leisure-1',
+      kind: 'order_resolved',
+      record_id: 'v-nia-leisure-1:order_resolved:ord_010',
+      occurred_at_ms: 1_794_905_000_000,
+      payload: {
+        actor_id: 'nia',
+        order_id: 'ord_010',
+        receipt_id: 'rcpt_010',
+        item_key: 'ord_010:0',
+        engine_item_id: 'it_010',
+        line_index: 0,
+        outcome: 'completed',
+        delivery: 'locker',
+        place: 'hiyorizaka:supermarket',
+        sku: 'milk',
+        type: 'milk',
+        qty: 2,
+        yen: 520,
+        all_pending_cleared: true,
+      },
+    };
+    expectValid('OutboxRecord', orderResolvedRec);
+    const orderResolvedDisposed = clone(orderResolvedRec) as any;
+    delete orderResolvedDisposed.payload.line_index;
+    orderResolvedDisposed.payload.delivery = 'disposed';
+    orderResolvedDisposed.payload.place = 'hiyorizaka:cafe';
+    orderResolvedDisposed.payload.sku = 'coffee';
+    orderResolvedDisposed.payload.type = 'coffee';
+    orderResolvedDisposed.payload.qty = 1;
+    orderResolvedDisposed.payload.yen = 480;
+    orderResolvedDisposed.payload.all_pending_cleared = false;
+    expectValid('OutboxRecord', orderResolvedDisposed);
+    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'outcome', 'delivery', 'place', 'sku', 'type', 'qty', 'yen', 'all_pending_cleared']) {
+      const bad = clone(orderResolvedRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, outcome: 'failed' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, delivery: 'returned' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, delivery: 'fridge' } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, qty: 0 } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, yen: -1 } });
+    expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, all_pending_cleared: 'yes' } });
   });
 });

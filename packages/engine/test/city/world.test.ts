@@ -38,8 +38,24 @@ describe('目录', () => {
     expect(planRoute(KISSA, 'kumominato:station')).toMatchObject({ minutes: 16, fareYen: 200 });
     // 小屋和河岸之间有近路，不用绕回站前
     expect(planRoute(HOUSE_ENTRANCE, 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fareYen: 0 });
-    // 日和坂开放站前和浮光川河岸
-    expect(PLACES.filter((p) => p.area === 'hiyorizaka' && !p.hidden).map((p) => p.id)).toEqual(['hiyorizaka:station', 'hiyorizaka:ekimae-plaza', 'hiyorizaka:ekimae-conbini', 'hiyorizaka:fukogawa-riverbank']);
+    // 日和坂开放站前、浮光川河岸与坡上日常街区（共 15 处公开地点，不含隐藏小屋门口）
+    expect(PLACES.filter((p) => p.area === 'hiyorizaka' && !p.hidden).map((p) => p.id)).toEqual([
+      'hiyorizaka:station',
+      'hiyorizaka:ekimae-plaza',
+      'hiyorizaka:ekimae-conbini',
+      'hiyorizaka:fukogawa-riverbank',
+      'hiyorizaka:bookshop',
+      'hiyorizaka:shotengai',
+      'hiyorizaka:bakery',
+      'hiyorizaka:ramen-shop',
+      'hiyorizaka:sento',
+      'hiyorizaka:supermarket',
+      'hiyorizaka:konbini',
+      'hiyorizaka:park',
+      'hiyorizaka:cafe',
+      'hiyorizaka:shrine',
+      'hiyorizaka:library',
+    ]);
     const v: any = publicCityView(makeCity().c);
     expect(v.transit).toMatchObject({ source: 'simulated' });
   });

@@ -14,8 +14,10 @@ import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
   CITY_CATALOG_VERSION,
   HOUSE_ENTRANCE,
+  HOUSE_STATION,
   TRANSIT_DEFAULT_HOURS,
   clockMinutes,
+  goodsForPlace,
   homeward,
   isCarryHome,
   itemName,
@@ -26,11 +28,30 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
-import { BRIDGE, addCarried, disposeHeldItem, ensurePurse, heldItems, ledger, moveItemToLocker, purseOf, sanitizeItemMeta, spendSummary, trustedAssetIdOf, wallet, type ItemRow } from './ledger.js';
-import { MAPPINGS, engineTypeOf, kernelItemOf, walkEffect } from './mappings.js';
+import {
+  BRIDGE,
+  SHOPS,
+  addCarried,
+  addPlain,
+  addPurchasedInstances,
+  disposeHeldItem,
+  ensurePurse,
+  heldItems,
+  hold,
+  ledger,
+  moveItemToLocker,
+  purseOf,
+  sanitizeItemMeta,
+  spendSummary,
+  trustedAssetIdOf,
+  wallet,
+  type ItemRow,
+} from './ledger.js';
+import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
 import { runReconcile } from './reconcile.js';
+import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { routeReturnMissedLastTrain, runningTrip, startReturnTrip, startTrip } from './trips.js';
+import { announceArrival, placeOpen, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
 
 export const BRIDGE_PROTOCOL = 'city-bridge/1';
 /** 桥接请求号：比居民动作的请求号宽一些（visit:<visit_id>:d<n>:a<n>） */
@@ -79,10 +100,28 @@ export interface CarryItem {
   meta?: Record<string, unknown> | null;
 }
 
+export type VisitHandover = 'house' | 'depart_station' | 'arrive_station';
+
+export interface VisitErrandItem {
+  item: string;
+  qty: number;
+}
+
+export interface VisitErrand {
+  kind: 'grocery';
+  payer?: 'house' | 'self';
+  items: VisitErrandItem[];
+  stay_minutes?: number;
+  auto_return?: boolean;
+}
+
 export interface VisitPlan {
   destination: string;
   start_at_ms: number;
   return_by_ms: number;
+  handover?: VisitHandover;
+  station_dwell_minutes?: number;
+  errand?: VisitErrand;
 }
 
 export function visitById(c: CityService, visitId: string): VisitRow | undefined {
@@ -120,7 +159,7 @@ function statusText(c: CityService, phase: string, data: Record<string, unknown>
     case 'departed':
       return `出门了，往${name(data.to)}去`;
     case 'left_place':
-      return `离开${name(data.place)}，往${name(data.to)}去`;
+      return data.purpose === 'depart_station' ? `从${name(data.place)}乘车出发` : `离开${name(data.place)}，往${name(data.to)}去`;
     case 'boarded':
       return `乘车中（${String(data.line ?? '电车')}），预计 ${c.clock(Number(data.eta_ms))} 到${name(data.to)}`;
     case 'arrived_station':
@@ -153,6 +192,32 @@ export function outboxPurchase(c: CityService, visit: VisitRow, at: number, data
   outbox(c, visit, 'purchase', at, { what: data.what, yen: data.yen, purse_yen: wallet(c, visit.resident_id).balance, ...(data.detail ?? {}) });
 }
 
+/** 桥上一次性活动完成（泡澡/看书/参拜/散步等）。绝不写 body_effect，身体效果由内核按自己的规则计算。 */
+export function outboxActivityDone(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    activity_id: string;
+    activity: string;
+    label: string;
+    place: string;
+    place_name: string;
+    minutes: number;
+    paid_yen?: number;
+  },
+): string {
+  return outbox(c, visit, 'activity_done', at, {
+    activity_id: data.activity_id,
+    activity: data.activity,
+    label: data.label,
+    place: data.place,
+    place_name: data.place_name,
+    minutes: data.minutes,
+    ...(data.paid_yen !== undefined && data.paid_yen > 0 ? { paid_yen: data.paid_yen } : {}),
+  });
+}
+
 /** 访问关单后未决订单确认为 failed：钱退回桥接账户，写一条幂等 order_refunded 供内核补回家庭钱包。 */
 export function outboxOrderRefunded(
   c: CityService,
@@ -161,6 +226,66 @@ export function outboxOrderRefunded(
   data: { order_id: string; yen: number; all_pending_cleared: boolean },
 ): string {
   return outbox(c, visit, 'order_refunded', at, data, `${visit.visit_id}:refund:${data.order_id}`);
+}
+
+/**
+ * 访问关单（reconcile / closed）后，原访问明确记录家用买菜差事且付款方为 house 的未决订单确认为 completed 时写入幂等补结算事件：
+ * record_id 为 <visit_id>:order_completed:<order_id>，携带原订单/回执/件标识、食材 ID、数量与金额，
+ * 供内核逐件补入公共冰箱并在 all_pending_cleared=true 时收口访问；引擎侧记为 returned 不留储物柜。
+ */
+export function outboxOrderCompleted(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    order_id: string;
+    receipt_id: string;
+    item_key: string;
+    engine_item_id: string;
+    place: string;
+    sku: string;
+    type: string;
+    ingredient_id: string;
+    qty: number;
+    yen: number;
+    unit_price_yen: number;
+    all_pending_cleared: boolean;
+    errand: true;
+    payer: 'house';
+    line_index?: number;
+    kernel?: { kind: string; item: string };
+  },
+): string {
+  return outbox(c, visit, 'order_completed', at, data, `${visit.visit_id}:order_completed:${data.order_id}`);
+}
+
+/**
+ * 访问关单（reconcile / closed）后，非家用买菜差事（自费闲逛、自费差事、未显式声明 payer=house 或非回向/不可带回商品）
+ * 的未决订单确认为 completed 时写入幂等终态通知事件：
+ * record_id 为 <visit_id>:order_resolved:<order_id>，物品仅留在引擎侧（个人储物柜 locker 或已处理 disposed），
+ * 通知内核只收口（all_pending_cleared=true 时将 reconcile 置为 closed）、绝不入库也不退款。
+ */
+export function outboxOrderResolved(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    order_id: string;
+    receipt_id: string;
+    item_key: string;
+    engine_item_id?: string;
+    line_index?: number;
+    outcome: 'completed';
+    delivery: 'locker' | 'disposed';
+    place: string;
+    sku: string;
+    type: string;
+    qty: number;
+    yen: number;
+    all_pending_cleared: boolean;
+  },
+): string {
+  return outbox(c, visit, 'order_resolved', at, data, `${visit.visit_id}:order_resolved:${data.order_id}`);
 }
 
 /** 身体效果：吃喝、步行、活动。effect_id = <visit_id>:<引擎记录号>，内核按它去重。返回 effect_id。 */
@@ -319,6 +444,12 @@ export function afterMove(c: CityService, visit: VisitRow, contextPlaceId: strin
   const key = `visit:${fresh.visit_id}:return`;
   const existing = c.db.get<{ due_at: number }>("SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ? AND status = 'pending'", key);
   if (existing && Number(existing.due_at) <= c.now()) return;
+  const plan = parseJson<VisitPlan>(fresh.plan_json, {} as VisitPlan);
+  // depart_station 在日和坂站直接出城结算，不走回小屋门口，因此不扣除从车站回小屋的步行回程余量
+  if (plan.handover === 'depart_station') {
+    c.reschedule('visit_return', key, fresh.return_by_ms, { visitId: fresh.visit_id, reason: 'return_by' });
+    return;
+  }
   const sched = effectiveVisitReturnSchedule(c, fresh, contextPlaceId, c.now());
   c.reschedule('visit_return', key, sched.dueMs, { visitId: fresh.visit_id, reason: sched.reason });
 }
@@ -349,7 +480,301 @@ export function beginReturn(c: CityService, visit: VisitRow, reason: string, at:
   return true;
 }
 
+/**
+ * 一日游/过夜经日和坂站出城交接：校验访问在 active 且居民站在日和坂站，
+ * 给同站旁观者发出 left 事件（不泄露目的地），写 visit_progress(left_place)，执行 departPlace hooks，直接结算。
+ */
+export function completeStationDeparture(c: CityService, visit: VisitRow, at: number): Settlement | null {
+  const fresh = visitById(c, visit.visit_id);
+  if (!fresh || fresh.state !== 'active') return null;
+  const r = c.mustResident(fresh.resident_id);
+  if (r.place_id !== HOUSE_STATION || r.trip_id !== null) return null;
+  for (const fn of c.hooks.departPlace) fn(r.resident_id, HOUSE_STATION, 'depart_station', at);
+  if (!place(HOUSE_STATION)?.hidden && r.in_city) {
+    const others = c.presentAt(HOUSE_STATION).filter((x) => x.resident_id !== r.resident_id);
+    c.emitTo(others.map((x) => x.resident_id), 'left', { who: card(r), place: HOUSE_STATION }, at);
+  }
+  progress(c, fresh, 'left_place', at, { place: HOUSE_STATION, to: HOUSE_STATION, eta_ms: at, purpose: 'depart_station' });
+  c.db.run("UPDATE visits SET return_reason = COALESCE(return_reason, 'depart_station') WHERE visit_id = ?", fresh.visit_id);
+  return settle(c, visitById(c, fresh.visit_id)!, at);
+}
+
+/**
+ * 买菜差事（城里 0 次模型决策）：抵达店铺后按 plan.errand.items 逐行自动购买、写 outboxPurchase 和 errand_completed，
+ * 并按 stay_minutes / auto_return 自动返家。绝不发 public_events 或给旁观者广播任何购买信息。
+ */
+export function executeGroceryErrand(
+  c: CityService,
+  r: CityResident,
+  visit: VisitRow,
+  errand: VisitErrand,
+  arriveAt: string,
+  at: number,
+  diverted: string | null,
+  opts?: { deferReturn?: boolean },
+): void {
+  const fresh = visitById(c, visit.visit_id);
+  if (!fresh || fresh.state !== 'active') return;
+
+  if (diverted) {
+    const missing = errand.items.map((req, lineIndex) => ({
+      line_index: lineIndex,
+      item: req.item,
+      requested_qty: req.qty,
+      qty: req.qty,
+      missing_qty: req.qty,
+      reason: diverted,
+    }));
+    outbox(c, fresh, 'errand_completed', at, {
+      status: 'diverted',
+      reason: diverted,
+      place: arriveAt,
+      ...(errand.payer ? { payer: errand.payer } : {}),
+      items: [],
+      missing,
+      pending: [],
+      paid_yen: 0,
+      purse_yen: wallet(c, r.resident_id).balance,
+    });
+    if (errand.auto_return !== false) {
+      const returnReason = `errand_diverted:${diverted}`;
+      if (opts?.deferReturn) {
+        c.reschedule('visit_return', `visit:${fresh.visit_id}:return`, at, { visitId: fresh.visit_id, reason: returnReason });
+      } else {
+        beginReturn(c, fresh, returnReason, at);
+      }
+    } else {
+      afterMove(c, fresh, arriveAt);
+    }
+    return;
+  }
+
+  const dest = place(arriveAt);
+  const open = dest ? placeOpen(c, dest, at) : { open: false as const, why: 'closed_hours' as const };
+  const items: Record<string, unknown>[] = [];
+  const missing: Record<string, unknown>[] = [];
+  const pending: Record<string, unknown>[] = [];
+  let paidYen = 0;
+
+  if (!dest || !open.open) {
+    const reason = open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed';
+    for (let lineIndex = 0; lineIndex < errand.items.length; lineIndex++) {
+      const req = errand.items[lineIndex]!;
+      missing.push({
+        line_index: lineIndex,
+        item: req.item,
+        requested_qty: req.qty,
+        qty: req.qty,
+        missing_qty: req.qty,
+        reason,
+      });
+    }
+  } else {
+    const goods = goodsForPlace(dest, c.catalogTime(at));
+    for (let lineIndex = 0; lineIndex < errand.items.length; lineIndex++) {
+      const req = errand.items[lineIndex]!;
+      const good =
+        goods.find((g) => g.sku === req.item) ??
+        goods.find((g) => g.type === req.item) ??
+        goods.find((g) => {
+          const k = kernelItemOf(g.type);
+          if (k && k.item === req.item) return true;
+          return ingredientIdOf(g.type) === req.item;
+        });
+      if (!good) {
+        missing.push({
+          line_index: lineIndex,
+          item: req.item,
+          requested_qty: req.qty,
+          qty: req.qty,
+          missing_qty: req.qty,
+          reason: 'no_such_good',
+        });
+        continue;
+      }
+      const can = spendable(c, r);
+      const w = wallet(c, r.resident_id);
+      const maxAffordable = Math.floor(can.yen / good.priceYen);
+      const buyQty = Math.min(req.qty, maxAffordable);
+      if (buyQty < req.qty) {
+        const shortReason = w.available >= good.priceYen * (buyQty + 1) ? 'return_fare_reserved' : 'insufficient_funds';
+        const missingQty = req.qty - buyQty;
+        missing.push({
+          line_index: lineIndex,
+          item: req.item,
+          requested_qty: req.qty,
+          qty: missingQty,
+          missing_qty: missingQty,
+          reason: shortReason,
+        });
+      }
+      if (buyQty <= 0) continue;
+
+      const total = good.priceYen * buyQty;
+      const orderId = c.id('ord');
+      const itemKey = `${orderId}:${lineIndex}`;
+      const insertOrder = (orderStatus: 'pending' | 'completed') =>
+        c.db.run(
+          'INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+          orderId,
+          r.resident_id,
+          fresh.visit_id,
+          arriveAt,
+          good.sku,
+          good.type,
+          buyQty,
+          total,
+          orderStatus,
+          at,
+          orderStatus === 'completed' ? at : null,
+        );
+
+      if (c.failpoints.purchaseUnknown?.({ residentId: r.resident_id, sku: good.sku })) {
+        // 预先分配回执号，确保关单后若确认为 completed，补结算事件与原差事待决条目保持同一回执标识
+        const pendingReceiptId = c.id('rcpt');
+        const pendingIngredientId = ingredientIdOf(good.type);
+        hold(c, r.resident_id, total);
+        insertOrder('pending');
+        c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
+        pending.push({
+          line_index: lineIndex,
+          receipt_id: pendingReceiptId,
+          order_id: orderId,
+          item_key: itemKey,
+          item: req.item,
+          sku: good.sku,
+          type: good.type,
+          requested_qty: req.qty,
+          qty: buyQty,
+          unit_price_yen: good.priceYen,
+          held_yen: total,
+          yen: total,
+          ...(pendingIngredientId ? { ingredient_id: pendingIngredientId } : {}),
+          reason: 'outcome_unknown',
+        });
+        continue;
+      }
+
+      insertOrder('completed');
+      ledger(
+        c,
+        `order:${orderId}`,
+        'purchase',
+        good.assetId ? good.name : itemName(good.type),
+        [[purseOf(r.resident_id), -total], [SHOPS, total]],
+        fresh.visit_id,
+      );
+      let engineItemId: string;
+      if (good.assetId) {
+        const ids = addPurchasedInstances(
+          c,
+          r.resident_id,
+          good.type,
+          buyQty,
+          { domain: 'city_shop', sku: good.sku, asset_id: good.assetId, place_id: arriveAt },
+          { title: good.name, created_at_ms: at },
+          fresh.visit_id,
+          'held',
+        );
+        engineItemId = ids[0]!;
+      } else {
+        engineItemId = addPlain(c, r.resident_id, good.type, buyQty, fresh.visit_id, 'acquired');
+      }
+      const receiptId = c.id('rcpt');
+      const rawKernel = kernelItemOf(good.type);
+      const kernel =
+        rawKernel?.kind === 'wardrobe_asset'
+          ? good.assetId
+            ? { kind: 'wardrobe_asset', item: good.assetId }
+            : null
+          : rawKernel;
+      const ingredientId = ingredientIdOf(good.type);
+      outboxPurchase(c, fresh, at, {
+        what: good.name,
+        yen: -total,
+        detail: {
+          order_id: orderId,
+          receipt_id: receiptId,
+          item_key: itemKey,
+          line_index: lineIndex,
+          engine_item_id: engineItemId,
+          place: arriveAt,
+          sku: good.sku,
+          type: good.type,
+          qty: buyQty,
+          requested_qty: req.qty,
+          unit_price_yen: good.priceYen,
+          ...(kernel ? { kernel } : {}),
+          ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+          errand: true,
+        },
+      });
+      items.push({
+        receipt_id: receiptId,
+        order_id: orderId,
+        item_key: itemKey,
+        line_index: lineIndex,
+        engine_item_id: engineItemId,
+        sku: good.sku,
+        type: good.type,
+        requested_qty: req.qty,
+        qty: buyQty,
+        unit_price_yen: good.priceYen,
+        total_yen: total,
+        ...(kernel ? { kernel } : {}),
+        ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+      });
+      paidYen += total;
+    }
+  }
+
+  const status: 'completed' | 'partial' | 'failed' =
+    missing.length === 0 && pending.length === 0 && items.length > 0
+      ? 'completed'
+      : items.length > 0 || pending.length > 0
+        ? 'partial'
+        : 'failed';
+
+  outbox(c, fresh, 'errand_completed', at, {
+    status,
+    place: arriveAt,
+    ...(errand.payer ? { payer: errand.payer } : {}),
+    items,
+    missing,
+    pending,
+    paid_yen: paidYen,
+    purse_yen: wallet(c, r.resident_id).balance,
+  });
+
+  if (errand.auto_return !== false) {
+    const stay = typeof errand.stay_minutes === 'number' && errand.stay_minutes > 0 ? errand.stay_minutes : 0;
+    if (stay > 0) {
+      const sched = effectiveVisitReturnSchedule(c, fresh, arriveAt, at);
+      const due = Math.min(at + stay * 60_000, sched.dueMs);
+      c.reschedule('visit_return', `visit:${fresh.visit_id}:return`, due, { visitId: fresh.visit_id, reason: 'errand_done' });
+    } else {
+      beginReturn(c, fresh, 'errand_done', at);
+    }
+  } else {
+    afterMove(c, fresh, arriveAt);
+  }
+}
+
 // ───────────────────────── 结算 ─────────────────────────
+
+export interface SettlementPurchase {
+  order_id: string;
+  receipt_id: string;
+  item_key: string;
+  engine_item_id: string | null;
+  place: string;
+  sku: string;
+  type: string;
+  qty: number;
+  yen: number;
+  kernel?: { kind: string; item: string };
+  ingredient_id?: string;
+}
 
 export interface Settlement {
   settlement_id: string;
@@ -372,6 +797,7 @@ export interface Settlement {
   consumed: { type: string; qty: number; effect_id: string | null; origin_ref: string | null }[];
   given: { type: string; qty: number; origin_ref: string | null; to: string }[];
   pending: { order_id: string; what: string; yen: number; place: string }[];
+  purchases?: SettlementPurchase[];
   spend_summary: { what: string; yen: number }[];
   notes?: string[];
   settled_at_ms: number;
@@ -450,6 +876,90 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
   const pending = c.db
     .all<Row>("SELECT order_id, sku, type, quantity, yen, place_id FROM orders WHERE visit_id = ? AND status = 'pending' ORDER BY created_at, order_id", fresh.visit_id)
     .map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen), place: String(o.place_id) }));
+  const completedOrders = c.db.all<Row>(
+    "SELECT order_id, place_id, sku, type, quantity, yen FROM orders WHERE visit_id = ? AND status = 'completed' ORDER BY created_at, order_id",
+    fresh.visit_id,
+  );
+  const purchases: SettlementPurchase[] = [];
+  if (completedOrders.length > 0) {
+    const outboxMetaByOrder = new Map<
+      string,
+      { receipt_id?: string; item_key?: string; engine_item_id?: string; kernel?: { kind: string; item: string } }
+    >();
+    for (const row of c.db.all<{ payload: string } & Row>(
+      "SELECT payload FROM bridge_outbox WHERE visit_id = ? AND kind = 'purchase' ORDER BY seq",
+      fresh.visit_id,
+    )) {
+      const p = parseJson<Record<string, unknown>>(row.payload, {});
+      if (typeof p.order_id !== 'string' || !p.order_id) continue;
+      const prev = outboxMetaByOrder.get(p.order_id) ?? {};
+      const k = p.kernel as { kind?: unknown; item?: unknown } | undefined;
+      outboxMetaByOrder.set(p.order_id, {
+        ...(prev.receipt_id ? { receipt_id: prev.receipt_id } : {}),
+        ...(prev.item_key ? { item_key: prev.item_key } : {}),
+        ...(prev.engine_item_id ? { engine_item_id: prev.engine_item_id } : {}),
+        ...(prev.kernel ? { kernel: prev.kernel } : {}),
+        ...(typeof p.receipt_id === 'string' && p.receipt_id ? { receipt_id: p.receipt_id } : {}),
+        ...(typeof p.item_key === 'string' && p.item_key ? { item_key: p.item_key } : {}),
+        ...(typeof p.engine_item_id === 'string' && p.engine_item_id ? { engine_item_id: p.engine_item_id } : {}),
+        ...(k && typeof k.kind === 'string' && typeof k.item === 'string' && k.item !== '*' ? { kernel: { kind: k.kind, item: k.item } } : {}),
+      });
+    }
+    const receiptMetaByOrder = new Map<string, { receipt_id: string; item_key?: string; engine_item_id?: string }>();
+    for (const row of c.db.all<{ receipt_id: string; response: string } & Row>(
+      "SELECT receipt_id, response FROM bridge_receipts WHERE visit_id = ? AND op = 'act' ORDER BY rowid",
+      fresh.visit_id,
+    )) {
+      const rec = parseJson<{ payload?: Record<string, unknown> }>(row.response, {});
+      const pl = rec.payload;
+      if (!pl || typeof pl.order_id !== 'string' || !pl.order_id) continue;
+      const itemObj = pl.item as { item_id?: unknown } | undefined;
+      receiptMetaByOrder.set(pl.order_id, {
+        receipt_id: String(row.receipt_id),
+        ...(typeof pl.item_key === 'string' && pl.item_key ? { item_key: pl.item_key } : {}),
+        ...(typeof itemObj?.item_id === 'string' && itemObj.item_id ? { engine_item_id: itemObj.item_id } : {}),
+      });
+    }
+    const acquiredItemByType = new Map<string, string>();
+    for (const it of c.db.all<{ item_id: string; type: string } & Row>(
+      'SELECT item_id, type FROM items WHERE owner_id = ? AND visit_id = ? AND origin_ref IS NULL ORDER BY created_at, item_id',
+      fresh.resident_id,
+      fresh.visit_id,
+    )) {
+      if (!acquiredItemByType.has(String(it.type))) acquiredItemByType.set(String(it.type), String(it.item_id));
+    }
+    for (const o of completedOrders) {
+      const orderId = String(o.order_id);
+      const orderType = String(o.type);
+      const om = outboxMetaByOrder.get(orderId);
+      const rm = receiptMetaByOrder.get(orderId);
+      const receiptId = om?.receipt_id ?? rm?.receipt_id ?? `ord:${orderId}`;
+      const itemKey = om?.item_key ?? rm?.item_key ?? `${orderId}:0`;
+      const engineItemId = om?.engine_item_id ?? rm?.engine_item_id ?? acquiredItemByType.get(orderType) ?? null;
+      let resolvedKernel: { kind: string; item: string } | null = om?.kernel ?? kernelItemOf(orderType);
+      if (resolvedKernel?.kind === 'wardrobe_asset' && resolvedKernel.item === '*') {
+        const itemRow = engineItemId
+          ? c.db.get<Pick<ItemRow, 'type' | 'origin_json'> & Row>('SELECT type, origin_json FROM items WHERE item_id = ?', engineItemId)
+          : undefined;
+        const aid = itemRow ? trustedAssetIdOf(itemRow) : null;
+        resolvedKernel = aid ? { kind: 'wardrobe_asset', item: aid } : null;
+      }
+      const ingredientId = ingredientIdOf(orderType);
+      purchases.push({
+        order_id: orderId,
+        receipt_id: receiptId,
+        item_key: itemKey,
+        engine_item_id: engineItemId,
+        place: String(o.place_id),
+        sku: String(o.sku),
+        type: orderType,
+        qty: Number(o.quantity),
+        yen: Number(o.yen),
+        ...(resolvedKernel ? { kernel: resolvedKernel } : {}),
+        ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+      });
+    }
+  }
   const settlement: Settlement = {
     settlement_id: c.id('set'),
     visit_id: fresh.visit_id,
@@ -462,6 +972,7 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
     consumed,
     given,
     pending,
+    ...(purchases.length > 0 ? { purchases } : {}),
     spend_summary: spendSummary(c, fresh.visit_id, fresh.resident_id),
     ...(notes.length > 0 ? { notes } : {}),
     settled_at_ms: at,
@@ -504,7 +1015,13 @@ export function bridgePayloadHash(body: Record<string, unknown>): string {
  * 桥接写请求的统一外壳：校验请求号和内容哈希 → 查永久回执（同号同内容返回原回执，同号不同内容 409）→ 执行 → 写回执。
  * 执行和回执在同一个事务里。执行抛错时不留回执：调用方修正后可以用同一个请求号再试。
  */
-export function withReceipt(c: CityService, op: string, visitId: string, body: Record<string, unknown>, run: () => { state: string; payload: Record<string, unknown> }): BridgeReceipt {
+export function withReceipt(
+  c: CityService,
+  op: string,
+  visitId: string,
+  body: Record<string, unknown>,
+  run: (receiptId: string) => { state: string; payload: Record<string, unknown> },
+): BridgeReceipt {
   const requestId = typeof body.request_id === 'string' ? body.request_id : '';
   if (!BRIDGE_REQUEST_ID_RE.test(requestId)) throw cityBadRequest('需要 request_id（8~160 个字母、数字或 -_.:）。重试用同一个。');
   if (!VISIT_ID_RE.test(visitId)) throw cityBadRequest('visit_id 不合法。');
@@ -523,8 +1040,9 @@ export function withReceipt(c: CityService, op: string, visitId: string, body: R
       return { ...parseJson<BridgeReceipt>(existing.response as string, {} as BridgeReceipt), replayed: true as const };
     }
     c.assertRunning();
-    const out = run();
-    const receipt: BridgeReceipt = { receipt_id: c.id('rcpt'), request_id: requestId, visit_id: visitId, state: out.state, accepted_at_ms: c.now(), payload: out.payload };
+    const receiptId = c.id('rcpt');
+    const out = run(receiptId);
+    const receipt: BridgeReceipt = { receipt_id: receiptId, request_id: requestId, visit_id: visitId, state: out.state, accepted_at_ms: c.now(), payload: out.payload };
     c.db.run('INSERT INTO bridge_receipts(request_id, receipt_id, op, visit_id, payload_hash, state, accepted_at_ms, response) VALUES (?,?,?,?,?,?,?,?)', requestId, receipt.receipt_id, op, visitId, hash, out.state, receipt.accepted_at_ms, JSON.stringify(receipt));
     return receipt;
   });
@@ -576,9 +1094,94 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     if (!isInt(plan.start_at_ms) || !isInt(plan.return_by_ms) || plan.return_by_ms <= plan.start_at_ms || plan.return_by_ms <= now) {
       throw cityBadRequest('plan.start_at_ms / plan.return_by_ms 要是 UTC 毫秒整数，return_by 要晚于出发时间和现在。');
     }
+    let handover: VisitHandover | undefined;
+    if (plan.handover !== undefined) {
+      if (plan.handover !== 'house' && plan.handover !== 'depart_station' && plan.handover !== 'arrive_station') {
+        throw cityBadRequest('plan.handover 只能是 house、depart_station 或 arrive_station。', 'bad_handover');
+      }
+      handover = plan.handover;
+    }
+    let stationDwell: number | undefined;
+    if (plan.station_dwell_minutes !== undefined) {
+      if (!isInt(plan.station_dwell_minutes) || plan.station_dwell_minutes < 0 || plan.station_dwell_minutes > 30) {
+        throw cityBadRequest('plan.station_dwell_minutes 要是 0 到 30 的整数。', 'bad_station_dwell');
+      }
+      stationDwell = plan.station_dwell_minutes;
+    }
+    if (handover === 'depart_station' || handover === 'arrive_station') {
+      if (dest.id !== HOUSE_STATION) {
+        throw cityBadRequest('handover 为 depart_station / arrive_station 时，plan.destination 必须是日和坂站（hiyorizaka:station）。', 'bad_handover_destination');
+      }
+      if (plan.errand !== undefined) {
+        throw cityBadRequest('handover 为 depart_station / arrive_station 时不能同时带 errand。', 'handover_errand_conflict');
+      }
+    }
+    let errand: VisitErrand | undefined;
+    if (plan.errand !== undefined) {
+      if (!plan.errand || typeof plan.errand !== 'object' || Array.isArray(plan.errand)) {
+        throw cityBadRequest('plan.errand 要是一个对象。', 'bad_errand');
+      }
+      const rawErrand = plan.errand as Record<string, unknown>;
+      if (rawErrand.kind !== 'grocery') {
+        throw cityBadRequest('plan.errand.kind 只能是 grocery。', 'bad_errand');
+      }
+      if (!Array.isArray(rawErrand.items) || rawErrand.items.length < 1 || rawErrand.items.length > 30) {
+        throw cityBadRequest('plan.errand.items 要是 1 到 30 项的清单。', 'bad_errand_items');
+      }
+      const parsedItems: VisitErrandItem[] = [];
+      for (const rawEntry of rawErrand.items) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          throw cityBadRequest('plan.errand.items[] 要是包含 item 和 qty 的对象。', 'bad_errand_items');
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        const itemStr = typeof entry.item === 'string' ? entry.item.trim() : '';
+        if (!itemStr || itemStr.length > 80) {
+          throw cityBadRequest('plan.errand.items[].item 要是非空字符串。', 'bad_errand_items');
+        }
+        if (!isInt(entry.qty) || entry.qty < 1 || entry.qty > 99) {
+          throw cityBadRequest('plan.errand.items[].qty 要是 1 到 99 的整数。', 'bad_errand_items');
+        }
+        parsedItems.push({ item: itemStr, qty: entry.qty });
+      }
+      let payer: 'house' | 'self' | undefined;
+      if (rawErrand.payer !== undefined) {
+        if (rawErrand.payer !== 'house' && rawErrand.payer !== 'self') {
+          throw cityBadRequest('plan.errand.payer 只能是 house 或 self。', 'bad_errand_payer');
+        }
+        payer = rawErrand.payer;
+      }
+      let stayMinutes: number | undefined;
+      if (rawErrand.stay_minutes !== undefined) {
+        if (!isInt(rawErrand.stay_minutes) || rawErrand.stay_minutes < 0 || rawErrand.stay_minutes > 120) {
+          throw cityBadRequest('plan.errand.stay_minutes 要是 0 到 120 的整数。', 'bad_errand_stay');
+        }
+        stayMinutes = rawErrand.stay_minutes;
+      }
+      let autoReturn: boolean | undefined;
+      if (rawErrand.auto_return !== undefined) {
+        if (typeof rawErrand.auto_return !== 'boolean') {
+          throw cityBadRequest('plan.errand.auto_return 必须是布尔值。', 'bad_errand_auto_return');
+        }
+        autoReturn = rawErrand.auto_return;
+      }
+      errand = {
+        kind: 'grocery',
+        ...(payer !== undefined ? { payer } : {}),
+        items: parsedItems,
+        ...(stayMinutes !== undefined ? { stay_minutes: stayMinutes } : {}),
+        ...(autoReturn !== undefined ? { auto_return: autoReturn } : {}),
+      };
+    }
     const open = c.db.get<{ visit_id: string }>("SELECT visit_id FROM visits WHERE actor_id = ? AND state IN ('prepared','active','returning','settling','settled')", member.actor_id);
     if (open) throw cityConflict('这位室友还有一次没结束的访问。', 'visit_open', { visit_id: open.visit_id });
-    const storedPlan: VisitPlan = { destination: dest.id, start_at_ms: plan.start_at_ms, return_by_ms: plan.return_by_ms };
+    const storedPlan: VisitPlan = {
+      destination: dest.id,
+      start_at_ms: plan.start_at_ms,
+      return_by_ms: plan.return_by_ms,
+      ...(handover !== undefined ? { handover } : {}),
+      ...(stationDwell !== undefined ? { station_dwell_minutes: stationDwell } : {}),
+      ...(errand !== undefined ? { errand } : {}),
+    };
     c.db.run(
       `INSERT INTO visits(visit_id, actor_id, resident_id, state, protocol, vocab_version, city_catalog_version, mappings_version, carry_yen, carry_items_json, plan_json, source_hold_ref, return_by_ms, prepared_at)
        VALUES (?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?)`,
@@ -641,11 +1244,34 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     }));
     c.db.run('UPDATE house_members SET last_epoch = ? WHERE actor_id = ?', body.domain_epoch, member.actor_id);
     c.db.run("UPDATE visits SET state = 'active', transfer_id = ?, domain_epoch = ?, committed_at = ? WHERE visit_id = ?", transferId, body.domain_epoch, now, visitId);
+    const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+    if (plan.handover === 'arrive_station') {
+      // 一日游/过夜从日和坂站归来进城：直接出现在日和坂站，短暂驻足后步行回小屋门口并结算
+      c.db.run('UPDATE residents SET in_city = 1, place_id = ?, trip_id = NULL, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?', HOUSE_STATION, now, r.resident_id);
+      const arrivedRes = c.mustResident(r.resident_id);
+      for (const fn of c.hooks.arrivePlace) fn(arrivedRes.resident_id, HOUSE_STATION, now);
+      announceArrival(c, arrivedRes, HOUSE_STATION, now);
+      const active = visitById(c, visitId)!;
+      progress(c, active, 'arrived_station', now, { place: HOUSE_STATION });
+      const dwell = plan.station_dwell_minutes ?? 1;
+      const due = Math.min(now + dwell * 60_000, effectiveVisitReturnSchedule(c, active, HOUSE_STATION, now).dueMs);
+      c.reschedule('visit_return', `visit:${active.visit_id}:return`, due, { visitId: active.visit_id, reason: 'station_arrival' });
+      return {
+        state: 'active',
+        payload: {
+          transfer_id: transferId,
+          domain_epoch: body.domain_epoch,
+          purse_yen: visit.carry_yen,
+          return_reserve_yen: 0,
+          items: carried,
+          trip: null,
+        },
+      };
+    }
     c.db.run('UPDATE residents SET in_city = 1, place_id = ?, trip_id = NULL, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?', HOUSE_ENTRANCE, now, r.resident_id);
     const active = visitById(c, visitId)!;
     afterMove(c, active, HOUSE_ENTRANCE);
     // 按计划自动排一段到目的地的行程。排不了（目的地关门、满了）不算交接失败：她留在门口，由她自己改主意
-    const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
     let trip: Record<string, unknown> | null = null;
     let planBlocked: string | null = null;
     try {
@@ -654,7 +1280,11 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     } catch (e) {
       if (!(e instanceof CityError)) throw e;
       planBlocked = e.reason ?? e.code;
-      wake(c, active, 'plan_blocked', now, { destination: plan.destination, reason: planBlocked, message: e.message });
+      if (plan.errand?.kind === 'grocery') {
+        executeGroceryErrand(c, c.mustResident(r.resident_id), active, plan.errand, plan.destination, now, planBlocked, { deferReturn: true });
+      } else {
+        wake(c, active, 'plan_blocked', now, { destination: plan.destination, reason: planBlocked, message: e.message });
+      }
     }
     return {
       state: 'active',
@@ -784,11 +1414,19 @@ export function readOutbox(c: CityService, after: number, limit: number): { reco
 }
 
 export function installVisits(c: CityService): void {
-  // 到点回家：还在城里就开始回程（适配器掉线也一样）
+  // 到点回家或车站出城结算：还在城里就按排期原因执行（适配器掉线也一样）
   c.jobHandlers.set('visit_return', (payload, job, now) => {
     const visit = visitById(c, String(payload.visitId));
-    const reason = payload.reason === 'last_train' ? 'last_train' : 'return_by';
-    if (visit && visit.state === 'active') beginReturn(c, visit, reason, now, job.due_at);
+    if (!visit || visit.state !== 'active') return;
+    const reason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : 'return_by';
+    if (reason === 'station_depart') {
+      const r = c.mustResident(visit.resident_id);
+      if (r.place_id === HOUSE_STATION && r.trip_id === null) {
+        completeStationDeparture(c, visit, now);
+        return;
+      }
+    }
+    beginReturn(c, visit, reason, now, job.due_at);
   });
   // prepare 之后一直没有交接：到最晚回家时刻自动作废。迟到的 commit 会得到 409 visit_aborted，内核按取消处理（释放冻结）
   c.jobHandlers.set('visit_prepared_expire', (payload, _job, now) => {

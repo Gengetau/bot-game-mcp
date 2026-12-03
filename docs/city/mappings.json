@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "items": [
     {
       "kernel": {
@@ -87,6 +87,316 @@
       "stack": false,
       "edible": false,
       "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "rice"
+      },
+      "engine_type": "rice",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "egg"
+      },
+      "engine_type": "egg",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pork"
+      },
+      "engine_type": "pork",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chicken"
+      },
+      "engine_type": "chicken",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "beef"
+      },
+      "engine_type": "beef",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "fish"
+      },
+      "engine_type": "fish",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "potato"
+      },
+      "engine_type": "potato",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "carrot"
+      },
+      "engine_type": "carrot",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "onion"
+      },
+      "engine_type": "onion",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cabbage"
+      },
+      "engine_type": "cabbage",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "tofu"
+      },
+      "engine_type": "tofu",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "miso"
+      },
+      "engine_type": "miso",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "curry_roux"
+      },
+      "engine_type": "curry_roux",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "flour"
+      },
+      "engine_type": "flour",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pasta"
+      },
+      "engine_type": "pasta",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "noodle"
+      },
+      "engine_type": "noodle",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "milk"
+      },
+      "engine_type": "milk",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cheese"
+      },
+      "engine_type": "cheese",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "butter"
+      },
+      "engine_type": "butter",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pumpkin"
+      },
+      "engine_type": "pumpkin",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "bitter_melon"
+      },
+      "engine_type": "bitter_melon",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "natto"
+      },
+      "engine_type": "natto",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "green_pepper"
+      },
+      "engine_type": "green_pepper",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "black_tea"
+      },
+      "engine_type": "black_tea",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "bread"
+      },
+      "engine_type": "bread",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "fruit"
+      },
+      "engine_type": "fruit",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pudding_cup"
+      },
+      "engine_type": "pudding_cup",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chocolate"
+      },
+      "engine_type": "chocolate",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chips"
+      },
+      "engine_type": "chips",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cola"
+      },
+      "engine_type": "cola",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "melon_soda"
+      },
+      "engine_type": "melon_soda",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
     }
   ],
   "effects": [
@@ -134,6 +444,61 @@
       "engine_kind": "walked",
       "min_minutes": 15,
       "kernel_effect": "walk_15m"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "bread",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "fruit",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "pudding_cup",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "chocolate",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "chips",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "korokke",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "grilled_fish_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "bakery_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "ramen",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "ramen_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "cake_set",
+      "kernel_effect": "snack"
     }
   ]
 }
