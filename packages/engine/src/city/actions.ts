@@ -9,7 +9,7 @@
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
-import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findGoodAtPlace, isCarryHome, itemName, itemType, place, publicPlace } from './catalog.js';
+import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, findGoodAtPlace, isCarryHome, itemName, itemType, place, publicPlace } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import {
@@ -40,7 +40,7 @@ import {
   type ItemRow,
   type LockerDepositRow,
 } from './ledger.js';
-import { kernelEffectOf } from './mappings.js';
+import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
 import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
@@ -49,7 +49,22 @@ import { doLeaveTrace, pruneTraces } from './traces.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
 import { MAX_SELF_VIEW_BYTES, cityItemsPage } from './views.js';
-import { beginReturn, bodyEffect, clearChatWake, noteSpeech, openVisitOf, outboxOrderRefunded, outboxPurchase, visitById, wake, wakeForChat, withReceipt, type BridgeReceipt, type VisitRow } from './visits.js';
+import {
+  beginReturn,
+  bodyEffect,
+  clearChatWake,
+  noteSpeech,
+  openVisitOf,
+  outboxActivityDone,
+  outboxOrderRefunded,
+  outboxPurchase,
+  visitById,
+  wake,
+  wakeForChat,
+  withReceipt,
+  type BridgeReceipt,
+  type VisitRow,
+} from './visits.js';
 
 export const CITY_ACTIONS = [
   'travel',
@@ -151,7 +166,7 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   return { status: 'completed', message_id: messageId, heard_by: audience.length };
 }
 
-function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
+function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null, receiptId?: string): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
   const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at), false);
@@ -195,11 +210,64 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   } else {
     itemId = addPlain(c, r.resident_id, good.type, qty, visit?.visit_id ?? null, 'acquired');
   }
-  if (visit) outboxPurchase(c, visit, at, { what: good.name, yen: -total, detail: { order_id: orderId, place: placeId, sku: good.sku, type: good.type, qty } });
+  const rawKernel = kernelItemOf(good.type);
+  const kernel =
+    rawKernel?.kind === 'wardrobe_asset'
+      ? good.assetId
+        ? { kind: 'wardrobe_asset', item: good.assetId }
+        : null
+      : rawKernel;
+  const ingredientId = ingredientIdOf(good.type);
+  const itemKey = `${orderId}:0`;
+  if (visit) {
+    outboxPurchase(c, visit, at, {
+      what: good.name,
+      yen: -total,
+      detail: {
+        order_id: orderId,
+        ...(receiptId ? { receipt_id: receiptId } : {}),
+        item_key: itemKey,
+        engine_item_id: itemId,
+        place: placeId,
+        sku: good.sku,
+        type: good.type,
+        qty,
+        unit_price_yen: good.priceYen,
+        ...(kernel ? { kernel } : {}),
+        ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+      },
+    });
+  }
+  const receiptItem = {
+    ...(receiptId ? { receipt_id: receiptId } : {}),
+    order_id: orderId,
+    item_key: itemKey,
+    engine_item_id: itemId,
+    sku: good.sku,
+    type: good.type,
+    qty,
+    unit_price_yen: good.priceYen,
+    total_yen: total,
+    ...(kernel ? { kernel } : {}),
+    ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+  };
   return {
     status: 'completed',
     order_id: orderId,
-    item: { item_id: itemId, type: good.type, name: good.assetId ? good.name : itemName(good.type), qty, ...(good.assetId ? { instance: true } : {}) },
+    ...(visit && receiptId ? { receipt_id: receiptId } : {}),
+    ...(visit ? { item_key: itemKey } : {}),
+    ...(visit && kernel ? { kernel } : {}),
+    ...(visit && ingredientId ? { ingredient_id: ingredientId } : {}),
+    item: {
+      item_id: itemId,
+      type: good.type,
+      name: good.assetId ? good.name : itemName(good.type),
+      qty,
+      ...(good.assetId ? { instance: true } : {}),
+      ...(visit && kernel ? { kernel } : {}),
+      ...(visit && ingredientId ? { ingredient_id: ingredientId } : {}),
+    },
+    ...(visit ? { receipt_items: [receiptItem] } : {}),
     paid_yen: total,
     purse_yen: wallet(c, r.resident_id).balance,
   };
@@ -528,8 +596,86 @@ function doStampStation(c: CityService, r: CityResident, at: number, visit: Visi
   return stampAtStation(c, r, placeId, at, visit?.visit_id ?? null);
 }
 
+/** 桥上一次性活动（如日和汤泡澡、图书馆看书、神社参拜、公园散步）。仅限小屋室友在访问期间使用，绝不写 body_effect，绝不对外广播。 */
+function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow): Record<string, unknown> {
+  const placeId = mustBeAtPlace(r);
+  const p = place(placeId)!;
+  const activityRaw = str(a.activity).trim();
+  const spec = activityRaw ? findBridgeActivity(activityRaw) : undefined;
+  if (!spec) throw cityBadRequest('不认识这个活动。', 'unknown_activity');
+  let minutes = spec.defaultMinutes;
+  if (a.minutes !== undefined) {
+    if (typeof a.minutes !== 'number' || !Number.isInteger(a.minutes) || a.minutes < 1 || a.minutes > 240) {
+      throw cityBadRequest('minutes 要是 1 到 240 的整数。', 'bad_duration');
+    }
+    minutes = a.minutes;
+  }
+  if (!spec.places.includes(placeId)) {
+    throw cityPrecondition(`在${p.name}不能做「${spec.label}」。`, 'activity_not_available', { place: placeId, activity: spec.id });
+  }
+  const open = placeOpen(c, p, at);
+  if (!open.open) {
+    throw cityPrecondition(
+      open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+      open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
+    );
+  }
+  const costYen = spec.costYen;
+  if (costYen > 0) {
+    const can = spendable(c, r);
+    if (can.yen < costYen) {
+      if (wallet(c, r.resident_id).available >= costYen) {
+        throw cityPrecondition(`花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', {
+          price_yen: costYen,
+          return_reserve_yen: can.returnReserveYen,
+          spendable_yen: can.yen,
+        });
+      }
+      throw cityPrecondition(`钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', {
+        price_yen: costYen,
+        spendable_yen: can.yen,
+      });
+    }
+  }
+  const activityId = c.id('act');
+  if (costYen > 0) {
+    ledger(
+      c,
+      `activity:${activityId}:fee`,
+      'activity_fee',
+      spec.label,
+      [[purseOf(r.resident_id), -costYen], [SHOPS, costYen]],
+      visit.visit_id,
+    );
+    outboxPurchase(c, visit, at, {
+      what: spec.label,
+      yen: -costYen,
+      detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
+    });
+  }
+  outboxActivityDone(c, visit, at, {
+    activity_id: activityId,
+    activity: spec.id,
+    label: spec.label,
+    place: placeId,
+    place_name: p.name,
+    minutes,
+    ...(costYen > 0 ? { paid_yen: costYen } : {}),
+  });
+  return {
+    status: 'completed',
+    activity_id: activityId,
+    activity: spec.id,
+    label: spec.label,
+    place: placeId,
+    minutes,
+    paid_yen: costYen,
+    purse_yen: wallet(c, r.resident_id).balance,
+  };
+}
+
 /** 做一件事。调用方已经确认过身份、在场和限速。 */
-function perform(c: CityService, r: CityResident, action: unknown, at: number, visit: VisitRow | null, subject: string): Record<string, unknown> {
+function perform(c: CityService, r: CityResident, action: unknown, at: number, visit: VisitRow | null, subject: string, receiptId?: string): Record<string, unknown> {
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
   switch (a.type) {
@@ -538,7 +684,7 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'say':
       return doSay(c, r, a, at, visit, subject);
     case 'buy':
-      return doBuy(c, r, a, at, visit);
+      return doBuy(c, r, a, at, visit, receiptId);
     case 'consume':
       return doConsume(c, r, a, at, visit);
     case 'give':
@@ -564,6 +710,10 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
+    case 'do':
+      // 外部 bot 没有这个动作，也不该从报错里知道有它
+      if (!visit) throw unknownAction(false);
+      return doBridgeActivity(c, r, a, at, visit);
     case 'go_home':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(false);
@@ -582,8 +732,11 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
   return r.controller_id?.startsWith('web:') ? 'web' : 'world_act';
 }
 
-const unknownAction = (house: boolean): CityError =>
-  cityBadRequest(`不认识的动作。能做的有：${CITY_ACTIONS.filter((x) => (house ? x !== 'update_profile' : x !== 'go_home')).join(' / ')}。`, 'unknown_action');
+const unknownAction = (house: boolean): CityError => {
+  const allowed: string[] = CITY_ACTIONS.filter((x) => (house ? x !== 'update_profile' : x !== 'go_home'));
+  if (house) allowed.push('do');
+  return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
+};
 
 // ───────────────────────── 外部 bot 的入口 ─────────────────────────
 
@@ -675,7 +828,7 @@ export function requireActingVisit(c: CityService, visitId: string, epoch: unkno
 export function visitAct(c: CityService, visitId: string, body: Record<string, unknown>): BridgeReceipt {
   c.metrics.commands++;
   try {
-    return withReceipt(c, 'act', visitId, body, () => {
+    return withReceipt(c, 'act', visitId, body, (receiptId) => {
       const now = c.now();
       const visit = requireActingVisit(c, visitId, body.domain_epoch);
       const type = (body.action as Action | undefined)?.type;
@@ -686,7 +839,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       const subject = `house:${visit.actor_id}`;
       rateCheck(c, subject, 'act', c.params.houseActsPerHour, 3600_000, now);
       clearChatWake(c, visit);
-      const result = perform(c, r, body.action, now, visitById(c, visitId)!, subject);
+      const result = perform(c, r, body.action, now, visitById(c, visitId)!, subject, receiptId);
       rateNote(c, subject, 'act', now);
       c.db.run('UPDATE residents SET last_seen_at = ? WHERE resident_id = ?', now, r.resident_id);
       return { state: visitById(c, visitId)!.state, payload: result };
@@ -734,8 +887,9 @@ export function resolvePendingOrder(
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
       ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
+      let resolvedItemId: string | null = null;
       if (resolvedGood?.assetId) {
-        addPurchasedInstances(
+        const ids = addPurchasedInstances(
           c,
           r.resident_id,
           itemTyp,
@@ -745,17 +899,38 @@ export function resolvePendingOrder(
           visit?.visit_id ?? null,
           visitClosed ? 'locker' : 'held',
         );
+        resolvedItemId = ids[0] ?? null;
       } else if (visitClosed) {
         if (!isCarryHome(itemTyp)) addDisposed(c, r.resident_id, itemTyp, qty, visit!.visit_id);
         else addPlainToLocker(c, r.resident_id, itemTyp, qty, visit!.visit_id);
       } else {
-        addPlain(c, r.resident_id, itemTyp, qty, visit?.visit_id ?? null, 'acquired');
+        resolvedItemId = addPlain(c, r.resident_id, itemTyp, qty, visit?.visit_id ?? null, 'acquired');
       }
       if (visit && !visitClosed) {
+        const rawKernel = kernelItemOf(itemTyp);
+        const kernel =
+          rawKernel?.kind === 'wardrobe_asset'
+            ? resolvedGood?.assetId
+              ? { kind: 'wardrobe_asset', item: resolvedGood.assetId }
+              : null
+            : rawKernel;
+        const ingredientId = ingredientIdOf(itemTyp);
         outboxPurchase(c, visit, now, {
           what: goodLabel,
           yen: -yen,
-          detail: { order_id: orderId, place: String(o.place_id), sku: String(o.sku), type: itemTyp, qty, resolved: true },
+          detail: {
+            order_id: orderId,
+            item_key: `${orderId}:0`,
+            ...(resolvedItemId ? { engine_item_id: resolvedItemId } : {}),
+            place: String(o.place_id),
+            sku: String(o.sku),
+            type: itemTyp,
+            qty,
+            unit_price_yen: qty > 0 ? Math.round(yen / qty) : yen,
+            ...(kernel ? { kernel } : {}),
+            ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+            resolved: true,
+          },
         });
       }
     } else if (visitClosed) {
