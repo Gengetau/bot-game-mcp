@@ -244,7 +244,9 @@ function resolveRequestId(ctx: SessionContext, raw: unknown, extra?: ToolExtra):
     const state = ctx as SessionContext & CitySessionState;
     const sid = extra?.sessionId ?? (state.fallbackSessionId ??= randomUUID());
     if (extra?.requestId !== undefined && extra.requestId !== null) {
-      return `auto.${sha256(`${sid}:${String(extra.requestId)}`).slice(0, 32)}`;
+      // 结构化编码保留 JSON-RPC 请求号原始类型（区分数字与同字面字符串），避免独立请求碰撞为同一幂等键
+      const encoded = JSON.stringify([sid, typeof extra.requestId, extra.requestId]);
+      return `auto.${sha256(encoded).slice(0, 32)}`;
     }
     return `auto.${randomUUID()}`;
   }
@@ -637,10 +639,12 @@ async function cityViewData(
   r: CityResident,
   a: { wait_seconds?: number; cursor?: string; offset?: number; item_offset?: number; locker_offset?: number },
   signal?: AbortSignal,
+  opts: { touch?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   const c = deps.city;
   const clientId = sessionClientId(ctx, me);
-  touchPresence(c, r.resident_id);
+  // world_view 显式传 touch=false 走纯只读投影，不续租、不改写到期任务；get_my_view 默认保留原续租行为
+  if (opts.touch !== false) touchPresence(c, r.resident_id);
   const itemOffset = a.item_offset ?? a.offset;
   const lockerOffset = a.locker_offset;
   const offsetOpts = {
@@ -821,7 +825,8 @@ export function cityWorldView(
     }
 
     if (section !== undefined) {
-      return citySectionView(deps, ctx, me, section, page ?? 1, offset);
+      // world_view 分段查询同样走纯只读投影，不触发 touchPresence
+      return citySectionViewData(c, r, section, page ?? 1, offset);
     }
 
     const jsonView = await cityViewData(
@@ -837,8 +842,46 @@ export function cityWorldView(
         ...(lockerOffset !== undefined ? { locker_offset: lockerOffset } : {}),
       },
       signal,
+      { touch: false },
     );
     return formatViewOutput(format, jsonView, jsonView);
+  });
+}
+
+/** 纯只读分段视图投影（不触发 touchPresence），供 world_view 与 citySectionView 共用。 */
+function citySectionViewData(c: CityService, r: CityResident, section: string, page = 1, offset?: number): unknown {
+  const trimmed = section.trim();
+  if (trimmed === 'stamps') {
+    return stampBookView(c, r.resident_id);
+  }
+  if (trimmed.startsWith('item:')) {
+    return {
+      world_id: c.worldId,
+      section: trimmed,
+      ...inspectSingleItem(c, c.mustResident(r.resident_id), trimmed.slice('item:'.length)),
+    };
+  }
+  if (trimmed === 'items' || trimmed === 'held' || trimmed === 'locker_items' || trimmed === 'locker') {
+    const normalizedSection = trimmed === 'items' || trimmed === 'held' ? 'items' : 'locker_items';
+    return selfSectionView(c, c.mustResident(r.resident_id), normalizedSection, {
+      page,
+      ...(offset !== undefined ? { offset } : {}),
+      maxBytes: SELF_VIEW_MAX_BYTES,
+      prettyIndent: 2,
+    });
+  }
+  const offsetMatch = /^(items|held|locker_items|locker):(\d+)$/.exec(trimmed);
+  if (offsetMatch) {
+    const normalizedSection = offsetMatch[1] === 'items' || offsetMatch[1] === 'held' ? 'items' : 'locker_items';
+    return selfSectionView(c, c.mustResident(r.resident_id), normalizedSection, {
+      offset: Number(offsetMatch[2]),
+      maxBytes: SELF_VIEW_MAX_BYTES,
+      prettyIndent: 2,
+    });
+  }
+  throw new CityError('BAD_REQUEST', '晴空都视图支持 section="items"、"locker_items"、"stamps" 或 "item:<item_id>"。', 'bad_section', {
+    fix: '把 section 改成 "items"、"locker_items"、"stamps" 或 "item:<物品编号>"。',
+    example: { section: 'items', page: 1 },
   });
 }
 
@@ -855,39 +898,7 @@ export function citySectionView(
     const c = deps.city;
     const r = residentOf(deps, ctx, me);
     touchPresence(c, r.resident_id);
-    const trimmed = section.trim();
-    if (trimmed === 'stamps') {
-      return stampBookView(c, r.resident_id);
-    }
-    if (trimmed.startsWith('item:')) {
-      return {
-        world_id: c.worldId,
-        section: trimmed,
-        ...inspectSingleItem(c, c.mustResident(r.resident_id), trimmed.slice('item:'.length)),
-      };
-    }
-    if (trimmed === 'items' || trimmed === 'held' || trimmed === 'locker_items' || trimmed === 'locker') {
-      const normalizedSection = trimmed === 'items' || trimmed === 'held' ? 'items' : 'locker_items';
-      return selfSectionView(c, c.mustResident(r.resident_id), normalizedSection, {
-        page,
-        ...(offset !== undefined ? { offset } : {}),
-        maxBytes: SELF_VIEW_MAX_BYTES,
-        prettyIndent: 2,
-      });
-    }
-    const offsetMatch = /^(items|held|locker_items|locker):(\d+)$/.exec(trimmed);
-    if (offsetMatch) {
-      const normalizedSection = offsetMatch[1] === 'items' || offsetMatch[1] === 'held' ? 'items' : 'locker_items';
-      return selfSectionView(c, c.mustResident(r.resident_id), normalizedSection, {
-        offset: Number(offsetMatch[2]),
-        maxBytes: SELF_VIEW_MAX_BYTES,
-        prettyIndent: 2,
-      });
-    }
-    throw new CityError('BAD_REQUEST', '晴空都视图支持 section="items"、"locker_items"、"stamps" 或 "item:<item_id>"。', 'bad_section', {
-      fix: '把 section 改成 "items"、"locker_items"、"stamps" 或 "item:<物品编号>"。',
-      example: { section: 'items', page: 1 },
-    });
+    return citySectionViewData(c, r, section, page, offset);
   });
 }
 

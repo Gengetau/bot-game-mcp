@@ -107,17 +107,44 @@ describe('bot-game-check --city', () => {
     expect(entered.created).toBe(true);
     expect(entered.control.mine).toBe(true);
 
+    // 将在场租约调至剩余 30%（<= 60% 续租阈值），验证默认 --city 自检后租约、last_seen_at 与到期任务完全不变
+    const leaseMs = engine.city!.params.presenceLeaseMs;
+    const now = engine.city!.now();
+    const lowUntil = now + Math.floor(leaseMs * 0.3);
+    const oldSeen = now - Math.floor(leaseMs * 0.7);
+    engine.city!.commit(() => {
+      engine.city!.db.run(
+        'UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?',
+        lowUntil,
+        oldSeen,
+        entered.resident_id,
+      );
+      engine.city!.reschedule('presence_expire', `pres:${entered.resident_id}`, lowUntil, { residentId: entered.resident_id });
+    });
+    const jobBefore = engine.city!.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${entered.resident_id}`,
+    )!;
+    expect(jobBefore.due_at).toBe(lowUntil);
+
     logs.length = 0;
     errs.length = 0;
     const code2 = await runCheck(['--city', '--url', cityMcpUrl, '--key', 'k-online'], io);
     expect(code2, errs.join('\n')).toBe(0);
 
-    const row = engine.city!.db.get<{ in_city: number; controller_id: string | null }>(
-      'SELECT in_city, controller_id FROM residents WHERE resident_id = ?',
+    const row = engine.city!.db.get<{ in_city: number; controller_id: string | null; present_until: number; last_seen_at: number }>(
+      'SELECT in_city, controller_id, present_until, last_seen_at FROM residents WHERE resident_id = ?',
       entered.resident_id,
     );
     expect(row?.in_city).toBe(1);
     expect(row?.controller_id).toContain('online-main-01');
+    expect(row?.present_until).toBe(lowUntil);
+    expect(row?.last_seen_at).toBe(oldSeen);
+    const jobAfter = engine.city!.db.get<{ due_at: number }>(
+      'SELECT due_at FROM scheduled_jobs WHERE dedupe_key = ?',
+      `pres:${entered.resident_id}`,
+    )!;
+    expect(jobAfter.due_at).toBe(lowUntil);
     // 原常驻连接仍持有控制权，可以正常发言
     const sayRes = await online.say('我还在线，没有被自检踢下线');
     expect(sayRes.status).toBe('completed');
