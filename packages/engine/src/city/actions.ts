@@ -1033,16 +1033,16 @@ export function resolvePendingOrder(
       const resolvedIngredientId =
         ingredientId ?? (kernel?.kind === 'food' || kernel?.kind === 'ingredient' ? kernel.item : null);
       const plan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-      const isHouseholdErrand = plan?.errand?.kind === 'grocery' && plan.errand.payer !== 'self';
-      // 关单后确认成功的家用买菜差事（显式 plan.errand 除 self 外，或内核经 visitAct 代行购买的 v5 食材）：
-      // 食材记为 returned 并通过幂等 order_completed 交内核补入公共冰箱，绝不同时存入城市储物柜造成双计。
+      // 仅在原访问明确记录家用买菜差事且付款方为 house 时启用公共入库补结算（order_completed + returned）；
+      // 严禁按商品类型（如 kind === 'ingredient'）推断付款账户，自费闲逛或未声明 house 付款一律保留个人储物柜归属。
+      const isHouseholdErrand = plan?.errand?.kind === 'grocery' && plan.errand.payer === 'house';
       const postCloseHomeGrocery = Boolean(
         visit &&
           visitClosed &&
           !resolvedGood?.assetId &&
           isCarryHome(itemTyp) &&
           resolvedIngredientId !== null &&
-          (isHouseholdErrand || (!plan?.errand && kernel?.kind === 'ingredient')),
+          isHouseholdErrand,
       );
       let resolvedItemId: string | null = null;
       if (resolvedGood?.assetId) {
@@ -1103,7 +1103,8 @@ export function resolvePendingOrder(
           all_pending_cleared: leftPending === 0,
           ...(meta.lineIndex !== undefined ? { line_index: meta.lineIndex } : {}),
           ...(kernel ? { kernel } : {}),
-          ...(isHouseholdErrand ? { errand: true as const, payer: 'house' as const } : {}),
+          errand: true,
+          payer: 'house',
         });
       }
     } else if (visitClosed) {

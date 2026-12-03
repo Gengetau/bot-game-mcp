@@ -757,13 +757,15 @@ describe('反例：schema 不是什么都放过', () => {
       },
     };
     expectValid('OutboxRecord', orderCompletedRec);
-    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'place', 'sku', 'type', 'ingredient_id', 'qty', 'yen', 'all_pending_cleared']) {
+    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'place', 'sku', 'type', 'ingredient_id', 'qty', 'yen', 'errand', 'payer', 'all_pending_cleared']) {
       const bad = clone(orderCompletedRec) as any;
       delete bad.payload[key];
       expectInvalid('OutboxRecord', bad);
     }
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, qty: 0 } });
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, yen: -1 } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, errand: false } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, payer: 'self' } });
     expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, all_pending_cleared: 'yes' } });
   });
 });
