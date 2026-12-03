@@ -728,5 +728,42 @@ describe('反例：schema 不是什么都放过', () => {
       ...settlementWithPurchases,
       purchases: [{ ...settlementWithPurchases.purchases[0], yen: -1 }],
     });
+
+    // OutboxOrderCompleted（关单后家用差事未决订单确认成功补结算事件）正反例
+    const orderCompletedRec = {
+      seq: 22,
+      visit_id: 'v-nia-errand-1',
+      kind: 'order_completed',
+      record_id: 'v-nia-errand-1:order_completed:ord_009',
+      occurred_at_ms: 1_794_904_000_000,
+      payload: {
+        actor_id: 'nia',
+        order_id: 'ord_009',
+        receipt_id: 'rcpt_009',
+        item_key: 'ord_009:1',
+        engine_item_id: 'it_009',
+        line_index: 1,
+        place: 'hiyorizaka:supermarket',
+        sku: 'milk',
+        type: 'milk',
+        ingredient_id: 'milk',
+        kernel: { kind: 'ingredient', item: 'milk' },
+        qty: 2,
+        yen: 520,
+        unit_price_yen: 260,
+        errand: true,
+        payer: 'house',
+        all_pending_cleared: true,
+      },
+    };
+    expectValid('OutboxRecord', orderCompletedRec);
+    for (const key of ['actor_id', 'order_id', 'receipt_id', 'item_key', 'place', 'sku', 'type', 'ingredient_id', 'qty', 'yen', 'all_pending_cleared']) {
+      const bad = clone(orderCompletedRec) as any;
+      delete bad.payload[key];
+      expectInvalid('OutboxRecord', bad);
+    }
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, qty: 0 } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, yen: -1 } });
+    expectInvalid('OutboxRecord', { ...orderCompletedRec, payload: { ...orderCompletedRec.payload, all_pending_cleared: 'yes' } });
   });
 });

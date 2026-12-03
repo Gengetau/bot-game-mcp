@@ -19,6 +19,7 @@ import {
   addPlain,
   addPlainToLocker,
   addPurchasedInstances,
+  addReturned,
   annotatePaperback,
   claimLockerDeposit,
   createLockerDeposit,
@@ -56,6 +57,7 @@ import {
   noteSpeech,
   openVisitOf,
   outboxActivityDone,
+  outboxOrderCompleted,
   outboxOrderRefunded,
   outboxPurchase,
   visitById,
@@ -63,6 +65,7 @@ import {
   wakeForChat,
   withReceipt,
   type BridgeReceipt,
+  type VisitPlan,
   type VisitRow,
 } from './visits.js';
 
@@ -190,7 +193,15 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
     hold(c, r.resident_id, total);
     insert('pending');
     c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
-    return { status: 'pending', reason: 'outcome_unknown', order_id: orderId, held_yen: total, purse_yen: wallet(c, r.resident_id).balance };
+    return {
+      status: 'pending',
+      reason: 'outcome_unknown',
+      order_id: orderId,
+      ...(visit && receiptId ? { receipt_id: receiptId } : {}),
+      ...(visit ? { item_key: `${orderId}:0` } : {}),
+      held_yen: total,
+      purse_yen: wallet(c, r.resident_id).balance,
+    };
   }
   insert('completed');
   ledger(c, `order:${orderId}`, 'purchase', good.assetId ? good.name : itemName(good.type), [[purseOf(r.resident_id), -total], [SHOPS, total]], visit?.visit_id ?? null);
@@ -852,6 +863,39 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
 
 // ───────────────────────── 结果未知的订单 ─────────────────────────
 
+/** 还原待确认订单的原始回执号与件标识：优先取差事 outbox(errand_completed)，次取桥接动作回执，最后回退 ord:<order_id>。 */
+function lookupPendingOrderMeta(
+  c: CityService,
+  visitId: string,
+  orderId: string,
+): { receiptId: string; itemKey: string; lineIndex?: number } {
+  for (const row of c.db.all<{ payload: string } & Row>(
+    "SELECT payload FROM bridge_outbox WHERE visit_id = ? AND kind = 'errand_completed' ORDER BY seq",
+    visitId,
+  )) {
+    const p = parseJson<{ pending?: Record<string, unknown>[] }>(row.payload, {});
+    if (!Array.isArray(p.pending)) continue;
+    const hit = p.pending.find((entry) => entry && entry.order_id === orderId);
+    if (hit) {
+      const receiptId = typeof hit.receipt_id === 'string' && hit.receipt_id ? hit.receipt_id : `ord:${orderId}`;
+      const lineIndex = typeof hit.line_index === 'number' && Number.isInteger(hit.line_index) && hit.line_index >= 0 ? hit.line_index : undefined;
+      const itemKey = typeof hit.item_key === 'string' && hit.item_key ? hit.item_key : `${orderId}:${lineIndex ?? 0}`;
+      return { receiptId, itemKey, ...(lineIndex !== undefined ? { lineIndex } : {}) };
+    }
+  }
+  for (const row of c.db.all<{ receipt_id: string; response: string } & Row>(
+    "SELECT receipt_id, response FROM bridge_receipts WHERE visit_id = ? AND op = 'act' ORDER BY rowid",
+    visitId,
+  )) {
+    const rec = parseJson<{ payload?: Record<string, unknown> }>(row.response, {});
+    const pl = rec.payload;
+    if (!pl || pl.order_id !== orderId) continue;
+    const itemKey = typeof pl.item_key === 'string' && pl.item_key ? pl.item_key : `${orderId}:0`;
+    return { receiptId: String(row.receipt_id), itemKey };
+  }
+  return { receiptId: `ord:${orderId}`, itemKey: `${orderId}:0` };
+}
+
 /**
  * 人工确认一笔结果未知的订单（对账之后由管理端调用，不自动）。
  * 支持在城期间与室友返家关单（reconcile / closed）后的跨关单平衡结算；settled 且尚未 release 的窗口返回 409 awaiting_release。
@@ -887,6 +931,28 @@ export function resolvePendingOrder(
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
       ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
+      const rawKernel = kernelItemOf(itemTyp);
+      const kernel =
+        rawKernel?.kind === 'wardrobe_asset'
+          ? resolvedGood?.assetId
+            ? { kind: 'wardrobe_asset', item: resolvedGood.assetId }
+            : null
+          : rawKernel;
+      const ingredientId = ingredientIdOf(itemTyp);
+      const resolvedIngredientId =
+        ingredientId ?? (kernel?.kind === 'food' || kernel?.kind === 'ingredient' ? kernel.item : null);
+      const plan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+      const isHouseholdErrand = plan?.errand?.kind === 'grocery' && plan.errand.payer !== 'self';
+      // 关单后确认成功的家用买菜差事（显式 plan.errand 除 self 外，或内核经 visitAct 代行购买的 v5 食材）：
+      // 食材记为 returned 并通过幂等 order_completed 交内核补入公共冰箱，绝不同时存入城市储物柜造成双计。
+      const postCloseHomeGrocery = Boolean(
+        visit &&
+          visitClosed &&
+          !resolvedGood?.assetId &&
+          isCarryHome(itemTyp) &&
+          resolvedIngredientId !== null &&
+          (isHouseholdErrand || (!plan?.errand && kernel?.kind === 'ingredient')),
+      );
       let resolvedItemId: string | null = null;
       if (resolvedGood?.assetId) {
         const ids = addPurchasedInstances(
@@ -902,25 +968,21 @@ export function resolvePendingOrder(
         resolvedItemId = ids[0] ?? null;
       } else if (visitClosed) {
         if (!isCarryHome(itemTyp)) addDisposed(c, r.resident_id, itemTyp, qty, visit!.visit_id);
+        else if (postCloseHomeGrocery) resolvedItemId = addReturned(c, r.resident_id, itemTyp, qty, visit!.visit_id);
         else addPlainToLocker(c, r.resident_id, itemTyp, qty, visit!.visit_id);
       } else {
         resolvedItemId = addPlain(c, r.resident_id, itemTyp, qty, visit?.visit_id ?? null, 'acquired');
       }
       if (visit && !visitClosed) {
-        const rawKernel = kernelItemOf(itemTyp);
-        const kernel =
-          rawKernel?.kind === 'wardrobe_asset'
-            ? resolvedGood?.assetId
-              ? { kind: 'wardrobe_asset', item: resolvedGood.assetId }
-              : null
-            : rawKernel;
-        const ingredientId = ingredientIdOf(itemTyp);
+        const meta = lookupPendingOrderMeta(c, visit.visit_id, orderId);
         outboxPurchase(c, visit, now, {
           what: goodLabel,
           yen: -yen,
           detail: {
             order_id: orderId,
-            item_key: `${orderId}:0`,
+            receipt_id: meta.receiptId,
+            item_key: meta.itemKey,
+            ...(meta.lineIndex !== undefined ? { line_index: meta.lineIndex } : {}),
             ...(resolvedItemId ? { engine_item_id: resolvedItemId } : {}),
             place: String(o.place_id),
             sku: String(o.sku),
@@ -931,6 +993,26 @@ export function resolvePendingOrder(
             ...(ingredientId ? { ingredient_id: ingredientId } : {}),
             resolved: true,
           },
+        });
+      } else if (visit && postCloseHomeGrocery) {
+        const meta = lookupPendingOrderMeta(c, visit.visit_id, orderId);
+        const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit.visit_id);
+        outboxOrderCompleted(c, visit, now, {
+          order_id: orderId,
+          receipt_id: meta.receiptId,
+          item_key: meta.itemKey,
+          engine_item_id: resolvedItemId!,
+          place: String(o.place_id),
+          sku: String(o.sku),
+          type: itemTyp,
+          ingredient_id: resolvedIngredientId!,
+          qty,
+          yen,
+          unit_price_yen: qty > 0 ? Math.round(yen / qty) : yen,
+          all_pending_cleared: leftPending === 0,
+          ...(meta.lineIndex !== undefined ? { line_index: meta.lineIndex } : {}),
+          ...(kernel ? { kernel } : {}),
+          ...(isHouseholdErrand ? { errand: true as const, payer: 'house' as const } : {}),
         });
       }
     } else if (visitClosed) {

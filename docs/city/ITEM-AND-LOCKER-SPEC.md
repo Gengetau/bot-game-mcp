@@ -192,7 +192,10 @@
 1. **若裁定为 `'completed'`（店家实际已成交）**：
    - `unhold(resident_id, order.yen)`；
    - 记平衡账 `cause_key = 'order:<order_id>'`：`acct:<resident_id> (-yen)` → `sys:shops (+yen)`；
-   - 发放商品：若该居民此刻在城（`in_city = 1`），物品入 `state = 'held'`；若该室友已返家不在城（访问已 `reconcile / closed`），若商品 `carry_home === false` 则直接记 `disposed`，否则直接入该居民城市储物柜（`state = 'locker'`，下次进城可取），绝不凭空丢物；
+   - 发放商品：若该居民此刻在城（`in_city = 1`），物品入 `state = 'held'`；若该室友已返家不在城（访问已 `reconcile / closed`）：
+     - 若商品 `carry_home === false` 则直接记 `disposed`；
+     - 若属于家用买菜差事（显式 `plan.errand.kind === 'grocery'` 且 `payer !== 'self'`，或内核经 `visitAct(buy)` 购买的 `mappings v5` 食材 `kind = 'ingredient'`），引擎直接将物品记为 `state = 'returned'`（**绝不同时存入城市储物柜**），并写入一条幂等 `bridge_outbox` **`order_completed`**（`record_id = '<visit_id>:order_completed:<order_id>'`，载荷含 `actor_id`、`order_id`、`receipt_id`、`item_key`、`engine_item_id`、`place`、`sku`、`type`、`ingredient_id`、`kernel`、`qty`、`yen`、`unit_price_yen`、`all_pending_cleared`），供内核逐件幂等补入公共冰箱并在 `all_pending_cleared === true` 时收口 `reconcile → closed`；
+     - 其余普通外出商品直接入该居民城市储物柜（`state = 'locker'`，下次进城可取），绝不凭空丢物；
    - 更新 `orders.status = 'completed'`。
 2. **若裁定为 `'failed'`（店家未成交，解锁退款）**：
    - `unhold(resident_id, order.yen)`，更新 `orders.status = 'failed'`；

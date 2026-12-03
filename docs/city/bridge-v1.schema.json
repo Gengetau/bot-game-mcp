@@ -2201,6 +2201,9 @@
           "$ref": "#/$defs/OutboxOrderRefunded"
         },
         {
+          "$ref": "#/$defs/OutboxOrderCompleted"
+        },
+        {
           "$ref": "#/$defs/OutboxActivityDone"
         },
         {
@@ -2223,7 +2226,7 @@
           "type": "string"
         },
         "record_id": {
-          "description": "形如 <visit_id>:e<n>（visit_settled 是 <visit_id>:settled；body_effect 的 record_id 等于 effect_id）。",
+          "description": "形如 <visit_id>:e<n>（visit_settled 是 <visit_id>:settled；order_refunded 是 <visit_id>:refund:<order_id>；order_completed 是 <visit_id>:order_completed:<order_id>；body_effect 的 record_id 等于 effect_id）。",
           "type": "string",
           "minLength": 1
         },
@@ -2372,6 +2375,23 @@
             },
             "payload": {
               "$ref": "#/$defs/OrderRefundedPayload"
+            }
+          }
+        }
+      ]
+    },
+    "OutboxOrderCompleted": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OutboxBase"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "order_completed"
+            },
+            "payload": {
+              "$ref": "#/$defs/OrderCompletedPayload"
             }
           }
         }
@@ -2623,6 +2643,93 @@
       "required": [
         "actor_id",
         "order_id",
+        "yen",
+        "all_pending_cleared"
+      ],
+      "additionalProperties": true
+    },
+    "OrderCompletedPayload": {
+      "description": "访问已关单（reconcile / closed）后，家用买菜差事结果未知的 pending 食材订单经管理端确认为 completed 时写入：record_id 为 <visit_id>:order_completed:<order_id>，引擎侧将该批食材记为 returned（绝不存入城市储物柜），内核按 record_id / (visit_id, receipt_id, item_key) 幂等补入公共冰箱；all_pending_cleared 为 true 时本次访问已无遗留未决订单。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "order_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engine_item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "place": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ingredient_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kernel": {
+          "$ref": "#/$defs/KernelItem"
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit_price_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errand": {
+          "type": "boolean"
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "house",
+            "self"
+          ]
+        },
+        "all_pending_cleared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actor_id",
+        "order_id",
+        "receipt_id",
+        "item_key",
+        "place",
+        "sku",
+        "type",
+        "ingredient_id",
+        "qty",
         "yen",
         "all_pending_cleared"
       ],

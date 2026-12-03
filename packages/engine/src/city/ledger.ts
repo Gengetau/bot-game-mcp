@@ -323,6 +323,25 @@ export function addDisposed(c: CityService, residentId: string, type: string, qt
   return itemId;
 }
 
+/** 直接记一笔返家关单后补确认并交回内核入库的食材（state = 'returned'，绝不同时存入城市储物柜）。 */
+export function addReturned(c: CityService, residentId: string, type: string, qty: number, visitId: string | null): string {
+  if (!Number.isInteger(qty) || qty <= 0) throw new Error('物品数量必须是正整数');
+  const now = c.now();
+  const itemId = c.id('it');
+  c.db.run(
+    "INSERT INTO items(item_id, owner_id, type, quantity, instance, origin_ref, origin_json, meta_json, borrowed_from, visit_id, state, created_at, updated_at) VALUES (?,?,?,?,0,NULL,NULL,NULL,NULL,?,'returned',?,?)",
+    itemId,
+    residentId,
+    type,
+    qty,
+    visitId,
+    now,
+    now,
+  );
+  logItem(c, { item_id: itemId, owner_id: residentId, type, origin_ref: null }, visitId, qty, 'acquired');
+  return itemId;
+}
+
 /** 结算确认（releaseVisit）时把身上未映射的物品转入储物柜；若在城期间已手动存入则不动。 */
 export function moveItemToLocker(c: CityService, itemId: string, at: number = c.now()): void {
   const row = c.db.get<ItemRow & Row>("SELECT * FROM items WHERE item_id = ? AND state = 'held'", itemId);
