@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "items": [
     {
       "kernel": {
@@ -394,6 +394,66 @@
         "item": "melon_soda"
       },
       "engine_type": "melon_soda",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_ramen"
+      },
+      "engine_type": "takeout_ramen",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_ramen_set"
+      },
+      "engine_type": "takeout_ramen_set",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_gyoza"
+      },
+      "engine_type": "takeout_gyoza",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_grilled_fish"
+      },
+      "engine_type": "bento_grilled_fish",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_karaage"
+      },
+      "engine_type": "bento_karaage",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_hamburg"
+      },
+      "engine_type": "bento_hamburg",
       "stack": true,
       "edible": true,
       "direction": "home"

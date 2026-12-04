@@ -25,7 +25,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.2';
+export const CITY_CATALOG_VERSION = 'toto-p3.3';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -363,6 +363,13 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'ramen', name: '拉面', kind: 'food', carry_home: false },
   { type: 'ramen_set', name: '拉面饺子套餐', kind: 'food', carry_home: false },
   { type: 'cake_set', name: '蛋糕套餐', kind: 'food', carry_home: false },
+  // ── v2.0c：6 种外卖餐点（与堂食餐点一致，carry_home: false；外卖走 house_inbox 交付内核） ──
+  { type: 'takeout_ramen', name: '出前酱油拉面', kind: 'food', carry_home: false },
+  { type: 'takeout_ramen_set', name: '出前拉面饺子套餐', kind: 'food', carry_home: false },
+  { type: 'takeout_gyoza', name: '煎饺（6个）', kind: 'food', carry_home: false },
+  { type: 'bento_grilled_fish', name: '烤鱼便当', kind: 'food', carry_home: false },
+  { type: 'bento_karaage', name: '炸鸡便当', kind: 'food', carry_home: false },
+  { type: 'bento_hamburg', name: '汉堡排便当', kind: 'food', carry_home: false },
 ];
 
 export const ITEM_TYPES: readonly ItemType[] = [
@@ -460,6 +467,26 @@ export type PlaceType =
 /** 雨天策略：none 不受影响；notice 照常开放但提示；closed 下雨时关闭（已经在里面的人不赶，只是不能再进） */
 export type RainPolicy = 'none' | 'notice' | 'closed';
 
+/** 外卖配送配置（V2.0c；字段结构预留，方便 V2.1 迁移成 { kind: 'delivery', ... } 地点能力） */
+export interface DeliverySpec {
+  /** 送餐营业时段（世界时区 HH:MM，左闭右开 [open, close)） */
+  hours: readonly { open: string; close: string }[];
+  /** 可选每周送餐公休日（0 = 周日 … 6 = 周六；未设时继承地点的 closedWeekdays） */
+  closedWeekdays?: readonly number[];
+  /** 可配送菜单（独立于店内 goods，不改变城内堂食货架） */
+  goods: readonly Good[];
+  /** 配送费（整数日元） */
+  deliveryFeeYen: number;
+  /** 起送门槛（菜价合计，不含配送费，整数日元） */
+  minOrderYen: number;
+  /** 每单总份数上限 */
+  maxItems: number;
+  /** 晴天/无雨时的送达耗时范围（分钟，闭区间 [min, max]） */
+  etaMinutes: { min: number; max: number };
+  /** 下雨时额外增加的送达分钟数 */
+  rainDelayMinutes: number;
+}
+
 export interface Place {
   id: string;
   area: AreaId;
@@ -479,6 +506,8 @@ export interface Place {
   walkMinutes: number;
   rain: RainPolicy;
   goods: Good[];
+  /** 外卖送餐配置（V2.0c；预留给 V2.1 能力注册表 { kind: 'delivery' }） */
+  delivery?: DeliverySpec;
   /** 这里能做的动作（给视图看的提示；真正的判定在动作处理器里） */
   actions: string[];
   blurb: string;
@@ -611,6 +640,19 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'korokke', type: 'korokke', name: '可乐饼', priceYen: 120 },
       { sku: 'grilled_fish_set', type: 'grilled_fish_set', name: '烤鱼定食', priceYen: 800 },
     ],
+    delivery: {
+      hours: [{ open: '10:30', close: '19:30' }],
+      goods: [
+        { sku: 'bento_grilled_fish', type: 'bento_grilled_fish', name: '烤鱼便当', priceYen: 850 },
+        { sku: 'bento_karaage', type: 'bento_karaage', name: '炸鸡便当', priceYen: 800 },
+        { sku: 'bento_hamburg', type: 'bento_hamburg', name: '汉堡排便当', priceYen: 900 },
+      ],
+      deliveryFeeYen: 300,
+      minOrderYen: 1500,
+      maxItems: 8,
+      etaMinutes: { min: 20, max: 30 },
+      rainDelayMinutes: 10,
+    },
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '从站前一路延伸到坡脚的老商店街，八百屋、鲜鱼摊、炸物铺和小食堂挨在一起，傍晚最有烟火气。',
     source: 'fictional',
@@ -660,6 +702,22 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'ramen', type: 'ramen', name: '拉面', priceYen: 950 },
       { sku: 'ramen_set', type: 'ramen_set', name: '拉面饺子套餐', priceYen: 1200 },
     ],
+    delivery: {
+      hours: [
+        { open: '11:00', close: '13:30' },
+        { open: '17:00', close: '21:30' },
+      ],
+      goods: [
+        { sku: 'takeout_ramen', type: 'takeout_ramen', name: '出前酱油拉面', priceYen: 1050 },
+        { sku: 'takeout_ramen_set', type: 'takeout_ramen_set', name: '出前拉面饺子套餐', priceYen: 1300 },
+        { sku: 'takeout_gyoza', type: 'takeout_gyoza', name: '煎饺（6个）', priceYen: 450 },
+      ],
+      deliveryFeeYen: 300,
+      minOrderYen: 1500,
+      maxItems: 8,
+      etaMinutes: { min: 25, max: 35 },
+      rainDelayMinutes: 10,
+    },
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '挂着藏青暖帘的窄门面拉面店，吧台后一直冒着热汤白气，分午市与晚市两段营业。',
     source: 'fictional',
@@ -1296,6 +1354,8 @@ export const publicPlace = (id: string): Place | undefined => {
   return p && !p.hidden ? p : undefined;
 };
 export const publicPlaces = (): Place[] => PLACES.filter((p) => !p.hidden);
+/** 支持外卖配送的公开地点。 */
+export const deliveryPlaces = (): Place[] => PLACES.filter((p) => !p.hidden && Boolean(p.delivery));
 
 // ───────────────────────── 行程规划（纯函数） ─────────────────────────
 
@@ -1404,6 +1464,15 @@ export function openAt(p: Place, minuteOfDay: number, weekday?: number): boolean
   }
   if (!p.hours) return true;
   return inTimeWindow(p.hours, minuteOfDay);
+}
+
+/** 配送时段判断：按 delivery.hours 与 delivery.closedWeekdays（未设则继承地点 closedWeekdays）判定。 */
+export function deliveryOpenAt(p: Place, minuteOfDay: number, weekday?: number): boolean {
+  const d = p.delivery;
+  if (!d || d.hours.length === 0) return false;
+  const closedDays = d.closedWeekdays ?? p.closedWeekdays;
+  if (weekday !== undefined && closedDays?.includes(weekday)) return false;
+  return d.hours.some((w) => inTimeWindow(w, minuteOfDay));
 }
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
@@ -1536,6 +1605,40 @@ export function validateCatalog(): string[] {
     for (const g of p.goods) {
       if (!ITEM_BY_TYPE.has(g.type)) problems.push(`地点 ${p.id} 的商品 ${g.sku} 的物品类型不存在`);
       if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的商品 ${g.sku} 价格不是正整数日元`);
+    }
+    if (p.delivery !== undefined) {
+      const d = p.delivery;
+      if (d.hours.length === 0) problems.push(`地点 ${p.id} 的配送时段不能为空`);
+      for (const w of d.hours) {
+        if (!w || !validClock(w.open) || !validClock(w.close) || w.open === w.close) {
+          problems.push(`地点 ${p.id} 的配送时段格式不对`);
+        }
+      }
+      if (d.closedWeekdays !== undefined) {
+        for (const day of d.closedWeekdays) {
+          if (!Number.isInteger(day) || day < 0 || day > 6) {
+            problems.push(`地点 ${p.id} 的配送公休日星期值不对：${String(day)}`);
+          }
+        }
+      }
+      if (d.goods.length === 0) problems.push(`地点 ${p.id} 的配送菜单不能为空`);
+      dup(d.goods.map((g) => g.sku), `地点 ${p.id} 的配送菜品`);
+      for (const g of d.goods) {
+        if (!ITEM_BY_TYPE.has(g.type)) problems.push(`地点 ${p.id} 的配送菜品 ${g.sku} 的物品类型不存在`);
+        if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的配送菜品 ${g.sku} 价格不是正整数日元`);
+      }
+      if (!Number.isInteger(d.deliveryFeeYen) || d.deliveryFeeYen < 0) problems.push(`地点 ${p.id} 的配送费不对`);
+      if (!Number.isInteger(d.minOrderYen) || d.minOrderYen < 0) problems.push(`地点 ${p.id} 的起送金额不对`);
+      if (!Number.isInteger(d.maxItems) || d.maxItems <= 0) problems.push(`地点 ${p.id} 的每单份数上限不对`);
+      if (
+        !Number.isInteger(d.etaMinutes.min) ||
+        !Number.isInteger(d.etaMinutes.max) ||
+        d.etaMinutes.min <= 0 ||
+        d.etaMinutes.max < d.etaMinutes.min
+      ) {
+        problems.push(`地点 ${p.id} 的送达时长区间不对`);
+      }
+      if (!Number.isInteger(d.rainDelayMinutes) || d.rainDelayMinutes < 0) problems.push(`地点 ${p.id} 的雨天加时不对`);
     }
     if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
   }

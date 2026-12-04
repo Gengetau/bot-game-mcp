@@ -68,6 +68,7 @@ import {
 } from './residents.js';
 import type { CityService } from './service.js';
 import { stampBookView } from './stamps.js';
+import { createTakeoutOrder, getTakeoutOrder, readHouseInbox, takeoutMenu, takeoutReconcileSummary } from './takeout.js';
 import { areHouseTracesEnabled, cityPulseView, readTraceReplies } from './traces.js';
 import { SELF_VIEW_MAX_BYTES, chatHistory, publicCityView, routePreview, selfView } from './views.js';
 import { BRIDGE_PROTOCOL, abortVisit, commitVisit, describeVisit, prepareVisit, readOutbox, releaseVisit, requestReturn } from './visits.js';
@@ -958,8 +959,28 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/visits/:id/release', sync((req) => releaseVisit(c, visitId(req), body(req))));
   bridge.get('/visits/:id', sync((req) => describeVisit(c, visitId(req))));
   bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c) })));
-  bridge.get('/reconcile', sync(() => ({ reports: latestReconcile(c, 10) })));
+  bridge.get('/reconcile', sync(() => ({ reports: latestReconcile(c, 10), takeout: takeoutReconcileSummary(c) })));
   bridge.get('/pulse', sync(() => cityPulseView(c)));
+  // V2.0c 外卖与室友家域收件流（house-inbox 不受外卖开关限制）
+  bridge.get('/takeout/menu', sync(() => takeoutMenu(c)));
+  bridge.post('/takeout/orders', sync((req) => createTakeoutOrder(c, body(req))));
+  bridge.get('/takeout/orders/:id', sync((req) => getTakeoutOrder(c, String(req.params.id ?? ''))));
+  bridge.get(
+    '/house-inbox',
+    sync((req) => {
+      const afterRaw = req.query.after_seq;
+      const afterSeq = afterRaw === undefined || afterRaw === '' ? 0 : Number(afterRaw);
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+        throw cityBadRequest('after_seq 必须是非负整数。', 'bad_after_seq');
+      }
+      const limitRaw = req.query.limit;
+      const limitNum = limitRaw === undefined || limitRaw === '' ? 50 : Number(limitRaw);
+      if (!Number.isSafeInteger(limitNum) || limitNum < 1 || limitNum > 200) {
+        throw cityBadRequest('limit 必须是 1 到 200 之间的整数。', 'bad_limit');
+      }
+      return readHouseInbox(c, afterSeq, limitNum);
+    }),
+  );
   bridge.get(
     '/traces/replies',
     sync((req) => {

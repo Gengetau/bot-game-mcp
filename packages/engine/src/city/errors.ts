@@ -141,6 +141,20 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '这个 request_id 已经用于另一个不同的动作；新动作请换用新的 request_id 或省略该字段。' };
     case 'control_lost':
       return { fix: '另一个客户端正在控制这位居民：请停止写入；若确认由本客户端接管，请显式调用 claim_control。' };
+    case 'disabled':
+      return { fix: '当前外卖开关未开启，请在配置中开启 city.takeout.enabled 后再下单。' };
+    case 'closed':
+      return { fix: '该店当前不在送餐时段，请先查询 GET /city/bridge/v1/takeout/menu 确认送餐时段。' };
+    case 'below_minimum':
+      return { fix: '菜价合计未达到起送金额（不含配送费），请增加菜品后再下单。' };
+    case 'too_many':
+      return { fix: '单笔外卖总份数超过上限，请减少份数后再下单。' };
+    case 'bad_item':
+      return { fix: '所选店铺不支持配送或存在不属于该店的菜品，一单仅限同一家店的配送菜单。' };
+    case 'unknown_resident':
+      return { fix: '外卖一期仅支持已登记的小屋室友，请核对 resident_id。' };
+    case 'no_such_takeout_order':
+      return { fix: '找不到这笔外卖订单，请检查 takeout_id。' };
     default:
       break;
   }

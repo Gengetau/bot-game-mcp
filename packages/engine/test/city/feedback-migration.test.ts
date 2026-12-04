@@ -4,11 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { CITY_SCHEMA, CITY_SCHEMA_VERSION } from '../../src/city/db.js';
 import { setFeedbackStatus, showFeedback } from '../../src/city/feedback.js';
 import { SqliteDb } from '../../src/core/sqlite.js';
 import { T0, makeCity } from './helpers.js';
+
+// 本测试专门校验 v6↔v7 反馈迁移，将 openCityDb 固定在 v7 避免被后续 v8 迁移干扰。
+vi.mock('../../src/city/db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/city/db.js')>();
+  const { SqliteDb: RealSqliteDb } = await import('../../src/core/sqlite.js');
+  return {
+    ...actual,
+    openCityDb: (path: string) => new RealSqliteDb(path, { ...actual.CITY_SCHEMA, migrations: actual.CITY_SCHEMA.migrations.slice(0, 7) }),
+  };
+});
 
 const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
 const oldSchema = { ...CITY_SCHEMA, migrations: CITY_SCHEMA.migrations.slice(0, 6) };
@@ -52,7 +62,7 @@ it('6→7→6→7：保留茶屋、留痕和反馈，并继续原编号和提交
 
     expect(() => run()).toThrow(/栈顶/);
     const latest = makeCity({ dbPath: file });
-    expect(CITY_SCHEMA_VERSION).toBe(7);
+    expect(CITY_SCHEMA_VERSION).toBe(8);
     expect(latest.c.db.userVersion()).toBe(7);
     expect(snapshot(latest.c.db, core)).toEqual(v6Core);
     const first = latest.bot('Fixture A');

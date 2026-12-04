@@ -3,11 +3,12 @@
  *
  * 引擎能自己核对的不变量：
  *  1. 全部账户余额之和为零（复式记账）。
- *  2. 桥接系统账户余额 = Σ(已交回的访问：带回的钱 − 带出的钱) − Σ(已交接还没交回的访问：带出的钱)。
+ *  2. 桥接系统账户余额 = Σ(已交回的访问：带回的钱 − 带出的钱) − Σ(已交接还没交回的访问：带出的钱) − Σ(未退款外卖：总价)。
  *  3. 每次已交回的访问：出门入账、回家扣回两笔都在，金额对得上。
  *  4. 室友不在访问里的时候，随身钱包里只剩被结果未知的交易锁住的钱，而且等于她名下 pending 订单的合计。
  *  5. 带着内核来历（origin_ref）的物品只会在进行中的访问里处于 held 状态。
  *  6. 被锁住的钱 = pending 订单合计（所有居民）。
+ *  7. 外卖订单：每笔 takeout_orders 都有对应的扣款分录（bridge:ai-house → sys:shops）和 orders 行，failed 订单有对应冲账分录。
  * 另外列出要人处理的事（不算错误）：到家很久还没被内核确认的访问、留着寄存包裹或 pending 订单的访问。
  * 内核那一侧的核对（家里的钱和带出带回对不对得上）由内核做，两边按 visit_id 对。
  */
@@ -15,6 +16,7 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { BRIDGE, accountBalance, ledgerImbalance, purseOf } from './ledger.js';
 import type { CityService } from './service.js';
+import { checkTakeoutReconcile, type TakeoutReconcileSummary } from './takeout.js';
 
 export interface ReconcileFinding {
   level: 'error' | 'info';
@@ -28,6 +30,8 @@ export interface ReconcileReport {
   trigger: string;
   ok: boolean;
   findings: ReconcileFinding[];
+  /** 外卖对账汇总（实时跑出的报告包含该节，历史库行可缺省） */
+  takeout?: TakeoutReconcileSummary;
 }
 
 /** 跑一次对账并写报告。在调用方的事务里（或自己开一个）。 */
@@ -74,6 +78,9 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
       "SELECT COALESCE(SUM(e.delta), 0) FROM ledger_entries e JOIN ledger_transactions t ON t.transaction_id = e.transaction_id WHERE t.kind = 'order_refund' AND e.account_id = ?",
       BRIDGE,
     );
+    // 外卖一节：核对每笔外卖订单的扣款、冲账与 orders 记录，并将未退款外卖净额计入桥接池期望余额
+    const takeoutCheck = checkTakeoutReconcile(c, err);
+    expectedBridge += takeoutCheck.expectedBridgeDelta;
     const bridge = accountBalance(c, BRIDGE);
     if (bridge !== expectedBridge) err('bridge_balance_mismatch', { expected: expectedBridge, found: bridge });
 
@@ -135,7 +142,7 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
     const ok = !findings.some((f) => f.level === 'error');
     const { lastInsertRowid } = c.db.run('INSERT INTO reconcile_reports(ran_at, trigger, ok, findings_json) VALUES (?,?,?,?)', now, trigger, ok ? 1 : 0, JSON.stringify(findings));
     if (!ok) c.log(`[city] 对账发现不一致（${trigger}）：${findings.filter((f) => f.level === 'error').map((f) => f.code).join('、')}`);
-    return { report_id: Number(lastInsertRowid), ran_at_ms: now, trigger, ok, findings };
+    return { report_id: Number(lastInsertRowid), ran_at_ms: now, trigger, ok, findings, takeout: takeoutCheck.summary };
   });
 }
 

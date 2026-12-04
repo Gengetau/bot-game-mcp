@@ -47,6 +47,8 @@ export interface CityOptions {
   publicUrl?: string | null;
   /** 是否开启本机试玩登录（仅隔离测试环境开启） */
   devLogin?: boolean;
+  /** 外卖功能开关（V2.0c，来自配置 city.takeout.enabled；未设时回退 params.takeoutEnabled，默认关） */
+  takeout?: { enabled?: boolean };
 }
 
 export interface CityResident {
@@ -80,6 +82,7 @@ export type CityJobHandler = (payload: Record<string, any>, job: CityJobRow, now
 export const CITY_JOB_PRIORITY: Record<string, number> = {
   trip_leg: 1,
   visit_return: 2,
+  takeout_deliver: 2,
   presence_expire: 3,
   locker_expire: 4,
   venue_table_tick: 4,
@@ -103,8 +106,8 @@ export interface CityStreamRead {
 
 const ID_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
 const MAX_JOB_ATTEMPTS = 5;
-/** 这几类作业搁置了就有人永远停在路上或回不了家：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
-const MUST_COMPLETE_JOBS = new Set(['trip_leg', 'visit_return']);
+/** 这几类作业搁置了就有人永远停在路上、回不了家或外卖悬空不送也不退：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
+const MUST_COMPLETE_JOBS = new Set(['trip_leg', 'visit_return', 'takeout_deliver']);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
 export class CityService {
@@ -119,6 +122,7 @@ export class CityService {
   readonly fetchWeather: WeatherFetcher | null | undefined;
   readonly publicUrl: string | null;
   readonly devLogin: boolean;
+  readonly takeoutEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
@@ -158,6 +162,7 @@ export class CityService {
     this.fetchWeather = opts.fetchWeather;
     this.publicUrl = opts.publicUrl ?? null;
     this.devLogin = Boolean(opts.devLogin);
+    this.takeoutEnabled = Boolean(opts.takeout?.enabled ?? this.params.takeoutEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
