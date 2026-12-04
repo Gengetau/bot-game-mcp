@@ -145,7 +145,14 @@ interface TakeoutOrderRow {
   failed_at: number | null;
 }
 
-/** 当前数据库是否包含 v8 外卖与家域收件表（兼容测试中锁死旧 schema v6/v7 的套件）。 */
+/** 当前数据库是否包含外卖与家域收件表（含从 v8 降回 v7 后保留的休眠表，便于桥接回退版 v7 识别历史外卖账目）。 */
+export function hasTakeoutTables(c: CityService): boolean {
+  return (
+    c.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('takeout_orders', 'house_inbox')") === 2
+  );
+}
+
+/** 当前数据库是否处于 schema v8 及以上（兼容测试中锁死旧 schema v6/v7 的套件）。 */
 export function hasTakeoutSchema(c: CityService): boolean {
   return c.db.userVersion() >= 8;
 }
@@ -631,9 +638,9 @@ export function installTakeout(c: CityService): void {
 
 // ───────────────────────── 每日对账外卖一节 ─────────────────────────
 
-/** 统计外卖订单汇总（供每日对账与 GET /city/bridge/v1/reconcile 返回）。 */
+/** 统计外卖订单汇总（供每日对账与 GET /city/bridge/v1/reconcile 返回；降级至 v7 后若保留历史表仍可读出）。 */
 export function takeoutReconcileSummary(c: CityService): TakeoutReconcileSummary {
-  if (!hasTakeoutSchema(c)) {
+  if (!hasTakeoutTables(c)) {
     return { total_orders: 0, pending: 0, delivered: 0, failed: 0, charged_yen: 0, refunded_yen: 0, net_yen: 0 };
   }
   const rows = c.db.all<{ status: string; total_yen: number }>('SELECT status, total_yen FROM takeout_orders');
@@ -665,6 +672,8 @@ export function takeoutReconcileSummary(c: CityService): TakeoutReconcileSummary
 
 /**
  * 核对所有外卖订单与账本、orders 表的一致性，返回期望的 bridge:ai-house 外卖净变动额与汇总。
+ * 即使数据库已通过 --to 7 回拨到 user_version = 7，只要保留了历史 takeout_orders 表仍照常核对并计入净额，
+ * 让识别历史外卖净额的桥接回退版 v7 对账不报 bridge_balance_mismatch。
  */
 export function checkTakeoutReconcile(
   c: CityService,
@@ -679,7 +688,12 @@ export function checkTakeoutReconcile(
     refunded_yen: 0,
     net_yen: 0,
   };
-  if (!hasTakeoutSchema(c)) {
+  if (!hasTakeoutTables(c)) {
+    for (const tx of c.db.all<{ cause_key: string; kind: string }>(
+      "SELECT cause_key, kind FROM ledger_transactions WHERE kind IN ('takeout_order', 'takeout_refund')",
+    )) {
+      err('takeout_orphan_ledger', { cause_key: tx.cause_key, kind: tx.kind });
+    }
     return { expectedBridgeDelta: 0, summary: empty };
   }
 

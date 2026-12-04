@@ -871,7 +871,7 @@ describe('V2.0c 6：隐私隔离（城里其他人完全不可见）', () => {
 });
 
 describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () => {
-  it('v7 升级到 v8，存在 pending 外卖时拒绝 --to 7，终态后可无损降回 v7 并在再升 v8 时延续 seq', () => {
+  it('v7 升级到 v8，存在 pending/未消费 house_inbox/已送达净额时按门禁拦截，确认后降回 v7 并在再升 v8 时延续 seq', () => {
     const dir = makeTmpDir('takeout-mig-');
     const file = join(dir, 'city.db');
     const v7Schema = { ...CITY_SCHEMA, migrations: CITY_SCHEMA.migrations.slice(0, 7) };
@@ -912,10 +912,36 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     // 旧 v7 引擎拒绝直接打开 v8 库
     expect(() => new SqliteDb(file, v7Schema)).toThrow(/比这个程序认识的（7）新/);
 
-    // dry-run + 正式 --to 7 降级
-    expect(runDowngrade('--dry-run')).toMatchObject({ ok: true, dry_run: true, from_version: 8, to_version: 7 });
-    const rolled = runDowngrade();
-    expect(rolled).toMatchObject({ ok: true, from_version: 8, to_version: 7, takeout_preserved: true });
+    // 终态已写 house_inbox 但内核未消费（缺 --kernel-inbox-seq 或 < 1）-> 拒绝
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '7'], { stdio: 'pipe' })).toThrow();
+    expect(() =>
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '7', '--kernel-inbox-seq', '0'], { stdio: 'pipe' }),
+    ).toThrow();
+    // 存在已送达净额但未声明桥接回退版 v7（缺 --v7-takeout-ledger-compat）-> 阻止退回原版 v7
+    expect(() =>
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '7', '--kernel-inbox-seq', '1'], { stdio: 'pipe' }),
+    ).toThrow();
+
+    // 确认内核消费至 seq=1 且面向识别历史外卖净额的桥接回退版 v7：dry-run + 正式 --to 7 放行
+    expect(runDowngrade('--kernel-inbox-seq', '1', '--v7-takeout-ledger-compat', '--dry-run')).toMatchObject({
+      ok: true,
+      dry_run: true,
+      from_version: 8,
+      to_version: 7,
+      last_inbox_seq: 1,
+      kernel_inbox_seq: 1,
+      v7_takeout_ledger_compat: true,
+    });
+    const rolled = runDowngrade('--kernel-inbox-seq', '1', '--v7-takeout-ledger-compat');
+    expect(rolled).toMatchObject({
+      ok: true,
+      from_version: 8,
+      to_version: 7,
+      takeout_preserved: true,
+      last_inbox_seq: 1,
+      kernel_inbox_seq: 1,
+      v7_takeout_ledger_compat: true,
+    });
 
     const backup = new DatabaseSync(rolled.backup, { readOnly: true });
     expect(backup.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
