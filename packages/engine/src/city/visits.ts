@@ -122,6 +122,7 @@ export interface VisitPlan {
   handover?: VisitHandover;
   station_dwell_minutes?: number;
   errand?: VisitErrand;
+  owner_date_id?: string;
 }
 
 export function visitById(c: CityService, visitId: string): VisitRow | undefined {
@@ -1172,6 +1173,24 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
         ...(autoReturn !== undefined ? { auto_return: autoReturn } : {}),
       };
     }
+    const parseOwnerDateId = (raw: unknown): string | undefined => {
+      if (raw === undefined || raw === null) return undefined;
+      if (typeof raw !== 'string') {
+        throw cityBadRequest('owner_date_id 必须是 1~120 字符的非空字符串。', 'bad_owner_date_id');
+      }
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 120) {
+        throw cityBadRequest('owner_date_id 必须是 1~120 字符的非空字符串。', 'bad_owner_date_id');
+      }
+      return trimmed;
+    };
+    const topOwnerDateId = parseOwnerDateId(body.owner_date_id);
+    const planOwnerDateId = parseOwnerDateId(plan.owner_date_id);
+    if (topOwnerDateId !== undefined && planOwnerDateId !== undefined && topOwnerDateId !== planOwnerDateId) {
+      throw cityBadRequest('顶层 owner_date_id 与 plan.owner_date_id 不一致。', 'bad_owner_date_id');
+    }
+    const ownerDateId = topOwnerDateId ?? planOwnerDateId;
+
     const open = c.db.get<{ visit_id: string }>("SELECT visit_id FROM visits WHERE actor_id = ? AND state IN ('prepared','active','returning','settling','settled')", member.actor_id);
     if (open) throw cityConflict('这位室友还有一次没结束的访问。', 'visit_open', { visit_id: open.visit_id });
     const storedPlan: VisitPlan = {
@@ -1181,6 +1200,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       ...(handover !== undefined ? { handover } : {}),
       ...(stationDwell !== undefined ? { station_dwell_minutes: stationDwell } : {}),
       ...(errand !== undefined ? { errand } : {}),
+      ...(ownerDateId !== undefined ? { owner_date_id: ownerDateId } : {}),
     };
     c.db.run(
       `INSERT INTO visits(visit_id, actor_id, resident_id, state, protocol, vocab_version, city_catalog_version, mappings_version, carry_yen, carry_items_json, plan_json, source_hold_ref, return_by_ms, prepared_at)

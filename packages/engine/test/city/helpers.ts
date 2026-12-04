@@ -54,6 +54,7 @@ export interface CityTestOpts {
   seed?: string;
   params?: Record<string, unknown>;
   takeout?: { enabled?: boolean };
+  ownerDates?: { enabled?: boolean };
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -131,6 +132,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     fetchWeather: 'fetchWeather' in opts ? opts.fetchWeather : (opts.params as { weatherSource?: string } | undefined)?.weatherSource === 'qingkong' ? undefined : null,
     ...(opts.params ? { params: opts.params } : {}),
     ...(opts.takeout ? { takeout: opts.takeout } : {}),
+    ...(opts.ownerDates ? { ownerDates: opts.ownerDates } : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);

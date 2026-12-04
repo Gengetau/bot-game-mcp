@@ -5,7 +5,7 @@
   "description": "小屋内核与晴空都城市引擎之间的桥接接口（服务器到服务器，前缀 /city/bridge/v1，Bearer 密钥）。本文件描述引擎当前实现的请求、回执、outbox 记录、结算清单和失败码。通用约定：1）request_id 必须匹配 ^[\\w.:-]{8,160}$，重试用同一个；2）payload_hash 可选，是「请求体去掉 request_id 和 payload_hash 之后」的规范化 JSON（键按字典序、无空白）的 SHA-256 十六进制，对不上返回 400 BAD_REQUEST / payload_hash_mismatch；3）桥接回执永久保存：同一个 request_id + 同样的内容返回原回执并带 replayed: true，同一个 request_id + 不同内容返回 409 CONFLICT / request_conflict；4）执行失败不留回执，修正后可以用同一个 request_id 再试；5）所有时间是 UTC 毫秒整数；6）outbox 按 seq 递增，内核按 record_id 去重。",
   "type": "object",
   "x-protocol": "city-bridge/1",
-  "x-mappings-version": 6,
+  "x-mappings-version": 7,
   "x-endpoints": [
     {
       "method": "GET",
@@ -317,6 +317,200 @@
         "UNAUTHENTICATED",
         "RATE_LIMITED"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/principal",
+      "request": {
+        "$ref": "#/$defs/OwnerPrincipalRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerPrincipalResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/owner/wallet",
+      "query": {
+        "owner_id": "主人居民编号（可选；仅存在一位主人主体或默认 house 主人时可省略）"
+      },
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/OwnerWalletResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/wallet/topup",
+      "request": {
+        "$ref": "#/$defs/OwnerWalletTopupRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerWalletTopupResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/owner/venues",
+      "query": {
+        "date": "查询日期 YYYY-MM-DD（世界时区 JST，默认当日）"
+      },
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/OwnerVenuesResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "CONFLICT",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/owner/reservations/{id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations/{id}/confirm",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationConfirmRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations/{id}/cancel",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationCancelRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations/{id}/arrive",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationActionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations/{id}/finish",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationActionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "PRECONDITION_FAILED",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/gifts",
+      "request": {
+        "$ref": "#/$defs/OwnerGiftCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerGiftReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "PRECONDITION_FAILED",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
     }
   ],
   "$defs": {
@@ -511,6 +705,12 @@
         },
         "errand": {
           "$ref": "#/$defs/VisitErrand"
+        },
+        "owner_date_id": {
+          "description": "V2.0d 主人邀约关联编号（可选）；携带后到达对应预约餐厅时自动引导进入包间。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
         }
       },
       "required": [
@@ -537,9 +737,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（当前锁定为 6），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（当前锁定为 7），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "const": 6
+          "const": 7
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -600,6 +800,12 @@
         "source_hold_ref": {
           "description": "内核侧冻结（T1）的引用，只记录（最多 160 字符）。",
           "type": "string"
+        },
+        "owner_date_id": {
+          "description": "V2.0d 主人邀约关联编号（可选，也可置于 plan.owner_date_id；两处同传时须一致）。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
         }
       },
       "required": [
@@ -1612,7 +1818,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "const": 6
+          "const": 7
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -3933,6 +4139,9 @@
         },
         "takeout": {
           "$ref": "#/$defs/TakeoutReconcileSummary"
+        },
+        "owner_dates": {
+          "$ref": "#/$defs/OwnerDatesReconcileSummary"
         }
       },
       "required": [
@@ -3944,7 +4153,7 @@
       ]
     },
     "ReconcileResponse": {
-      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖对账汇总。",
+      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖与主人邀约对账汇总。",
       "type": "object",
       "properties": {
         "reports": {
@@ -3955,6 +4164,9 @@
         },
         "takeout": {
           "$ref": "#/$defs/TakeoutReconcileSummary"
+        },
+        "owner_dates": {
+          "$ref": "#/$defs/OwnerDatesReconcileSummary"
         }
       },
       "required": [
@@ -3962,12 +4174,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品与效果映射表（当前锁定 version = 6），和 docs/city/mappings.json 同内容。",
+      "description": "物品与效果映射表（当前锁定 version = 7），和 docs/city/mappings.json 同内容。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "const": 6
+          "const": 7
         },
         "items": {
           "type": "array",
@@ -4944,7 +5156,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，不受外卖开关影响，V2.0c 承载 takeout_delivered / takeout_failed，后续 V2.2+ 扩展其他 kind。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，不受外卖或主人邀约开关影响；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，后续版本继续扩展其他 kind。",
       "type": "object",
       "properties": {
         "seq": {
@@ -5032,6 +5244,858 @@
         "charged_yen",
         "refunded_yen",
         "net_yen"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerDatesReconcileSummary": {
+      "description": "V2.0d 主人邀约与礼物账目对账汇总。",
+      "type": "object",
+      "properties": {
+        "topup_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "topup_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "settled_dates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settled_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "gift_orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gift_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "owner_balance_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "topup_count",
+        "topup_yen",
+        "settled_dates",
+        "settled_yen",
+        "gift_orders",
+        "gift_yen",
+        "owner_balance_yen"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerPrincipalRequest": {
+      "description": "POST /owner/principal：创建或复用 owner-bridge 主人主体与钱包，并关联任意城内居民（支持 resident_id 或小屋 actor_id）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "display_name": {
+          "description": "主人在包间内展示的名称（单行净化，1..24 字符）。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "resident_ids": {
+          "description": "要关联的居民编号列表（接受任意城内 resident_id 或小屋 actor_id，非空且不重复）。",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "subject": {
+          "description": "可选的 owner-bridge 主体标识；省略时按关联居民类型自动确定。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "owner_id": {
+          "description": "可选：复用既有 owner-bridge 主人居民编号追加关联。",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "request_id",
+        "display_name",
+        "resident_ids"
+      ]
+    },
+    "OwnerPrincipalResponse": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "principal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "linked_resident_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "balance_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "request_id",
+        "owner_id",
+        "principal_id",
+        "display_name",
+        "resident_ids",
+        "linked_resident_ids",
+        "balance_yen",
+        "created"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerWalletResponse": {
+      "description": "GET /owner/wallet：查询主人虚拟钱包余额与关联居民；主人邀约开关关闭时也允许只读查询。",
+      "type": "object",
+      "properties": {
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "balance_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "held_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "available_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "linked_resident_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "owner_id",
+        "display_name",
+        "balance_yen",
+        "held_yen",
+        "available_yen",
+        "linked_resident_ids"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerWalletTopupRequest": {
+      "description": "POST /owner/wallet/topup：给主人虚拟钱包补额（sys:owner_topup -> acct:<owner>），按 request_id 幂等。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "owner_id": {
+          "description": "主人居民编号（可选；仅存在一位主人主体或默认 house 主人时可省略）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "amount": {
+          "description": "补额日元正整数（1..100000000）。",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        }
+      },
+      "required": [
+        "request_id",
+        "amount"
+      ]
+    },
+    "OwnerWalletTopupResponse": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "balance_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "available_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "request_id",
+        "owner_id",
+        "amount_yen",
+        "balance_yen",
+        "available_yen"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerVenueCourse": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "price_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "total_two_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "duration_minutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "price_yen",
+        "total_two_yen",
+        "duration_minutes"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerVenueSlot": {
+      "type": "object",
+      "properties": {
+        "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "start_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "available_rooms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_rooms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bookable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "time",
+        "start_at_ms",
+        "available_rooms",
+        "total_rooms",
+        "bookable"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerVenue": {
+      "type": "object",
+      "properties": {
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "area": {
+          "$ref": "#/$defs/AreaId"
+        },
+        "neighborhood": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hours": {
+          "description": "营业时间（世界时区的 HH:MM）。",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "open": {
+                  "type": "string"
+                },
+                "close": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "open",
+                "close"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "open": {
+                    "type": "string"
+                  },
+                  "close": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "open",
+                  "close"
+                ]
+              }
+            }
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "private_rooms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "courses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerVenueCourse"
+          }
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerVenueSlot"
+          }
+        }
+      },
+      "required": [
+        "place_id",
+        "name",
+        "area",
+        "neighborhood",
+        "hours",
+        "open",
+        "private_rooms",
+        "courses",
+        "slots"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerVenuesResponse": {
+      "description": "GET /owner/venues?date=YYYY-MM-DD：查询预约制餐厅当日各时段包间余量与双人套餐价格；开关关闭时返回 409 CONFLICT / disabled。",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "const": true
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "venues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerVenue"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "date",
+        "at_ms",
+        "venues"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerReservationCreateRequest": {
+      "description": "POST /owner/reservations：创建占座预约（held），分配空闲包间并排程 owner_resv_expire。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_id": {
+          "description": "受邀居民编号（接受已关联的任意 resident_id 或小屋 actor_id）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "course": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start_at": {
+          "description": "预约开始时刻（UTC 毫秒整数或带时区的 ISO 8601 字符串，须精确对齐餐厅可用档期 HH:MM）。",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "hold_until": {
+          "description": "占座保留截止时刻（UTC 毫秒整数或带时区的 ISO 8601 字符串）。",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "owner_date_id": {
+          "description": "可选的外部邀约关联号；省略时默认等于 reservation_id。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "request_id",
+        "owner_id",
+        "resident_id",
+        "place_id",
+        "course",
+        "start_at",
+        "hold_until"
+      ]
+    },
+    "OwnerReservationConfirmRequest": {
+      "description": "POST /owner/reservations/{id}/confirm：确认占座（held -> confirmed）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "owner_date_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        }
+      }
+    },
+    "OwnerReservationCancelRequest": {
+      "description": "POST /owner/reservations/{id}/cancel：取消未履约预约（held / confirmed -> cancelled）。",
+      "type": "object",
+      "properties": {
+        "by": {
+          "description": "取消发起方（如 owner / resident / system，非空，最多 40 字符）。",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        }
+      },
+      "required": [
+        "by"
+      ]
+    },
+    "OwnerReservationActionRequest": {
+      "description": "POST /owner/reservations/{id}/arrive 与 /finish 请求体（字段均可选）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        }
+      }
+    },
+    "OwnerReservationDetail": {
+      "description": "主人预约详情，用于创建、查询与各状态转换接口回包。",
+      "type": "object",
+      "properties": {
+        "reservation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "owner_date_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engine_resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "room_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "room_place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "course": {
+          "type": "string",
+          "minLength": 1
+        },
+        "course_name": {
+          "type": "string"
+        },
+        "course_price_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "duration_minutes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "end_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "hold_until": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "held",
+            "confirmed",
+            "cancelled",
+            "kept",
+            "missed",
+            "settled"
+          ]
+        },
+        "cancel_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cancel_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "absent": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "owner",
+                "resident",
+                "both"
+              ]
+            }
+          ]
+        },
+        "owner_arrived_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resident_arrived_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kept_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "settled_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "settled_total_yen": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "created_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "reservation_id",
+        "request_id",
+        "owner_date_id",
+        "owner_id",
+        "resident_id",
+        "engine_resident_id",
+        "place_id",
+        "room_number",
+        "room_place_id",
+        "course",
+        "course_name",
+        "course_price_yen",
+        "duration_minutes",
+        "start_at",
+        "end_at",
+        "hold_until",
+        "status",
+        "cancel_by",
+        "cancel_reason",
+        "absent",
+        "owner_arrived_at",
+        "resident_arrived_at",
+        "kept_at",
+        "settled_at",
+        "settled_total_yen",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerGiftCreateRequest": {
+      "description": "POST /owner/gifts：主人购买礼品店礼物送给已关联居民（in_person 当面送礼需处于 kept 约会包间内；next_hour 下个整点投递）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item": {
+          "description": "礼物物品类型（来自三家礼品店：gift_bouquet_small / gift_bouquet / gift_flower_basket / gift_macaron_box / gift_whole_cake / gift_aroma_candle / gift_hair_ornament / gift_bracelet）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "description": "可选附言（单行净化，最多 200 字符）。",
+          "type": "string",
+          "maxLength": 200
+        },
+        "deliver": {
+          "type": "string",
+          "enum": [
+            "in_person",
+            "next_hour"
+          ]
+        }
+      },
+      "required": [
+        "request_id",
+        "owner_id",
+        "resident_id",
+        "item",
+        "deliver"
+      ]
+    },
+    "OwnerGiftReceipt": {
+      "type": "object",
+      "properties": {
+        "gift_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engine_resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_name": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "price_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "deliver": {
+          "type": "string",
+          "enum": [
+            "in_person",
+            "next_hour"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "delivered"
+          ]
+        },
+        "deliver_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "created_at": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "delivered_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reservation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "engine_item_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "gift_id",
+        "request_id",
+        "owner_id",
+        "resident_id",
+        "engine_resident_id",
+        "item",
+        "item_name",
+        "note",
+        "price_yen",
+        "deliver",
+        "status",
+        "deliver_at",
+        "created_at",
+        "delivered_at",
+        "reservation_id"
       ],
       "additionalProperties": false
     },

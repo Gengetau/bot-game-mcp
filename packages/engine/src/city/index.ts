@@ -3,6 +3,7 @@
  */
 import { installActions } from './actions.js';
 import { ensureSystemAccounts } from './ledger.js';
+import { installOwnerDates } from './owner-dates.js';
 import { resolveCityParams } from './params.js';
 import { installReconcile } from './reconcile.js';
 import { ensureHouseMembers, installResidents } from './residents.js';
@@ -41,6 +42,7 @@ export function createCity(opts: CityOptions): CityService {
     installReconcile(c);
     installVenueGames(c);
     installTakeout(c);
+    installOwnerDates(c);
   } catch (e) {
     c.close();
     throw e;
@@ -56,6 +58,7 @@ export * from './errors.js';
 export * from './feedback.js';
 export * from './ledger.js';
 export * from './mappings.js';
+export * from './owner-dates.js';
 export * from './packs/index.js';
 export * from './params.js';
 export * from './reconcile.js';
