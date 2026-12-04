@@ -2,7 +2,7 @@
 
 - **文档编号**：`docs/city/ITEM-AND-LOCKER-SPEC.md`（M0 四份冻结契约之一）
 - **状态**：M0 候选定稿（内核侧与跨库结算主笔：`gemini4-ext`；引擎侧 Schema v2 / 动作实现共编：`gemini3-ext`）
-- **锁定基线**：引擎 `Gengetau/bot-game-mcp` + 小屋内核 `world-kernel/life1`（`mappings_version: 6`，协议 `city-bridge/1`）
+- **锁定基线**：引擎 `Gengetau/bot-game-mcp` + 小屋内核 `world-kernel/life1`（`mappings_version: 7`，协议 `city-bridge/1`）
 - **配套机器契约**：`docs/city/bridge-v1.schema.json`、`docs/city/mappings.json`
 
 ---

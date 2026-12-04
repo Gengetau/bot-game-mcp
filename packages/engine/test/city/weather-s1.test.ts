@@ -464,7 +464,7 @@ describe('S1 自研天象引擎', () => {
     c4.close();
   });
 
-  it('受控栈顶降级脚本：v8 -> v7 -> v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
+  it('受控栈顶降级脚本：v9 -> v8 -> v7 -> v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
     const dbPath = makeTmpDb('downgrade-city.db');
     const clock = new FakeClock();
     clock.t = T0;
@@ -477,10 +477,23 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(8);
+    expect(CITY_SCHEMA_VERSION).toBe(9);
     c1.close();
 
-    // 0) 真实 v8 库不允许跳级降到 v6 / v5 / v4 / v3，先 --to 7 栈顶降级至 v7。
+    // 0a) 真实 v9 库不允许跳级降到 v7 / v6 / v5 / v4 / v3，先 --to 8 栈顶降级至 v8。
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '7'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '6'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT_V5, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '3'], { stdio: 'pipe' })).toThrow();
+    const checkV9 = new DatabaseSync(dbPath);
+    expect(checkV9.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
+    checkV9.close();
+    const out8 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '8'], { encoding: 'utf8' });
+    expect(JSON.parse(out8.trim())).toMatchObject({ ok: true, from_version: 9, to_version: 8, owner_dates_preserved: true });
+
+    // 0b) 真实 v8 库不允许跳级降到 v6 / v5 / v4 / v3，先 --to 7 栈顶降级至 v7。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '6'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();

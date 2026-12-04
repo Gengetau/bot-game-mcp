@@ -3,6 +3,14 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 8：仅 v9 -> v8。依次执行回退门禁（--dry-run 与正式写锁内均校验）：
+ *    1) 校验 PRAGMA user_version === 9 且 v9 四张主人邀约表（owner_links、reservations、owner_gift_orders、owner_requests）完整存在；
+ *    2) 拒绝存在未终结订位（reservations.status IN ('held','confirmed','kept')），需先关闭主人邀约开关使未完成订位作废为 cancelled；
+ *    3) 拒绝存在待送达主人礼物订单（owner_gift_orders.status = 'pending'）；
+ *    4) 拒绝存在未完成主人邀约/礼物定时作业（owner_resv_expire、owner_date_check、owner_date_settle、owner_gift_deliver）；
+ *    5) 拒绝存在仍在城内的主人主体（provider = 'owner-bridge' 且 in_city = 1）；
+ *    6) 拒绝存在仍停留在 v9 私有包间（residents.place_id LIKE '%:room-%'）的居民，防止降回 v8 后滞留于不存在的地点。
+ *    停机后快照当前库并回拨版本至 8，v9 四张表及主人主体/居民/账户/账本历史原样冻结在库中不删除（维持复式记账平衡，再次升级 v9 无损衔接）。
  *  - --to 7：仅 v8 -> v7。依次执行三道回退门禁（--dry-run 与正式写锁内均校验）：
  *    1) 拒绝存在未终结外卖单（takeout_orders.status='pending'）或未完成 takeout_deliver 作业时的降级；
  *    2) 终态写入 house_inbox（MAX(seq) > 0）后，必须传入 --kernel-inbox-seq <N> 且 N >= MAX(seq)，
@@ -30,6 +38,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [8, 9],
   [7, 8],
   [6, 7],
   [5, 6],
@@ -62,7 +71,7 @@ function parseArgs(argv) {
     else throw new Error(`未知参数：${a}`);
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
-  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
   }
@@ -141,6 +150,85 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v9 -> v8 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 9 且 v9 四张主人邀约表完整存在；
+ *  2) 拒绝存在未终结订位（held / confirmed / kept）；需先关闭主人邀约开关使未完成订位作废为 cancelled；
+ *  3) 拒绝存在待送达主人礼物订单（owner_gift_orders.status = 'pending'）；
+ *  4) 拒绝存在待执行主人邀约/礼物定时作业（owner_resv_expire / owner_date_check / owner_date_settle / owner_gift_deliver）；
+ *  5) 拒绝存在仍在城内的主人主体（provider = 'owner-bridge' 且 in_city = 1）；
+ *  6) 拒绝存在仍滞留在 v9 私有包间（residents.place_id LIKE '%:room-%'）的居民。
+ */
+function inspectV9ToV8Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 9) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_links', 'reservations', 'owner_gift_orders', 'owner_requests')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 4) throw new Error('v9 主人邀约表缺失，拒绝降级');
+
+  const activeReservations = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE status IN ('held', 'confirmed', 'kept')").get()?.n ?? 0,
+  );
+  if (activeReservations > 0) {
+    throw new Error(`存在 ${activeReservations} 笔未终结订位（held/confirmed/kept），请先关闭主人邀约开关使未完成订位作废为 cancelled 后再降级`);
+  }
+
+  const pendingGifts = Number(
+    db.prepare("SELECT count(*) AS n FROM owner_gift_orders WHERE status = 'pending'").get()?.n ?? 0,
+  );
+  if (pendingGifts > 0) {
+    throw new Error(`存在 ${pendingGifts} 笔待送达主人礼物订单，请等待整点送达后再降级`);
+  }
+
+  const pendingOwnerJobs = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM scheduled_jobs WHERE kind IN ('owner_resv_expire', 'owner_date_check', 'owner_date_settle', 'owner_gift_deliver') AND status = 'pending'",
+      )
+      .get()?.n ?? 0,
+  );
+  if (pendingOwnerJobs > 0) {
+    throw new Error(`存在 ${pendingOwnerJobs} 条待执行主人邀约/礼物定时作业，拒绝降级`);
+  }
+
+  const ownersInCity = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider = 'owner-bridge' AND r.in_city = 1",
+      )
+      .get()?.n ?? 0,
+  );
+  if (ownersInCity > 0) {
+    throw new Error(`存在 ${ownersInCity} 位主人主体仍在城内（in_city = 1），请先完成离场或关闭主人邀约开关后再降级`);
+  }
+
+  const strandedInRooms = Number(
+    db.prepare("SELECT count(*) AS n FROM residents WHERE place_id LIKE '%:room-%'").get()?.n ?? 0,
+  );
+  if (strandedInRooms > 0) {
+    throw new Error(`存在 ${strandedInRooms} 位居民的 place_id 仍指向 v9 私有包间（:room-*），请先迁出包间后再降级`);
+  }
+
+  const ownerPrincipals = Number(
+    db.prepare("SELECT count(*) AS n FROM principals WHERE provider = 'owner-bridge'").get()?.n ?? 0,
+  );
+  const reservationsTotal = Number(db.prepare('SELECT count(*) AS n FROM reservations').get()?.n ?? 0);
+  const reservationsSettled = Number(db.prepare("SELECT count(*) AS n FROM reservations WHERE status = 'settled'").get()?.n ?? 0);
+  const giftsDelivered = Number(db.prepare("SELECT count(*) AS n FROM owner_gift_orders WHERE status = 'delivered'").get()?.n ?? 0);
+
+  return {
+    owner_principals: ownerPrincipals,
+    reservations_total: reservationsTotal,
+    reservations_settled: reservationsSettled,
+    gifts_delivered: giftsDelivered,
+  };
 }
 
 /**
@@ -247,10 +335,10 @@ function main() {
     if (currentVersion !== expectedFrom) {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
-    const v7Preview = args.to === 7 ? inspectV8ToV7Gates(db, args) : null;
+    const preview = args.to === 8 ? inspectV9ToV8Gates(db) : args.to === 7 ? inspectV8ToV7Gates(db, args) : null;
     if (args.dryRun) {
       process.stdout.write(
-        JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(v7Preview ?? {}) }) + '\n',
+        JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
       );
       return;
     }
@@ -263,7 +351,13 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 7) {
+      if (args.to === 8) {
+        const v8Gate = inspectV9ToV8Gates(db);
+        // v9 是纯增量表。保留四张表及主人主体/居民/账户/账本历史原样冻结在库中不删除，
+        // 保持复式记账平衡与外键完整，便于再次升级 v9 无损衔接。
+        db.exec('PRAGMA user_version = 8');
+        extraOut = { owner_dates_preserved: true, ...v8Gate };
+      } else if (args.to === 7) {
         const v7Gate = inspectV8ToV7Gates(db, args);
         // v8 是纯增量表。保留表结构可维持 house_inbox 的 AUTOINCREMENT seq 单调不回退，便于再次升级 v8 无损衔接。
         db.exec('PRAGMA user_version = 7');

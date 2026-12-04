@@ -3,8 +3,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ITEM_TYPES } from '../../src/city/catalog.js';
-import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf } from '../../src/city/mappings.js';
+import { GIFT_ITEM_TYPES, ITEM_TYPES } from '../../src/city/catalog.js';
+import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelEffectOf, kernelItemOf } from '../../src/city/mappings.js';
 
 const file = new URL('../../../../docs/city/mappings.json', import.meta.url);
 
@@ -53,8 +53,8 @@ describe('docs/city/mappings.json', () => {
     expect(kernelItemOf('no-such')).toBeNull();
   });
 
-  it('v5 食材与 v6 外卖菜品（kind=dish, direction=home）映射及 ingredientIdOf', () => {
-    expect(MAPPINGS.version).toBe(6);
+  it('v5 食材、v6 外卖菜品（kind=dish）与 v7 主人礼物（kind=gift）映射及 ingredientIdOf', () => {
+    expect(MAPPINGS.version).toBe(7);
     const rawIngredients = [
       'rice', 'egg', 'pork', 'chicken', 'beef', 'fish', 'potato', 'carrot',
       'onion', 'cabbage', 'tofu', 'miso', 'curry_roux', 'flour', 'pasta',
@@ -68,9 +68,11 @@ describe('docs/city/mappings.json', () => {
       'takeout_ramen', 'takeout_ramen_set', 'takeout_gyoza',
       'bento_grilled_fish', 'bento_karaage', 'bento_hamburg',
     ];
+    const edibleGifts = new Set(['gift_macaron_box', 'gift_whole_cake']);
     expect(rawIngredients).toHaveLength(23);
     expect(dailyIngredients).toHaveLength(8);
     expect(takeoutDishes).toHaveLength(6);
+    expect(GIFT_ITEM_TYPES).toHaveLength(8);
 
     for (const id of [...rawIngredients, ...dailyIngredients]) {
       const row = MAPPINGS.items.find((m) => m.engine_type === id);
@@ -99,6 +101,23 @@ describe('docs/city/mappings.json', () => {
       expect(kernelItemOf(id)).toEqual({ kind: 'dish', item: id });
       expect(engineTypeOf({ kind: 'dish', item: id })).toBeNull();
       expect(ingredientIdOf(id)).toBeNull();
+    }
+
+    for (const id of GIFT_ITEM_TYPES) {
+      const row = MAPPINGS.items.find((m) => m.engine_type === id);
+      const edible = edibleGifts.has(id);
+      expect(row, `缺少 v7 礼物映射 ${id}`).toBeDefined();
+      expect(row).toMatchObject({
+        kernel: { kind: 'gift', item: id },
+        engine_type: id,
+        stack: true,
+        edible,
+        direction: 'home',
+      });
+      expect(kernelItemOf(id)).toEqual({ kind: 'gift', item: id });
+      expect(engineTypeOf({ kind: 'gift', item: id })).toBeNull();
+      expect(ingredientIdOf(id)).toBeNull();
+      expect(kernelEffectOf('ate', id)).toBe(edible ? 'snack' : null);
     }
 
     // 兼容既有 kind='food' 的基础食材映射

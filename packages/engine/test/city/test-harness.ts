@@ -212,6 +212,7 @@ export async function createIsolatedCityHarness(opts: IsolatedCityHarnessOptions
       publicUrl: config.city.publicUrl,
       devLogin: config.city.devLogin,
       takeout: { enabled: config.city.takeout.enabled || Boolean(opts.cityParams?.takeoutEnabled) },
+      ownerDates: { enabled: config.city.ownerDates.enabled || Boolean(opts.cityParams?.ownerDatesEnabled) },
       now: clock.now,
       rng: new SeededRng(`${config.seed ?? 'test'}:city:${bootSeq}`),
       house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),

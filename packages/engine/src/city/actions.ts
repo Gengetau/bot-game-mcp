@@ -43,6 +43,7 @@ import {
   type LockerDepositRow,
 } from './ledger.js';
 import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
+import { isOwnerBridgeResident } from './owner-dates.js';
 import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
@@ -873,6 +874,9 @@ export function cityCommand(
       }
       c.assertRunning();
       const r = c.mustResident(residentId);
+      if (isOwnerBridgeResident(c, r.resident_id)) {
+        throw new CityError('FORBIDDEN', '主人桥接身份不能通过公开动作接口行动。', 'owner_principal_restricted');
+      }
       if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋的室友在城里的动作只能由小屋那边代行。');
       if (!r.in_city) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
       if (opts.clientId !== undefined || r.controller_id !== null) {

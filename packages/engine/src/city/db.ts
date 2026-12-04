@@ -722,6 +722,82 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS house_inbox_kind ON house_inbox(kind, seq);
   `,
+  // v9：V2.0d 主人邀约（owner_links、reservations、owner_gift_orders、owner_requests）；降回 v8 时保留这四张表。
+  `
+  -- 主人与居民的关联表：支持任意居民与对应主人建立邀约关联，不限定特定主体来源。
+  CREATE TABLE IF NOT EXISTS owner_links (
+    owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, resident_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS owner_links_resident ON owner_links(resident_id);
+
+  -- 餐厅包间预订：记录从占位(held)、确认(confirmed)到赴约(kept)、爽约(missed)、结账(settled)或取消(cancelled)的完整生命周期。
+  CREATE TABLE IF NOT EXISTS reservations (
+    reservation_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    payload_hash TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    room_number INTEGER NOT NULL CHECK (room_number >= 1),
+    room_place_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    course_price_yen INTEGER NOT NULL CHECK (course_price_yen > 0),
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    caller_resident_id TEXT NOT NULL,
+    owner_date_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','kept','missed','settled')),
+    hold_until INTEGER NOT NULL,
+    cancel_by TEXT,
+    cancel_reason TEXT,
+    absent TEXT CHECK (absent IS NULL OR absent IN ('owner','resident','both')),
+    owner_arrived_at INTEGER,
+    resident_arrived_at INTEGER,
+    kept_at INTEGER,
+    settled_at INTEGER,
+    settled_total_yen INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS reservations_place_time ON reservations(place_id, start_at, end_at);
+  CREATE INDEX IF NOT EXISTS reservations_status_hold ON reservations(status, hold_until);
+  CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
+  CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
+
+  -- 主人礼物订单：支持约会当面送礼(in_person)与下整点送达(next_hour)；已付款的待送达订单在关开关后仍照常履约。
+  CREATE TABLE IF NOT EXISTS owner_gift_orders (
+    gift_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    payload_hash TEXT NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    caller_resident_id TEXT NOT NULL,
+    item TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    price_yen INTEGER NOT NULL CHECK (price_yen > 0),
+    deliver TEXT NOT NULL CHECK (deliver IN ('in_person','next_hour')),
+    reservation_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending','delivered')),
+    deliver_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_gift_orders_status ON owner_gift_orders(status, deliver_at);
+  CREATE INDEX IF NOT EXISTS owner_gift_orders_owner ON owner_gift_orders(owner_id, created_at);
+
+  -- 主人邀约通用幂等回执（如主体建档、钱包补额）：同 request_id 同 payload_hash 返回原回执，不同哈希返回冲突。
+  CREATE TABLE IF NOT EXISTS owner_requests (
+    request_id TEXT PRIMARY KEY,
+    op TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
