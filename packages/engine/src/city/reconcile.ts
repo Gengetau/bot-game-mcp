@@ -9,12 +9,14 @@
  *  5. 带着内核来历（origin_ref）的物品只会在进行中的访问里处于 held 状态。
  *  6. 被锁住的钱 = pending 订单合计（所有居民）。
  *  7. 外卖订单：每笔 takeout_orders 都有对应的扣款分录（bridge:ai-house → sys:shops）和 orders 行，failed 订单有对应冲账分录。
+ *  8. 主人邀约：sys:owner_topup 余额等于补额总额之负；settled 订位有双人套餐费结账分录，owner_gift_orders 有礼物扣款分录。
  * 另外列出要人处理的事（不算错误）：到家很久还没被内核确认的访问、留着寄存包裹或 pending 订单的访问。
  * 内核那一侧的核对（家里的钱和带出带回对不对得上）由内核做，两边按 visit_id 对。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { BRIDGE, accountBalance, ledgerImbalance, purseOf } from './ledger.js';
+import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './owner-dates.js';
 import type { CityService } from './service.js';
 import { checkTakeoutReconcile, type TakeoutReconcileSummary } from './takeout.js';
 
@@ -32,6 +34,8 @@ export interface ReconcileReport {
   findings: ReconcileFinding[];
   /** 外卖对账汇总（实时跑出的报告包含该节，历史库行可缺省） */
   takeout?: TakeoutReconcileSummary;
+  /** 主人邀约对账汇总（实时跑出的报告包含该节，历史库行可缺省） */
+  owner_dates?: OwnerDatesReconcileSummary;
 }
 
 /** 跑一次对账并写报告。在调用方的事务里（或自己开一个）。 */
@@ -139,10 +143,21 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
     const stuckJobs = c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'pending' AND attempts >= 5");
     if (stuckJobs > 0) err('stuck_jobs', { count: stuckJobs });
 
+    // 主人邀约一节：核对补额来源 sys:owner_topup、约会双人结账与礼物扣款分录
+    const ownerDatesCheck = checkOwnerDatesReconcile(c, err);
+
     const ok = !findings.some((f) => f.level === 'error');
     const { lastInsertRowid } = c.db.run('INSERT INTO reconcile_reports(ran_at, trigger, ok, findings_json) VALUES (?,?,?,?)', now, trigger, ok ? 1 : 0, JSON.stringify(findings));
     if (!ok) c.log(`[city] 对账发现不一致（${trigger}）：${findings.filter((f) => f.level === 'error').map((f) => f.code).join('、')}`);
-    return { report_id: Number(lastInsertRowid), ran_at_ms: now, trigger, ok, findings, takeout: takeoutCheck.summary };
+    return {
+      report_id: Number(lastInsertRowid),
+      ran_at_ms: now,
+      trigger,
+      ok,
+      findings,
+      takeout: takeoutCheck.summary,
+      owner_dates: ownerDatesCheck.summary,
+    };
   });
 }
 

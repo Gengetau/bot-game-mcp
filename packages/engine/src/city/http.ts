@@ -51,6 +51,20 @@ import {
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
 import { MAPPINGS } from './mappings.js';
+import {
+  arriveOwnerReservation,
+  cancelOwnerReservation,
+  confirmOwnerReservation,
+  createOwnerGift,
+  createOwnerPrincipal,
+  createOwnerReservation,
+  finishOwnerReservation,
+  getOwnerReservation,
+  getOwnerWallet,
+  listOwnerVenues,
+  ownerDatesReconcileSummary,
+  topupOwnerWallet,
+} from './owner-dates.js';
 import { latestReconcile } from './reconcile.js';
 import {
   ENTRY_PLACES,
@@ -891,6 +905,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw cityBadRequest('请求体要是一个 JSON 对象。');
     return req.body as Record<string, unknown>;
   };
+  const optBody = (req: Request): Record<string, unknown> => {
+    if (req.body === undefined || req.body === null) return {};
+    if (typeof req.body !== 'object' || Array.isArray(req.body)) throw cityBadRequest('请求体要是一个 JSON 对象。');
+    return req.body as Record<string, unknown>;
+  };
   const visitId = (req: Request): string => String(req.params.id ?? '');
   const sync = (fn: (req: Request) => unknown) => (req: Request, res: Response) => {
     try {
@@ -959,12 +978,31 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/visits/:id/release', sync((req) => releaseVisit(c, visitId(req), body(req))));
   bridge.get('/visits/:id', sync((req) => describeVisit(c, visitId(req))));
   bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c) })));
-  bridge.get('/reconcile', sync(() => ({ reports: latestReconcile(c, 10), takeout: takeoutReconcileSummary(c) })));
+  bridge.get(
+    '/reconcile',
+    sync(() => ({
+      reports: latestReconcile(c, 10),
+      takeout: takeoutReconcileSummary(c),
+      owner_dates: ownerDatesReconcileSummary(c),
+    })),
+  );
   bridge.get('/pulse', sync(() => cityPulseView(c)));
   // V2.0c 外卖与室友家域收件流（house-inbox 不受外卖开关限制）
   bridge.get('/takeout/menu', sync(() => takeoutMenu(c)));
   bridge.post('/takeout/orders', sync((req) => createTakeoutOrder(c, body(req))));
   bridge.get('/takeout/orders/:id', sync((req) => getTakeoutOrder(c, String(req.params.id ?? ''))));
+  // V2.0d 主人邀约（除 GET /owner/wallet 外，关开关时均返回 409 disabled）
+  bridge.post('/owner/principal', sync((req) => createOwnerPrincipal(c, body(req))));
+  bridge.get('/owner/wallet', sync((req) => getOwnerWallet(c, req.query.owner_id)));
+  bridge.post('/owner/wallet/topup', sync((req) => topupOwnerWallet(c, body(req))));
+  bridge.get('/owner/venues', sync((req) => listOwnerVenues(c, req.query.date)));
+  bridge.post('/owner/reservations', sync((req) => createOwnerReservation(c, body(req))));
+  bridge.get('/owner/reservations/:id', sync((req) => getOwnerReservation(c, String(req.params.id ?? ''))));
+  bridge.post('/owner/reservations/:id/confirm', sync((req) => confirmOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
+  bridge.post('/owner/reservations/:id/cancel', sync((req) => cancelOwnerReservation(c, String(req.params.id ?? ''), body(req))));
+  bridge.post('/owner/reservations/:id/arrive', sync((req) => arriveOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
+  bridge.post('/owner/reservations/:id/finish', sync((req) => finishOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
+  bridge.post('/owner/gifts', sync((req) => createOwnerGift(c, body(req))));
   bridge.get(
     '/house-inbox',
     sync((req) => {

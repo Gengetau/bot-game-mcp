@@ -21,10 +21,12 @@ export const TRANSIT = 'sys:transit';
 export const SHOPS = 'sys:shops';
 /** 密封竞拍的托管账户（出价预占暂存此处，成交转给卖家、流拍或撤回原路退回） */
 export const AUCTION_ESCROW = 'sys:auction';
+/** 主人虚拟钱包补额发行来源账户，与外部启动资金 sys:mint 分列，进每日对账 */
+export const OWNER_TOPUP = 'sys:owner_topup';
 /** 桥接系统账户：随身钱包的钱从这里来、回这里去（规格 3.5、3.8） */
 export const BRIDGE = 'bridge:ai-house';
 
-export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, BRIDGE] as const;
+export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, BRIDGE] as const;
 
 export const purseOf = (residentId: string): string => `acct:${residentId}`;
 

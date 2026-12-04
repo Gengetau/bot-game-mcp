@@ -29,6 +29,7 @@ import {
 } from './catalog.js';
 import { CityError, cityPrecondition } from './errors.js';
 import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
+import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { wakeTracesSummary } from './traces.js';
@@ -306,7 +307,15 @@ export function startTrip(c: CityService, r: CityResident, toId: string, purpose
   if (purpose === 'travel') {
     const eta = at + route.minutes * 60_000;
     const enter = canEnter(c, dest, eta);
-    if (!enter.ok) throw cityPrecondition(enter.message, enter.reason, { place: toId });
+    if (!enter.ok) {
+      const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+      const bypassFullForDate =
+        enter.reason === 'place_full' &&
+        Boolean(resolveResidentDateArrival(c, r, dest.id, visitPlan?.owner_date_id ?? null, eta));
+      if (!bypassFullForDate) {
+        throw cityPrecondition(enter.message, enter.reason, { place: toId });
+      }
+    }
     if (visit) {
       const guard = lastTrainSafeDepartMs(c, toId, at, eta);
       if (guard && eta > guard.departByMs) {
@@ -472,17 +481,33 @@ export function installTrips(c: CityService): void {
     let arriveAt = dest.id;
     let status: TripRow['status'] = 'arrived';
     let diverted: string | null = null;
+    let matchedOwnerDateReservationId: string | null = null;
     if (trip.purpose === 'travel' && dest.type !== 'station') {
-      const enter = canEnter(c, dest, at);
-      if (!enter.ok) {
-        // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
-        const sp = place(leg.to === dest.id ? leg.from : leg.to);
-        arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
-        status = 'diverted';
-        diverted = enter.reason;
+      const currentResident = c.mustResident(trip.resident_id);
+      const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+      const openCheck = placeOpen(c, dest, at);
+      const dateArrival = openCheck.open
+        ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
+        : null;
+      if (dateArrival) {
+        // 命中已确认/进行中的主人邀约且餐厅营业中：直接入隐藏包间（不受大厅满员容量影响，且 hidden=true 自动屏蔽大厅公开播报）
+        arriveAt = dateArrival.roomPlaceId;
+        matchedOwnerDateReservationId = dateArrival.reservationId;
+      } else {
+        const enter = canEnter(c, dest, at);
+        if (!enter.ok) {
+          // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
+          const sp = place(leg.to === dest.id ? leg.from : leg.to);
+          arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
+          status = 'diverted';
+          diverted = enter.reason;
+        }
       }
     }
     const r = finishTrip(c, trip, status, at, arriveAt, diverted);
+    if (matchedOwnerDateReservationId) {
+      onResidentEnteredOwnerRoom(c, matchedOwnerDateReservationId, r, at);
+    }
     for (const fn of c.hooks.arrivePlace) fn(r.resident_id, arriveAt, at);
     announceArrival(c, r, arriveAt, at);
     c.emitTo([r.resident_id], 'you_arrived', { trip_id: trip.trip_id, place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) }, at);

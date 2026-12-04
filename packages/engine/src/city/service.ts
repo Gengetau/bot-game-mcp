@@ -20,6 +20,11 @@ import { CityError } from './errors.js';
 import { resolveCityParams, type CityParams } from './params.js';
 import type { WeatherFetcher } from './weather.js';
 
+/** 主人邀约桥接主体的 provider 标识：该主体只在受控包间约会期间短时出现，公开视图与场所列表一律屏蔽。 */
+export const OWNER_PROVIDER = 'owner-bridge';
+
+const PRIVATE_ROOM_PLACE_RE = /:room-\d+$/;
+
 /** 小屋的一位室友（身份映射，规格 2.1）。QQ 号之类的私密配置只在服务器的配置文件里，不进仓库。 */
 export interface HouseMemberConfig {
   /** 内核里的 actor_id：nia / claire / alicia / grok / xingli / whale */
@@ -49,6 +54,8 @@ export interface CityOptions {
   devLogin?: boolean;
   /** 外卖功能开关（V2.0c，来自配置 city.takeout.enabled；未设时回退 params.takeoutEnabled，默认关） */
   takeout?: { enabled?: boolean };
+  /** 主人邀约功能开关（V2.0d，来自配置 city.ownerDates.enabled；未设时回退 params.ownerDatesEnabled，默认关） */
+  ownerDates?: { enabled?: boolean };
 }
 
 export interface CityResident {
@@ -83,6 +90,10 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   trip_leg: 1,
   visit_return: 2,
   takeout_deliver: 2,
+  owner_resv_expire: 2,
+  owner_date_check: 2,
+  owner_date_settle: 2,
+  owner_gift_deliver: 2,
   presence_expire: 3,
   locker_expire: 4,
   venue_table_tick: 4,
@@ -106,8 +117,16 @@ export interface CityStreamRead {
 
 const ID_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
 const MAX_JOB_ATTEMPTS = 5;
-/** 这几类作业搁置了就有人永远停在路上、回不了家或外卖悬空不送也不退：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
-const MUST_COMPLETE_JOBS = new Set(['trip_leg', 'visit_return', 'takeout_deliver']);
+/** 这几类作业搁置了就有人永远停在路上、回不了家、外卖悬空或主人邀约/礼物无法结算：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
+const MUST_COMPLETE_JOBS = new Set([
+  'trip_leg',
+  'visit_return',
+  'takeout_deliver',
+  'owner_resv_expire',
+  'owner_date_check',
+  'owner_date_settle',
+  'owner_gift_deliver',
+]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
 export class CityService {
@@ -123,6 +142,7 @@ export class CityService {
   readonly publicUrl: string | null;
   readonly devLogin: boolean;
   readonly takeoutEnabled: boolean;
+  ownerDatesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
@@ -163,6 +183,7 @@ export class CityService {
     this.publicUrl = opts.publicUrl ?? null;
     this.devLogin = Boolean(opts.devLogin);
     this.takeoutEnabled = Boolean(opts.takeout?.enabled ?? this.params.takeoutEnabled);
+    this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -249,13 +270,30 @@ export class CityService {
     return this.db.get<CityResident & Row>('SELECT * FROM residents WHERE principal_id = ?', principalId);
   }
 
-  /** 某个地点里此刻在场的居民（现场互动、现场聊天的受众）。在路上的人不在任何地点。 */
+  /** 某个地点里此刻在场的居民（现场互动、现场聊天的受众）。在路上的人不在任何地点。公开场所屏蔽主人主体，仅餐厅包间内返回全部在场者。 */
   presentAt(placeId: string): CityResident[] {
-    return this.db.all<CityResident & Row>('SELECT * FROM residents WHERE place_id = ? AND in_city = 1 AND trip_id IS NULL ORDER BY resident_id', placeId);
+    if (PRIVATE_ROOM_PLACE_RE.test(placeId)) {
+      return this.db.all<CityResident & Row>(
+        'SELECT * FROM residents WHERE place_id = ? AND in_city = 1 AND trip_id IS NULL ORDER BY resident_id',
+        placeId,
+      );
+    }
+    return this.db.all<CityResident & Row>(
+      'SELECT r.* FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE r.place_id = ? AND r.in_city = 1 AND r.trip_id IS NULL AND p.provider <> ? ORDER BY r.resident_id',
+      placeId,
+      OWNER_PROVIDER,
+    );
   }
 
   headcount(placeId: string): number {
-    return this.db.scalar('SELECT COUNT(*) FROM residents WHERE place_id = ? AND in_city = 1 AND trip_id IS NULL', placeId);
+    if (PRIVATE_ROOM_PLACE_RE.test(placeId)) {
+      return this.db.scalar('SELECT COUNT(*) FROM residents WHERE place_id = ? AND in_city = 1 AND trip_id IS NULL', placeId);
+    }
+    return this.db.scalar(
+      'SELECT COUNT(*) FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE r.place_id = ? AND r.in_city = 1 AND r.trip_id IS NULL AND p.provider <> ?',
+      placeId,
+      OWNER_PROVIDER,
+    );
   }
 
   // ═══════════════════════════ 事件流 ═══════════════════════════

@@ -68,11 +68,15 @@ describe('bridge-v1.schema.json 本身', () => {
       'VisitDescription', 'OutboxPage', 'OutboxRecord', 'Settlement', 'WeatherResponse', 'WeatherSnapshot', 'ReconcileResponse', 'Catalog', 'Error',
       'ActionLeaveTrace', 'ActionDo', 'OutboxActivityDone', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
       'TakeoutMenuResponse', 'TakeoutShopMenu', 'TakeoutMenuItem', 'TakeoutOrderRequest', 'TakeoutOrderReceipt', 'TakeoutOrderDetail', 'HouseInboxResponse', 'HouseInboxItem', 'TakeoutReconcileSummary',
+      'OwnerPrincipalRequest', 'OwnerPrincipalResponse', 'OwnerWalletResponse', 'OwnerWalletTopupRequest', 'OwnerWalletTopupResponse',
+      'OwnerVenueCourse', 'OwnerVenueSlot', 'OwnerVenue', 'OwnerVenuesResponse',
+      'OwnerReservationCreateRequest', 'OwnerReservationConfirmRequest', 'OwnerReservationCancelRequest', 'OwnerReservationActionRequest', 'OwnerReservationDetail',
+      'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    expect(endpoints.length).toBe(19);
+    expect(endpoints.length).toBe(30);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);
@@ -815,5 +819,269 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, qty: 0 } });
     expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, yen: -1 } });
     expectInvalid('OutboxRecord', { ...orderResolvedRec, payload: { ...orderResolvedRec.payload, all_pending_cleared: 'yes' } });
+  });
+
+  it('V2.0d：主人邀约 /owner/*、PrepareRequest & VisitPlan.owner_date_id、OwnerDatesReconcileSummary 正反例', () => {
+    // PrepareRequest & VisitPlan 可选 owner_date_id 正反例
+    const basePlan = {
+      destination: 'hiyorizaka:kappo-mizune',
+      start_at_ms: 1_796_370_000_000,
+      return_by_ms: 1_796_390_000_000,
+    };
+    expectValid('VisitPlan', { ...basePlan, owner_date_id: 'odate_001' });
+    expectValid('PrepareRequest', { ...prep, owner_date_id: 'odate_001', plan: { ...basePlan, owner_date_id: 'odate_001' } });
+    expectInvalid('VisitPlan', { ...basePlan, owner_date_id: '' });
+    expectInvalid('VisitPlan', { ...basePlan, owner_date_id: 'x'.repeat(121) });
+    expectInvalid('VisitPlan', { ...basePlan, owner_date_id: 123 });
+    expectInvalid('PrepareRequest', { ...prep, owner_date_id: '' });
+    expectInvalid('PrepareRequest', { ...prep, owner_date_id: 'x'.repeat(121) });
+
+    // OwnerPrincipalRequest / OwnerPrincipalResponse 正反例
+    const principalReq = {
+      request_id: 'owner-principal-0001',
+      display_name: '旅伴',
+      resident_ids: ['nia', 'claire'],
+    };
+    expectValid('OwnerPrincipalRequest', principalReq);
+    expectValid('OwnerPrincipalRequest', { ...principalReq, subject: 'house', owner_id: 'res_owner_1', payload_hash: 'a'.repeat(64) });
+    expectInvalid('OwnerPrincipalRequest', { ...principalReq, request_id: 'short' });
+    expectInvalid('OwnerPrincipalRequest', { ...principalReq, display_name: '' });
+    expectInvalid('OwnerPrincipalRequest', { ...principalReq, display_name: '字'.repeat(25) });
+    expectInvalid('OwnerPrincipalRequest', { ...principalReq, resident_ids: [] });
+    expectInvalid('OwnerPrincipalRequest', { ...principalReq, resident_ids: ['nia', 'nia'] });
+
+    const principalRes = {
+      request_id: 'owner-principal-0001',
+      owner_id: 'res_owner_1',
+      principal_id: 'pri_owner_1',
+      display_name: '旅伴',
+      resident_ids: ['nia', 'claire'],
+      linked_resident_ids: ['nia', 'claire'],
+      balance_yen: 0,
+      created: true,
+    };
+    expectValid('OwnerPrincipalResponse', principalRes);
+    expectValid('OwnerPrincipalResponse', { ...principalRes, replayed: true });
+    expectInvalid('OwnerPrincipalResponse', { ...principalRes, replayed: false });
+    expectInvalid('OwnerPrincipalResponse', { ...principalRes, extra: 1 });
+    const noOwnerId = clone(principalRes) as any;
+    delete noOwnerId.owner_id;
+    expectInvalid('OwnerPrincipalResponse', noOwnerId);
+
+    // OwnerWalletResponse / OwnerWalletTopupRequest / OwnerWalletTopupResponse 正反例
+    const walletRes = {
+      owner_id: 'res_owner_1',
+      display_name: '旅伴',
+      balance_yen: 50_000,
+      held_yen: 0,
+      available_yen: 50_000,
+      linked_resident_ids: ['nia'],
+    };
+    expectValid('OwnerWalletResponse', walletRes);
+    expectInvalid('OwnerWalletResponse', { ...walletRes, balance_yen: 12.5 });
+    expectInvalid('OwnerWalletResponse', { ...walletRes, extra: true });
+
+    const topupReq = { request_id: 'owner-topup-0001', amount: 50_000 };
+    expectValid('OwnerWalletTopupRequest', topupReq);
+    expectValid('OwnerWalletTopupRequest', { ...topupReq, owner_id: 'res_owner_1', payload_hash: 'b'.repeat(64) });
+    expectInvalid('OwnerWalletTopupRequest', { ...topupReq, amount: 0 });
+    expectInvalid('OwnerWalletTopupRequest', { ...topupReq, amount: -100 });
+    expectInvalid('OwnerWalletTopupRequest', { ...topupReq, amount: 100_000_001 });
+    expectInvalid('OwnerWalletTopupRequest', { ...topupReq, amount: 100.5 });
+
+    const topupRes = {
+      request_id: 'owner-topup-0001',
+      owner_id: 'res_owner_1',
+      amount_yen: 50_000,
+      balance_yen: 50_000,
+      available_yen: 50_000,
+    };
+    expectValid('OwnerWalletTopupResponse', topupRes);
+    expectValid('OwnerWalletTopupResponse', { ...topupRes, replayed: true });
+    expectInvalid('OwnerWalletTopupResponse', { ...topupRes, replayed: false });
+    expectInvalid('OwnerWalletTopupResponse', { ...topupRes, extra: 'x' });
+
+    // OwnerVenuesResponse / OwnerVenue / OwnerVenueCourse / OwnerVenueSlot 正反例
+    const venuesRes = {
+      enabled: true as const,
+      date: '2026-12-04',
+      at_ms: 1_796_342_400_000,
+      venues: [
+        {
+          place_id: 'hiyorizaka:kappo-mizune',
+          name: '割烹「水音」',
+          area: 'hiyorizaka',
+          neighborhood: 'hiyorizaka:fukogawa',
+          hours: { open: '17:00', close: '22:30' },
+          open: true,
+          private_rooms: 6,
+          courses: [
+            { id: 'mizune_a', name: '水音·旬彩怀石', price_yen: 9000, total_two_yen: 18000, duration_minutes: 120 },
+          ],
+          slots: [
+            { time: '18:00', start_at_ms: 1_796_374_800_000, available_rooms: 6, total_rooms: 6, bookable: true },
+          ],
+        },
+      ],
+    };
+    expectValid('OwnerVenuesResponse', venuesRes);
+    expectInvalid('OwnerVenuesResponse', { ...venuesRes, enabled: false });
+    expectInvalid('OwnerVenuesResponse', { ...venuesRes, date: '2026/12/04' });
+    expectInvalid('OwnerVenue', { ...venuesRes.venues[0], area: 'osaka' });
+    expectInvalid('OwnerVenue', { ...venuesRes.venues[0], private_rooms: 0 });
+    expectInvalid('OwnerVenueCourse', { ...venuesRes.venues[0]!.courses[0], duration_minutes: 0 });
+    expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], time: '18:0' });
+    expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], available_rooms: -1 });
+    expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], total_rooms: 0 });
+
+    // OwnerReservation* 请求与详情正反例
+    const resvCreateReq = {
+      request_id: 'owner-resv-0001',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      course: 'mizune_a',
+      start_at: '2026-12-04T18:00:00+09:00',
+      hold_until: 1_796_370_000_000,
+    };
+    expectValid('OwnerReservationCreateRequest', resvCreateReq);
+    expectValid('OwnerReservationCreateRequest', { ...resvCreateReq, start_at: 1_796_374_800_000, hold_until: '2026-12-04T17:00:00+09:00', owner_date_id: 'odate_001' });
+    expectInvalid('OwnerReservationCreateRequest', { ...resvCreateReq, start_at: 0 });
+    expectInvalid('OwnerReservationCreateRequest', { ...resvCreateReq, course: '' });
+    expectInvalid('OwnerReservationCreateRequest', { ...resvCreateReq, owner_date_id: 'x'.repeat(121) });
+
+    expectValid('OwnerReservationConfirmRequest', {});
+    expectValid('OwnerReservationConfirmRequest', { request_id: 'owner-conf-0001', owner_date_id: 'odate_001' });
+    expectInvalid('OwnerReservationConfirmRequest', { request_id: 'bad' });
+    expectInvalid('OwnerReservationConfirmRequest', { owner_date_id: '' });
+
+    expectValid('OwnerReservationCancelRequest', { by: 'owner' });
+    expectValid('OwnerReservationCancelRequest', { by: 'resident', reason: '临时有事', request_id: 'owner-canc-0001' });
+    expectInvalid('OwnerReservationCancelRequest', {});
+    expectInvalid('OwnerReservationCancelRequest', { by: '' });
+    expectInvalid('OwnerReservationCancelRequest', { by: 'x'.repeat(41) });
+
+    expectValid('OwnerReservationActionRequest', {});
+    expectValid('OwnerReservationActionRequest', { request_id: 'owner-arr-0001', payload_hash: 'c'.repeat(64) });
+    expectInvalid('OwnerReservationActionRequest', { request_id: 'short' });
+
+    const resvDetail = {
+      reservation_id: 'rsv_001',
+      request_id: 'owner-resv-0001',
+      owner_date_id: 'odate_001',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      engine_resident_id: 'res_nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      room_number: 1,
+      room_place_id: 'hiyorizaka:kappo-mizune:room-1',
+      course: 'mizune_a',
+      course_name: '水音·旬彩怀石',
+      course_price_yen: 9000,
+      duration_minutes: 120,
+      start_at: 1_796_374_800_000,
+      end_at: 1_796_382_000_000,
+      hold_until: 1_796_370_000_000,
+      status: 'held',
+      cancel_by: null,
+      cancel_reason: null,
+      absent: null,
+      owner_arrived_at: null,
+      resident_arrived_at: null,
+      kept_at: null,
+      settled_at: null,
+      settled_total_yen: null,
+      created_at: 1_796_360_000_000,
+      updated_at: 1_796_360_000_000,
+    };
+    expectValid('OwnerReservationDetail', resvDetail);
+    expectValid('OwnerReservationDetail', { ...resvDetail, status: 'missed', absent: 'resident' });
+    expectValid('OwnerReservationDetail', {
+      ...resvDetail,
+      status: 'settled',
+      owner_arrived_at: 1_796_374_500_000,
+      resident_arrived_at: 1_796_374_600_000,
+      kept_at: 1_796_374_600_000,
+      settled_at: 1_796_382_000_000,
+      settled_total_yen: 18_000,
+      replayed: true,
+    });
+    expectInvalid('OwnerReservationDetail', { ...resvDetail, status: 'expired' });
+    expectInvalid('OwnerReservationDetail', { ...resvDetail, absent: 'stranger' });
+    expectInvalid('OwnerReservationDetail', { ...resvDetail, room_number: 0 });
+    expectInvalid('OwnerReservationDetail', { ...resvDetail, replayed: false });
+    expectInvalid('OwnerReservationDetail', { ...resvDetail, extra: 1 });
+    for (const key of ['reservation_id', 'owner_date_id', 'room_place_id', 'status', 'absent', 'settled_total_yen']) {
+      const bad = clone(resvDetail) as any;
+      delete bad[key];
+      expectInvalid('OwnerReservationDetail', bad);
+    }
+
+    // OwnerGiftCreateRequest / OwnerGiftReceipt 正反例
+    const giftReq = {
+      request_id: 'owner-gift-0001',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      item: 'gift_bouquet',
+      note: '辛苦啦',
+      deliver: 'in_person',
+    };
+    expectValid('OwnerGiftCreateRequest', giftReq);
+    expectValid('OwnerGiftCreateRequest', { ...giftReq, deliver: 'next_hour', note: '' });
+    expectInvalid('OwnerGiftCreateRequest', { ...giftReq, deliver: 'mail' });
+    expectInvalid('OwnerGiftCreateRequest', { ...giftReq, item: '' });
+    expectInvalid('OwnerGiftCreateRequest', { ...giftReq, note: '字'.repeat(201) });
+
+    const giftReceipt = {
+      gift_id: 'gft_001',
+      request_id: 'owner-gift-0001',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      engine_resident_id: 'res_nia',
+      item: 'gift_bouquet',
+      item_name: '花束',
+      note: '辛苦啦',
+      price_yen: 6000,
+      deliver: 'in_person',
+      status: 'delivered',
+      deliver_at: 1_796_374_800_000,
+      created_at: 1_796_374_800_000,
+      delivered_at: 1_796_374_800_000,
+      reservation_id: 'rsv_001',
+      engine_item_id: 'it_gift_1',
+    };
+    expectValid('OwnerGiftReceipt', giftReceipt);
+    const giftPending = clone(giftReceipt) as any;
+    delete giftPending.engine_item_id;
+    giftPending.deliver = 'next_hour';
+    giftPending.status = 'pending';
+    giftPending.delivered_at = null;
+    giftPending.reservation_id = null;
+    expectValid('OwnerGiftReceipt', giftPending);
+    expectValid('OwnerGiftReceipt', { ...giftPending, replayed: true });
+    expectInvalid('OwnerGiftReceipt', { ...giftReceipt, status: 'cancelled' });
+    expectInvalid('OwnerGiftReceipt', { ...giftReceipt, deliver: 'instant' });
+    expectInvalid('OwnerGiftReceipt', { ...giftReceipt, replayed: false });
+    expectInvalid('OwnerGiftReceipt', { ...giftReceipt, extra: true });
+
+    // OwnerDatesReconcileSummary & ReconcileResponse.owner_dates 正反例
+    const ownerDatesSummary = {
+      topup_count: 1,
+      topup_yen: 50_000,
+      settled_dates: 1,
+      settled_yen: 18_000,
+      gift_orders: 1,
+      gift_yen: 6000,
+      owner_balance_yen: 26_000,
+    };
+    expectValid('OwnerDatesReconcileSummary', ownerDatesSummary);
+    expectValid('ReconcileResponse', { reports: [], owner_dates: ownerDatesSummary });
+    expectInvalid('OwnerDatesReconcileSummary', { ...ownerDatesSummary, topup_count: -1 });
+    expectInvalid('OwnerDatesReconcileSummary', { ...ownerDatesSummary, settled_dates: -1 });
+    expectInvalid('OwnerDatesReconcileSummary', { ...ownerDatesSummary, gift_orders: -1 });
+    expectInvalid('OwnerDatesReconcileSummary', { ...ownerDatesSummary, extra: 0 });
+    const missingBal = clone(ownerDatesSummary) as any;
+    delete missingBal.owner_balance_yen;
+    expectInvalid('OwnerDatesReconcileSummary', missingBal);
   });
 });

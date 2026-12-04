@@ -25,7 +25,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.3';
+export const CITY_CATALOG_VERSION = 'toto-p3.4';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -370,7 +370,27 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'bento_grilled_fish', name: '烤鱼便当', kind: 'food', carry_home: false },
   { type: 'bento_karaage', name: '炸鸡便当', kind: 'food', carry_home: false },
   { type: 'bento_hamburg', name: '汉堡排便当', kind: 'food', carry_home: false },
+  // ── v2.0d：8 种主人礼物（显式可带回家，礼品店城内亦开放购买） ──
+  { type: 'gift_bouquet_small', name: '小花束', kind: 'thing', carry_home: true },
+  { type: 'gift_bouquet', name: '花束', kind: 'thing', carry_home: true },
+  { type: 'gift_flower_basket', name: '花篮', kind: 'thing', carry_home: true },
+  { type: 'gift_macaron_box', name: '马卡龙礼盒', kind: 'food', carry_home: true },
+  { type: 'gift_whole_cake', name: '整颗蛋糕', kind: 'food', carry_home: true },
+  { type: 'gift_aroma_candle', name: '香薰蜡烛', kind: 'thing', carry_home: true },
+  { type: 'gift_hair_ornament', name: '发饰', kind: 'thing', carry_home: true },
+  { type: 'gift_bracelet', name: '手链', kind: 'thing', carry_home: true },
 ];
+
+export const GIFT_ITEM_TYPES = [
+  'gift_bouquet_small',
+  'gift_bouquet',
+  'gift_flower_basket',
+  'gift_macaron_box',
+  'gift_whole_cake',
+  'gift_aroma_candle',
+  'gift_hair_ornament',
+  'gift_bracelet',
+] as const;
 
 export const ITEM_TYPES: readonly ItemType[] = [
   ...BASE_ITEM_TYPES,
@@ -487,6 +507,29 @@ export interface DeliverySpec {
   rainDelayMinutes: number;
 }
 
+/** 预约制餐厅套餐配置（V2.0d；字段结构预留，方便 V2.1 迁移成 { kind: 'reservation', ... } 地点能力） */
+export interface ReservationCourseSpec {
+  id: string;
+  name: string;
+  /** 单人套餐价格（整数日元；双人约会结账按 2 份计） */
+  priceYen: number;
+  /** 套餐用餐时长（分钟） */
+  durationMinutes: number;
+}
+
+/** 预约制餐厅配置（V2.0d；预留给 V2.1 能力注册表 { kind: 'reservation' }） */
+export interface ReservationSpec {
+  reservationOnly: true;
+  /** 每日可预约的入座时刻（世界时区 HH:MM） */
+  slots: readonly string[];
+  /** 隐藏包间数量（自动生成 room-1 .. room-N） */
+  privateRooms: number;
+  /** 可选套餐列表 */
+  courses: readonly ReservationCourseSpec[];
+  /** 可选每周公休日（0 = 周日 … 6 = 周六；未设时继承地点的 closedWeekdays） */
+  closedWeekdays?: readonly number[];
+}
+
 export interface Place {
   id: string;
   area: AreaId;
@@ -508,6 +551,12 @@ export interface Place {
   goods: Good[];
   /** 外卖送餐配置（V2.0c；预留给 V2.1 能力注册表 { kind: 'delivery' }） */
   delivery?: DeliverySpec;
+  /** 预约制餐厅配置（V2.0d；预留给 V2.1 能力注册表 { kind: 'reservation' }） */
+  reservation?: ReservationSpec;
+  /** 若为预约制餐厅自动生成的隐藏包间节点，指向所属主餐厅编号 */
+  privateRoomOf?: string;
+  /** 隐藏包间编号（1..reservation.privateRooms） */
+  roomNumber?: number;
   /** 这里能做的动作（给视图看的提示；真正的判定在动作处理器里） */
   actions: string[];
   blurb: string;
@@ -519,6 +568,7 @@ export interface Place {
 
 const BASE_ACTIONS = ['say', 'travel', 'consume', 'give', 'read_item', 'inspect_item'];
 const STATION_ACTIONS = [...BASE_ACTIONS, 'buy', 'store_locker', 'take_locker', 'drift_book', 'take_book', 'stamp_station'];
+const RESERVATION_SLOTS: readonly string[] = ['17:30', '18:00', '18:30', '19:00', '19:30', '20:00'];
 
 const BASE_PLACES: readonly Place[] = [
   // ── 日和坂 ──
@@ -909,6 +959,55 @@ const BASE_PLACES: readonly Place[] = [
     fictional: false,
   },
   {
+    id: 'hiyorizaka:kappo-mizune',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    name: '割烹「水音」',
+    type: 'restaurant',
+    indoor: true,
+    hours: { open: '17:00', close: '22:30' },
+    capacity: 24,
+    station: 'st:hiyorizaka',
+    walkMinutes: 14,
+    rain: 'none',
+    goods: [],
+    reservation: {
+      reservationOnly: true,
+      slots: RESERVATION_SLOTS,
+      privateRooms: 6,
+      courses: [
+        { id: 'mizune_a', name: '水音·旬彩怀石', priceYen: 9000, durationMinutes: 120 },
+        { id: 'mizune_b', name: '水音·特选割烹', priceYen: 14000, durationMinutes: 120 },
+      ],
+    },
+    actions: BASE_ACTIONS,
+    blurb: '浮光川畔藏在竹篱后的全预约制割烹料理，木廊深处设有多间静谧包间，傍晚门前亮起暖黄提灯。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'hiyorizaka:kawahana',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    name: '花店「川花」',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '10:00', close: '20:00' },
+    capacity: 16,
+    station: 'st:hiyorizaka',
+    walkMinutes: 12,
+    rain: 'none',
+    goods: [
+      { sku: 'gift_bouquet_small', type: 'gift_bouquet_small', name: '小花束', priceYen: 2500 },
+      { sku: 'gift_bouquet', type: 'gift_bouquet', name: '花束', priceYen: 6000 },
+      { sku: 'gift_flower_basket', type: 'gift_flower_basket', name: '花篮', priceYen: 12000 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '浮光川畔摆满当季鲜切花的小花店，门口水桶里浸着清晨刚理好的花枝，也能现扎花束与礼篮。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
     id: HOUSE_ENTRANCE,
     area: 'hiyorizaka',
     neighborhood: 'hiyorizaka:residential',
@@ -1072,6 +1171,54 @@ const BASE_PLACES: readonly Place[] = [
     source: 'prototype-spaces',
     fictional: false,
   },
+  {
+    id: 'ryokogai:seiryo',
+    area: 'ryokogai',
+    neighborhood: 'ryokogai:east',
+    name: '意式「星棱」',
+    type: 'restaurant',
+    indoor: true,
+    hours: { open: '17:00', close: '22:30' },
+    capacity: 18,
+    station: 'st:ryokogai',
+    walkMinutes: 7,
+    rain: 'none',
+    goods: [],
+    reservation: {
+      reservationOnly: true,
+      slots: RESERVATION_SLOTS,
+      privateRooms: 4,
+      courses: [
+        { id: 'seiryo_a', name: '星棱·主厨晚宴', priceYen: 12000, durationMinutes: 120 },
+        { id: 'seiryo_b', name: '星棱·甄选品鉴', priceYen: 16000, durationMinutes: 120 },
+      ],
+    },
+    actions: BASE_ACTIONS,
+    blurb: '棱光街东口安静小楼二层的预约制意式餐厅，黄铜壁灯与深胡桃木餐桌之间留出独立包间。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'ryokogai:shirozato',
+    area: 'ryokogai',
+    neighborhood: 'ryokogai:east',
+    name: '洋果子「白砂糖房」',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '10:00', close: '20:00' },
+    capacity: 18,
+    station: 'st:ryokogai',
+    walkMinutes: 6,
+    rain: 'none',
+    goods: [
+      { sku: 'gift_macaron_box', type: 'gift_macaron_box', name: '马卡龙礼盒', priceYen: 2800 },
+      { sku: 'gift_whole_cake', type: 'gift_whole_cake', name: '整颗蛋糕', priceYen: 4500 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '橱窗干净明亮的洋果子工坊，冷藏柜里排着马卡龙礼盒与现裱整颗蛋糕，系上缎带就能拎走。',
+    source: 'fictional',
+    fictional: true,
+  },
   // ── 云港 ──
   {
     id: 'kumominato:station',
@@ -1220,11 +1367,102 @@ const BASE_PLACES: readonly Place[] = [
     source: 'fictional',
     fictional: true,
   },
+  {
+    id: 'kumominato:kumokaidan',
+    area: 'kumominato',
+    neighborhood: 'kumominato:south',
+    name: '法式「云阶」',
+    type: 'restaurant',
+    indoor: true,
+    hours: { open: '17:00', close: '23:00' },
+    capacity: 18,
+    station: 'st:kumominato',
+    walkMinutes: 8,
+    rain: 'none',
+    goods: [],
+    reservation: {
+      reservationOnly: true,
+      slots: RESERVATION_SLOTS,
+      privateRooms: 4,
+      courses: [
+        { id: 'kumokaidan_a', name: '云阶·法式经典', priceYen: 15000, durationMinutes: 150 },
+        { id: 'kumokaidan_b', name: '云阶·云端主厨', priceYen: 20000, durationMinutes: 150 },
+      ],
+    },
+    actions: BASE_ACTIONS,
+    blurb: '云港南口高楼之上的全预约制法式餐厅，宽阔落地窗映着夜色与泊港航灯，设有独立私密包间。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: 'kumominato:shiobako',
+    area: 'kumominato',
+    neighborhood: 'kumominato:south',
+    name: '饰品杂货「潮汐匣」',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '11:00', close: '21:00' },
+    capacity: 20,
+    station: 'st:kumominato',
+    walkMinutes: 6,
+    rain: 'none',
+    goods: [
+      { sku: 'gift_aroma_candle', type: 'gift_aroma_candle', name: '香薰蜡烛', priceYen: 3500 },
+      { sku: 'gift_hair_ornament', type: 'gift_hair_ornament', name: '发饰', priceYen: 4800 },
+      { sku: 'gift_bracelet', type: 'gift_bracelet', name: '手链', priceYen: 15000 },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '云港南口安静的礼饰杂货店，玻璃展台里陈列着香薰蜡烛、发饰与细银手链，每件都配浅色礼盒。',
+    source: 'fictional',
+    fictional: true,
+  },
+];
+
+/** 预约制餐厅隐藏包间的稳定节点 ID：<主餐厅 ID>:room-<包间号>。 */
+export const privateRoomPlaceId = (placeId: string, roomNumber: number): string => `${placeId}:room-${roomNumber}`;
+
+/** 自动为每家带 reservation 的餐厅派生隐藏包间节点（hidden: true，不进公开视图与外人列表）。 */
+function buildPrivateRoomPlaces(places: readonly Place[]): Place[] {
+  const rooms: Place[] = [];
+  for (const p of places) {
+    const resv = p.reservation;
+    if (!resv) continue;
+    const count = Number.isInteger(resv.privateRooms) && resv.privateRooms > 0 ? resv.privateRooms : 0;
+    for (let n = 1; n <= count; n++) {
+      rooms.push({
+        id: privateRoomPlaceId(p.id, n),
+        area: p.area,
+        neighborhood: p.neighborhood,
+        name: `${p.name}·包间 ${n}`,
+        type: 'restaurant',
+        indoor: true,
+        hours: null,
+        capacity: 4,
+        station: p.station,
+        walkMinutes: p.walkMinutes,
+        rain: 'none',
+        goods: [],
+        actions: BASE_ACTIONS,
+        blurb: '',
+        source: 'fictional',
+        fictional: true,
+        hidden: true,
+        privateRoomOf: p.id,
+        roomNumber: n,
+      });
+    }
+  }
+  return rooms;
+}
+
+const RAW_PLACES: readonly Place[] = [
+  ...BASE_PLACES,
+  ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.places),
 ];
 
 export const PLACES: readonly Place[] = [
-  ...BASE_PLACES,
-  ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.places),
+  ...RAW_PLACES,
+  ...buildPrivateRoomPlaces(RAW_PLACES),
 ];
 
 const BASE_STAMPS: readonly StationStampSpec[] = [
@@ -1275,6 +1513,8 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:cafe', minutes: 8 },
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:shrine', minutes: 10 },
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:library', minutes: 6 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:kappo-mizune', minutes: 10 },
+  { a: HOUSE_ENTRANCE, b: 'hiyorizaka:kawahana', minutes: 8 },
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -1356,6 +1596,30 @@ export const publicPlace = (id: string): Place | undefined => {
 export const publicPlaces = (): Place[] => PLACES.filter((p) => !p.hidden);
 /** 支持外卖配送的公开地点。 */
 export const deliveryPlaces = (): Place[] => PLACES.filter((p) => !p.hidden && Boolean(p.delivery));
+/** 判断地点是否为预约制餐厅的隐藏包间节点。 */
+export const isPrivateRoom = (p: Place | undefined): boolean => Boolean(p?.privateRoomOf);
+/** 支持主人邀约订位的公开预约制餐厅。 */
+export const reservationPlaces = (): Place[] => PLACES.filter((p) => !p.hidden && Boolean(p.reservation));
+
+const GIFT_SHOP_IDS: ReadonlySet<string> = new Set([
+  'hiyorizaka:kawahana',
+  'ryokogai:shirozato',
+  'kumominato:shiobako',
+]);
+const GIFT_ITEM_TYPE_SET: ReadonlySet<string> = new Set(GIFT_ITEM_TYPES);
+
+/** 销售主人礼物的公开礼品店列表。 */
+export const giftShopPlaces = (): Place[] => PLACES.filter((p) => !p.hidden && GIFT_SHOP_IDS.has(p.id));
+
+/** 按礼物物品类型查找所属礼品店与商品条目（非礼物类型返回 undefined）。 */
+export function findGiftGood(itemType: string): { place: Place; good: Good } | undefined {
+  if (!GIFT_ITEM_TYPE_SET.has(itemType)) return undefined;
+  for (const p of giftShopPlaces()) {
+    const good = p.goods.find((g) => g.type === itemType || g.sku === itemType);
+    if (good) return { place: p, good };
+  }
+  return undefined;
+}
 
 // ───────────────────────── 行程规划（纯函数） ─────────────────────────
 
@@ -1417,24 +1681,32 @@ export function planRoute(fromId: string, toId: string): RoutePlan | null {
   const to = PLACE_BY_ID.get(toId);
   if (!from || !to || fromId === toId) return null;
   const legs: LegPlan[] = [];
-  const shortcut = WALK_SHORTCUTS.find((s) => (s.a === fromId && s.b === toId) || (s.b === fromId && s.a === toId));
-  if (shortcut) {
-    legs.push({ mode: 'walk', from: fromId, to: toId, minutes: shortcut.minutes, fareYen: 0 });
-  } else if (from.station === to.station) {
-    legs.push({ mode: 'walk', from: fromId, to: toId, minutes: Math.max(1, from.walkMinutes + to.walkMinutes), fareYen: 0 });
+  // 隐藏包间与所属主餐厅之间直接 1 分钟步行可达
+  if (from.privateRoomOf === toId || to.privateRoomOf === fromId) {
+    legs.push({ mode: 'walk', from: fromId, to: toId, minutes: 1, fareYen: 0 });
   } else {
-    const sa = STATION_BY_ID.get(from.station)!;
-    const sb = STATION_BY_ID.get(to.station)!;
-    const edges = trainPath(sa.id, sb.id);
-    if (!edges) return null;
-    if (from.walkMinutes > 0) legs.push({ mode: 'walk', from: fromId, to: sa.placeId, minutes: from.walkMinutes, fareYen: 0 });
-    let at = sa.id;
-    for (const e of edges) {
-      const next = e.a === at ? e.b : e.a;
-      legs.push({ mode: 'train', from: STATION_BY_ID.get(at)!.placeId, to: STATION_BY_ID.get(next)!.placeId, line: e.line, minutes: e.minutes, fareYen: e.fareYen });
-      at = next;
+    // 查步行近路时将隐藏包间折算到所属主餐厅，确保从包间回小屋门口同样走近路
+    const effFrom = from.privateRoomOf ?? fromId;
+    const effTo = to.privateRoomOf ?? toId;
+    const shortcut = WALK_SHORTCUTS.find((s) => (s.a === effFrom && s.b === effTo) || (s.b === effFrom && s.a === effTo));
+    if (shortcut) {
+      legs.push({ mode: 'walk', from: fromId, to: toId, minutes: shortcut.minutes, fareYen: 0 });
+    } else if (from.station === to.station) {
+      legs.push({ mode: 'walk', from: fromId, to: toId, minutes: Math.max(1, from.walkMinutes + to.walkMinutes), fareYen: 0 });
+    } else {
+      const sa = STATION_BY_ID.get(from.station)!;
+      const sb = STATION_BY_ID.get(to.station)!;
+      const edges = trainPath(sa.id, sb.id);
+      if (!edges) return null;
+      if (from.walkMinutes > 0) legs.push({ mode: 'walk', from: fromId, to: sa.placeId, minutes: from.walkMinutes, fareYen: 0 });
+      let at = sa.id;
+      for (const e of edges) {
+        const next = e.a === at ? e.b : e.a;
+        legs.push({ mode: 'train', from: STATION_BY_ID.get(at)!.placeId, to: STATION_BY_ID.get(next)!.placeId, line: e.line, minutes: e.minutes, fareYen: e.fareYen });
+        at = next;
+      }
+      if (to.walkMinutes > 0) legs.push({ mode: 'walk', from: sb.placeId, to: toId, minutes: to.walkMinutes, fareYen: 0 });
     }
-    if (to.walkMinutes > 0) legs.push({ mode: 'walk', from: sb.placeId, to: toId, minutes: to.walkMinutes, fareYen: 0 });
   }
   return { from: fromId, to: toId, legs, minutes: legs.reduce((n, l) => n + l.minutes, 0), fareYen: legs.reduce((n, l) => n + l.fareYen, 0) };
 }
@@ -1640,7 +1912,59 @@ export function validateCatalog(): string[] {
       }
       if (!Number.isInteger(d.rainDelayMinutes) || d.rainDelayMinutes < 0) problems.push(`地点 ${p.id} 的雨天加时不对`);
     }
+    if (p.reservation !== undefined) {
+      const r = p.reservation;
+      if (r.reservationOnly !== true) problems.push(`地点 ${p.id} 的预约配置 reservationOnly 必须为 true`);
+      if (r.slots.length === 0) problems.push(`地点 ${p.id} 的预约时段不能为空`);
+      dup([...r.slots], `地点 ${p.id} 的预约时段`);
+      for (const slot of r.slots) {
+        if (!validClock(slot)) problems.push(`地点 ${p.id} 的预约时段格式不对：${slot}`);
+      }
+      if (!Number.isInteger(r.privateRooms) || r.privateRooms < 1) {
+        problems.push(`地点 ${p.id} 的包间数必须是正整数`);
+      }
+      if (r.courses.length === 0) problems.push(`地点 ${p.id} 的预约套餐不能为空`);
+      dup(r.courses.map((c) => c.id), `地点 ${p.id} 的预约套餐`);
+      for (const c of r.courses) {
+        if (!c.id || !c.name) problems.push(`地点 ${p.id} 的预约套餐缺少编号或名称`);
+        if (!Number.isInteger(c.priceYen) || c.priceYen <= 0) problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 价格不是正整数日元`);
+        if (!Number.isInteger(c.durationMinutes) || c.durationMinutes <= 0) {
+          problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 时长不是正整数分钟`);
+        }
+      }
+      if (r.closedWeekdays !== undefined) {
+        for (const day of r.closedWeekdays) {
+          if (!Number.isInteger(day) || day < 0 || day > 6) {
+            problems.push(`地点 ${p.id} 的预约公休日星期值不对：${String(day)}`);
+          }
+        }
+      }
+      if (Number.isInteger(r.privateRooms) && r.privateRooms >= 1) {
+        for (let n = 1; n <= r.privateRooms; n++) {
+          const rid = privateRoomPlaceId(p.id, n);
+          const room = PLACE_BY_ID.get(rid);
+          if (!room || room.hidden !== true || room.privateRoomOf !== p.id || room.roomNumber !== n) {
+            problems.push(`地点 ${p.id} 缺少合法的隐藏包间节点 ${rid}`);
+          }
+        }
+      }
+    }
+    if (p.privateRoomOf !== undefined || p.roomNumber !== undefined) {
+      if (p.hidden !== true) problems.push(`包间地点 ${p.id} 必须是不公开的节点`);
+      const parent = p.privateRoomOf ? PLACE_BY_ID.get(p.privateRoomOf) : undefined;
+      if (!parent || !parent.reservation) {
+        problems.push(`包间地点 ${p.id} 指向的所属餐厅 ${String(p.privateRoomOf)} 不存在或不支持预约`);
+      } else if (!Number.isInteger(p.roomNumber) || p.roomNumber! < 1 || p.roomNumber! > parent.reservation.privateRooms) {
+        problems.push(`包间地点 ${p.id} 的包间编号不对：${String(p.roomNumber)}`);
+      }
+    }
     if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
+  }
+  for (const gt of GIFT_ITEM_TYPES) {
+    const it = ITEM_BY_TYPE.get(gt);
+    if (!it) problems.push(`礼物物品类型 ${gt} 不存在`);
+    else if (it.carry_home !== true) problems.push(`礼物物品类型 ${gt} 必须显式标注 carry_home: true`);
+    if (!findGiftGood(gt)) problems.push(`礼物物品类型 ${gt} 未在礼品店上架`);
   }
   for (const g of ALL_VENDING_GOODS) {
     if (!ITEM_BY_TYPE.has(g.type)) problems.push(`售货机商品 ${g.sku} 的物品类型不存在`);

@@ -127,6 +127,12 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** 主人邀约开关（V2.0d）：默认关；关着时除钱包查询外均返回 409 disabled，停用或关开关启动时未结账订位自动作废 */
+      ownerDates: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -150,6 +156,7 @@ export const configSchema = z.object({
       params: {},
       weather: true,
       takeout: { enabled: false },
+      ownerDates: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -199,7 +206,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_MCP_PUBLIC_URL !== undefined ||
     env.BOTGAME_CITY_ADMIN_ONLY_TICKETS !== undefined ||
     env.BOTGAME_CITY_DEV_LOGIN !== undefined ||
-    env.BOTGAME_CITY_TAKEOUT !== undefined
+    env.BOTGAME_CITY_TAKEOUT !== undefined ||
+    env.BOTGAME_CITY_OWNER_DATES !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -218,6 +226,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     }
     if (env.BOTGAME_CITY_TAKEOUT !== undefined) {
       raw.city.takeout = { ...(raw.city.takeout ?? {}), enabled: env.BOTGAME_CITY_TAKEOUT === '1' || env.BOTGAME_CITY_TAKEOUT === 'true' };
+    }
+    if (env.BOTGAME_CITY_OWNER_DATES !== undefined) {
+      raw.city.ownerDates = {
+        ...(raw.city.ownerDates ?? {}),
+        enabled: env.BOTGAME_CITY_OWNER_DATES === '1' || env.BOTGAME_CITY_OWNER_DATES === 'true',
+      };
     }
   }
   if (env.BOTGAME_SCRIPTS_DIR !== undefined) raw.scriptsDir = env.BOTGAME_SCRIPTS_DIR || null;
