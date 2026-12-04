@@ -3,6 +3,9 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 7：仅 v8 -> v7。拒绝存在未终结外卖单（takeout_orders.status='pending'）或未完成外卖送达作业时的降级；
+ *    停机后快照当前库并回拨版本，takeout_orders / house_inbox 表及索引留在原库（保留 house_inbox AUTOINCREMENT seq），
+ *    v7 不访问它们。再次升级 v8 时复用原表，不从旧快照回填。
  *  - --to 6：仅 v7 -> v6。停机后快照当前库，只回拨版本；反馈表、提交记录及索引留在原库，
  *    v6 不访问它们。再次升级 v7 时复用原表，不从旧快照回填。
  *  - --to 5（默认）：仅当 PRAGMA user_version === 6 时执行，VACUUM INTO 备份 + 事务内删表回拨并校验外键与完整性 +
@@ -21,6 +24,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [7, 8],
   [6, 7],
   [5, 6],
   [4, 5],
@@ -41,7 +45,7 @@ function parseArgs(argv) {
     else throw new Error(`未知参数：${a}`);
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
-  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   return out;
 }
 
@@ -155,7 +159,24 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 6) {
+      if (args.to === 7) {
+        const version = db.prepare('PRAGMA user_version').get()?.user_version;
+        if (version !== 8) throw new Error(`降级期间 schema 版本改变：${version}`);
+        const tables = db.prepare(
+          "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('takeout_orders', 'house_inbox')",
+        ).get()?.n;
+        if (tables !== 2) throw new Error('v8 外卖/收件表缺失，拒绝降级');
+        // 必须先关开关并等在途外卖全部送达或超时退款再降库，避免 v7 引擎遇到无法识别的 takeout_deliver 作业
+        const pendingOrders = Number(db.prepare("SELECT count(*) AS n FROM takeout_orders WHERE status = 'pending'").get()?.n ?? 0);
+        if (pendingOrders > 0) throw new Error(`存在 ${pendingOrders} 笔待送达外卖单，请先关开关并等待送达或超时退款后再降级`);
+        const pendingJobs = Number(
+          db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'takeout_deliver' AND status = 'pending'").get()?.n ?? 0,
+        );
+        if (pendingJobs > 0) throw new Error(`存在 ${pendingJobs} 条待执行外卖送达作业，拒绝降级`);
+        // v8 是纯增量表。保留表结构可维持 house_inbox 的 AUTOINCREMENT seq 单调不回退，便于再次升级 v8 无损衔接。
+        db.exec('PRAGMA user_version = 7');
+        extraOut = { takeout_preserved: true };
+      } else if (args.to === 6) {
         const version = db.prepare('PRAGMA user_version').get()?.user_version;
         if (version !== 7) throw new Error(`降级期间 schema 版本改变：${version}`);
         const tables = db.prepare(
