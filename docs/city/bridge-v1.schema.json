@@ -5,7 +5,7 @@
   "description": "小屋内核与晴空都城市引擎之间的桥接接口（服务器到服务器，前缀 /city/bridge/v1，Bearer 密钥）。本文件描述引擎当前实现的请求、回执、outbox 记录、结算清单和失败码。通用约定：1）request_id 必须匹配 ^[\\w.:-]{8,160}$，重试用同一个；2）payload_hash 可选，是「请求体去掉 request_id 和 payload_hash 之后」的规范化 JSON（键按字典序、无空白）的 SHA-256 十六进制，对不上返回 400 BAD_REQUEST / payload_hash_mismatch；3）桥接回执永久保存：同一个 request_id + 同样的内容返回原回执并带 replayed: true，同一个 request_id + 不同内容返回 409 CONFLICT / request_conflict；4）执行失败不留回执，修正后可以用同一个 request_id 再试；5）所有时间是 UTC 毫秒整数；6）outbox 按 seq 递增，内核按 record_id 去重。",
   "type": "object",
   "x-protocol": "city-bridge/1",
-  "x-mappings-version": 5,
+  "x-mappings-version": 6,
   "x-endpoints": [
     {
       "method": "GET",
@@ -257,6 +257,66 @@
         "RECOVERING",
         "RATE_LIMITED"
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/takeout/menu",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/TakeoutMenuResponse"
+      },
+      "errors": [
+        "UNAUTHENTICATED",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/takeout/orders",
+      "request": {
+        "$ref": "#/$defs/TakeoutOrderRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/TakeoutOrderReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/takeout/orders/{takeout_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/TakeoutOrderDetail"
+      },
+      "errors": [
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/house-inbox",
+      "query": {
+        "after_seq": "上一次返回的 next_after_seq，非负整数（默认 0）",
+        "limit": "1..200（默认 50）"
+      },
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HouseInboxResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "RATE_LIMITED"
+      ]
     }
   ],
   "$defs": {
@@ -477,9 +537,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（当前锁定为 5），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（当前锁定为 6），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "const": 5
+          "const": 6
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -1552,7 +1612,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "const": 5
+          "const": 6
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -3870,6 +3930,9 @@
           "items": {
             "$ref": "#/$defs/ReconcileFinding"
           }
+        },
+        "takeout": {
+          "$ref": "#/$defs/TakeoutReconcileSummary"
         }
       },
       "required": [
@@ -3881,7 +3944,7 @@
       ]
     },
     "ReconcileResponse": {
-      "description": "GET /reconcile：最近 10 份对账报告，新的在前。",
+      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖对账汇总。",
       "type": "object",
       "properties": {
         "reports": {
@@ -3889,6 +3952,9 @@
           "items": {
             "$ref": "#/$defs/ReconcileReport"
           }
+        },
+        "takeout": {
+          "$ref": "#/$defs/TakeoutReconcileSummary"
         }
       },
       "required": [
@@ -3896,12 +3962,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品与效果映射表（当前锁定 version = 5），和 docs/city/mappings.json 同内容。",
+      "description": "物品与效果映射表（当前锁定 version = 6），和 docs/city/mappings.json 同内容。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "const": 5
+          "const": 6
         },
         "items": {
           "type": "array",
@@ -4493,6 +4559,479 @@
         "highlights",
         "recent_traces",
         "recent_external_names"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutMenuItem": {
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "price_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "sku",
+        "type",
+        "name",
+        "price_yen"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutShopMenu": {
+      "type": "object",
+      "properties": {
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "area": {
+          "$ref": "#/$defs/AreaId"
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "open": {
+                "type": "string"
+              },
+              "close": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "open",
+              "close"
+            ]
+          }
+        },
+        "delivery_fee_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "min_order_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "raining": {
+          "type": "boolean"
+        },
+        "eta_min_minutes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "eta_max_minutes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "earliest_eta_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "next_open_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TakeoutMenuItem"
+          }
+        }
+      },
+      "required": [
+        "place_id",
+        "name",
+        "area",
+        "open",
+        "hours",
+        "delivery_fee_yen",
+        "min_order_yen",
+        "max_items",
+        "raining",
+        "eta_min_minutes",
+        "eta_max_minutes",
+        "earliest_eta_ms",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutMenuResponse": {
+      "description": "GET /takeout/menu：外卖开关开启时返回两家店配送状态与菜单；关闭时 enabled=false、shops=[]。",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "shops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TakeoutShopMenu"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "at_ms",
+        "shops"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutOrderLineInput": {
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        }
+      },
+      "required": [
+        "sku",
+        "qty"
+      ]
+    },
+    "TakeoutOrderRequest": {
+      "description": "POST /takeout/orders：小屋室友下单外卖。拒单返回 409 CONFLICT（reason: closed / below_minimum / too_many / bad_item / disabled / request_conflict）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "resident_id": {
+          "description": "小屋室友编号（接受内核 actor_id 或引擎 resident_id）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "house",
+            "self"
+          ]
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/TakeoutOrderLineInput"
+          }
+        }
+      },
+      "required": [
+        "request_id",
+        "resident_id",
+        "payer",
+        "place_id",
+        "lines"
+      ]
+    },
+    "TakeoutOrderLine": {
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit_price_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "total_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "sku",
+        "type",
+        "name",
+        "qty",
+        "unit_price_yen",
+        "total_yen"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutOrderReceipt": {
+      "type": "object",
+      "properties": {
+        "takeout_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "delivered",
+            "failed"
+          ]
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "subtotal_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "delivery_fee_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "total_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "eta_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "takeout_id",
+        "request_id",
+        "status",
+        "place_id",
+        "subtotal_yen",
+        "delivery_fee_yen",
+        "total_yen",
+        "eta_ms"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutOrderDetail": {
+      "type": "object",
+      "properties": {
+        "takeout_id": {
+          "type": "string"
+        },
+        "order_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "actor_id": {
+          "type": "string"
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "house",
+            "self"
+          ]
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TakeoutOrderLine"
+          }
+        },
+        "subtotal_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "delivery_fee_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "total_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "delivered",
+            "failed"
+          ]
+        },
+        "eta_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "created_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "delivered_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failed_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fail_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "takeout_id",
+        "order_id",
+        "request_id",
+        "resident_id",
+        "actor_id",
+        "payer",
+        "place_id",
+        "lines",
+        "subtotal_yen",
+        "delivery_fee_yen",
+        "total_yen",
+        "status",
+        "eta_ms",
+        "created_at_ms",
+        "delivered_at_ms",
+        "failed_at_ms",
+        "fail_reason"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxItem": {
+      "description": "house_inbox 单条记录：按自增 seq 只追加，不受外卖开关影响，V2.0c 承载 takeout_delivered / takeout_failed，后续 V2.2+ 扩展其他 kind。",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "created_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        }
+      },
+      "required": [
+        "seq",
+        "kind",
+        "payload",
+        "created_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HouseInboxItem"
+          }
+        },
+        "next_after_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "next_after_seq",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "TakeoutReconcileSummary": {
+      "type": "object",
+      "properties": {
+        "total_orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delivered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "charged_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "refunded_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "net_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "total_orders",
+        "pending",
+        "delivered",
+        "failed",
+        "charged_yen",
+        "refunded_yen",
+        "net_yen"
       ],
       "additionalProperties": false
     },

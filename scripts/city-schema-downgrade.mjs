@@ -3,6 +3,15 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 7：仅 v8 -> v7。依次执行三道回退门禁（--dry-run 与正式写锁内均校验）：
+ *    1) 拒绝存在未终结外卖单（takeout_orders.status='pending'）或未完成 takeout_deliver 作业时的降级；
+ *    2) 终态写入 house_inbox（MAX(seq) > 0）后，必须传入 --kernel-inbox-seq <N> 且 N >= MAX(seq)，
+ *       确认内核已持久消费到最后相关序号、送达入库与退款均已结清后才可卸掉 v8 路由与降库；
+ *    3) 核对已送达外卖净额与 bridge:ai-house 外卖分录一致；存在已送达外卖净额（非 0）时，默认阻止降回原版 v7
+ *       （原版 v7 的 runReconcile() 不认识 takeout_order/takeout_refund 分录，会报 bridge_balance_mismatch），
+ *       仅在目标引擎为识别历史外卖净额的桥接回退版 v7 时显式传入 --v7-takeout-ledger-compat 放行。
+ *    停机后快照当前库并回拨版本，takeout_orders / house_inbox 表及索引留在原库（保留 house_inbox AUTOINCREMENT seq），
+ *    再次升级 v8 时复用原表，不从旧快照回填。
  *  - --to 6：仅 v7 -> v6。停机后快照当前库，只回拨版本；反馈表、提交记录及索引留在原库，
  *    v6 不访问它们。再次升级 v7 时复用原表，不从旧快照回填。
  *  - --to 5（默认）：仅当 PRAGMA user_version === 6 时执行，VACUUM INTO 备份 + 事务内删表回拨并校验外键与完整性 +
@@ -21,6 +30,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [7, 8],
   [6, 7],
   [5, 6],
   [4, 5],
@@ -30,18 +40,32 @@ const SUPPORTED_TARGETS = new Map([
 const V5_DOWNGRADE_SCRIPT = fileURLToPath(new URL('./city-schema-downgrade-v5.mjs', import.meta.url));
 
 function parseArgs(argv) {
-  const out = { db: '', to: 5, backup: '', dryRun: false };
+  const out = { db: '', to: 5, backup: '', dryRun: false, kernelInboxSeq: null, v7TakeoutLedgerCompat: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--db') out.db = String(argv[++i] ?? '');
     else if (a === '--to') out.to = Number(argv[++i]);
     else if (a === '--backup') out.backup = String(argv[++i] ?? '');
     else if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--kernel-inbox-seq') {
+      const raw = String(argv[++i] ?? '').trim();
+      if (!/^\d+$/.test(raw)) {
+        throw new Error(`--kernel-inbox-seq 必须是非负整数，收到：${raw || '(空)'}`);
+      }
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n) || n < 0) {
+        throw new Error(`--kernel-inbox-seq 超出安全整数范围：${raw}`);
+      }
+      out.kernelInboxSeq = n;
+    } else if (a === '--v7-takeout-ledger-compat') out.v7TakeoutLedgerCompat = true;
     else if (!a.startsWith('-') && !out.db) out.db = a;
     else throw new Error(`未知参数：${a}`);
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
-  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
+    throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
+  }
   return out;
 }
 
@@ -119,6 +143,87 @@ function atomicWriteFsync(targetPath, buf) {
   }
 }
 
+/**
+ * v8 -> v7 三道回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 引擎待送外卖单与 takeout_deliver 作业必须全部清零；
+ *  2) house_inbox 已有记录时必须确认内核已持久消费到最后相关序号（--kernel-inbox-seq >= MAX(seq)）；
+ *  3) 核对已送达外卖净额与 bridge:ai-house 分录一致；存在已送达净额时默认阻止退回原版 v7，
+ *     仅在目标引擎具备识别历史外卖净额的桥接回退版 v7 时凭 --v7-takeout-ledger-compat 放行。
+ */
+function inspectV8ToV7Gates(db, args) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 8) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('takeout_orders', 'house_inbox')").get()?.n ?? 0,
+  );
+  if (tables !== 2) throw new Error('v8 外卖/收件表缺失，拒绝降级');
+
+  const pendingOrders = Number(db.prepare("SELECT count(*) AS n FROM takeout_orders WHERE status = 'pending'").get()?.n ?? 0);
+  if (pendingOrders > 0) {
+    throw new Error(`存在 ${pendingOrders} 笔待送达外卖单，请先关新单并等待送达或超时退款后再降级`);
+  }
+  const pendingJobs = Number(
+    db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'takeout_deliver' AND status = 'pending'").get()?.n ?? 0,
+  );
+  if (pendingJobs > 0) {
+    throw new Error(`存在 ${pendingJobs} 条待执行外卖送达作业，拒绝降级`);
+  }
+
+  const lastInboxSeq = Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM house_inbox').get()?.s ?? 0);
+  const lastTakeoutInboxSeq = Number(
+    db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM house_inbox WHERE kind IN ('takeout_delivered', 'takeout_failed')").get()?.s ?? 0,
+  );
+  const terminalOrders = Number(
+    db.prepare("SELECT count(*) AS n FROM takeout_orders WHERE status IN ('delivered', 'failed')").get()?.n ?? 0,
+  );
+  if (terminalOrders > 0 && lastTakeoutInboxSeq === 0) {
+    throw new Error(`数据不一致：存在 ${terminalOrders} 笔终态外卖单但 house_inbox 缺少外卖终态通知，拒绝降级`);
+  }
+  if (lastInboxSeq > 0) {
+    if (args.kernelInboxSeq === null || args.kernelInboxSeq < lastInboxSeq) {
+      throw new Error(
+        `拒绝降级：house_inbox 已有记录至 seq=${lastInboxSeq}（外卖终态至 seq=${lastTakeoutInboxSeq}），` +
+          `尚未确认内核已持久消费到该序号（--kernel-inbox-seq=${args.kernelInboxSeq === null ? '未提供' : args.kernelInboxSeq}）。` +
+          `请保持引擎 /city/bridge/v1/house-inbox 路由与内核消费在线，核对内核已持久消费至 >= ${lastInboxSeq} 且送达入库与退款均已结清后，再带 --kernel-inbox-seq ${lastInboxSeq} 执行降级`,
+      );
+    }
+  }
+
+  const deliveredRow = db
+    .prepare("SELECT count(*) AS n, COALESCE(SUM(total_yen), 0) AS yen FROM takeout_orders WHERE status = 'delivered'")
+    .get();
+  const deliveredOrders = Number(deliveredRow?.n ?? 0);
+  const deliveredYen = Number(deliveredRow?.yen ?? 0);
+  const takeoutBridgeDelta = Number(
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(e.delta), 0) AS d
+         FROM ledger_entries e
+         JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
+         WHERE t.kind IN ('takeout_order', 'takeout_refund') AND e.account_id = 'bridge:ai-house'`,
+      )
+      .get()?.d ?? 0,
+  );
+  if (takeoutBridgeDelta !== -deliveredYen) {
+    throw new Error(`账务不一致：已送达外卖合计 ¥${deliveredYen}，但 bridge:ai-house 外卖净分录为 ${takeoutBridgeDelta}，拒绝降级`);
+  }
+  if ((deliveredOrders > 0 || takeoutBridgeDelta !== 0) && !args.v7TakeoutLedgerCompat) {
+    throw new Error(
+      `拒绝降级到原版 v7：库中保留 ${deliveredOrders} 笔已送达外卖历史记录，bridge:ai-house 外卖净分录为 ${takeoutBridgeDelta} 日元（¥${deliveredYen}）；` +
+        `原版 v7 的 runReconcile() 不认识 takeout_order/takeout_refund 分录，会报 bridge_balance_mismatch（差额 ${takeoutBridgeDelta}）。` +
+        `请勿用上线前旧生产整库覆盖线上数据；请保持 v8 代码关开关运行，或在目标引擎已具备识别历史外卖净额的桥接回退版 v7 时显式传入 --v7-takeout-ledger-compat 再执行降级`,
+    );
+  }
+
+  return {
+    delivered_orders: deliveredOrders,
+    takeout_bridge_delta_yen: takeoutBridgeDelta,
+    last_inbox_seq: lastInboxSeq,
+    kernel_inbox_seq: args.kernelInboxSeq ?? 0,
+    v7_takeout_ledger_compat: args.v7TakeoutLedgerCompat,
+  };
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.to === 4) {
@@ -142,8 +247,11 @@ function main() {
     if (currentVersion !== expectedFrom) {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
+    const v7Preview = args.to === 7 ? inspectV8ToV7Gates(db, args) : null;
     if (args.dryRun) {
-      process.stdout.write(JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to }) + '\n');
+      process.stdout.write(
+        JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(v7Preview ?? {}) }) + '\n',
+      );
       return;
     }
 
@@ -155,7 +263,12 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 6) {
+      if (args.to === 7) {
+        const v7Gate = inspectV8ToV7Gates(db, args);
+        // v8 是纯增量表。保留表结构可维持 house_inbox 的 AUTOINCREMENT seq 单调不回退，便于再次升级 v8 无损衔接。
+        db.exec('PRAGMA user_version = 7');
+        extraOut = { takeout_preserved: true, ...v7Gate };
+      } else if (args.to === 6) {
         const version = db.prepare('PRAGMA user_version').get()?.user_version;
         if (version !== 7) throw new Error(`降级期间 schema 版本改变：${version}`);
         const tables = db.prepare(

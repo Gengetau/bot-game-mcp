@@ -464,7 +464,7 @@ describe('S1 自研天象引擎', () => {
     c4.close();
   });
 
-  it('受控栈顶降级脚本：v7 -> v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
+  it('受控栈顶降级脚本：v8 -> v7 -> v6 -> v5 -> v4 -> v3 逐级降，v4->v3 清洗 qingkong 留存并可再升级；非栈顶拒绝执行且零改库', async () => {
     const dbPath = makeTmpDb('downgrade-city.db');
     const clock = new FakeClock();
     clock.t = T0;
@@ -477,8 +477,20 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(7);
+    expect(CITY_SCHEMA_VERSION).toBe(8);
     c1.close();
+
+    // 0) 真实 v8 库不允许跳级降到 v6 / v5 / v4 / v3，先 --to 7 栈顶降级至 v7。
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '6'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT_V5, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '3'], { stdio: 'pipe' })).toThrow();
+    const checkV8 = new DatabaseSync(dbPath);
+    expect(checkV8.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    checkV8.close();
+    const out7 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '7'], { encoding: 'utf8' });
+    expect(JSON.parse(out7.trim())).toMatchObject({ ok: true, from_version: 8, to_version: 7, takeout_preserved: true });
 
     // 1) 真实 v7 库不允许跳级降到 v5 / v4 / v3。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();

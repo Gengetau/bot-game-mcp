@@ -34,11 +34,18 @@ describe('city 配置', () => {
       dedicatedMcp: false,
       mcpPublicUrl: null,
       weather: true,
+      takeout: { enabled: false },
       house: [],
       params: {},
     });
     expect(c.bridgeKey).toBeUndefined();
     expect(c.allowedAgents).toBeUndefined();
+  });
+
+  it('外卖开关 city.takeout.enabled 支持配置文件与环境变量 BOTGAME_CITY_TAKEOUT', () => {
+    expect(load({ city: { takeout: { enabled: true } } }).city.takeout).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_TAKEOUT: '1' }).city.takeout).toEqual({ enabled: true });
+    expect(load({ city: { takeout: { enabled: true } } }, { BOTGAME_CITY_TAKEOUT: '0' }).city.takeout).toEqual({ enabled: false });
   });
 
   it('环境变量：开关、数据库路径、桥接密钥、城市专用入口与公网 MCP 地址', () => {

@@ -686,6 +686,42 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS city_feedback_submits_time ON city_feedback_submits(at);
   CREATE INDEX IF NOT EXISTS city_feedback_submits_item ON city_feedback_submits(feedback_id, subject);
   `,
+  // v8：V2.0c 外卖订单（takeout_orders）与室友家域跨访问收件流（house_inbox，只追加，后续 V2.2+ 复用）；降回 v7 时保留这两张表。
+  `
+  -- 外卖订单：一期仅限小屋室友经桥下单；request_id 全局唯一用于幂等重放，order_id 对应 orders 表（visit_id 为空）。
+  CREATE TABLE IF NOT EXISTS takeout_orders (
+    takeout_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL UNIQUE,
+    payload_hash TEXT NOT NULL,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    actor_id TEXT NOT NULL,
+    caller_resident_id TEXT NOT NULL,
+    payer TEXT NOT NULL CHECK (payer IN ('house','self')),
+    place_id TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    subtotal_yen INTEGER NOT NULL CHECK (subtotal_yen >= 0),
+    delivery_fee_yen INTEGER NOT NULL CHECK (delivery_fee_yen >= 0),
+    total_yen INTEGER NOT NULL CHECK (total_yen >= 0),
+    status TEXT NOT NULL CHECK (status IN ('pending','delivered','failed')),
+    eta_ms INTEGER NOT NULL,
+    fail_reason TEXT,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    failed_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS takeout_orders_status ON takeout_orders(status, eta_ms);
+  CREATE INDEX IF NOT EXISTS takeout_orders_resident ON takeout_orders(resident_id, created_at);
+
+  -- 室友家域收件流：不依赖 visit_id，自增 seq 只追加；不受外卖开关控制，供 V2.0c 外卖及后续 V2.2 门前/信件共用。
+  CREATE TABLE IF NOT EXISTS house_inbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_inbox_kind ON house_inbox(kind, seq);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
