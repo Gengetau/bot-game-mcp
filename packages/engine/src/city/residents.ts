@@ -11,10 +11,11 @@ import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { publicPlace } from './catalog.js';
+import { place, publicPlace } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
-import type { CityResident, CityService } from './service.js';
+import { canViewOwnerInRoom } from './owner-dates.js';
+import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
 export interface CityPrincipal {
@@ -61,9 +62,20 @@ export function normalizeClientId(channel: 'mcp' | 'web', raw: unknown): string 
   return `${channel}:${stripped}`;
 }
 
+function isOwnerBridgePrincipalId(c: CityService, principalId: string): boolean {
+  return Boolean(
+    c.db.get('SELECT 1 AS x FROM principals WHERE principal_id = ? AND provider = ?', principalId, OWNER_PROVIDER),
+  );
+}
+
 function nameTaken(c: CityService, name: string, exceptId?: string): boolean {
   const key = skeleton(name);
-  return c.db.all<Row>('SELECT resident_id, name FROM residents').some((row) => row.resident_id !== exceptId && skeleton(String(row.name)) === key);
+  return c.db
+    .all<Row>(
+      'SELECT r.resident_id, r.name FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
+      OWNER_PROVIDER,
+    )
+    .some((row) => row.resident_id !== exceptId && skeleton(String(row.name)) === key);
 }
 
 /** 重名时生成 2~3 个当前未被占用的可用候选显示名（每个 <= 16 字）。 */
@@ -270,7 +282,7 @@ export function exchangeCityTicket(c: CityService, rawTicket: unknown) {
       'SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE principal_id = ?',
       row.principal_id,
     );
-    if (!principal || principal.kind !== 'human') {
+    if (!principal || principal.kind !== 'human' || principal.provider === OWNER_PROVIDER) {
       throw new CityError('UNAUTHENTICATED', '主体状态异常。', 'invalid_ticket');
     }
     return createWebSession(c, principal, now);
@@ -299,9 +311,10 @@ export function citySessionAuth(c: CityService, rawSessionToken: string | undefi
   const row = c.db.get<Row>(
     `SELECT s.csrf_token, s.expires_at, p.principal_id, p.provider, p.subject, p.kind, p.display_name
      FROM web_sessions s JOIN principals p ON p.principal_id = s.principal_id
-     WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?`,
+     WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.provider <> ?`,
     tokenHash,
     now,
+    OWNER_PROVIDER,
   );
   if (!row) return null;
   const principal: CityPrincipal = {
@@ -350,6 +363,9 @@ export function enterCity(
   principal: CityPrincipal,
   input: EnterInput = {},
 ): { resident: CityResident; created: boolean; granted_yen: number; control: { epoch: number; mine: boolean } } {
+  if (principal.provider === OWNER_PROVIDER) {
+    throw new CityError('FORBIDDEN', '主人桥接身份不能从公开入口进城。', 'owner_principal_restricted');
+  }
   return c.commit(() => {
     c.assertRunning();
     const now = c.now();
@@ -403,7 +419,14 @@ export function enterCity(
       }
     }
     // 第一次进城落在入口车站；之后回来还在上次离开的地方（在路上的行程照常到站）
+    // 若离线期间上次停留的隐藏包间已不再属于本人当前有效约会，则回退至所属主餐厅大厅，绝不误入他人包间
     let placeId = r.place_id;
+    if (placeId) {
+      const savedPlace = place(placeId);
+      if (savedPlace?.privateRoomOf && !canViewOwnerInRoom(c, placeId, r.resident_id)) {
+        placeId = savedPlace.privateRoomOf;
+      }
+    }
     if (!placeId && !r.trip_id) {
       const entry = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
       if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');
@@ -435,7 +458,7 @@ export function enterCity(
     if (notifyControl) {
       c.emitTo([fresh.resident_id], 'control', { epoch: controlEpoch }, now);
     }
-    if (!wasPresent && placeId) {
+    if (!wasPresent && placeId && !place(placeId)?.hidden) {
       c.emitTo(c.presentAt(placeId).filter((x) => x.resident_id !== fresh.resident_id).map((x) => x.resident_id), 'arrived', { who: card(fresh), place: placeId }, now);
     }
     return {
@@ -450,7 +473,7 @@ export function enterCity(
 /** 续在场租约（等待、读视图、做动作都算「还在」）。不在场就什么都不做。 */
 export function touchPresence(c: CityService, residentId: string): void {
   const r = c.resident(residentId);
-  if (!r || r.origin === 'house' || !r.in_city) return;
+  if (!r || r.origin === 'house' || !r.in_city || isOwnerBridgePrincipalId(c, r.principal_id)) return;
   const now = c.now();
   // 租约还剩一大半就不写库：等待循环里每次都写没有意义
   if (r.present_until - now > c.params.presenceLeaseMs * 0.6) return;
@@ -467,6 +490,9 @@ export function cityHeartbeat(c: CityService, residentId: string, clientId?: str
     c.assertRunning();
     const now = c.now();
     const r = c.mustResident(residentId);
+    if (isOwnerBridgePrincipalId(c, r.principal_id)) {
+      throw new CityError('FORBIDDEN', '主人桥接身份不使用公开在场心跳。', 'owner_principal_restricted');
+    }
     if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋室友由外出访问维持状态。');
     if (!r.in_city || (r.present_until > 0 && r.present_until <= now)) {
       if (r.in_city) depart(c, r, now, false);
@@ -492,6 +518,9 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
     c.assertRunning();
     const now = c.now();
     const r = c.mustResident(residentId);
+    if (isOwnerBridgePrincipalId(c, r.principal_id)) {
+      throw new CityError('FORBIDDEN', '主人桥接身份不支持公开控制权接管。', 'owner_principal_restricted');
+    }
     if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋室友由外出访问代次控制。');
     if (!r.in_city) throw cityPrecondition('你现在不在城里，请先进入城市。', 'not_in_city');
     const until = now + c.params.presenceLeaseMs;
@@ -517,6 +546,9 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
 
 /** 修改外部 Bot 或真人居民的城内显示名与一句话简介。 */
 export function updateResidentProfile(c: CityService, r: CityResident, input: { name?: unknown; bio?: unknown }): { id: string; name: string; bio: string } {
+  if (isOwnerBridgePrincipalId(c, r.principal_id)) {
+    throw new CityError('FORBIDDEN', '主人桥接身份的资料由桥接接口管理，不能在城里修改。', 'owner_principal_restricted');
+  }
   if (r.origin === 'house') throw cityPrecondition('小屋室友的显示名和简介由家里同步，不在城里修改。', 'house_profile_managed');
   if (input.name === undefined && input.bio === undefined) {
     throw cityBadRequest('至少要提供 name 或 bio 之一。', 'empty_profile_update');
@@ -559,7 +591,7 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
 export function leaveCity(c: CityService, residentId: string): { ok: true } {
   return c.commit(() => {
     const r = c.resident(residentId);
-    if (r && r.origin !== 'house' && r.in_city) depart(c, r, c.now(), true);
+    if (r && r.origin !== 'house' && !isOwnerBridgePrincipalId(c, r.principal_id) && r.in_city) depart(c, r, c.now(), true);
     return { ok: true as const };
   });
 }
@@ -567,7 +599,7 @@ export function leaveCity(c: CityService, residentId: string): { ok: true } {
 export function installResidents(c: CityService): void {
   c.jobHandlers.set('presence_expire', (payload, _job, now) => {
     const r = c.resident(String(payload.residentId));
-    if (!r || r.origin === 'house' || !r.in_city) return;
+    if (!r || r.origin === 'house' || !r.in_city || isOwnerBridgePrincipalId(c, r.principal_id)) return;
     if (r.present_until > now) {
       c.reschedule('presence_expire', `pres:${r.resident_id}`, r.present_until, { residentId: r.resident_id });
       return;

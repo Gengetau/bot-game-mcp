@@ -47,6 +47,7 @@
 | `city.bridgeKey` | 不配 | 桥接密钥：小屋内核调桥接接口时带的 Bearer。至少 24 个字符，短了配置加载就失败。**不配则整组桥接接口不存在**（404），室友进不了城。也可以用环境变量 `BOTGAME_CITY_BRIDGE_KEY` |
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
 | `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
+| `city.ownerDates.enabled` | `false` | V2.0d 主人邀约开关（默认关；关着时除 `GET /owner/wallet` 外其余 `/owner/*` 接口返回 `409 disabled`，已支付的 `next_hour` 礼物照常按整点投递，切换为关时未完成预约自动作废为 `cancelled` 并写 `house_inbox` `owner_date_void`）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -100,7 +101,7 @@
 
 ### 环境变量
 
-`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`。室友名单、天气开关、参数只能写在配置文件里。
+`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`。室友名单、天气开关、参数只能写在配置文件里。
 
 ### 本机试一下
 
@@ -360,7 +361,7 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | 方法 路径 | 用途 | 请求体关键字段 | 返回 | 可能的失败 |
 |---|---|---|---|---|
 | `GET /catalog` | 出门前的检查：目录版本、映射表、地点和回家车费、票价 | — | `protocol`、`city_catalog_version`、`fare_rule_version`、`mappings`、`handover_node`、`item_types`、`places[]`（含 `homeward`）、`transit[]` | — |
-| `POST /visits/prepare` | 建待接收记录，钱和物品此时还没激活 | `request_id`、`visit_id`、`actor_id`、`protocol`、`mappings_version`、`carry{yen, items[{ref, kernel{kind,item}, qty}]}`、`plan{destination, start_at_ms, return_by_ms}`，可选 `vocab_version`、`source_hold_ref`、`payload_hash` | 回执（`state: prepared`） | `VERSION_MISMATCH`、`NOT_FOUND/unknown_actor`、`BAD_REQUEST`、`PRECONDITION_FAILED/item_not_mapped`、`PRECONDITION_FAILED/no_such_place`、`CONFLICT/visit_open`、`visit_exists`、`visit_aborted` |
+| `POST /visits/prepare` | 建待接收记录，钱和物品此时还没激活 | `request_id`、`visit_id`、`actor_id`、`protocol`、`mappings_version`、`carry{yen, items[{ref, kernel{kind,item}, qty}]}`、`plan{destination, start_at_ms, return_by_ms, owner_date_id?}`，可选 `vocab_version`、`source_hold_ref`、`owner_date_id`、`payload_hash` | 回执（`state: prepared`） | `VERSION_MISMATCH`、`NOT_FOUND/unknown_actor`、`BAD_REQUEST`、`PRECONDITION_FAILED/item_not_mapped`、`PRECONDITION_FAILED/no_such_place`、`CONFLICT/visit_open`、`visit_exists`、`visit_aborted` |
 | `POST /visits/:id/commit` | 激活随身钱包和物品，动作权交给城市 | `request_id`、`transfer_id`、`domain_epoch`（正整数） | 回执（`state: active`） | `NOT_FOUND/no_such_visit`、`STALE_DOMAIN_EPOCH`、`CONFLICT/visit_aborted`、`already_committed`、`transfer_conflict` |
 | `POST /visits/:id/abort` | 取消，只在 `commit` 之前有效 | `request_id`，可选 `reason` | 回执（`state: aborted`，`payload.known`） | `CONFLICT/already_committed` |
 | `GET /visits/:id` | 状态、全部交接回执、结算清单（故障恢复用） | — | 访问描述（见下） | `NOT_FOUND/no_such_visit` |
@@ -377,7 +378,18 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | `GET /takeout/menu` | 两家外卖店当前能否送餐、最早送达时间与菜单（开关关时返回空） | — | `{enabled, at_ms, shops[]}` | `UNAUTHENTICATED`、`RATE_LIMITED` |
 | `POST /takeout/orders` | 室友下单外卖（`request_id` 幂等，记 `bridge:ai-house -> sys:shops` 并排 `takeout_deliver`） | `{request_id, resident_id, payer, place_id, lines}` | `{takeout_id, total_yen, eta_ms, ...}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`closed`/`below_minimum`/`too_many`/`bad_item`/`disabled`/`request_conflict`）、`RECOVERING` |
 | `GET /takeout/orders/:id` | 查询外卖订单状态（`pending` / `delivered` / `failed`） | — | 订单详情 | `UNAUTHENTICATED`、`NOT_FOUND`、`RATE_LIMITED` |
-| `GET /house-inbox?after_seq=<n>&limit=<n>` | 按 `seq` 升序拉取室友家域跨访问收件流（不受外卖开关影响） | — | `{items[], next_after_seq, more}` | `BAD_REQUEST`、`UNAUTHENTICATED`、`RATE_LIMITED` |
+| `GET /house-inbox?after_seq=<n>&limit=<n>` | 按 `seq` 升序拉取室友家域跨访问收件流（不受外卖或主人邀约开关影响） | — | `{items[], next_after_seq, more}` | `BAD_REQUEST`、`UNAUTHENTICATED`、`RATE_LIMITED` |
+| `POST /owner/principal` | 创建或复用 `owner-bridge` 主人主体、钱包并绑定关联居民（支持任意城内居民，不限于小屋） | `{request_id, display_name, resident_ids, subject?, owner_id?}` | `{request_id, owner_id, principal_id, display_name, resident_ids, linked_resident_ids, balance_yen, created}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`request_conflict`）、`RECOVERING` |
+| `GET /owner/wallet?owner_id=<id>` | 查询主人虚拟钱包余额、冻结额与关联居民（开关关闭时也可查） | — | `{owner_id, display_name, balance_yen, held_yen, available_yen, linked_resident_ids}` | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `POST /owner/wallet/topup` | 主人虚拟钱包补额（`request_id` 幂等，记 `sys:owner_topup -> acct:<owner>`） | `{request_id, owner_id?, amount}` | `{request_id, owner_id, amount_yen, balance_yen, available_yen}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`request_conflict`）、`RECOVERING` |
+| `GET /owner/venues?date=YYYY-MM-DD` | 查询预约制餐厅当日各时段包间余量与双人套餐价格 | — | `{enabled, date, at_ms, venues[]}` | `BAD_REQUEST`、`CONFLICT`（`disabled`）、`RATE_LIMITED` |
+| `POST /owner/reservations` | 占座预约指定餐厅档期与套餐（分配包间并排 `owner_resv_expire`） | `{request_id, owner_id, resident_id, place_id, course, start_at, hold_until, owner_date_id?}` | 预约详情（`status: held`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`not_linked`/`closed`/`bad_course`/`too_late`/`full`/`request_conflict`）、`RECOVERING` |
+| `GET /owner/reservations/:id` | 查询单笔预约详情与状态 | — | 预约详情 | `NOT_FOUND`、`CONFLICT`（`disabled`）、`RATE_LIMITED` |
+| `POST /owner/reservations/:id/confirm` | 确认占座（`held -> confirmed`，排 `owner_date_check`） | `{request_id?, owner_date_id?}` | 预约详情（`status: confirmed`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`too_late`/`invalid_state`）、`RECOVERING` |
+| `POST /owner/reservations/:id/cancel` | 取消未履约预约（`held`/`confirmed -> cancelled`） | `{by, reason?, request_id?}` | 预约详情（`status: cancelled`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`already_kept`/`invalid_state`）、`RECOVERING` |
+| `POST /owner/reservations/:id/arrive` | 预约窗口 `[start_at-15m, start_at+30m]` 内主人入包间；双方到齐即转为 `kept` | `{request_id?}` | 预约详情（`confirmed`/`kept`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`too_early`/`too_late`/`invalid_state`）、`RECOVERING` |
+| `POST /owner/reservations/:id/finish` | 主动结束已履约约会并结账（按双人总价 `course_price_yen * 2` 扣主人钱包，居民退回餐厅公开区） | `{request_id?}` | 预约详情（`status: settled`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
+| `POST /owner/gifts` | 主人从礼品店买礼物送给关联居民（`in_person` 需 `kept` 约会中当面交付；`next_hour` 下个整点投递） | `{request_id, owner_id, resident_id, item, note?, deliver}` | 礼物回执（`pending`/`delivered`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`not_linked`/`not_in_date`/`bad_item`/`request_conflict`）、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
 
 回执的格式：`{receipt_id, request_id, visit_id, state, accepted_at_ms, payload, replayed?}`。各操作的 `payload`：
 
@@ -522,6 +534,22 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 
 效果：吃 `cookie` / `onigiri` / `melon_pan` / `cream_bun` / `cheesecake` → `snack`；喝 `coffee` → `drink_coffee`；喝 `milk_tea` / `green_tea` → `drink_tea`；步行 15 分钟 → `walk_15m`。这四个效果名是这张表定的，内核词表里没有同名的东西（内核现在只有固定的一次进食效果），具体数值由内核的适配器实现。
 
+### 主人邀约与预约餐厅（V2.0d，schema v9 / mappings v7）
+
+- **开关与降级**：由 `city.ownerDates.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_OWNER_DATES`）门控。开关关闭时，除只读查账 `GET /city/bridge/v1/owner/wallet` 外其余 `/city/bridge/v1/owner/*` 接口一律返回 `409 CONFLICT`（`disabled`）；已支付的 `next_hour` 礼物仍按原定整点投递；开关切为 `false`（含关停重启恢复）时，所有未完成预约（`held` / `confirmed` / `kept`）自动作废为 `cancelled`（`cancel_by = 'system'`、`cancel_reason = 'disabled'`），并向小屋室友的 `house_inbox` 追加 `owner_date_void`。
+- **三家预约制餐厅与包间**（目录版本 `toto-p3.4`，统一开放晚市预约档期 `17:30` / `18:00` / `18:30` / `19:00` / `19:30` / `20:00`，按单人价 × 2 结账）：
+  - **割烹「水音」**（`hiyorizaka:kappo-mizune`，日和坂·浮光川，17:00–22:30，6 间包间，与小屋门口有 10 分钟步行近路）：`mizune_a` 水音·旬彩怀石 ¥9,000（120 分钟）、`mizune_b` 水音·特选割烹 ¥14,000（120 分钟）；
+  - **意式「星棱」**（`ryokogai:seiryo`，棱光街·东口，17:00–22:30，4 间包间）：`seiryo_a` 星棱·主厨晚宴 ¥12,000（120 分钟）、`seiryo_b` 星棱·甄选品鉴 ¥16,000（120 分钟）；
+  - **法式「云阶」**（`kumominato:kumokaidan`，云港·南口，17:00–23:00，4 间包间）：`kumokaidan_a` 云阶·法式经典 ¥15,000（150 分钟）、`kumokaidan_b` 云阶·云端主厨 ¥20,000（150 分钟）。
+  - 每间包间自动生成隐藏地点节点 `<place_id>:room-1..N`（`hidden: true`），不进入公开视图、公开目录或外部居民 `travel` 目标；受邀居民到达对应餐厅（小屋室友可在 `prepare` 携带可选 `owner_date_id`）且存在匹配 `confirmed`/`kept` 预约时，引擎自动将其引入对应包间，不触发餐厅公开大厅的到达广播。
+- **三家礼品店与 8 种礼物**（均 `carry_home: true`；`mappings_version = 7` 中全部新增 `direction: "home"` → `gift/<type>`，其中 `gift_macaron_box` 与 `gift_whole_cake` 标 `edible: true` 并映射 `ate -> snack`）：
+  - **花店「川花」**（`hiyorizaka:kawahana`，日和坂·浮光川，10:00–20:00，与小屋门口有 8 分钟步行近路）：小花束 `gift_bouquet_small` ¥2,500、花束 `gift_bouquet` ¥6,000、花篮 `gift_flower_basket` ¥12,000；
+  - **洋果子「白砂糖房」**（`ryokogai:shirozato`，棱光街·东口，10:00–20:00）：马卡龙礼盒 `gift_macaron_box` ¥2,800、整颗蛋糕 `gift_whole_cake` ¥4,500；
+  - **饰品杂货「潮汐匣」**（`kumominato:shiobako`，云港·南口，11:00–21:00）：香薰蜡烛 `gift_aroma_candle` ¥3,500、发饰 `gift_hair_ornament` ¥4,800、手链 `gift_bracelet` ¥15,000。
+- **接口、约会流程与收件流**：`/city/bridge/v1/owner/*` 共 11 个桥接端点，支持绑定任意城内居民（不限于小屋）。预约状态机 `held -> confirmed -> kept -> settled`（或超时未确认 `cancelled`、窗口 `[start_at-15m, start_at+30m]` 内未到齐 `missed` 不扣款）；履约结束（到 `end_at` 自动结算或主动 `/finish`）按双人套餐总额从主人钱包划至 `sys:shops`，居民退回餐厅公开区（引擎不代为触发回家）。礼物支持 `in_person`（仅限 `kept` 约会包间内当面入包）与 `next_hour`（下个整点投递）。小屋室友的相关回执统一写入 `house_inbox`（`owner_date_kept`、`owner_date_missed`、`owner_date_settled`、`owner_date_void`、`owner_gift_delivered`）。
+- **隐私红线**：主人主体使用 `principals.provider = 'owner-bridge'`，不领首次进城启动资金、不占全城重名空间、禁止经 MCP 或人类网页端登录/行动/改资料；**永不出现在任何公开地点的在场名单、人数统计、`in_transit` 计数或公开页面中**；包间现场视图仅对本次 `confirmed`/`kept` 预约对应的受邀居民显示主人。
+- **Schema v9 与无损降级**：数据库迁移至 `user_version = 9`（新增 `owner_links`、`reservations`、`owner_gift_orders`、`owner_requests` 四表），对账报告及 `GET /reconcile` 附 `owner_dates` 汇总。回退至 v8 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 8`（须先关闭开关清空未完成预约、待投递礼物、待跑作业与在场主人；降级原地保留 v9 四表与主人账目，不删数据）。
+
 ## 账本
 
 钱（整数日元）只通过 `ledger.ts` 的 `ledger()` 变动：每笔交易的分录合计为零，原因键（`cause_key`）永久唯一，同一个原因键第二次调用什么都不做。
@@ -530,8 +558,9 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 |---|---|
 | `acct:<resident_id>` | 居民的随身钱包。不能为负，被锁住的钱不能花 |
 | `sys:mint` | 外部 bot 首次进城的发放来源 |
+| `sys:owner_topup` | V2.0d 主人虚拟钱包补额来源（与 `sys:mint` 分列，纳入每日对账 `owner_dates`） |
 | `sys:transit` | 车费的去处 |
-| `sys:shops` | 店铺收入（第一期所有店铺共用一个账户，没有店主；古书二手架买断支出与售出收入、竞拍成交款也走此账户） |
+| `sys:shops` | 店铺收入（第一期所有店铺共用一个账户，没有店主；古书二手架买断支出与售出收入、竞拍成交款、主人约会结账与礼物款也走此账户） |
 | `sys:auction` | 旧物密封竞拍托管账户（出价预占暂存此处，成交转入 `sys:shops`，流拍/撤回/落选/二价差额原路退回） |
 | `bridge:ai-house` | 桥接系统账户：随身钱包的钱从这里来、回这里去 |
 
@@ -540,6 +569,9 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | 原因键 | 种类 | 分录 |
 |---|---|---|
 | `grant:first-entry:<principal_id>` | `grant` | `sys:mint` → 钱包 |
+| `owner_topup:<request_id>` | `owner_topup` | `sys:owner_topup` → 主人钱包 |
+| `owner_date:<reservation_id>:settle` | `owner_date_settle` | 主人钱包 → `sys:shops`（约会双人套餐结账） |
+| `owner_gift:<gift_id>:charge` | `owner_gift` | 主人钱包 → `sys:shops`（主人购买礼物） |
 | `visit:<visit_id>:in` | `visit_in` | `bridge:ai-house` → 钱包 |
 | `visit:<visit_id>:out` | `visit_out` | 钱包 → `bridge:ai-house` |
 | `trip:<trip_id>:leg:<n>` | `fare` | 钱包 → `sys:transit` |

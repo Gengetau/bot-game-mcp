@@ -35,6 +35,7 @@ describe('city 配置', () => {
       mcpPublicUrl: null,
       weather: true,
       takeout: { enabled: false },
+      ownerDates: { enabled: false },
       house: [],
       params: {},
     });
@@ -46,6 +47,14 @@ describe('city 配置', () => {
     expect(load({ city: { takeout: { enabled: true } } }).city.takeout).toEqual({ enabled: true });
     expect(load({}, { BOTGAME_CITY_TAKEOUT: '1' }).city.takeout).toEqual({ enabled: true });
     expect(load({ city: { takeout: { enabled: true } } }, { BOTGAME_CITY_TAKEOUT: '0' }).city.takeout).toEqual({ enabled: false });
+  });
+
+  it('主人邀约开关 city.ownerDates.enabled 支持配置文件与环境变量 BOTGAME_CITY_OWNER_DATES', () => {
+    expect(load({ city: { ownerDates: { enabled: true } } }).city.ownerDates).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_OWNER_DATES: '1' }).city.ownerDates).toEqual({ enabled: true });
+    expect(load({ city: { ownerDates: { enabled: true } } }, { BOTGAME_CITY_OWNER_DATES: '0' }).city.ownerDates).toEqual({
+      enabled: false,
+    });
   });
 
   it('环境变量：开关、数据库路径、桥接密钥、城市专用入口与公网 MCP 地址', () => {

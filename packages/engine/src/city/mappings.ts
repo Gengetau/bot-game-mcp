@@ -33,7 +33,7 @@ export interface Mappings {
 }
 
 export const MAPPINGS: Mappings = {
-  version: 6,
+  version: 7,
   items: [
     // 双向：内核词表里有同名或同义的资源
     { kernel: { kind: 'food', item: 'cookie' }, engine_type: 'cookie', stack: true, edible: true },
@@ -87,6 +87,15 @@ export const MAPPINGS: Mappings = {
     { kernel: { kind: 'dish', item: 'bento_grilled_fish' }, engine_type: 'bento_grilled_fish', stack: true, edible: true, direction: 'home' },
     { kernel: { kind: 'dish', item: 'bento_karaage' }, engine_type: 'bento_karaage', stack: true, edible: true, direction: 'home' },
     { kernel: { kind: 'dish', item: 'bento_hamburg' }, engine_type: 'bento_hamburg', stack: true, edible: true, direction: 'home' },
+    // v7：V2.0d 主人礼物 8 样（kind: gift），1:1 对内核礼物 id，仅回家方向
+    { kernel: { kind: 'gift', item: 'gift_bouquet_small' }, engine_type: 'gift_bouquet_small', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_bouquet' }, engine_type: 'gift_bouquet', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_flower_basket' }, engine_type: 'gift_flower_basket', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_macaron_box' }, engine_type: 'gift_macaron_box', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_whole_cake' }, engine_type: 'gift_whole_cake', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_aroma_candle' }, engine_type: 'gift_aroma_candle', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_hair_ornament' }, engine_type: 'gift_hair_ornament', stack: true, edible: false, direction: 'home' },
+    { kernel: { kind: 'gift', item: 'gift_bracelet' }, engine_type: 'gift_bracelet', stack: true, edible: false, direction: 'home' },
   ],
   effects: [
     { engine_kind: 'ate', engine_type: 'cookie', kernel_effect: 'snack' },
@@ -109,6 +118,8 @@ export const MAPPINGS: Mappings = {
     { engine_kind: 'ate', engine_type: 'ramen', kernel_effect: 'snack' },
     { engine_kind: 'ate', engine_type: 'ramen_set', kernel_effect: 'snack' },
     { engine_kind: 'ate', engine_type: 'cake_set', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'gift_macaron_box', kernel_effect: 'snack' },
+    { engine_kind: 'ate', engine_type: 'gift_whole_cake', kernel_effect: 'snack' },
   ],
 };
 

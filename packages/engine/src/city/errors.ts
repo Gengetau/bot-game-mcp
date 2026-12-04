@@ -142,19 +142,41 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'control_lost':
       return { fix: '另一个客户端正在控制这位居民：请停止写入；若确认由本客户端接管，请显式调用 claim_control。' };
     case 'disabled':
-      return { fix: '当前外卖开关未开启，请在配置中开启 city.takeout.enabled 后再下单。' };
+      return { fix: '对应功能开关未开启，请在配置中开启 city.takeout.enabled（外卖）或 city.ownerDates.enabled（主人邀约）后再试。' };
     case 'closed':
-      return { fix: '该店当前不在送餐时段，请先查询 GET /city/bridge/v1/takeout/menu 确认送餐时段。' };
+      return { fix: '目标地点当前不在送餐或可预约时段（或不支持预约/公休），请先查询 GET /city/bridge/v1/takeout/menu 或 GET /city/bridge/v1/owner/venues 确认开放时段。' };
     case 'below_minimum':
       return { fix: '菜价合计未达到起送金额（不含配送费），请增加菜品后再下单。' };
     case 'too_many':
       return { fix: '单笔外卖总份数超过上限，请减少份数后再下单。' };
     case 'bad_item':
-      return { fix: '所选店铺不支持配送或存在不属于该店的菜品，一单仅限同一家店的配送菜单。' };
+      return { fix: '所选菜品或礼物无效：外卖须全部来自同一家支持配送的店铺菜单，送礼须选用礼品店目录中的礼物类型。' };
     case 'unknown_resident':
-      return { fix: '外卖一期仅支持已登记的小屋室友，请核对 resident_id。' };
+      return { fix: '找不到对应的居民记录（外卖仅限已登记的小屋室友，主人邀约/送礼需提供已存在的 resident_id 或 actor_id），请核对 resident_id。' };
     case 'no_such_takeout_order':
       return { fix: '找不到这笔外卖订单，请检查 takeout_id。' };
+    case 'full':
+      return { fix: '该预约时段包间已订满，请查询 GET /city/bridge/v1/owner/venues 选择其他时段或餐厅。' };
+    case 'bad_course':
+      return { fix: '所选餐厅没有该套餐编号，请先查询 GET /city/bridge/v1/owner/venues 确认可用的 course。' };
+    case 'too_late':
+      return { fix: '已超过该预约或入座的截止时间，请重新预约后续时段。' };
+    case 'too_early':
+      return { fix: '距离预约开始还超过 15 分钟，请等到入座时间窗开启后再调用 /arrive。' };
+    case 'not_linked':
+      return { fix: '该主人与目标居民尚未建立关联，请先调用 POST /city/bridge/v1/owner/principal 绑定 resident_ids。' };
+    case 'not_in_date':
+      return { fix: '当面送礼仅在双方处于约会进行中（kept）且居民在包间内时可用；非约会期间请改用 deliver="next_hour"。' };
+    case 'no_such_reservation':
+      return { fix: '找不到这笔预约记录，请核对 reservation_id。' };
+    case 'no_such_owner':
+      return { fix: '找不到对应的主人身份记录，请先调用 POST /city/bridge/v1/owner/principal 创建或核对 owner_id。' };
+    case 'already_kept':
+      return { fix: '这场约会双方已入座（kept），不能再取消；如需提前结束并结账请调用 /finish。' };
+    case 'invalid_state':
+      return { fix: '当前预约状态不允许执行该操作，请先查询 GET /city/bridge/v1/owner/reservations/:id 确认最新状态。' };
+    case 'owner_principal_restricted':
+      return { fix: '主人身份仅限通过桥接 /city/bridge/v1/owner/* 接口操作，不能登录网页端或经 MCP 进城。' };
     default:
       break;
   }

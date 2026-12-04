@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "items": [
     {
       "kernel": {
@@ -457,6 +457,86 @@
       "stack": true,
       "edible": true,
       "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bouquet_small"
+      },
+      "engine_type": "gift_bouquet_small",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bouquet"
+      },
+      "engine_type": "gift_bouquet",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_flower_basket"
+      },
+      "engine_type": "gift_flower_basket",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_macaron_box"
+      },
+      "engine_type": "gift_macaron_box",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_whole_cake"
+      },
+      "engine_type": "gift_whole_cake",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_aroma_candle"
+      },
+      "engine_type": "gift_aroma_candle",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_hair_ornament"
+      },
+      "engine_type": "gift_hair_ornament",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bracelet"
+      },
+      "engine_type": "gift_bracelet",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
     }
   ],
   "effects": [
@@ -558,6 +638,16 @@
     {
       "engine_kind": "ate",
       "engine_type": "cake_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "gift_macaron_box",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "gift_whole_cake",
       "kernel_effect": "snack"
     }
   ]

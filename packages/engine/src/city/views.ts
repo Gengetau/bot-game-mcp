@@ -55,8 +55,9 @@ import {
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, kernelItemOf } from './mappings.js';
+import { canViewOwnerInRoom } from './owner-dates.js';
 import { card } from './residents.js';
-import type { CityResident, CityService } from './service.js';
+import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampSummary } from './stamps.js';
 import { canLeaveTraceForViewer, projectPlaceTraces } from './traces.js';
 import { placeOpen, routeTransitCheck, runningTrip, spendable, tripView, type TripRow } from './trips.js';
@@ -502,7 +503,12 @@ export function publicCityView(c: CityService): Record<string, unknown> {
         open: transitHoursOpenAt(e.hours, c.minuteOfDay(now)),
       })),
     },
-    in_transit: c.db.scalar('SELECT COUNT(*) FROM residents WHERE in_city = 1 AND trip_id IS NOT NULL'),
+    in_transit: c.db.scalar(
+      `SELECT COUNT(*) FROM residents r
+       JOIN principals p ON p.principal_id = r.principal_id
+       WHERE r.in_city = 1 AND r.trip_id IS NOT NULL AND p.provider <> ?`,
+      OWNER_PROVIDER,
+    ),
     events_today: eventsToday(c, now),
     sources: isQingkongMode(c) ? SOURCES.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s)) : SOURCES,
   };
@@ -592,7 +598,19 @@ export function sceneView(
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
     .sort((a, b) => Number(a.area !== p.area) - Number(b.area !== p.area) || a.minutes - b.minutes);
   const boundedExits = allExits.slice(0, 24);
-  const exits = boundedExits.slice(0, exitCap);
+  let exits: typeof boundedExits;
+  if (exitCap >= boundedExits.length) {
+    exits = boundedExits;
+  } else {
+    // 裁剪出口时优先保留各片区车站，避免街区扩充后跨片区换乘车站被同区店铺挤掉
+    const stations = boundedExits.filter((e) => e.type === 'station');
+    const others = boundedExits.filter((e) => e.type !== 'station');
+    const keep = new Set([
+      ...stations.slice(0, exitCap),
+      ...others.slice(0, Math.max(0, exitCap - stations.length)),
+    ]);
+    exits = boundedExits.filter((e) => keep.has(e));
+  }
   const rawWeather = weatherBrief(c, p.area);
   const weather =
     rawWeather && opts.compactWeather
@@ -605,6 +623,29 @@ export function sceneView(
         }
       : rawWeather;
   if (p.hidden) {
+    if (p.privateRoomOf) {
+      const canSee = canViewOwnerInRoom(c, placeId, viewer.resident_id);
+      const allPeers = canSee ? c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id) : [];
+      const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
+      const people = peerSlice.map((r) => (opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r)));
+      return {
+        place: {
+          id: p.id,
+          name: p.name,
+          area: p.area,
+          type: p.type,
+          private_room: true,
+          parent_place_id: p.privateRoomOf,
+        },
+        people,
+        ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
+        goods: [],
+        exits,
+        ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
+        recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
+        weather,
+      };
+    }
     return { place: { id: p.id, name: p.name, area: p.area, type: p.type }, people: [], goods: [], exits, recent_chat: [], weather };
   }
   const ct = c.catalogTime(at);
@@ -1077,6 +1118,9 @@ export function selfView(
       compactBlocked = true;
     } else if (blockedCap > 2) {
       blockedCap = Math.max(2, blockedCap - 2);
+    } else if (exitCap > 8) {
+      // 各片区扩充地点后出口较多，先收紧多余出口（保留各片区车站），再裁剪现场聊天与背包
+      exitCap = Math.max(8, exitCap - 4);
     } else if (chatCap > 2) {
       chatCap = Math.max(2, chatCap - 2);
     } else if (itemCap > 6 && lockerCap > 6) {
@@ -1086,9 +1130,6 @@ export function selfView(
       itemCap--;
     } else if (lockerCap > 6) {
       lockerCap--;
-    } else if (exitCap > 8) {
-      // 日和坂扩充至 15 处后站内出口较多，先收紧多余出口与长货架，再清空剩余 1~2 条受阻提示（blocked）
-      exitCap = Math.max(8, exitCap - 4);
     } else if ((goodsCap ?? hereGoodsTotal) > 12) {
       goodsCap = Math.max(12, (goodsCap ?? hereGoodsTotal) - 4);
     } else if (blockedCap > 0) {

@@ -703,9 +703,9 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(watcherEndEvs.some((e) => e.type === 'venue_table_ended')).toBe(true);
   });
 
-  it('目录版本升至 toto-p3.3：已有 toto-p3.0（17 地点）库启动后刷新写入 29 地点摘要，且 MCP 指南覆盖全部 7 个茶屋动作', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.3');
-    expect(publicPlaces()).toHaveLength(29);
+  it('目录版本升至 toto-p3.4：已有 toto-p3.0（17 地点）库启动后刷新写入 35 地点摘要，且 MCP 指南覆盖全部 7 个茶屋动作', () => {
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.4');
+    expect(publicPlaces()).toHaveLength(35);
     for (const action of VENUE_ACTIONS) {
       expect(CITY_GUIDE, `CITY_GUIDE 缺少 ${action}`).toContain(action);
     }
@@ -746,9 +746,9 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       );
       c2.close();
 
-      expect(rows.map((r) => r.catalog_version)).toEqual(['toto-p3.0', 'toto-p3.3']);
+      expect(rows.map((r) => r.catalog_version)).toEqual(['toto-p3.0', 'toto-p3.4']);
       expect(JSON.parse(rows[0]!.summary_json).places).toBe(17);
-      expect(JSON.parse(rows[1]!.summary_json).places).toBe(29);
+      expect(JSON.parse(rows[1]!.summary_json).places).toBe(35);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
