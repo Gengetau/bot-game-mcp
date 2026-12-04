@@ -53,8 +53,8 @@ describe('docs/city/mappings.json', () => {
     expect(kernelItemOf('no-such')).toBeNull();
   });
 
-  it('v5 新增 23 种 raw 食材与 8 种日用食饮映射（direction=home）及 ingredientIdOf', () => {
-    expect(MAPPINGS.version).toBe(5);
+  it('v5 食材与 v6 外卖菜品（kind=dish, direction=home）映射及 ingredientIdOf', () => {
+    expect(MAPPINGS.version).toBe(6);
     const rawIngredients = [
       'rice', 'egg', 'pork', 'chicken', 'beef', 'fish', 'potato', 'carrot',
       'onion', 'cabbage', 'tofu', 'miso', 'curry_roux', 'flour', 'pasta',
@@ -64,8 +64,13 @@ describe('docs/city/mappings.json', () => {
     const dailyIngredients = [
       'bread', 'fruit', 'pudding_cup', 'chocolate', 'chips', 'black_tea', 'cola', 'melon_soda',
     ];
+    const takeoutDishes = [
+      'takeout_ramen', 'takeout_ramen_set', 'takeout_gyoza',
+      'bento_grilled_fish', 'bento_karaage', 'bento_hamburg',
+    ];
     expect(rawIngredients).toHaveLength(23);
     expect(dailyIngredients).toHaveLength(8);
+    expect(takeoutDishes).toHaveLength(6);
 
     for (const id of [...rawIngredients, ...dailyIngredients]) {
       const row = MAPPINGS.items.find((m) => m.engine_type === id);
@@ -79,6 +84,21 @@ describe('docs/city/mappings.json', () => {
       expect(kernelItemOf(id)).toEqual({ kind: 'ingredient', item: id });
       expect(engineTypeOf({ kind: 'ingredient', item: id })).toBeNull();
       expect(ingredientIdOf(id)).toBe(id);
+    }
+
+    for (const id of takeoutDishes) {
+      const row = MAPPINGS.items.find((m) => m.engine_type === id);
+      expect(row, `缺少 v6 外卖映射 ${id}`).toBeDefined();
+      expect(row).toMatchObject({
+        kernel: { kind: 'dish', item: id },
+        engine_type: id,
+        stack: true,
+        edible: true,
+        direction: 'home',
+      });
+      expect(kernelItemOf(id)).toEqual({ kind: 'dish', item: id });
+      expect(engineTypeOf({ kind: 'dish', item: id })).toBeNull();
+      expect(ingredientIdOf(id)).toBeNull();
     }
 
     // 兼容既有 kind='food' 的基础食材映射

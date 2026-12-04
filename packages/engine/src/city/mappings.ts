@@ -33,7 +33,7 @@ export interface Mappings {
 }
 
 export const MAPPINGS: Mappings = {
-  version: 5,
+  version: 6,
   items: [
     // 双向：内核词表里有同名或同义的资源
     { kernel: { kind: 'food', item: 'cookie' }, engine_type: 'cookie', stack: true, edible: true },
@@ -80,6 +80,13 @@ export const MAPPINGS: Mappings = {
     { kernel: { kind: 'ingredient', item: 'chips' }, engine_type: 'chips', stack: true, edible: true, direction: 'home' },
     { kernel: { kind: 'ingredient', item: 'cola' }, engine_type: 'cola', stack: true, edible: true, direction: 'home' },
     { kernel: { kind: 'ingredient', item: 'melon_soda' }, engine_type: 'melon_soda', stack: true, edible: true, direction: 'home' },
+    // v6：V2.0c 外卖 6 样餐点（kind: dish），1:1 对内核物品 id（内核同时接受 v5 和 v6）
+    { kernel: { kind: 'dish', item: 'takeout_ramen' }, engine_type: 'takeout_ramen', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'dish', item: 'takeout_ramen_set' }, engine_type: 'takeout_ramen_set', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'dish', item: 'takeout_gyoza' }, engine_type: 'takeout_gyoza', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'dish', item: 'bento_grilled_fish' }, engine_type: 'bento_grilled_fish', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'dish', item: 'bento_karaage' }, engine_type: 'bento_karaage', stack: true, edible: true, direction: 'home' },
+    { kernel: { kind: 'dish', item: 'bento_hamburg' }, engine_type: 'bento_hamburg', stack: true, edible: true, direction: 'home' },
   ],
   effects: [
     { engine_kind: 'ate', engine_type: 'cookie', kernel_effect: 'snack' },

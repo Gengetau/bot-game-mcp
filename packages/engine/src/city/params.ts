@@ -71,6 +71,8 @@ export const cityParamsSchema = z.object({
   feedbackMaxChars: z.number().int().min(10).max(4000).default(800),
   /** 同一段话在这段时间内（看最近一次提交）只记一条、合并计数 */
   feedbackMergeMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 外卖开关（供测试/参数覆盖；生产配置以 city.takeout.enabled 为准，默认关） */
+  takeoutEnabled: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

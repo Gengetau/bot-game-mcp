@@ -67,11 +67,12 @@ describe('bridge-v1.schema.json 本身', () => {
       'PreparePayload', 'CommitPayload', 'AbortPayload', 'ReturnRequestPayload', 'ReleasePayload', 'ActPayload', 'VisitState',
       'VisitDescription', 'OutboxPage', 'OutboxRecord', 'Settlement', 'WeatherResponse', 'WeatherSnapshot', 'ReconcileResponse', 'Catalog', 'Error',
       'ActionLeaveTrace', 'ActionDo', 'OutboxActivityDone', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
+      'TakeoutMenuResponse', 'TakeoutShopMenu', 'TakeoutMenuItem', 'TakeoutOrderRequest', 'TakeoutOrderReceipt', 'TakeoutOrderDetail', 'HouseInboxResponse', 'HouseInboxItem', 'TakeoutReconcileSummary',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    expect(endpoints.length).toBe(15);
+    expect(endpoints.length).toBe(19);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);

@@ -46,6 +46,7 @@
 | `city.devLogin` | `false` | 本机试玩登录（仅本机或隔离测试打开，严禁生产开启） |
 | `city.bridgeKey` | 不配 | 桥接密钥：小屋内核调桥接接口时带的 Bearer。至少 24 个字符，短了配置加载就失败。**不配则整组桥接接口不存在**（404），室友进不了城。也可以用环境变量 `BOTGAME_CITY_BRIDGE_KEY` |
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
+| `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -373,6 +374,10 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | `GET /visits/:id/wait?domain_epoch=&cursor=&wait_ms=` | 代行：等同 `world_wait` | — | `{visit_id, state, events[], cursor, more, resync?}` | `STALE_DOMAIN_EPOCH` |
 | `GET /pulse` | 只读城市脉搏（UTF-8 <= 2048 B） | — | `{at_ms, weather_summary, highlights[], recent_traces[], recent_external_names[]}` | `RECOVERING`、`RATE_LIMITED` |
 | `GET /traces/replies?after_seq=<n>&limit=<n>` | 只读室友便签回响（高水位持久化在 `meta`） | — | `{replies[], next_after_seq}` | `BAD_REQUEST`、`RECOVERING`、`RATE_LIMITED` |
+| `GET /takeout/menu` | 两家外卖店当前能否送餐、最早送达时间与菜单（开关关时返回空） | — | `{enabled, at_ms, shops[]}` | `UNAUTHENTICATED`、`RATE_LIMITED` |
+| `POST /takeout/orders` | 室友下单外卖（`request_id` 幂等，记 `bridge:ai-house -> sys:shops` 并排 `takeout_deliver`） | `{request_id, resident_id, payer, place_id, lines}` | `{takeout_id, total_yen, eta_ms, ...}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`closed`/`below_minimum`/`too_many`/`bad_item`/`disabled`/`request_conflict`）、`RECOVERING` |
+| `GET /takeout/orders/:id` | 查询外卖订单状态（`pending` / `delivered` / `failed`） | — | 订单详情 | `UNAUTHENTICATED`、`NOT_FOUND`、`RATE_LIMITED` |
+| `GET /house-inbox?after_seq=<n>&limit=<n>` | 按 `seq` 升序拉取室友家域跨访问收件流（不受外卖开关影响） | — | `{items[], next_after_seq, more}` | `BAD_REQUEST`、`UNAUTHENTICATED`、`RATE_LIMITED` |
 
 回执的格式：`{receipt_id, request_id, visit_id, state, accepted_at_ms, payload, replayed?}`。各操作的 `payload`：
 

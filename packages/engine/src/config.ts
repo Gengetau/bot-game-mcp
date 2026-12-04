@@ -121,6 +121,12 @@ export const configSchema = z.object({
         .optional(),
       /** 是否向 open-meteo 抓实时天气；false 时一直用合成天气（标注为 fallback） */
       weather: z.boolean().default(true),
+      /** 外卖送餐开关（V2.0c）：默认关；关着时菜单返回空、下单返回 409 disabled，已接单照常履约 */
+      takeout: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -143,6 +149,7 @@ export const configSchema = z.object({
       devLogin: false,
       params: {},
       weather: true,
+      takeout: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -191,7 +198,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_DEDICATED_MCP !== undefined ||
     env.BOTGAME_CITY_MCP_PUBLIC_URL !== undefined ||
     env.BOTGAME_CITY_ADMIN_ONLY_TICKETS !== undefined ||
-    env.BOTGAME_CITY_DEV_LOGIN !== undefined
+    env.BOTGAME_CITY_DEV_LOGIN !== undefined ||
+    env.BOTGAME_CITY_TAKEOUT !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -207,6 +215,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     }
     if (env.BOTGAME_CITY_DEV_LOGIN !== undefined) {
       raw.city.devLogin = env.BOTGAME_CITY_DEV_LOGIN === '1' || env.BOTGAME_CITY_DEV_LOGIN === 'true';
+    }
+    if (env.BOTGAME_CITY_TAKEOUT !== undefined) {
+      raw.city.takeout = { ...(raw.city.takeout ?? {}), enabled: env.BOTGAME_CITY_TAKEOUT === '1' || env.BOTGAME_CITY_TAKEOUT === 'true' };
     }
   }
   if (env.BOTGAME_SCRIPTS_DIR !== undefined) raw.scriptsDir = env.BOTGAME_SCRIPTS_DIR || null;
