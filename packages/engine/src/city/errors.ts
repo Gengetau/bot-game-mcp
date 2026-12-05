@@ -206,6 +206,11 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
   }
 }
 
+/** 供视图 blocked 复用的只读默认中文修法（与 CityError.toEnvelope().fix 同源）。 */
+export function defaultFixFor(code: CityErrorCode, reason?: string): string | undefined {
+  return defaultHintFor(code, reason)?.fix;
+}
+
 export class CityError extends Error {
   readonly code: CityErrorCode;
   /** 机器可读的细分原因（insufficient_funds、place_closed……） */

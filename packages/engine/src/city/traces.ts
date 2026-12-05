@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
+import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
@@ -152,6 +153,7 @@ export interface TracePreflightIssue {
   code: CityErrorCode;
   reason: string;
   say: string;
+  until_ms?: number;
 }
 
 /** 只读预检 leave_trace（供能力注册表 preflight 复用；无参查开关/地点/日配额，带参追加正文与回复目标校验）。 */
@@ -216,11 +218,16 @@ export function preflightLeaveTrace(
     r.place_id,
     businessDate,
   );
+  const nextMidnightMs = (): number => {
+    const lp = localParts(c.params.timezone, at);
+    return localToUtc(c.params.timezone, nextDate(lp.date, 1), 0, 0);
+  };
   if (Math.max(placeUsage, placeLive) >= MAX_TRACES_PER_PLACE_PER_DAY) {
     return {
       code: 'RATE_LIMITED',
       reason: 'trace_quota_exceeded',
       say: `今天在「${place(r.place_id)?.name ?? r.place_id}」写的便签已达上限（每处每日最多 ${MAX_TRACES_PER_PLACE_PER_DAY} 条）。`,
+      until_ms: nextMidnightMs(),
     };
   }
   const cityToday = c.db.scalar(
@@ -247,6 +254,7 @@ export function preflightLeaveTrace(
       code: 'RATE_LIMITED',
       reason: 'trace_quota_exceeded',
       say: `今天在城里写下的便签已达上限（全城每日最多 ${MAX_TRACES_PER_DAY} 条）。`,
+      until_ms: nextMidnightMs(),
     };
   }
   return null;

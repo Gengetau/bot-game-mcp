@@ -16,25 +16,32 @@ import { actionDocOf } from './action-docs.js';
 import {
   BOOK_SHELF_BUYBACK_YEN,
   BOOK_SHELF_RESALE_YEN,
+  HOUSE_ENTRANCE,
+  area,
   bookCornerMode,
   bridgeActivitiesAtPlace,
   findBridgeActivity,
   findCapability,
   findGoodAtPlace,
+  goodsForPlace,
   itemName,
   itemType,
   isStorable,
   place,
   placeHasAnyCapability,
   placeHasCapability,
+  planRoute,
+  publicPlace,
+  publicPlaces,
   stationStampAtPlace,
   type CapabilityKind,
   type Place,
 } from './catalog.js';
-import { CityError, cityBadRequest, type CityErrorCode } from './errors.js';
+import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
 import {
   SHOPS,
+  activeLockerDepositsForRecipient,
   addPlain,
   addPurchasedInstances,
   annotatePaperback,
@@ -59,12 +66,23 @@ import {
   type LockerDepositRow,
 } from './ledger.js';
 import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
+import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
 import { sanitizeSingleLineText } from './text-view.js';
-import { doLeaveTrace, preflightLeaveTrace } from './traces.js';
-import { placeOpen, preflightStartTrip, spendable, startTrip, tripView } from './trips.js';
+import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
+import {
+  nextPlaceOpenMs,
+  nextRainClearMs,
+  placeOpen,
+  preflightStartTrip,
+  runningTrip,
+  spendable,
+  startTrip,
+  tripView,
+  type TripRow,
+} from './trips.js';
 import {
   VENUE_ACTIONS,
   checkVenueTableStart,
@@ -83,6 +101,7 @@ import {
   listActiveVenueSeats,
   listFormingVenueTablesAt,
   listOpenVenueAuctionsAt,
+  listVenueGameActCandidates,
   previewDailyAuctionAt,
   venueGameDef,
   type VenueAuctionRow,
@@ -143,8 +162,8 @@ export interface ActionDef<I = Record<string, unknown>> {
   readonly doc: { summary: string; example: Record<string, unknown> };
   /** 只读预检：无参查动作级门槛，带参查具体目标（绝不写库、不消耗随机源） */
   preflight(c: ReadCtx, who: CityResident, input?: Partial<I>): Blocker[];
-  /** 枚举当前地点候选入参（接口预留，具体枚举放 V2.1 第 2 张单） */
-  candidates?(c: ReadCtx, who: CityResident, place: Place): Partial<I>[];
+  /** 枚举当前地点可直接拼成 { type, ...cand } 提交给 perform() 的候选入参 */
+  candidates?(c: ReadCtx, who: CityResident, place: Place): Record<string, unknown>[];
   /** 在 c.commit() 单事务内执行动作 */
   execute(c: CommitCtx, who: CityResident, input: I): Record<string, unknown>;
 }
@@ -235,9 +254,12 @@ function parseQtyStrict(v: unknown, max: number): number {
   return res.qty;
 }
 
-function checkInTransit(who: CityResident): Blocker | null {
+function checkInTransit(c: ReadCtx, who: CityResident): Blocker | null {
   if (!who.place_id || who.trip_id) {
-    return blocker('in_transit', '你还在路上，到了再说。');
+    const trip = runningTrip(c.city, who.resident_id);
+    return blocker('in_transit', '你还在路上，到了再说。', {
+      ...(trip ? { until_ms: trip.ends_at } : {}),
+    });
   }
   return null;
 }
@@ -396,9 +418,12 @@ function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: s
   };
 }
 
-function checkVenueCapability(who: CityResident, kind: 'game_tables' | 'auction_house'): { ok: true; placeId: string; placeObj: Place } | { ok: false; blocker: Blocker } {
+function checkVenueCapability(c: ReadCtx, who: CityResident, kind: 'game_tables' | 'auction_house'): { ok: true; placeId: string; placeObj: Place } | { ok: false; blocker: Blocker } {
   if (who.in_city !== 1) return { ok: false, blocker: blocker('not_in_city', '你现在不在城里。') };
-  if (who.trip_id || !who.place_id) return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。') };
+  if (who.trip_id || !who.place_id) {
+    const trip = runningTrip(c.city, who.resident_id);
+    return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。', { ...(trip ? { until_ms: trip.ends_at } : {}) }) };
+  }
   const p = place(who.place_id);
   if (!p || !placeHasCapability(p, kind)) {
     return {
@@ -787,7 +812,7 @@ const travelDef: ActionDef<TravelInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
     const resolved = resolvePublicPlaceInput(input.to);
@@ -816,11 +841,25 @@ const travelDef: ActionDef<TravelInput> = {
       return [
         blocker(issue.reason ?? '', issue.say, {
           code: issue.code,
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
           ...(issue.data ? { data: issue.data } : {}),
         }),
       ];
     }
     return [];
+  },
+  candidates(_c, _who, p) {
+    // 与 sceneView 出口口径一致：当前街区公开地点 + 其他开放街区代表车站（同片区优先、按耗时升序，最多 24 处）
+    return publicPlaces()
+      .filter((x) => x.id !== p.id && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
+      .map((x) => {
+        const route = planRoute(p.id, x.id);
+        return route ? { id: x.id, sameArea: x.area === p.area, minutes: route.minutes } : null;
+      })
+      .filter((x): x is { id: string; sameArea: boolean; minutes: number } => Boolean(x))
+      .sort((a, b) => Number(!a.sameArea) - Number(!b.sameArea) || a.minutes - b.minutes)
+      .slice(0, 24)
+      .map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
     const resolved = resolvePublicPlaceInput(input.to);
@@ -851,7 +890,7 @@ const sayDef: ActionDef<SayInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input !== undefined) {
       const text = input.text ?? '';
@@ -921,7 +960,7 @@ const buyDef: ActionDef<BuyInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId)!;
@@ -930,13 +969,17 @@ const buyDef: ActionDef<BuyInput> = {
     }
     if (input === undefined) {
       if (!placeOpen(c.city, p, c.at).open) {
-        return [blocker('place_closed', `${p.name}现在不营业。`)];
+        const until = nextPlaceOpenMs(c.city, p, c.at);
+        return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
       }
       return [];
     }
     const good = findGoodAtPlace(placeId, input.sku ?? '', c.city.catalogTime(c.at), false);
     if (!good) return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
-    if (!placeOpen(c.city, p, c.at).open) return [blocker('place_closed', `${p.name}现在不营业。`)];
+    if (!placeOpen(c.city, p, c.at).open) {
+      const until = nextPlaceOpenMs(c.city, p, c.at);
+      return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
+    }
     const qtyRes = checkQty(input.rawQty, 9);
     if (!qtyRes.ok) return [qtyRes.blocker];
     const total = good.priceYen * qtyRes.qty;
@@ -958,6 +1001,10 @@ const buyDef: ActionDef<BuyInput> = {
       ];
     }
     return [];
+  },
+  candidates(c, _who, p) {
+    if (!placeHasAnyCapability(p, ['shop', 'vending'])) return [];
+    return goodsForPlace(p, c.city.catalogTime(c.at)).map((g) => ({ sku: g.sku }));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1083,6 +1130,18 @@ const buyDef: ActionDef<BuyInput> = {
   },
 };
 
+function itemRefCand(row: ItemRow, all: readonly ItemRow[]): Record<string, unknown> {
+  if (
+    row.instance === 0 &&
+    row.origin_ref === null &&
+    row.borrowed_from === null &&
+    all.filter((x) => x.type === row.type).length === 1
+  ) {
+    return { item: row.type };
+  }
+  return { item_id: row.item_id };
+}
+
 // 4. consume
 interface ConsumeInput {
   item_id: string;
@@ -1121,6 +1180,16 @@ const consumeDef: ActionDef<ConsumeInput> = {
     }
     return [];
   },
+  candidates(c, who) {
+    // 仅枚举可食用的食品与饮品，避免把书/雨伞等不可食用物品当成受阻项刷屏
+    const all = heldItems(c.city, who.resident_id);
+    return all
+      .filter((i) => {
+        const kind = itemType(i.type)?.kind;
+        return kind === 'food' || kind === 'drink';
+      })
+      .map((i) => itemRefCand(i, all));
+  },
   execute(c, who, input) {
     const resolved = resolveHeldItemReadonly(c.city, who, input.item_id, input.item);
     if (!resolved.ok) throw blockerToCityError(resolved.blocker);
@@ -1158,7 +1227,7 @@ const giveDef: ActionDef<GiveInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (!input) return [];
     const placeId = who.place_id!;
@@ -1184,6 +1253,30 @@ const giveDef: ActionDef<GiveInput> = {
       left -= Math.min(left, row.quantity);
     }
     return [];
+  },
+  candidates(c, who, p) {
+    // 隐私红线：隐藏节点（小屋门口）与未获授权的预约包间绝不枚举任何同场人物
+    if (p.hidden && (!p.privateRoomOf || !canViewOwnerInRoom(c.city, p.id, who.resident_id))) {
+      return [];
+    }
+    const peers = c.city
+      .presentAt(p.id)
+      .filter((x) => x.resident_id !== who.resident_id)
+      .slice(0, 3);
+    if (peers.length === 0) return [];
+    const held = heldItems(c.city, who.resident_id);
+    if (held.length === 0) return [];
+    // 非借入物品优先，保证有可赠物品时首个候选即通过 preflight
+    const sorted = [...held]
+      .sort((a, b) => Number(a.borrowed_from !== null) - Number(b.borrowed_from !== null))
+      .slice(0, 4);
+    const out: Record<string, unknown>[] = [];
+    for (const peer of peers) {
+      for (const item of sorted) {
+        out.push({ to: peer.resident_id, ...itemRefCand(item, held) });
+      }
+    }
+    return out;
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1229,7 +1322,7 @@ const readItemDef: ActionDef<ReadItemInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (!input) return [];
     const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'held');
@@ -1268,6 +1361,11 @@ const readItemDef: ActionDef<ReadItemInput> = {
       }
     }
     return [];
+  },
+  candidates(c, who) {
+    return heldItems(c.city, who.resident_id)
+      .filter((i) => i.type === 'paperback')
+      .map((i) => ({ item_id: i.item_id }));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1391,7 +1489,7 @@ const driftBookDef: ActionDef<DriftBookInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId)!;
@@ -1403,7 +1501,8 @@ const driftBookDef: ActionDef<DriftBookInput> = {
         return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
       }
       if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
-        return [blocker('place_closed', `${p.name}现在不营业。`)];
+        const until = nextPlaceOpenMs(c.city, p, c.at);
+        return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
       }
       const held = heldItems(c.city, who.resident_id);
       const row = sel.what.itemId
@@ -1427,9 +1526,21 @@ const driftBookDef: ActionDef<DriftBookInput> = {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
-      return [blocker('place_closed', `${p.name}现在不营业。`)];
+      const until = nextPlaceOpenMs(c.city, p, c.at);
+      return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
     }
     return [];
+  },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'book_corner')) return [];
+    const books = heldItems(c.city, who.resident_id).filter((i) => i.type === 'paperback');
+    // 已批注且可漂流本排前，让合法本先通过，未批注本按 not_annotated 进 blocked
+    books.sort((a, b) => {
+      const aOk = a.instance === 1 && a.origin_ref === null && a.borrowed_from === null ? 0 : 1;
+      const bOk = b.instance === 1 && b.origin_ref === null && b.borrowed_from === null ? 0 : 1;
+      return aOk - bOk;
+    });
+    return books.map((i) => ({ item_id: i.item_id }));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1532,7 +1643,7 @@ const takeBookDef: ActionDef<TakeBookInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId)!;
@@ -1544,7 +1655,8 @@ const takeBookDef: ActionDef<TakeBookInput> = {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以淘取漂流文库本。')];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
-      return [blocker('place_closed', `${p.name}现在不营业。`)];
+      const until = nextPlaceOpenMs(c.city, p, c.at);
+      return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
     }
     if (!input) return [];
     const resolved = resolveCornerBookId(c.city, cap.mode, placeId, input.raw ?? '');
@@ -1589,6 +1701,11 @@ const takeBookDef: ActionDef<TakeBookInput> = {
       }
     }
     return [];
+  },
+  candidates(c, _who, p) {
+    const mode = bookCornerMode(p);
+    if (!mode) return [];
+    return cornerBooksAt(c.city, mode, p.id, 5).map((b) => ({ item_id: b.item_id }));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1638,12 +1755,23 @@ const storeLockerDef: ActionDef<StoreLockerInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const cap = findCapability(place(placeId), 'locker');
     if (!cap) return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
     return preflightLockerByScope(cap.scope, 'store', c, who, placeId, input);
+  },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'locker')) return [];
+    const held = heldItems(c.city, who.resident_id);
+    // 可存入车站柜的物品排前，现点饮品或家域随身物排后以便进 blocked
+    const sorted = [...held].sort((a, b) => {
+      const aOk = isStorable(a.type) && a.origin_ref === null ? 0 : 1;
+      const bOk = isStorable(b.type) && b.origin_ref === null ? 0 : 1;
+      return aOk - bOk;
+    });
+    return sorted.map((i) => itemRefCand(i, held));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1670,12 +1798,28 @@ const takeLockerDef: ActionDef<TakeLockerInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const cap = findCapability(place(placeId), 'locker');
     if (!cap) return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
     return preflightLockerByScope(cap.scope, 'take', c, who, placeId, input);
+  },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'locker')) return [];
+    const out: Record<string, unknown>[] = [];
+    const personal = lockerItems(c.city, who.resident_id);
+    for (const i of personal) {
+      out.push(itemRefCand(i, personal));
+    }
+    // 仅枚举当前车站的待领代取（免凭条在前、需凭条在后），只列与当前地点相关的项
+    const hereDeposits = activeLockerDepositsForRecipient(c.city, who.resident_id, 5)
+      .filter((d) => d.place_id === p.id)
+      .sort((a, b) => Number(a.voucher_hash !== null) - Number(b.voucher_hash !== null));
+    for (const d of hereDeposits) {
+      out.push({ deposit_id: d.deposit_id });
+    }
+    return out;
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
@@ -1696,8 +1840,8 @@ const stampStationDef: ActionDef<EmptyInput> = {
       return {};
     },
   },
-  preflight(_c, who) {
-    const tr = checkInTransit(who);
+  preflight(c, who) {
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId);
@@ -1728,7 +1872,23 @@ const leaveTraceDef: ActionDef<LeaveTraceInput> = {
   },
   preflight(c, who, input) {
     const issue = preflightLeaveTrace(c.city, who, input, c.at);
-    return issue ? [blocker(issue.reason, issue.say, { code: issue.code })] : [];
+    return issue
+      ? [blocker(issue.reason, issue.say, { code: issue.code, ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}) })]
+      : [];
+  },
+  candidates(c, who, p) {
+    if (!canLeaveTraceForViewer(c.city, who, p.id)) return [];
+    const out: Record<string, unknown>[] = [{ text: '路过留念。' }];
+    const cut = c.at - c.city.params.eventRetentionMs;
+    const recent = c.city.db.all<{ trace_id: string } & Row>(
+      'SELECT trace_id FROM place_traces WHERE place_id = ? AND created_at_ms > ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 3',
+      p.id,
+      cut,
+    );
+    for (const row of recent) {
+      out.push({ text: '同感。', reply_to: String(row.trace_id) });
+    }
+    return out;
   },
   execute(c, who, input) {
     return doLeaveTrace(c.city, who, { text: input.text, reply_to: input.reply_to }, c.at, c.visit);
@@ -1817,7 +1977,7 @@ const doDef: ActionDef<BridgeDoInput> = {
     },
   },
   preflight(c, who, input) {
-    const tr = checkInTransit(who);
+    const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId)!;
@@ -1827,10 +1987,12 @@ const doDef: ActionDef<BridgeDoInput> = {
       }
       const open = placeOpen(c.city, p, c.at);
       if (!open.open) {
+        const until = open.why === 'closed_rain' ? nextRainClearMs(c.city, p.area, c.at) : nextPlaceOpenMs(c.city, p, c.at);
         return [
           blocker(
             open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
             open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+            { ...(until !== undefined ? { until_ms: until } : {}) },
           ),
         ];
       }
@@ -1852,10 +2014,12 @@ const doDef: ActionDef<BridgeDoInput> = {
     }
     const open = placeOpen(c.city, p, c.at);
     if (!open.open) {
+      const until = open.why === 'closed_rain' ? nextRainClearMs(c.city, p.area, c.at) : nextPlaceOpenMs(c.city, p, c.at);
       return [
         blocker(
           open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
           open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+          { ...(until !== undefined ? { until_ms: until } : {}) },
         ),
       ];
     }
@@ -1886,6 +2050,10 @@ const doDef: ActionDef<BridgeDoInput> = {
       }
     }
     return [];
+  },
+  candidates(_c, who, p) {
+    if (who.origin !== 'house') return [];
+    return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
   },
   execute(c, who, input) {
     const visit = c.visit!;
@@ -1974,7 +2142,7 @@ const openTableDef: ActionDef<OpenTableInput> = {
     },
   },
   preflight(c, who, input) {
-    const venue = checkVenueCapability(who, 'game_tables');
+    const venue = checkVenueCapability(c, who, 'game_tables');
     if (!venue.ok) return [venue.blocker];
     if (getActiveVenueSeat(c.city, who.resident_id)) {
       return [blocker('already_seated', '你已经坐在一张牌桌上了，先退出当前牌桌再开新桌。')];
@@ -1999,6 +2167,10 @@ const openTableDef: ActionDef<OpenTableInput> = {
     }
     return [];
   },
+  candidates(_c, _who, p) {
+    const cap = findCapability(p, 'game_tables');
+    return cap ? cap.games.map((g) => ({ game: g })) : [];
+  },
   execute(c, who, input) {
     const placeId = who.place_id!;
     const def = venueGameDef(input.game);
@@ -2022,7 +2194,7 @@ const joinTableDef: ActionDef<JoinTableInput> = {
     },
   },
   preflight(c, who, input) {
-    const venue = checkVenueCapability(who, 'game_tables');
+    const venue = checkVenueCapability(c, who, 'game_tables');
     if (!venue.ok) return [venue.blocker];
     if (getActiveVenueSeat(c.city, who.resident_id)) {
       return [blocker('already_seated', '你已经坐在一张牌桌上了。')];
@@ -2050,6 +2222,13 @@ const joinTableDef: ActionDef<JoinTableInput> = {
     }
     return [];
   },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'game_tables')) return [];
+    const mySeat = getActiveVenueSeat(c.city, who.resident_id);
+    return listFormingVenueTablesAt(c.city, p.id)
+      .filter((t) => !mySeat || t.table_id !== mySeat.table_id)
+      .map((t) => ({ table_id: t.table_id }));
+  },
   execute(c, who, input) {
     const placeId = who.place_id!;
     const table = input.table_id
@@ -2074,7 +2253,7 @@ const startTableDef: ActionDef<StartTableInput> = {
     },
   },
   preflight(c, who, input) {
-    const venue = checkVenueCapability(who, 'game_tables');
+    const venue = checkVenueCapability(c, who, 'game_tables');
     if (!venue.ok) return [venue.blocker];
     const mySeat = getActiveVenueSeat(c.city, who.resident_id);
     const tableId = (input?.table_id ?? '') || mySeat?.table_id || '';
@@ -2103,6 +2282,12 @@ const startTableDef: ActionDef<StartTableInput> = {
       return [blocker('cannot_start_table', checkErr)];
     }
     return [];
+  },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'game_tables')) return [];
+    const seat = getActiveVenueSeat(c.city, who.resident_id);
+    if (!seat || seat.place_id !== p.id || seat.status !== 'forming') return [];
+    return [{ table_id: seat.table_id }];
   },
   execute(c, who, input) {
     const mySeat = getActiveVenueSeat(c.city, who.resident_id);
@@ -2138,7 +2323,7 @@ const gameActDef: ActionDef<GameActInput> = {
     },
   },
   preflight(c, who, input) {
-    const venue = checkVenueCapability(who, 'game_tables');
+    const venue = checkVenueCapability(c, who, 'game_tables');
     if (!venue.ok) return [venue.blocker];
     const mySeat = getActiveVenueSeat(c.city, who.resident_id);
     const tableId = (input?.table_id ?? '') || mySeat?.table_id || '';
@@ -2156,6 +2341,17 @@ const gameActDef: ActionDef<GameActInput> = {
       return [blocker('missing_game_action', '请指定游戏动作。', { code: 'BAD_REQUEST' })];
     }
     return [];
+  },
+  candidates(c, who, p) {
+    if (!findCapability(p, 'game_tables')) return [];
+    const seat = getActiveVenueSeat(c.city, who.resident_id);
+    if (!seat || seat.place_id !== p.id || seat.status !== 'running' || seat.game_seat === null) return [];
+    const table = getVenueTable(c.city, seat.table_id);
+    if (!table) return [];
+    return listVenueGameActCandidates(c.city, table, seat.game_seat, c.at).map((input) => ({
+      table_id: table.table_id,
+      input,
+    }));
   },
   execute(c, who, input) {
     const mySeat = getActiveVenueSeat(c.city, who.resident_id)!;
@@ -2192,24 +2388,26 @@ interface AuctionBidInput {
   rawYen: unknown;
 }
 function resolveAuctionReadonly(
-  c: CityService,
+  c: ReadCtx,
   who: CityResident,
   auctionId: string,
-  at: number,
 ): { ok: true; auction: VenueAuctionRow } | { ok: false; blocker: Blocker } {
   const defaultPlace = defaultVenuePlaceId('auction_house');
   if (auctionId) {
-    let auction = getVenueAuction(c, auctionId);
+    let auction = getVenueAuction(c.city, auctionId);
     if (!auction) {
       // 只读预览每日场次：若尚未生成但恰好命中本时段固定场次，无需写库即可预检
-      const preview = previewDailyAuctionAt(c, defaultPlace, at);
+      const preview = previewDailyAuctionAt(c.city, defaultPlace, c.at);
       if (preview && preview.auction_id === auctionId) auction = preview;
     }
     if (!auction) {
       return { ok: false, blocker: blocker('no_such_auction', '没有这场旧物竞拍会。', { code: 'NOT_FOUND' }) };
     }
     if (who.in_city !== 1) return { ok: false, blocker: blocker('not_in_city', '你现在不在城里。') };
-    if (who.trip_id || !who.place_id) return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。') };
+    if (who.trip_id || !who.place_id) {
+      const trip = runningTrip(c.city, who.resident_id);
+      return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。', { ...(trip ? { until_ms: trip.ends_at } : {}) }) };
+    }
     if (who.place_id !== auction.place_id) {
       return {
         ok: false,
@@ -2221,14 +2419,14 @@ function resolveAuctionReadonly(
     return { ok: true, auction };
   }
 
-  const venue = checkVenueCapability(who, 'auction_house');
+  const venue = checkVenueCapability(c, who, 'auction_house');
   if (!venue.ok) return venue;
-  const openList = listOpenVenueAuctionsAt(c, venue.placeId, at);
+  const openList = listOpenVenueAuctionsAt(c.city, venue.placeId, c.at);
   if (openList.length === 1) return { ok: true, auction: openList[0]! };
   if (openList.length > 1) {
     return { ok: false, blocker: blocker('ambiguous_auction', '当前有多场竞拍，请指定 auction_id。', { code: 'BAD_REQUEST' }) };
   }
-  const preview = previewDailyAuctionAt(c, venue.placeId, at);
+  const preview = previewDailyAuctionAt(c.city, venue.placeId, c.at);
   if (preview) return { ok: true, auction: preview };
   return { ok: false, blocker: blocker('no_such_auction', '没有这场旧物竞拍会。', { code: 'NOT_FOUND' }) };
 }
@@ -2245,14 +2443,18 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
   },
   preflight(c, who, input) {
     if (!input) {
-      const venue = checkVenueCapability(who, 'auction_house');
+      const venue = checkVenueCapability(c, who, 'auction_house');
       return venue.ok ? [] : [venue.blocker];
     }
-    const res = resolveAuctionReadonly(c.city, who, input.auction_id ?? '', c.at);
+    const res = resolveAuctionReadonly(c, who, input.auction_id ?? '');
     if (!res.ok) return [res.blocker];
     const auction = res.auction;
     if (auction.status !== 'open' || c.at < auction.opens_at || c.at >= auction.closes_at) {
-      return [blocker('auction_closed', '这场旧物竞拍会已截标或尚未开场。')];
+      return [
+        blocker('auction_closed', '这场旧物竞拍会已截标或尚未开场。', {
+          ...(c.at < auction.opens_at ? { until_ms: auction.opens_at } : {}),
+        }),
+      ];
     }
     const bidYen = input.rawYen;
     if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {
@@ -2261,7 +2463,11 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
       ];
     }
     if (getActiveVenueBid(c.city, auction.auction_id, who.resident_id)) {
-      return [blocker('already_bid', '密封竞拍每人每场只能出价一次，不可修改。')];
+      return [
+        blocker('already_bid', '密封竞拍每人每场只能出价一次，不可修改。', {
+          until_ms: auction.closes_at,
+        }),
+      ];
     }
     const can = spendable(c.city, who);
     if (can.yen < bidYen) {
@@ -2282,8 +2488,17 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
     }
     return [];
   },
+  candidates(c, _who, p) {
+    if (!findCapability(p, 'auction_house')) return [];
+    const open = listOpenVenueAuctionsAt(c.city, p.id, c.at);
+    if (open.length > 0) {
+      return open.map((a) => ({ auction_id: a.auction_id, yen: a.reserve_yen }));
+    }
+    const preview = previewDailyAuctionAt(c.city, p.id, c.at);
+    return preview ? [{ auction_id: preview.auction_id, yen: preview.reserve_yen }] : [];
+  },
   execute(c, who, input) {
-    const res = resolveAuctionReadonly(c.city, who, input.auction_id, c.at);
+    const res = resolveAuctionReadonly(c, who, input.auction_id);
     if (!res.ok) throw blockerToCityError(res.blocker);
     return executeAuctionBidAt(c.city, who, res.auction.place_id, res.auction.auction_id, input.rawYen as number, c.at, c.visit);
   },
@@ -2304,6 +2519,12 @@ const auctionViewDef: ActionDef<AuctionViewInput> = {
   },
   preflight() {
     return [];
+  },
+  candidates(c, _who, p) {
+    if (!findCapability(p, 'auction_house')) return [{}];
+    const open = listOpenVenueAuctionsAt(c.city, p.id, c.at);
+    if (open.length > 0) return open.map((a) => ({ auction_id: a.auction_id }));
+    return [{}];
   },
   execute(c, who, input) {
     return executeAuctionViewAt(c.city, who, input.auction_id, c.at);
@@ -2400,4 +2621,445 @@ export function performViaRegistry(
 
   // 4) 在 commit 里 execute（嵌套调用自动并入外层事务）
   return c.commit(() => def.execute(ctx, r, parsed));
+}
+
+// ───────────────────────── 视图双层预检（V2.1 / #757） ─────────────────────────
+
+/** 视图里可执行的单个动作项（附当前地点真能做成的示例入参）。 */
+export interface ViewOption {
+  type: string;
+  summary: string;
+  example?: Record<string, unknown>;
+}
+
+/** 视图里被静态条件拦下的具体子项（照 example 原样提交给 perform() 得到同一个 reason）。 */
+export interface ViewBlocked {
+  action: string;
+  target?: string;
+  example?: Record<string, unknown>;
+  reason: string;
+  say: string;
+  until_ms?: number;
+  fix?: string | Record<string, unknown>;
+}
+
+const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
+  say: '现场说话',
+  travel: '前往别处',
+  buy: '店内购买',
+  consume: '吃喝随身物',
+  give: '当面赠送',
+  read_item: '读或批注书',
+  inspect_item: '查看物品',
+  drift_book: '投漂流书',
+  take_book: '淘二手书',
+  store_locker: '存储物柜',
+  take_locker: '取储物柜',
+  stamp_station: '盖站章',
+  leave_trace: '留下痕迹',
+  update_profile: '改名片',
+  do: '日常活动',
+  go_home: '踏上归程',
+  open_table: '开牌桌',
+  join_table: '加入牌桌',
+  start_table: '开局',
+  game_act: '牌桌出招',
+  leave_table: '离桌',
+  auction_bid: '竞拍出价',
+  auction_view: '看竞拍',
+};
+
+function viewSummaryFor(def: ActionDef<any>): string {
+  const short = VIEW_OPTION_SUMMARIES[def.type];
+  if (short) return short;
+  const doc = actionDocOf(def.type);
+  if (doc?.title) return doc.title;
+  return def.doc.summary;
+}
+
+function defaultExampleForAction(c: CityService, def: ActionDef<any>): Record<string, unknown> {
+  if (def.type === 'say') {
+    const text = [...'你好。'].slice(0, Math.max(1, c.params.chatMaxChars)).join('');
+    return { type: 'say', text };
+  }
+  if (def.type === 'inspect_item') {
+    return { type: 'inspect_item', scope: 'held' };
+  }
+  if (def.type === 'stamp_station' || def.type === 'leave_table' || def.type === 'go_home') {
+    return { type: def.type };
+  }
+  if (def.type === 'update_profile') {
+    return { type: 'update_profile', bio: '路过晴空都的旅人。' };
+  }
+  return { ...def.doc.example, type: def.type };
+}
+
+function targetOfCandidate(type: string, cand: Record<string, unknown>): string | undefined {
+  switch (type) {
+    case 'travel':
+      return typeof cand.to === 'string' && cand.to ? cand.to : undefined;
+    case 'buy':
+      return typeof cand.sku === 'string' && cand.sku ? cand.sku : undefined;
+    case 'do':
+      return typeof cand.activity === 'string' && cand.activity ? cand.activity : undefined;
+    case 'take_book':
+    case 'drift_book':
+    case 'consume':
+    case 'read_item':
+    case 'store_locker':
+      return typeof cand.item_id === 'string' && cand.item_id
+        ? cand.item_id
+        : typeof cand.item === 'string' && cand.item
+          ? cand.item
+          : undefined;
+    case 'take_locker':
+      return typeof cand.deposit_id === 'string' && cand.deposit_id
+        ? cand.deposit_id
+        : typeof cand.item_id === 'string' && cand.item_id
+          ? cand.item_id
+          : typeof cand.item === 'string' && cand.item
+            ? cand.item
+            : undefined;
+    case 'give':
+      return typeof cand.to === 'string' && cand.to ? cand.to : undefined;
+    case 'leave_trace':
+      return typeof cand.reply_to === 'string' && cand.reply_to ? cand.reply_to : undefined;
+    case 'open_table':
+      return typeof cand.game === 'string' && cand.game ? cand.game : undefined;
+    case 'join_table':
+    case 'start_table':
+    case 'game_act':
+      return typeof cand.table_id === 'string' && cand.table_id ? cand.table_id : undefined;
+    case 'auction_bid':
+    case 'auction_view':
+      return typeof cand.auction_id === 'string' && cand.auction_id ? cand.auction_id : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function formatCandidateBlockerSay(
+  c: CityService,
+  herePlace: Place,
+  type: string,
+  cand: Record<string, unknown>,
+  b: Blocker,
+  at: number,
+): string {
+  if (type === 'travel' && typeof cand.to === 'string') {
+    const dest = publicPlace(cand.to);
+    if (dest && !b.say.includes(dest.name)) {
+      return `去${dest.name}：${b.say}`;
+    }
+  } else if (type === 'buy' && typeof cand.sku === 'string') {
+    const good = findGoodAtPlace(herePlace.id, cand.sku, c.catalogTime(at), false);
+    if (good && !b.say.includes(good.name)) {
+      return `买${good.name}（¥${good.priceYen}）：${b.say}`;
+    }
+  } else if (type === 'do' && typeof cand.activity === 'string') {
+    const spec = findBridgeActivity(cand.activity);
+    if (spec && !b.say.includes(spec.label)) {
+      return `${spec.label}：${b.say}`;
+    }
+  }
+  return b.say;
+}
+
+function resolveBlockerFix(b: Blocker): string | Record<string, unknown> | undefined {
+  if (b.fix !== undefined) return b.fix;
+  return defaultFixFor(b.code ?? 'PRECONDITION_FAILED', b.reason);
+}
+
+function buildViewBlocked(
+  action: string,
+  target: string | undefined,
+  example: Record<string, unknown>,
+  b: Blocker,
+  sayOverride?: string,
+): ViewBlocked {
+  const fix = resolveBlockerFix(b);
+  return {
+    action,
+    ...(target ? { target } : {}),
+    example,
+    reason: b.reason,
+    say: sayOverride ?? b.say,
+    ...(b.until_ms !== undefined ? { until_ms: b.until_ms } : {}),
+    ...(fix !== undefined ? { fix } : {}),
+  };
+}
+
+interface PrioritizedBlocked {
+  priority: number;
+  dedupeKey: string;
+  bucketKey: string;
+  bucketCap: number;
+  item: ViewBlocked;
+}
+
+function classifyBlocked(item: ViewBlocked, herePlace: Place, cand?: Record<string, unknown>): PrioritizedBlocked {
+  if (item.reason === 'in_transit') {
+    return { priority: 0, dedupeKey: 'in_transit', bucketKey: 'in_transit', bucketCap: 1, item };
+  }
+  if (item.action === 'travel') {
+    if (item.reason === 'transit_closed_night' || item.reason === 'last_train_cutoff') {
+      return {
+        priority: 2,
+        dedupeKey: `travel:${item.reason}`,
+        bucketKey: `travel:${item.reason}`,
+        bucketCap: 1,
+        item,
+      };
+    }
+    if (item.reason === 'place_closed_rain') {
+      return {
+        priority: 3,
+        dedupeKey: `travel:${item.target ?? ''}:${item.reason}`,
+        bucketKey: 'travel:rain',
+        bucketCap: 2,
+        item,
+      };
+    }
+    if (item.reason === 'insufficient_funds' || item.reason === 'return_fare_reserved' || item.reason === 'place_full') {
+      return {
+        priority: 4,
+        dedupeKey: `travel:${item.target ?? ''}:${item.reason}`,
+        bucketKey: `travel:${item.reason}`,
+        bucketCap: 2,
+        item,
+      };
+    }
+    return {
+      priority: 5,
+      dedupeKey: `travel:${item.target ?? ''}:${item.reason}`,
+      bucketKey: 'travel:closed',
+      bucketCap: 2,
+      item,
+    };
+  }
+  // 桥上活动别名（如 onsen / bath、pray / worship）在 blocked 中按标签合并，避免重复展示同一活动
+  if (item.action === 'do' && typeof cand?.activity === 'string') {
+    const label = findBridgeActivity(cand.activity)?.label ?? cand.activity;
+    return {
+      priority: 1,
+      dedupeKey: `do:${label}:${item.reason}`,
+      bucketKey: 'here:do',
+      bucketCap: 3,
+      item,
+    };
+  }
+  return {
+    priority: 1,
+    dedupeKey: `${item.action}:${item.target ?? herePlace.id}:${item.reason}`,
+    bucketKey: `here:${item.action}`,
+    bucketCap: item.action === 'buy' ? 2 : 3,
+    item,
+  };
+}
+
+/**
+ * 视图双层预检（V2.1 / AD-1 / 不变量 1）：
+ *  - 第一层：对当前地点相关动作先跑无参 preflight(ctx, who)；
+ *  - 第二层：声明了 candidates 的动作逐个候选走 input.parse + 带参 preflight(ctx, who, parsed)；
+ *  - 至少一项通过的动作进入 options（example 取首个通过候选，照抄必不静态失败）；
+ *  - 被静态条件拦下的具体子项进入 blocked（带 reason、say、可选 until_ms 与 fix，照 example 提交得同一 reason）。
+ */
+export function evaluateViewCapabilities(
+  c: CityService,
+  who: CityResident,
+  trip: TripRow | undefined,
+  visit: VisitRow | undefined,
+  at: number,
+): { options: ViewOption[]; blocked: ViewBlocked[] } {
+  if (who.in_city !== 1) return { options: [], blocked: [] };
+
+  const subject = visit ? `house:${visit.actor_id}` : who.principal_id;
+  const ctx: ActionContext = {
+    city: c,
+    at,
+    visit: visit ?? null,
+    subject,
+  };
+
+  // 1) 在路上（或室友返程在途）：仅允许安全在途动作，并由共享 preflight 产出 in_transit 阻断项
+  if (trip) {
+    const options: ViewOption[] = [];
+    if (visit) {
+      const goHome = ACTION_REGISTRY.get('go_home')!;
+      if (goHome.preflight(ctx, who).length === 0) {
+        options.push({
+          type: goHome.type,
+          summary: viewSummaryFor(goHome),
+          example: defaultExampleForAction(c, goHome),
+        });
+      }
+    }
+    // 室友 returning 期间 visitAct 仅放行 say / go_home / feedback，因此用 say 触发 in_transit 以保持原因码严格一致
+    const probeDef = visit?.state === 'returning' ? sayDef : travelDef;
+    const probeExample =
+      visit?.state === 'returning'
+        ? defaultExampleForAction(c, sayDef)
+        : { type: 'travel', to: publicPlaces()[0]?.id ?? 'ryokogai:station' };
+    const bList = probeDef.preflight(ctx, who);
+    const blocked: ViewBlocked[] = [];
+    if (bList.length > 0) {
+      const destName = publicPlace(trip.to_place)?.name ?? '目的地';
+      const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
+      blocked.push(buildViewBlocked(probeDef.type, undefined, probeExample, bList[0]!, say));
+    }
+    return { options, blocked };
+  }
+
+  if (!who.place_id) return { options: [], blocked: [] };
+  const herePlace = place(who.place_id);
+  if (!herePlace) return { options: [], blocked: [] };
+
+  // 2) 确定当前地点需要做双层检查的动作集合（严格遵循能力声明与受众可见性）
+  const actionNames: string[] = [];
+  if (visit?.state === 'returning') {
+    actionNames.push('say', 'go_home');
+  } else if (herePlace.id === HOUSE_ENTRANCE) {
+    actionNames.push('say', 'travel');
+    if (visit) actionNames.push('go_home');
+  } else {
+    actionNames.push('say', 'travel');
+    if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
+    if (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0) {
+      actionNames.push('do');
+    }
+    actionNames.push('consume', 'give', 'read_item', 'inspect_item');
+    if (placeHasCapability(herePlace, 'book_corner')) actionNames.push('drift_book', 'take_book');
+    if (placeHasCapability(herePlace, 'locker')) actionNames.push('store_locker', 'take_locker');
+    if (placeHasCapability(herePlace, 'stamp_desk')) actionNames.push('stamp_station');
+    if (placeHasCapability(herePlace, 'trace_spot') && canLeaveTraceForViewer(c, who, herePlace.id)) {
+      actionNames.push('leave_trace');
+    }
+    if (placeHasCapability(herePlace, 'game_tables')) {
+      const seat = getActiveVenueSeat(c, who.resident_id);
+      actionNames.push('open_table', 'join_table');
+      if (seat && seat.place_id === herePlace.id && seat.status === 'forming') actionNames.push('start_table');
+      if (seat && seat.place_id === herePlace.id && seat.status === 'running') actionNames.push('game_act');
+      if (seat) actionNames.push('leave_table');
+    }
+    if (placeHasCapability(herePlace, 'auction_house')) {
+      actionNames.push('auction_bid', 'auction_view');
+    }
+    if (who.origin === 'house') {
+      if (visit) actionNames.push('go_home');
+    } else {
+      actionNames.push('update_profile');
+    }
+  }
+
+  const options: ViewOption[] = [];
+  const rawBlocked: PrioritizedBlocked[] = [];
+
+  for (const name of actionNames) {
+    const def = ACTION_REGISTRY.get(name);
+    if (!def) continue;
+    if (def.audience === 'house' && !visit) continue;
+
+    // 第一层：无参动作级 preflight
+    const l1 = def.preflight(ctx, who);
+    if (l1.length > 0) {
+      const b = l1[0]!;
+      let example: Record<string, unknown> | null = null;
+      let target: string | undefined;
+      if (def.candidates) {
+        const cands = def.candidates(ctx, who, herePlace);
+        if (cands.length === 0) continue; // 无具体目标（如空书架打烊或无其他凑桌），不造空壳受阻项
+        const c0 = cands[0]!;
+        example = { type: def.type, ...c0 };
+        // 整店打烊或整点配额满时 target 保持当前地点 id（与 V2.0 blocked 口径对齐）
+        target =
+          b.reason === 'place_closed' || b.reason === 'place_closed_rain' || b.reason === 'trace_quota_exceeded'
+            ? herePlace.id
+            : targetOfCandidate(def.type, c0);
+      } else {
+        example = defaultExampleForAction(c, def);
+        target = herePlace.id;
+      }
+      // 二次核验：确保照该 example 提交给同一段 preflight 得到完全相同的 reason
+      try {
+        const parsed = def.input.parse(example, ctx, who);
+        const verify = def.preflight(ctx, who, parsed);
+        if (verify.length > 0 && verify[0]!.reason === b.reason) {
+          const vb = buildViewBlocked(def.type, target, example, verify[0]!);
+          rawBlocked.push(classifyBlocked(vb, herePlace));
+        }
+      } catch {
+        /* 解析抛错的候选不进 blocked，避免违背 reason 一致不变量 */
+      }
+      continue;
+    }
+
+    // 第二层：声明了 candidates 的动作逐候选跑同一段 input.parse + 带参 preflight
+    if (def.candidates) {
+      const cands = def.candidates(ctx, who, herePlace);
+      let firstPassing: Record<string, unknown> | null = null;
+      for (const cand of cands) {
+        const example: Record<string, unknown> = { type: def.type, ...cand };
+        let parsed: any;
+        try {
+          parsed = def.input.parse(example, ctx, who);
+        } catch {
+          continue;
+        }
+        const l2 = def.preflight(ctx, who, parsed);
+        if (l2.length === 0) {
+          if (!firstPassing) firstPassing = example;
+        } else {
+          const b = l2[0]!;
+          const target = targetOfCandidate(def.type, cand);
+          const say = formatCandidateBlockerSay(c, herePlace, def.type, cand, b, at);
+          const vb = buildViewBlocked(def.type, target, example, b, say);
+          rawBlocked.push(classifyBlocked(vb, herePlace, cand));
+        }
+      }
+      if (firstPassing) {
+        options.push({
+          type: def.type,
+          summary: viewSummaryFor(def),
+          example: firstPassing,
+        });
+      }
+      continue;
+    }
+
+    // 无 candidates 的动作：用默认示例走一遍带参 preflight 兜底确认
+    const example = defaultExampleForAction(c, def);
+    try {
+      const parsed = def.input.parse(example, ctx, who);
+      const check = def.preflight(ctx, who, parsed);
+      if (check.length === 0) {
+        options.push({
+          type: def.type,
+          summary: viewSummaryFor(def),
+          example,
+        });
+      } else {
+        const vb = buildViewBlocked(def.type, herePlace.id, example, check[0]!);
+        rawBlocked.push(classifyBlocked(vb, herePlace));
+      }
+    } catch {
+      /* 忽略不可用默认示例 */
+    }
+  }
+
+  // 按优先级排序、去重、按桶限额并限制总量（<= 5 条，与文字视图上限及 4 KB 预算对齐）
+  rawBlocked.sort((a, b) => a.priority - b.priority);
+  const seenKeys = new Set<string>();
+  const bucketCounts = new Map<string, number>();
+  const blocked: ViewBlocked[] = [];
+  for (const entry of rawBlocked) {
+    if (blocked.length >= 5) break;
+    if (seenKeys.has(entry.dedupeKey)) continue;
+    const used = bucketCounts.get(entry.bucketKey) ?? 0;
+    if (used >= entry.bucketCap) continue;
+    seenKeys.add(entry.dedupeKey);
+    bucketCounts.set(entry.bucketKey, used + 1);
+    blocked.push(entry.item);
+  }
+
+  return { options, blocked };
 }

@@ -1009,6 +1009,71 @@ export function getActiveVenueBid(c: CityService, auctionId: string, residentId:
   );
 }
 
+/**
+ * 纯只读枚举当前进行中牌桌里本座位此刻合法的 game_act 内层 input 候选（绝不写库、绝不消耗随机源）。
+ * 非本人回合时返回空数组，避免视图给出提交必失败的示例。
+ */
+export function listVenueGameActCandidates(
+  c: CityService,
+  table: TableRow,
+  gameSeat: number,
+  at: number,
+): Record<string, unknown>[] {
+  if (table.status !== 'running' || !table.record_json) return [];
+  const rec = JSON.parse(table.record_json) as GameRecord;
+  const todo = todoOf(rec, gameSeat, at);
+  if (!todo || todo.actions.length === 0) return [];
+  const gv = sharedRunner.view(rec, { now: () => at, rng: c.rng }, gameSeat, { limit: 1 });
+  const allowedActions = new Set(todo.actions.map((a) => a.action));
+  const out: Record<string, unknown>[] = [];
+
+  if (table.game_type === 'liars_dice') {
+    const pub = gv.public as { min_next_bid?: { quantity: number; face: number } | null; can_challenge?: boolean };
+    if (allowedActions.has('bid') && pub.min_next_bid) {
+      out.push({ action: 'bid', quantity: pub.min_next_bid.quantity, face: pub.min_next_bid.face });
+    }
+    if (allowedActions.has('challenge') && pub.can_challenge) {
+      out.push({ action: 'challenge' });
+    }
+    return out;
+  }
+
+  if (table.game_type === 'color_chain') {
+    const you = (gv.you ?? {}) as { playable?: string[]; hand?: string[] };
+    const playable = Array.isArray(you.playable) ? you.playable : [];
+    const handLen = Array.isArray(you.hand) ? you.hand.length : 0;
+    if (allowedActions.has('play') && playable.length > 0) {
+      const cardName = playable[0]!;
+      out.push({
+        action: 'play',
+        card: cardName,
+        ...(cardName.startsWith('变色') ? { color: '红' } : {}),
+        ...(handLen === 2 ? { call: true } : {}),
+      });
+    }
+    if (allowedActions.has('draw')) out.push({ action: 'draw' });
+    if (allowedActions.has('pass')) out.push({ action: 'pass' });
+    if (allowedActions.has('color')) out.push({ action: 'color', color: '蓝' });
+    if (allowedActions.has('challenge')) out.push({ action: 'challenge' });
+    if (allowedActions.has('accept')) out.push({ action: 'accept' });
+    return out;
+  }
+
+  // 其他可嵌入游戏的兜底：从 ActionSpec.example 的 act({...}) 提取合法示例
+  for (const spec of todo.actions) {
+    if (!spec.example) continue;
+    const m = spec.example.match(/^act\((\{.*\})\)$/);
+    if (!m) continue;
+    try {
+      const parsed = JSON.parse(m[1]!) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) out.push(parsed);
+    } catch {
+      /* 忽略无法解析的示例字符串 */
+    }
+  }
+  return out;
+}
+
 /** 能力注册表执行：在具备 game_tables 能力的地点开牌桌。 */
 export function executeOpenTableAt(
   c: CityService,
