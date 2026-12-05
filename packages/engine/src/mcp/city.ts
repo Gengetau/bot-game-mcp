@@ -429,9 +429,10 @@ function formatViewOutput(
   format: ViewFormat,
   jsonPayload: Record<string, unknown>,
   viewForText: Record<string, unknown>,
+  capabilityRegistryEnabled = false,
 ): unknown {
   if (format === 'json') return jsonPayload;
-  const text = renderSelfText(viewForText, SELF_TEXT_MAX_BYTES);
+  const text = renderSelfText(viewForText, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled });
   if (format === 'text') return rawToolResult([text]);
   // format === 'both'：两块独立预算（JSON <= 4KB，文字 <= 1.5KB），互不挤压
   return rawToolResult([JSON.stringify(jsonPayload, null, 2), text]);
@@ -492,7 +493,7 @@ function enter(
     ...scopeNotice,
   };
   if (format === 'text') {
-    return formatViewOutput('text', viewForText, viewForText);
+    return formatViewOutput('text', viewForText, viewForText, c.capabilityRegistryEnabled);
   }
 
   // JSON 块严守 <= 4096 UTF-8 字节（含首次进城的 welcome 与可能的引导字段）；优先保留现场在场人，避免 welcome 挤掉 here.people
@@ -565,7 +566,7 @@ function enter(
     jsonRes = withoutWelcome;
   }
 
-  return formatViewOutput(format, jsonRes, viewForText);
+  return formatViewOutput(format, jsonRes, viewForText, c.capabilityRegistryEnabled);
 }
 
 /** 不在城里时的只读视图（不报错、不建居民、不续租）。 */
@@ -639,10 +640,11 @@ async function cityViewData(
   r: CityResident,
   a: { wait_seconds?: number; cursor?: string; offset?: number; item_offset?: number; locker_offset?: number },
   signal?: AbortSignal,
-  opts: { touch?: boolean } = {},
+  opts: { touch?: boolean; prettyIndent?: number } = {},
 ): Promise<Record<string, unknown>> {
   const c = deps.city;
   const clientId = sessionClientId(ctx, me);
+  const prettyIndent = opts.prettyIndent ?? 2;
   // world_view 显式传 touch=false 走纯只读投影，不续租、不改写到期任务；get_my_view 默认保留原续租行为
   if (opts.touch !== false) touchPresence(c, r.resident_id);
   const itemOffset = a.item_offset ?? a.offset;
@@ -656,7 +658,7 @@ async function cityViewData(
       clientId,
       ...offsetOpts,
       maxBytes: SELF_VIEW_MAX_BYTES,
-      prettyIndent: 2,
+      prettyIndent,
     });
   }
   const ms = Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000;
@@ -670,7 +672,7 @@ async function cityViewData(
     if (budget < 800) return null;
     for (let step = 0; step < 6; step++) {
       const combined = {
-        ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: budget, prettyIndent: 2 }),
+        ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: budget, prettyIndent }),
         ...extra,
       };
       const used = mcpBytes(combined);
@@ -689,7 +691,7 @@ async function cityViewData(
     };
     return (
       fitCombined(extra) ?? {
-        ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: 900, prettyIndent: 2 }),
+        ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: 900, prettyIndent }),
         ...extra,
       }
     );
@@ -772,7 +774,7 @@ async function cityViewData(
   };
   return (
     fitCombined(deferredExtra) ?? {
-      ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: 900, prettyIndent: 2 }),
+      ...selfView(c, fresh, { clientId, ...offsetOpts, maxBytes: 900, prettyIndent }),
       ...deferredExtra,
     }
   );
@@ -821,7 +823,7 @@ export function cityWorldView(
     const isPresent = Boolean(r && r.in_city === 1 && (r.present_until === 0 || r.present_until > c.now()));
     if (!r || !isPresent) {
       const outView = buildOutOfCityView(c, me, r);
-      return formatViewOutput(format, outView, outView);
+      return formatViewOutput(format, outView, outView, c.capabilityRegistryEnabled);
     }
 
     if (section !== undefined) {
@@ -829,6 +831,7 @@ export function cityWorldView(
       return citySectionViewData(c, r, section, page ?? 1, offset);
     }
 
+    const textOnlyCompact = c.capabilityRegistryEnabled && format === 'text';
     const jsonView = await cityViewData(
       deps,
       ctx,
@@ -842,9 +845,26 @@ export function cityWorldView(
         ...(lockerOffset !== undefined ? { locker_offset: lockerOffset } : {}),
       },
       signal,
-      { touch: false },
+      { touch: false, ...(textOnlyCompact ? { prettyIndent: 0 } : {}) },
     );
-    return formatViewOutput(format, jsonView, jsonView);
+    // V2.1（§11）：format=both 开启能力注册表时，文字视图使用紧凑投影（prettyIndent=0），避免 JSON 缩进空白挤掉 options 示例
+    const viewForText =
+      c.capabilityRegistryEnabled && format === 'both'
+        ? {
+            ...selfView(c, c.mustResident(r.resident_id), {
+              clientId: sessionClientId(ctx, me),
+              ...(itemOffset !== undefined ? { itemOffset } : offset !== undefined ? { itemOffset: offset } : {}),
+              ...(lockerOffset !== undefined ? { lockerOffset } : {}),
+              maxBytes: SELF_VIEW_MAX_BYTES,
+              prettyIndent: 0,
+            }),
+            ...(Array.isArray(jsonView.new_events) ? { new_events: jsonView.new_events } : {}),
+            ...(jsonView.more !== undefined ? { more: jsonView.more } : {}),
+            ...(jsonView.resync !== undefined ? { resync: jsonView.resync } : {}),
+            ...(jsonView.cursor !== undefined ? { cursor: jsonView.cursor } : {}),
+          }
+        : jsonView;
+    return formatViewOutput(format, jsonView, viewForText, c.capabilityRegistryEnabled);
   });
 }
 

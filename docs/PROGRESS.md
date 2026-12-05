@@ -1,5 +1,23 @@
 # 开发进度与测试记录
 
+## 2026-12-05：晴空都 V2.1·引擎 视图 options 与 blocked（#757）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §3 AD-1（视图双层检查）、§8 不变量 1（视图与处理器共用同一段 preflight）、§5.5 文字视图、§6 4 KB 预算阶梯与附录 B，在 `city.capabilityRegistry.enabled` 开启时为本人视图与文字视图接入双层预检、候选枚举、`options`/`blocked` 投影与 `can` 向后兼容；开关默认保持 `false`（关闭时视图与文字视图逐字节不变）。不改动作行为、不改数据库 schema、不需内核配合；不触碰 `takeout.ts`、`owner-dates.ts`、外卖/邀约路由及 `canViewOwnerInRoom`。
+- **候选枚举与时间/修法补全（`action-registry.ts` / `trips.ts` / `traces.ts` / `errors.ts` / `venue-games.ts`）**：
+  - 为 `buy`、`travel`、`do`、`leave_trace`、`take_book`、`take_locker`、`consume`、`give`、`read_item`、`drift_book`、`store_locker`、游戏桌（`open_table`、`join_table`、`start_table`、`game_act`）与拍卖（`auction_bid`、`auction_view`）实现只读 `candidates()` 候选枚举；`give.candidates` 严守 `p.hidden` 与 `canViewOwnerInRoom` 隐私红线；`venue-games.ts` 新增纯只读 `listVenueGameActCandidates()` 枚举 `liars_dice` / `color_chain` 合法出招（零随机源消耗）。
+  - `trips.ts` 导出 `nextPlaceOpenMs`/`nextTransitOpenMs`/`nextRainClearMs`/`nextDayStartMs` 并为行程预检补充可选 `until_ms`；`traces.ts` 为 `trace_quota_exceeded` 补充次日 00:00 `until_ms`；`errors.ts` 导出 `defaultFixFor()`；不改动 `CityError` 既有输出，保持与 #756 对拍逐字节一致。
+- **双层 preflight、`can` 兼容与 4 KB 预算阶梯（`action-registry.ts` / `views.ts` / `mcp/city.ts`）**：
+  - 实现 `evaluateViewCapabilities()`：先跑动作级无参 `preflight(ctx, who)`，再对声明 `candidates` 的动作逐候选走 `input.parse` + 带参 `preflight`；至少一项通过的动作进 `options`（带 `type`、`summary` 与首个通过候选的 `example`），静态被拦的具体子项进 `blocked`（带 `action`、`target`、`example`、`reason`、`say`、可选 `until_ms` 与 `fix`，按优先级去重并限最多 5 条）。钱的判断统一走 `spendable()`（室友已扣回程车费预留）。
+  - `selfView()` 开启开关时输出 `options`、`blocked` 并保留 `can = options.map(o => o.type)` 兼容旧客户端；完善 `selfView()` 与 `enforceSelfViewBudget()` 的 4 KB 裁剪阶梯（压缩/收紧低优先级 `blocked` → 剥离 `options[].example` → 退回 `can`），确保不挤压 `recent_chat`、`items`、`locker_items` 与关键出口；`world_view` 在开关开启且渲染文字视图时使用紧凑投影，避免 JSON 缩进空白挤掉 `options` 示例。
+- **文字视图与文档同步（`text-view.ts` / `action-docs.ts` / `docs/CITY.md`）**：
+  - `renderSelfText()` 检测到 `view.options` 时，「这里可以」直接使用 `options` 的通过示例（如面包店绝不给买咖啡）；受阻段过滤非本处条目（如异站 `take_locker / wrong_station`）并最多展示 5 条。
+  - 同步更新 `action-docs.ts`（MCP 指南、最近更新 V2.1、接入文档与 agent-kit 提示词模板）、`docs/CITY.md`，并执行 `npm run docs` 更新生成文档。
+- **验证结果**（分支 `collab/757`）：
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：32 个测试文件、339 个测试全部通过（39.82s），含新增 `v2-1-view-options-blocked.test.ts`（28 个测试：开关关闭逐字节不变、打烊买东西、钱不够与室友回程预留、下雨河岸关闭、过了末班车跨区与终电保护、文字视图示例与 4 KB 阶梯、预约包间隐私防泄漏，以及 18 个全场景不变量验证：`options[].example` 与文字视图示例原样提交均不静态失败，`blocked[].example` 原样提交均得同一 `reason`）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 npx vitest run packages/engine/test/city --maxWorkers=2`（开关开）：32 个测试文件、339 个测试全部通过（41.52s）。
+  - `npm run build`：3 个 workspace 全部构建成功；`npm run docs` 重跑幂等无漂移。
+
 ## 2026-12-05：晴空都 V2.1·引擎 能力注册表与新旧对拍（#756）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §3 AD-1、§8 不变量 1、§9 V2.1 与 §4.8 第 1 条，做不改行为的纯引擎重构：不新增动作、不改数据库 schema、不改视图输出、不需内核配合；不触碰 `takeout.ts`、`owner-dates.ts` 与外卖/邀约 HTTP 路由。

@@ -48,7 +48,7 @@
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
 | `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
 | `city.ownerDates.enabled` | `false` | V2.0d 主人邀约开关（默认关；关着时除 `GET /owner/wallet` 外其余 `/owner/*` 接口返回 `409 disabled`，已支付的 `next_hour` 礼物照常按整点投递，切换为关时未完成预约自动作废为 `cancelled` 并写 `house_inbox` `owner_date_void`）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES` |
-| `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表开关（默认关；关着时 `perform()` 走既有 `switch` 逐字节不变，开启后走 `action-registry.ts` 的 24 动作 `ActionDef` 四步流程：查定义→校验入参→只读 `preflight`→单事务 `execute`）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
+| `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 24 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -151,10 +151,10 @@ packages/engine/src/city/
   visits.ts         桥接协议：prepare / commit / abort / return-request / release、回执、outbox、结算
   residents.ts      身份、首次进城发钱、默认 client_id 派生、在场租约、小屋室友的身份映射
   actions.ts        动作入口、既有 switch 处理器、限流、宽容入参、结果未知的订单
-  action-registry.ts V2.1 能力注册表：24 个动作的 ActionDef、四步执行管线与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
+  action-registry.ts V2.1 能力注册表：24 个动作的 ActionDef、候选枚举、视图双层预检（options/blocked）、四步执行管线与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
   traces.ts         S2 场所异步留痕、城市脉搏与降级归档恢复
   venue-games.ts    桌游茶屋同店牌桌与旧物密封竞拍会（open_table 等 7 个动作、每日拍品与托管结算）
-  views.ts          公开视图、现场视图、本人视图（含 blocked、missed_wakes、首进欢迎与 4 KB 裁剪）
+  views.ts          公开视图、现场视图、本人视图（含 options/blocked、missed_wakes、首进欢迎与 4 KB 裁剪阶梯）
   weather.ts        天气抓取（Open-Meteo）、自研天象引擎（qingkong）、快照、两个天气事件与拨盘
   reconcile.ts      对账与每日一致备份
   http.ts           /city/ 页面、/city/connect(.txt)、/city/play/、/city/api/* 与 /city/bridge/v1 路由
@@ -638,7 +638,7 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 |---|---|---|
 | 公开视图 | 任何人（`/city/`、`/city/api/public`、MCP 的 `world_query what=public`） | 片区、公开地点（营业、商品和价格、雨天策略、此刻在这个地点的人的 id 和名字）、天气（带来源和时间）、电车线路和模拟票价、今天的公开事件、来源说明；在路上的人只算一个数（`in_transit`）。没有小屋门口，没有任何人的钱包、背包、行程目的地 |
 | 现场视图 | 站在这个地点的居民（本人视图的 `here`） | 这个地点的信息、这里还有谁（名片：id、名字、简介）、这里能买什么、能做什么、能去哪儿（`exits`，带耗时、车费、开不开）、刚才听到的话（`recent_chat`）、天气、今天这一片还没结束的公开事件 |
-| 本人视图 | 本人（外部 bot 经 `world_view` / `get_my_view`；室友由适配器经 `/visits/:id/view` 取；人类旅人经 `/city/api/me` 取） | 自己的位置（地点或行程）、钱包（`yen`、`held_yen`、`spendable_yen`，室友还有 `return_reserve_yen`）、物品、储物柜、印章帐摘要、待确认的订单、现场视图、`can`（现在能做的动作类型）、`blocked`（当前不可做的静态原因与 `until_ms`）、`missed_wakes`（若叫醒额度用尽有漏唤醒）、`cursor`（JSON 视图严守 `<= 4096` UTF-8 字节；纯函数文字视图 `renderSelfText` 严守 `<= 1536` 字节）。V2.0 起外部居民视图省略 `action_window`、`context`、`mappings_version`（室友与人类网页保留兼容）；室友还有 `visit`（`return_by_ms`、`leave_by_ms`、回家的耗时和车费、计划） |
+| 本人视图 | 本人（外部 bot 经 `world_view` / `get_my_view`；室友由适配器经 `/visits/:id/view` 取；人类旅人经 `/city/api/me` 取） | 自己的位置（地点或行程）、钱包（`yen`、`held_yen`、`spendable_yen`，室友还有 `return_reserve_yen`）、物品、储物柜、印章帐摘要、待确认的订单、现场视图、`can`（现在能做的动作类型）、`options`（开启 `city.capabilityRegistry.enabled` 时输出：每项含 `type`、`summary` 与当前地点经双层 `preflight` 通过的首个示例入参 `example`；`can` 严格等于 `options.map(o => o.type)`）、`blocked`（当前不可做的静态原因码 `reason`、中文 `say`、可选 `until_ms`/`fix` 与触发示例 `example`）、`missed_wakes`（若叫醒额度用尽有漏唤醒）、`cursor`（JSON 视图严守 `<= 4096` UTF-8 字节，压紧预算时按 `blocked` → `options[].example` → 退回 `can` 阶梯裁剪；纯函数文字视图 `renderSelfText` 严守 `<= 1536` 字节，开启开关时「这里可以」直接采用 `options` 示例、受阻段仅列当前地点相关且最多 5 条）。V2.0 起外部居民视图省略 `action_window`、`context`、`mappings_version`（室友与人类网页保留兼容）；室友还有 `visit`（`return_by_ms`、`leave_by_ms`、回家的耗时和车费、计划） |
 
 隐私规则：
 
@@ -812,7 +812,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 行程出发后就是持久作业：每一段的出发和到达时刻在出发时定下，`trip_leg` 作业必须对上行程编号和段序号才生效。票价原因键 `trip:<trip_id>:leg:<n>`，补跑不重复扣。作业事件的时间用原定时刻，不用处理时刻。
 - 对账只读。发现不一致写报告，不自动修。
 - 目录发布后不原地改：动了地点、线路、耗时、票价、商品价格就换 `CITY_CATALOG_VERSION`（票价规则另有 `FARE_RULE_VERSION`）。`catalog.ts` 是纯函数，不读数据库、不取时间、不用随机数。映射表改动时 `mappings.ts` 和 `docs/city/mappings.json` 一起改，版本加一。
-- 新的动作类型：在 `actions.ts` 的 `perform` 里加分支、加进 `CITY_ACTIONS`，同步补齐 `action-docs.ts`（唯一说明来源）、`views.ts` 的 `actions` / `can`、这份文档的动作表和 `docs/city/bridge-v1.schema.json`，跑 `npm run docs` 更新全部生成文档，并加测试（辅助在 `test/city/helpers.ts`）。
+- 新的动作类型：在 `actions.ts` 的 `perform` 里加分支、加进 `CITY_ACTIONS`，同步补齐 `action-registry.ts`（`ActionDef` 的 `preflight` / `candidates` / `execute`，保持视图 `options` / `blocked` 与处理器共用同一段双层检查）、`action-docs.ts`（唯一说明来源）、`views.ts` 的 `actions` / `can`、这份文档的动作表和 `docs/city/bridge-v1.schema.json`，跑 `npm run docs` 更新全部生成文档，并加测试（辅助在 `test/city/helpers.ts`）。
 - 部署、密钥和服务器配置不在开发范围内。
 
 ## 上线前的门槛与回滚

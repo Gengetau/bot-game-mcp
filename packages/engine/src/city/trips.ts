@@ -9,12 +9,13 @@
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
-import { localParts } from '../core/time.js';
+import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
   TRANSIT_DEFAULT_HOURS,
+  clockMinutes,
   homeward,
   openAt,
   place,
@@ -22,6 +23,7 @@ import {
   station,
   transitEdgeBetween,
   transitEdgeOpenAt,
+  type AreaId,
   type LegPlan,
   type Place,
   type RoutePlan,
@@ -49,7 +51,7 @@ import {
   type VisitPlan,
   type VisitRow,
 } from './visits.js';
-import { isRaining } from './weather.js';
+import { isRainCode, isRaining, weatherOf } from './weather.js';
 
 const MISSED_LAST_TRAIN_NOTE = '错过终电（铁道夜间停运），已按夜间无列车兜底归家，未搭乘停运列车、未扣回程车费。';
 
@@ -277,10 +279,63 @@ export function tripView(t: TripRow, c?: CityService, at?: number): TripView {
   };
 }
 
+/** 推算地点下次营业开始时刻（支持分段营业与星期公休）；此刻已营业或无营业时间返回 undefined。 */
+export function nextPlaceOpenMs(c: CityService, p: Place, at: number): number | undefined {
+  const windows = p.hourWindows && p.hourWindows.length > 0 ? p.hourWindows : p.hours ? [p.hours] : [];
+  if (windows.length === 0) return undefined;
+  const lp = localParts(c.params.timezone, at);
+  if (openAt(p, lp.hour * 60 + lp.minute, lp.weekday)) return undefined;
+  // 按日推进（最多 8 天）同时兼容分段营业（如拉面店午休后 17:00）与星期公休（周一/周四）
+  for (let offset = 0; offset <= 7; offset++) {
+    const dateStr = offset === 0 ? lp.date : nextDate(lp.date, offset);
+    const weekday = (lp.weekday + offset) % 7;
+    if (p.closedWeekdays && p.closedWeekdays.includes(weekday)) continue;
+    for (const w of windows) {
+      const openMin = clockMinutes(w.open);
+      const cand = localToUtc(c.params.timezone, dateStr, Math.floor(openMin / 60), openMin % 60);
+      if (cand > at) return cand;
+    }
+  }
+  return undefined;
+}
+
+/** 推算铁道下次首班车发车时刻。 */
+export function nextTransitOpenMs(c: CityService, hours: TransitHours, at: number): number | undefined {
+  const firstMin = clockMinutes(hours.first);
+  const lp = localParts(c.params.timezone, at);
+  const fh = Math.floor(firstMin / 60);
+  const fm = firstMin % 60;
+  const todayFirst = localToUtc(c.params.timezone, lp.date, fh, fm);
+  if (todayFirst > at) return todayFirst;
+  return localToUtc(c.params.timezone, nextDate(lp.date, 1), fh, fm);
+}
+
+/** 推算指定片区预计转晴时刻（优先取自研天象的 clear_window_at_ms，再查逐小时预报）。 */
+export function nextRainClearMs(c: CityService, areaId: AreaId, at: number): number | undefined {
+  const snap = weatherOf(c, areaId);
+  if (!snap) return undefined;
+  if (typeof snap.clear_window_at_ms === 'number' && snap.clear_window_at_ms > at) {
+    return snap.clear_window_at_ms;
+  }
+  for (const h of snap.hourly) {
+    if (h.at_ms <= at) continue;
+    const raining = h.rain !== undefined ? h.rain : isRainCode(h.code, h.precip_mm);
+    if (!raining) return h.at_ms;
+  }
+  return undefined;
+}
+
+/** 推算世界时区下一个自然日 00:00（供每日配额类阻断提供 until_ms）。 */
+export function nextDayStartMs(c: CityService, at: number): number {
+  const lp = localParts(c.params.timezone, at);
+  return localToUtc(c.params.timezone, nextDate(lp.date, 1), 0, 0);
+}
+
 export interface TripPreflightIssue {
   code: CityErrorCode;
   reason?: string;
   say: string;
+  until_ms?: number;
   data?: Record<string, unknown>;
 }
 
@@ -293,17 +348,27 @@ export function preflightStartTrip(
   visit: VisitRow | null,
 ): TripPreflightIssue | null {
   const fromId = r.place_id;
-  if (!fromId || r.trip_id) return { code: 'PRECONDITION_FAILED', reason: 'in_transit', say: '你还在路上，到了再说。' };
+  if (!fromId || r.trip_id) {
+    const curTrip = runningTrip(c, r.resident_id);
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'in_transit',
+      say: '你还在路上，到了再说。',
+      ...(curTrip ? { until_ms: curTrip.ends_at } : {}),
+    };
+  }
   if (fromId === toId) return { code: 'PRECONDITION_FAILED', reason: 'already_here', say: '你已经在这里了。' };
   const route = planRoute(fromId, toId);
   const dest = place(toId);
   if (!route || !dest) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
   const transitCheck = routeTransitCheck(c, route, at);
   if (!transitCheck.ok) {
+    const until = nextTransitOpenMs(c, transitCheck.hours, at);
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'transit_closed_night',
       say: `现在电车已经停运了（首班 ${transitCheck.hours.first}，末班 ${transitCheck.hours.last}）。同片区步行和全天开放的地方照常能去。`,
+      ...(until !== undefined ? { until_ms: until } : {}),
       data: {
         line: transitCheck.line,
         from: transitCheck.leg.from,
@@ -322,16 +387,32 @@ export function preflightStartTrip(
       enter.reason === 'place_full' &&
       Boolean(resolveResidentDateArrival(c, r, dest.id, visitPlan?.owner_date_id ?? null, eta));
     if (!bypassFullForDate) {
-      return { code: 'PRECONDITION_FAILED', reason: enter.reason, say: enter.message, data: { place: toId } };
+      const until =
+        enter.reason === 'place_closed_rain'
+          ? nextRainClearMs(c, dest.area, at)
+          : enter.reason === 'place_closed'
+            ? nextPlaceOpenMs(c, dest, eta)
+            : undefined;
+      return {
+        code: 'PRECONDITION_FAILED',
+        reason: enter.reason,
+        say: enter.message,
+        ...(until !== undefined ? { until_ms: until } : {}),
+        data: { place: toId },
+      };
     }
   }
   if (visit) {
     const guard = lastTrainSafeDepartMs(c, toId, at, eta);
     if (guard && eta > guard.departByMs) {
+      const returnTrain = planRoute(toId, HOUSE_ENTRANCE)?.legs.find((l) => l.mode === 'train');
+      const hours = returnTrain ? (transitEdgeBetween(returnTrain.from, returnTrain.to)?.hours ?? TRANSIT_DEFAULT_HOURS) : TRANSIT_DEFAULT_HOURS;
+      const until = nextTransitOpenMs(c, hours, at);
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'last_train_cutoff',
         say: '太晚了，过去之后就赶不上回日和坂的末班电车了。',
+        ...(until !== undefined ? { until_ms: until } : {}),
         data: {
           destination: toId,
           eta_ms: eta,
