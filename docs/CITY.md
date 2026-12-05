@@ -378,6 +378,7 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | `GET /takeout/menu` | 两家外卖店当前能否送餐、最早送达时间与菜单（开关关时返回空） | — | `{enabled, at_ms, shops[]}` | `UNAUTHENTICATED`、`RATE_LIMITED` |
 | `POST /takeout/orders` | 室友下单外卖（`request_id` 幂等，记 `bridge:ai-house -> sys:shops` 并排 `takeout_deliver`） | `{request_id, resident_id, payer, place_id, lines}` | `{takeout_id, total_yen, eta_ms, ...}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`closed`/`below_minimum`/`too_many`/`bad_item`/`disabled`/`request_conflict`）、`RECOVERING` |
 | `GET /takeout/orders/:id` | 查询外卖订单状态（`pending` / `delivered` / `failed`） | — | 订单详情 | `UNAUTHENTICATED`、`NOT_FOUND`、`RATE_LIMITED` |
+| `GET /takeout/orders/by-request/:request_id` | 按下单时的 `request_id` 只读查外卖订单（回包丢失时核对；不受开关影响） | — | 订单详情 | `BAD_REQUEST`、`UNAUTHENTICATED`、`NOT_FOUND`（`no_such_request` = 引擎没接这单、没扣款）、`RATE_LIMITED` |
 | `GET /house-inbox?after_seq=<n>&limit=<n>` | 按 `seq` 升序拉取室友家域跨访问收件流（不受外卖或主人邀约开关影响） | — | `{items[], next_after_seq, more}` | `BAD_REQUEST`、`UNAUTHENTICATED`、`RATE_LIMITED` |
 | `POST /owner/principal` | 创建或复用 `owner-bridge` 主人主体、钱包并绑定关联居民（支持任意城内居民，不限于小屋） | `{request_id, display_name, resident_ids, subject?, owner_id?}` | `{request_id, owner_id, principal_id, display_name, resident_ids, linked_resident_ids, balance_yen, created}` | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`request_conflict`）、`RECOVERING` |
 | `GET /owner/wallet?owner_id=<id>` | 查询主人虚拟钱包余额、冻结额与关联居民（开关关闭时也可查） | — | `{owner_id, display_name, balance_yen, held_yen, available_yen, linked_resident_ids}` | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
@@ -390,6 +391,7 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 | `POST /owner/reservations/:id/arrive` | 预约窗口 `[start_at-15m, start_at+30m]` 内主人入包间；双方到齐即转为 `kept` | `{request_id?}` | 预约详情（`confirmed`/`kept`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`too_early`/`too_late`/`invalid_state`）、`RECOVERING` |
 | `POST /owner/reservations/:id/finish` | 主动结束已履约约会并结账（按双人总价 `course_price_yen * 2` 扣主人钱包，居民退回餐厅公开区） | `{request_id?}` | 预约详情（`status: settled`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
 | `POST /owner/gifts` | 主人从礼品店买礼物送给关联居民（`in_person` 需 `kept` 约会中当面交付；`next_hour` 下个整点投递） | `{request_id, owner_id, resident_id, item, note?, deliver}` | 礼物回执（`pending`/`delivered`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`not_linked`/`not_in_date`/`bad_item`/`request_conflict`）、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
+| `GET /owner/gifts/by-request/:request_id` | 按送礼时的 `request_id` 只读查礼物单（回包丢失时核对；不受开关影响）。室友的 `owner_gift_delivered` 收件也带原 `request_id` | — | 礼物回执 | `BAD_REQUEST`、`UNAUTHENTICATED`、`NOT_FOUND`（`no_such_request` = 引擎没接这单、没扣款）、`RATE_LIMITED` |
 
 回执的格式：`{receipt_id, request_id, visit_id, state, accepted_at_ms, payload, replayed?}`。各操作的 `payload`：
 
