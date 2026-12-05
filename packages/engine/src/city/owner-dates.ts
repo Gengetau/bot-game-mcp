@@ -1729,6 +1729,8 @@ export function createOwnerGift(c: CityService, body: Record<string, unknown>): 
           'owner_gift_delivered',
           {
             gift_id: giftId,
+            // 带原 request_id，内核按它把送达和自己的在途送礼对上（不靠字段相似度猜）
+            request_id: requestId,
             resident_id: res.caller_resident_id,
             item: found.good.type,
             note,
@@ -1862,6 +1864,7 @@ export function processOwnerGiftDeliver(c: CityService, giftId: string, now: num
       'owner_gift_delivered',
       {
         gift_id: row.gift_id,
+        request_id: row.request_id,
         resident_id: row.caller_resident_id,
         item: row.item,
         note: row.note,
@@ -1889,6 +1892,26 @@ export function processOwnerGiftDeliver(c: CityService, giftId: string, now: num
 }
 
 // ───────────────────────── 关开关作废与调度安装 ─────────────────────────
+
+/**
+ * GET /city/bridge/v1/owner/gifts/by-request/:request_id：按送礼时的 request_id 只读查礼物单。
+ *
+ * 给内核核对「回包丢失」的送礼：查到返回回执（含 gift_id、status）；查不到返回 404 NOT_FOUND，
+ * reason 固定为 no_such_request（建单与扣款在同一事务，查不到即没扣款）。不受开关影响，关开关后仍可对账。
+ */
+export function getOwnerGiftByRequest(c: CityService, requestId: string): OwnerGiftReceipt {
+  if (!BRIDGE_REQUEST_ID_RE.test(requestId)) {
+    throw cityBadRequest('request_id 格式不合法（8~160 个字母、数字或 -_.:）。', 'bad_request_id');
+  }
+  if (!hasOwnerDatesTables(c)) {
+    throw new CityError('NOT_FOUND', '引擎没有这个请求号的礼物单。', 'no_such_request');
+  }
+  const row = c.db.get<OwnerGiftOrderRow & Row>('SELECT * FROM owner_gift_orders WHERE request_id = ?', requestId);
+  if (!row) {
+    throw new CityError('NOT_FOUND', '引擎没有这个请求号的礼物单。', 'no_such_request');
+  }
+  return rowToGiftReceipt(row);
+}
 
 /** 开关关闭时统一作废所有未结束订位（held / confirmed / kept），撤出主人并将包间内居民移回餐厅大厅。 */
 export function voidUnfinishedReservationsOnDisable(c: CityService, now: number): void {

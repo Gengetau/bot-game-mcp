@@ -76,7 +76,8 @@ describe('bridge-v1.schema.json 本身', () => {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    expect(endpoints.length).toBe(30);
+    // 30 个原有接口 + 两个按请求号只读查单（外卖、送礼；回包丢失时内核对账用）
+    expect(endpoints.length).toBe(32);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);
