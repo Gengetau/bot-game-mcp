@@ -14,7 +14,7 @@
 import { sanitizeUserText } from '../core/text.js';
 import type { Param, Row } from '../core/sqlite.js';
 import { place } from './catalog.js';
-import { CityError, cityBadRequest, cityNotFound } from './errors.js';
+import { CityError, cityBadRequest, cityNotFound, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
 
 export const FEEDBACK_CATEGORIES = ['bug', 'suggestion', 'content', 'other'] as const;
@@ -117,6 +117,82 @@ export function feedbackSubmitterOf(c: CityService, r: CityResident, visitId: st
 export function houseResidentOfActor(c: CityService, actorId: string): CityResident | undefined {
   const row = c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', actorId);
   return row ? c.resident(row.resident_id) : undefined;
+}
+
+export interface FeedbackPreflightIssue {
+  code: CityErrorCode;
+  reason: string;
+  say: string;
+  data?: Record<string, unknown>;
+}
+
+/** 只读预检 feedback（校验分类、字数、去重与三层限流；绝不写库）。 */
+export function preflightFeedback(
+  c: CityService,
+  who: FeedbackSubmitter,
+  input: FeedbackInput,
+  at: number,
+): FeedbackPreflightIssue | null {
+  try {
+    categoryOf(input.category);
+    const body = bodyOf(c, input.text);
+    const key = feedbackKey(body);
+    if (!key) return { code: 'BAD_REQUEST', reason: 'text_too_short', say: '反馈要写清楚具体内容，不能只有符号。' };
+    const p = c.params;
+    const mergeFrom = at - p.feedbackMergeMs;
+    const same = c.db.get<Row>(
+      "SELECT feedback_id, count FROM city_feedback WHERE body_key = ? AND status = 'open' AND last_at > ? ORDER BY last_at DESC LIMIT 1",
+      key,
+      mergeFrom,
+    );
+    if (same) {
+      const mine = c.db.scalar(
+        'SELECT COUNT(*) FROM city_feedback_submits WHERE feedback_id = ? AND subject = ?',
+        String(same.feedback_id),
+        who.subject,
+      );
+      // 本人已提过同一条：直接幂等回原编号，不受限流拦截
+      if (mine > 0) return null;
+    }
+    const hourAgo = at - 3600_000;
+    const dayAgo = at - 86_400_000;
+    const mineHour = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE subject = ? AND at > ? ORDER BY at', who.subject, hourAgo);
+    if (mineHour.length >= p.feedbackPerHour) {
+      const wait = Math.max(1000, mineHour[mineHour.length - p.feedbackPerHour]!.at + 3600_000 - at);
+      return {
+        code: 'RATE_LIMITED',
+        reason: 'feedback_hourly',
+        say: `一小时最多提 ${p.feedbackPerHour} 条反馈，过一会儿再提。`,
+        data: { retryAfterMs: wait, retry_at_ms: at + wait },
+      };
+    }
+    const mineDay = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE subject = ? AND at > ? ORDER BY at', who.subject, dayAgo);
+    if (mineDay.length >= p.feedbackPerDay) {
+      const wait = Math.max(1000, mineDay[mineDay.length - p.feedbackPerDay]!.at + 86_400_000 - at);
+      return {
+        code: 'RATE_LIMITED',
+        reason: 'feedback_daily',
+        say: `一天最多提 ${p.feedbackPerDay} 条反馈，明天再提。`,
+        data: { retryAfterMs: wait, retry_at_ms: at + wait },
+      };
+    }
+    const allDay = c.db.all<{ at: number }>('SELECT at FROM city_feedback_submits WHERE at > ? ORDER BY at', dayAgo);
+    if (allDay.length >= p.feedbackGlobalPerDay) {
+      const wait = Math.max(1000, allDay[allDay.length - p.feedbackGlobalPerDay]!.at + 86_400_000 - at);
+      return {
+        code: 'RATE_LIMITED',
+        reason: 'feedback_global_daily',
+        say: '今天全城收到的反馈已经满了，明天再提。',
+        data: { retryAfterMs: wait, retry_at_ms: at + wait },
+      };
+    }
+    return null;
+  } catch (e) {
+    if (e instanceof CityError) {
+      return { code: e.code, reason: e.reason ?? e.code.toLowerCase(), say: e.message, ...(e.data ? { data: e.data } : {}) };
+    }
+    throw e;
+  }
 }
 
 /**

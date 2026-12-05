@@ -51,6 +51,7 @@ export function createCity(opts: CityOptions): CityService {
 }
 
 export * from './action-docs.js';
+export * from './action-registry.js';
 export * from './actions.js';
 export * from './catalog.js';
 export { CITY_SCHEMA_VERSION } from './db.js';

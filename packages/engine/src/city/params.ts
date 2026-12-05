@@ -75,6 +75,8 @@ export const cityParamsSchema = z.object({
   takeoutEnabled: z.boolean().default(false),
   /** 主人邀约开关（供测试/参数覆盖；生产配置以 city.ownerDates.enabled 为准，默认关） */
   ownerDatesEnabled: z.boolean().default(false),
+  /** 地点能力注册表开关（供测试/参数覆盖；生产配置以 city.capabilityRegistry.enabled 为准，默认关） */
+  capabilityRegistryEnabled: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

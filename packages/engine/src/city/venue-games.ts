@@ -8,6 +8,7 @@ import type { GameRecord, Seat } from '../core/types.js';
 import { createRegistry } from '../games/index.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
+import { place, placeHasCapability, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { AUCTION_ESCROW, SHOPS, ledger, purseOf, wallet } from './ledger.js';
 import { card } from './residents.js';
@@ -506,7 +507,7 @@ export function createVenueAuction(c: CityService, input: CreateAuctionInput, at
   return c.commit(() => {
     ensureAuctionHouse(c);
     const now = at ?? c.now();
-    const placeId = input.placeId ?? BOARDGAME_CHAYA_ID;
+    const placeId = input.placeId ?? defaultVenuePlaceId('auction_house');
     const auctionId = input.auctionId ?? c.id('auc');
     const itemId = input.itemId ?? c.id('curio');
     const meta = { domain: 'city_auction', title: input.itemName, auction_id: auctionId, ...(input.meta ?? {}) };
@@ -553,10 +554,59 @@ export function createVenueAuction(c: CityService, input: CreateAuctionInput, at
   });
 }
 
-export function ensureDailyAuctions(c: CityService, at: number): void {
+/** 从目录能力声明查找默认场馆地点 ID（缺省回退桌游茶屋）。 */
+export function defaultVenuePlaceId(kind: 'game_tables' | 'auction_house'): string {
+  return placesWithCapability(kind)[0]?.place.id ?? BOARDGAME_CHAYA_ID;
+}
+
+/** 纯只读预览当前时段应存在的每日固定竞拍场次（供能力注册表 preflight 使用，绝不写库）。 */
+export function previewDailyAuctionAt(c: CityService, placeId: string, at: number): AuctionRow | undefined {
+  const openCount = c.db.scalar(
+    "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?",
+    placeId,
+    at,
+  );
+  if (openCount > 0) return undefined;
+  const lp = localParts(c.params.timezone, at);
+  const day = lp.date;
+  const slotIdx = Math.floor((lp.hour * 60 + lp.minute) / AUCTION_SLOT_MINUTES);
+  const startMin = slotIdx * AUCTION_SLOT_MINUTES;
+  const endMin = (slotIdx + 1) * AUCTION_SLOT_MINUTES;
+  const opensAt = localToUtc(c.params.timezone, day, Math.floor(startMin / 60), startMin % 60);
+  const closesAt =
+    endMin < 1440
+      ? localToUtc(c.params.timezone, day, Math.floor(endMin / 60), endMin % 60)
+      : localToUtc(c.params.timezone, nextDate(day), 0, 0);
+  if (closesAt <= at) return undefined;
+  const dayHash = [...day].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const tpl = DAILY_AUCTION_POOL[(dayHash + slotIdx) % DAILY_AUCTION_POOL.length]!;
+  const slotTag = String(slotIdx).padStart(2, '0');
+  const auctionId = `auc:${day}:s${slotTag}:${tpl.key}`;
+  const existing = c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', auctionId);
+  if (existing) return undefined;
+  return {
+    auction_id: auctionId,
+    place_id: placeId,
+    item_id: `curio:${day}:s${slotTag}:${tpl.key}`,
+    item_name: tpl.itemName,
+    item_type: tpl.itemType,
+    reserve_yen: tpl.reserveYen,
+    price_mode: tpl.priceMode,
+    status: 'open',
+    opens_at: opensAt,
+    closes_at: closesAt,
+    settled_at: null,
+    winner_id: null,
+    winning_price: null,
+    tie_broken: 0,
+    created_at: at,
+  };
+}
+
+export function ensureDailyAuctionsAt(c: CityService, placeId: string, at: number): void {
   c.commit(() => {
     ensureAuctionHouse(c);
-    const openCount = c.db.scalar("SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?", BOARDGAME_CHAYA_ID, at);
+    const openCount = c.db.scalar("SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?", placeId, at);
     if (openCount > 0) return;
     const lp = localParts(c.params.timezone, at);
     const day = lp.date;
@@ -579,7 +629,7 @@ export function ensureDailyAuctions(c: CityService, at: number): void {
       c,
       {
         auctionId,
-        placeId: BOARDGAME_CHAYA_ID,
+        placeId,
         itemId: `curio:${day}:s${slotTag}:${tpl.key}`,
         itemType: tpl.itemType,
         itemName: tpl.itemName,
@@ -592,6 +642,10 @@ export function ensureDailyAuctions(c: CityService, at: number): void {
       at,
     );
   });
+}
+
+export function ensureDailyAuctions(c: CityService, at: number): void {
+  ensureDailyAuctionsAt(c, defaultVenuePlaceId('auction_house'), at);
 }
 
 function withdrawAuctionBids(c: CityService, residentId: string, reason: string, at: number): void {
@@ -659,7 +713,9 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
           at,
         );
       }
-      if (auction.place_id === BOARDGAME_CHAYA_ID && c.headcount(BOARDGAME_CHAYA_ID) > 0) ensureDailyAuctions(c, at);
+      if (placeHasCapability(place(auction.place_id), 'auction_house') && c.headcount(auction.place_id) > 0) {
+        ensureDailyAuctionsAt(c, auction.place_id, at);
+      }
       return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)!;
     }
 
@@ -770,7 +826,9 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         at,
       );
     }
-    if (auction.place_id === BOARDGAME_CHAYA_ID && c.headcount(BOARDGAME_CHAYA_ID) > 0) ensureDailyAuctions(c, at);
+    if (placeHasCapability(place(auction.place_id), 'auction_house') && c.headcount(auction.place_id) > 0) {
+      ensureDailyAuctionsAt(c, auction.place_id, at);
+    }
     return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)!;
   });
 }
@@ -888,6 +946,288 @@ function doAuctionView(c: CityService, r: CityResident, a: Record<string, unknow
   };
 }
 
+// ───────────────────────── 能力注册表（V2.1）只读预检与执行辅助 ─────────────────────────
+
+export type VenueTableRow = TableRow;
+export type VenueSeatRow = SeatRow;
+export type VenueAuctionRow = AuctionRow;
+export type VenueBidRow = BidRow;
+
+export function getActiveVenueSeat(c: CityService, residentId: string): (SeatRow & { place_id: string; status: TableRow['status'] }) | undefined {
+  return activeSeatOfResident(c, residentId);
+}
+
+export function getVenueTable(c: CityService, tableId: string): TableRow | undefined {
+  return c.db.get<TableRow & Row>('SELECT * FROM venue_tables WHERE table_id = ?', tableId);
+}
+
+export function listFormingVenueTablesAt(c: CityService, placeId: string): TableRow[] {
+  return c.db.all<TableRow & Row>(
+    "SELECT * FROM venue_tables WHERE place_id = ? AND status = 'forming' ORDER BY created_at",
+    placeId,
+  );
+}
+
+export function listActiveVenueSeats(c: CityService, tableId: string): SeatRow[] {
+  return activeSeatsOfTable(c, tableId);
+}
+
+export function venueGameDef(gameType: string) {
+  return sharedRunner.def(gameType);
+}
+
+export function checkVenueTableStart(c: CityService, table: TableRow, seats: readonly SeatRow[]): string | null {
+  const entries: EmbeddedEntry[] = seats.map((s) => {
+    const p = c.mustResident(s.resident_id);
+    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
+  });
+  try {
+    sharedRunner.check(table.game_type, parseJson<Record<string, unknown>>(table.options_json, {}), entries);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+export function getVenueAuction(c: CityService, auctionId: string): AuctionRow | undefined {
+  return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId);
+}
+
+export function listOpenVenueAuctionsAt(c: CityService, placeId: string, at: number): AuctionRow[] {
+  return c.db.all<AuctionRow & Row>(
+    "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC",
+    placeId,
+    at,
+  );
+}
+
+export function getActiveVenueBid(c: CityService, auctionId: string, residentId: string): BidRow | undefined {
+  return c.db.get<BidRow & Row>(
+    "SELECT * FROM venue_auction_bids WHERE auction_id = ? AND resident_id = ? AND status = 'active'",
+    auctionId,
+    residentId,
+  );
+}
+
+/** 能力注册表执行：在具备 game_tables 能力的地点开牌桌。 */
+export function executeOpenTableAt(
+  c: CityService,
+  r: CityResident,
+  placeId: string,
+  game: string,
+  parsedOptions: unknown,
+  at: number,
+): Record<string, unknown> {
+  const def = sharedRunner.def(game);
+  const tableId = c.id('tbl');
+  c.db.run(
+    "INSERT INTO venue_tables(table_id, place_id, game_type, options_json, status, host_id, created_at) VALUES (?,?,?,?,'forming',?,?)",
+    tableId,
+    placeId,
+    game,
+    JSON.stringify(parsedOptions),
+    r.resident_id,
+    at,
+  );
+  c.db.run('INSERT INTO venue_table_seats(table_id, resident_id, joined_at) VALUES (?,?,?)', tableId, r.resident_id, at);
+  c.emitTo(
+    c.presentAt(placeId).map((x) => x.resident_id),
+    'venue_table_opened',
+    { table_id: tableId, place_id: placeId, game, name: def.name, host: card(r) },
+    at,
+  );
+  return { status: 'completed', table_id: tableId, game, min_players: def.minPlayers, max_players: def.maxPlayers };
+}
+
+/** 能力注册表执行：加入指定牌桌。 */
+export function executeJoinTableAt(c: CityService, r: CityResident, table: TableRow, at: number): Record<string, unknown> {
+  const seats = activeSeatsOfTable(c, table.table_id);
+  c.db.run(
+    'INSERT OR REPLACE INTO venue_table_seats(table_id, resident_id, game_seat, joined_at, left_at, leave_reason) VALUES (?,?,NULL,?,NULL,NULL)',
+    table.table_id,
+    r.resident_id,
+    at,
+  );
+  notifyTableAndVenue(
+    c,
+    table.place_id,
+    activeSeatsOfTable(c, table.table_id).map((s) => s.resident_id),
+    'venue_table_joined',
+    { table_id: table.table_id, who: card(r) },
+    at,
+  );
+  return { status: 'completed', table_id: table.table_id, players: seats.length + 1 };
+}
+
+/** 能力注册表执行：开局指定牌桌。 */
+export function executeStartTableAt(c: CityService, table: TableRow, at: number): Record<string, unknown> {
+  const seats = activeSeatsOfTable(c, table.table_id);
+  const entries: EmbeddedEntry[] = seats.map((s) => {
+    const p = c.mustResident(s.resident_id);
+    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
+  });
+  const gameId = c.id('vg');
+  const env: GameEnv = { now: () => at, rng: c.rng };
+  let rec: GameRecord;
+  try {
+    rec = sharedRunner.create(
+      {
+        gameId,
+        worldId: c.worldId,
+        activityId: table.table_id,
+        type: table.game_type,
+        options: parseJson<Record<string, unknown>>(table.options_json, {}),
+        entries,
+      },
+      env,
+    );
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw cityPrecondition(msg, 'cannot_start_table');
+  }
+  for (const p of rec.players) {
+    c.db.run('UPDATE venue_table_seats SET game_seat = ? WHERE table_id = ? AND resident_id = ?', p.seat, table.table_id, p.id);
+  }
+  c.db.run(
+    "UPDATE venue_tables SET status = 'running', game_id = ?, record_json = ?, started_at = ?, revision = revision + 1 WHERE table_id = ?",
+    gameId,
+    JSON.stringify(rec),
+    at,
+    table.table_id,
+  );
+  scheduleTableTick(c, table.table_id, rec);
+  notifyTableAndVenue(
+    c,
+    table.place_id,
+    seats.map((s) => s.resident_id),
+    'venue_table_started',
+    { table_id: table.table_id, game: table.game_type, game_id: gameId },
+    at,
+  );
+  return { status: 'completed', table_id: table.table_id, game: table.game_type, game_id: gameId };
+}
+
+/** 能力注册表执行：牌桌回合出招。 */
+export function executeGameActAt(
+  c: CityService,
+  table: TableRow,
+  gameSeat: number,
+  rawInput: Record<string, unknown>,
+  actionName: string,
+  at: number,
+): Record<string, unknown> {
+  const rec = JSON.parse(table.record_json!) as GameRecord;
+  const forfeited = forfeitedSeatsOfTable(c, table.table_id);
+  const env: GameEnv = { now: () => at, rng: c.rng };
+  let message: string;
+  try {
+    message = sharedRunner.act(rec, env, gameSeat, { ...rawInput, action: actionName } as never, forfeited);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw cityBadRequest(msg, 'invalid_game_action');
+  }
+  const done = finalizeTableIfDone(c, table, rec, at);
+  if (!done) {
+    c.db.run('UPDATE venue_tables SET record_json = ?, revision = revision + 1 WHERE table_id = ?', JSON.stringify(rec), table.table_id);
+    scheduleTableTick(c, table.table_id, rec);
+    notifyTableParticipants(c, table.table_id, 'venue_table_updated', { table_id: table.table_id, round: rec.round, phase: rec.phase?.key ?? null }, at);
+  }
+  return { status: 'completed', table_id: table.table_id, message, game_status: rec.status };
+}
+
+/** 能力注册表执行：退出当前牌桌。 */
+export function executeLeaveTable(c: CityService, r: CityResident, tableId: string, at: number): Record<string, unknown> {
+  leaveTableCore(c, r.resident_id, 'self_leave', at);
+  return { status: 'completed', table_id: tableId };
+}
+
+/** 能力注册表执行：密封竞拍出价（提交事务内补齐每日场次并冻结押金）。 */
+export function executeAuctionBidAt(
+  c: CityService,
+  r: CityResident,
+  placeId: string,
+  auctionId: string,
+  bidYen: number,
+  at: number,
+  visit: VisitRow | null,
+): Record<string, unknown> {
+  ensureDailyAuctionsAt(c, placeId, at);
+  const auction = c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId);
+  if (!auction) throw new CityError('NOT_FOUND', '没有这场旧物竞拍会。', 'no_such_auction');
+  ledger(
+    c,
+    `auction:bid:${auction.auction_id}:${r.resident_id}:${at}`,
+    'auction_hold',
+    `竞拍预占：${auction.item_name}`,
+    [[purseOf(r.resident_id), -bidYen], [AUCTION_ESCROW, bidYen]],
+    visit?.visit_id ?? null,
+  );
+  c.db.run(
+    `INSERT INTO venue_auction_bids(auction_id, resident_id, bid_yen, held_yen, visit_id, status, placed_at, updated_at)
+     VALUES (?,?,?, ?,?,'active',?,?)
+     ON CONFLICT(auction_id, resident_id) DO UPDATE SET
+       bid_yen = excluded.bid_yen, held_yen = excluded.held_yen, visit_id = excluded.visit_id, status = 'active', placed_at = excluded.placed_at, updated_at = excluded.updated_at`,
+    auction.auction_id,
+    r.resident_id,
+    bidYen,
+    bidYen,
+    visit?.visit_id ?? null,
+    at,
+    at,
+  );
+  return {
+    status: 'completed',
+    auction_id: auction.auction_id,
+    item_id: auction.item_id,
+    bid_yen: bidYen,
+    held_yen: bidYen,
+    purse_yen: wallet(c, r.resident_id).balance,
+  };
+}
+
+/** 能力注册表执行：全局查看竞拍信息。 */
+export function executeAuctionViewAt(c: CityService, r: CityResident, auctionId: string, at: number): Record<string, unknown> {
+  const defaultPlace = defaultVenuePlaceId('auction_house');
+  ensureDailyAuctionsAt(c, defaultPlace, at);
+  const rows = auctionId
+    ? c.db.all<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)
+    : c.db.all<AuctionRow & Row>(
+        'SELECT * FROM venue_auctions WHERE place_id = ? ORDER BY created_at DESC LIMIT 5',
+        r.place_id ?? defaultPlace,
+      );
+  return {
+    status: 'completed',
+    auctions: rows.map((row) => {
+      const bidCount =
+        row.status === 'open'
+          ? c.db.scalar("SELECT COUNT(*) FROM venue_auction_bids WHERE auction_id = ? AND status = 'active'", row.auction_id)
+          : c.db.scalar(
+              "SELECT COUNT(*) FROM venue_auction_bids WHERE auction_id = ? AND status IN ('active','won','lost','refunded')",
+              row.auction_id,
+            );
+      const mine = c.db.get<BidRow & Row>(
+        'SELECT * FROM venue_auction_bids WHERE auction_id = ? AND resident_id = ?',
+        row.auction_id,
+        r.resident_id,
+      );
+      return {
+        auction_id: row.auction_id,
+        place_id: row.place_id,
+        item_id: row.item_id,
+        item_name: row.item_name,
+        item_type: row.item_type,
+        reserve_yen: row.reserve_yen,
+        price_mode: row.price_mode,
+        status: row.status,
+        closes_at_ms: row.closes_at,
+        bid_count: bidCount,
+        ...(mine ? { my_bid: { yen: mine.bid_yen, status: mine.status } } : {}),
+        ...(row.status === 'settled' ? { winner_id: row.winner_id, winning_price: row.winning_price } : {}),
+      };
+    }),
+  };
+}
+
 export function performVenueGameAction(
   c: CityService,
   r: CityResident,
@@ -917,39 +1257,46 @@ export function performVenueGameAction(
 }
 
 export function venueSceneProjection(c: CityService, placeId: string, viewer: CityResident, at: number): Record<string, unknown> {
-  if (placeId !== BOARDGAME_CHAYA_ID) return {};
-  const tables = c.db
-    .all<TableRow & Row>(
-      "SELECT * FROM venue_tables WHERE place_id = ? AND status IN ('forming','running') ORDER BY created_at DESC LIMIT 4",
-      placeId,
-    )
-    .map((t) => ({
-      id: t.table_id,
-      game: t.game_type,
-      status: t.status,
-      players: activeSeatsOfTable(c, t.table_id).length,
-    }));
-  const auctions = c.db
-    .all<AuctionRow & Row>(
-      "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC LIMIT 2",
-      placeId,
-      at,
-    )
-    .map((row) => {
-      const mine = c.db.get<{ bid_yen: number } & Row>(
-        "SELECT bid_yen FROM venue_auction_bids WHERE auction_id = ? AND resident_id = ? AND status = 'active'",
-        row.auction_id,
-        viewer.resident_id,
-      );
-      return {
-        id: row.auction_id,
-        item_name: row.item_name,
-        reserve_yen: row.reserve_yen,
-        closes_at_ms: row.closes_at,
-        bid_count: c.db.scalar("SELECT COUNT(*) FROM venue_auction_bids WHERE auction_id = ? AND status = 'active'", row.auction_id),
-        ...(mine ? { my_bid_yen: Number(mine.bid_yen) } : {}),
-      };
-    });
+  const p = place(placeId);
+  const hasTables = placeHasCapability(p, 'game_tables');
+  const hasAuctions = placeHasCapability(p, 'auction_house');
+  if (!hasTables && !hasAuctions) return {};
+  const tables = hasTables
+    ? c.db
+        .all<TableRow & Row>(
+          "SELECT * FROM venue_tables WHERE place_id = ? AND status IN ('forming','running') ORDER BY created_at DESC LIMIT 4",
+          placeId,
+        )
+        .map((t) => ({
+          id: t.table_id,
+          game: t.game_type,
+          status: t.status,
+          players: activeSeatsOfTable(c, t.table_id).length,
+        }))
+    : [];
+  const auctions = hasAuctions
+    ? c.db
+        .all<AuctionRow & Row>(
+          "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC LIMIT 2",
+          placeId,
+          at,
+        )
+        .map((row) => {
+          const mine = c.db.get<{ bid_yen: number } & Row>(
+            "SELECT bid_yen FROM venue_auction_bids WHERE auction_id = ? AND resident_id = ? AND status = 'active'",
+            row.auction_id,
+            viewer.resident_id,
+          );
+          return {
+            id: row.auction_id,
+            item_name: row.item_name,
+            reserve_yen: row.reserve_yen,
+            closes_at_ms: row.closes_at,
+            bid_count: c.db.scalar("SELECT COUNT(*) FROM venue_auction_bids WHERE auction_id = ? AND status = 'active'", row.auction_id),
+            ...(mine ? { my_bid_yen: Number(mine.bid_yen) } : {}),
+          };
+        })
+    : [];
   return { ...(tables.length > 0 ? { tables } : {}), ...(auctions.length > 0 ? { auctions } : {}) };
 }
 
@@ -991,17 +1338,19 @@ export function venueSelfProjection(c: CityService, r: CityResident, at: number)
 
 export function installVenueGames(c: CityService): void {
   c.hooks.arrivePlace.push((_residentId, placeId, at) => {
-    if (placeId === BOARDGAME_CHAYA_ID) ensureDailyAuctions(c, at);
+    if (placeHasCapability(place(placeId), 'auction_house')) ensureDailyAuctionsAt(c, placeId, at);
   });
   c.hooks.tick.push((now) => {
-    if (c.headcount(BOARDGAME_CHAYA_ID) === 0) return;
-    const hasOpen = c.db.scalar(
-      "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?",
-      BOARDGAME_CHAYA_ID,
-      now,
-    );
-    if (hasOpen === 0) {
-      c.commit(() => ensureDailyAuctions(c, now));
+    for (const { place: p } of placesWithCapability('auction_house')) {
+      if (c.headcount(p.id) === 0) continue;
+      const hasOpen = c.db.scalar(
+        "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?",
+        p.id,
+        now,
+      );
+      if (hasOpen === 0) {
+        c.commit(() => ensureDailyAuctionsAt(c, p.id, now));
+      }
     }
   });
   c.hooks.departPlace.push((residentId, _placeId, reason, at) => {
