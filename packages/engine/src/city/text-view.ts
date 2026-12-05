@@ -275,6 +275,8 @@ const OPTION_TEXT_PRIORITY: Record<string, number> = {
 };
 
 const OPTION_TEXT_LABELS: Record<string, string> = {
+  buy: '买',
+  travel: '去别处',
   say: '说话',
   do: '活动',
   consume: '吃/喝',
@@ -298,7 +300,33 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   go_home: '回家',
 };
 
-/** V2.1（#757）：直接消费 view.options 里的真实通过示例拼「这里可以」，绝不编造未经预检的 sku/地点。 */
+/** 渲染文字视图时的可选控制参数。 */
+export interface RenderSelfTextOptions {
+  /**
+   * 是否开启 V2.1 能力注册表（独立于 view.options 是否因预算紧张被裁剪）。
+   * 为 true 时绝不回退到旧版按货架/出口/书架首项拼未预检指令的路径。
+   */
+  capabilityRegistryEnabled?: boolean;
+}
+
+/**
+ * V2.1（#757）：开启能力注册表但 options 被预算裁剪时，仅从 can 列出动作名，
+ * 绝不从货架、出口或书架重造未经 preflight 核验的指令。
+ */
+function buildRegistryCanOnlyLines(rawCan: unknown[]): string[] {
+  const types = [...new Set(asArr(rawCan).map((x) => asStr(x)).filter(Boolean))].sort(
+    (a, b) => (OPTION_TEXT_PRIORITY[a] ?? 99) - (OPTION_TEXT_PRIORITY[b] ?? 99),
+  );
+  const lines: string[] = [];
+  for (const type of types) {
+    if ((type === 'inspect_item' || type === 'update_profile') && lines.length >= 5) continue;
+    const label = OPTION_TEXT_LABELS[type] ?? type;
+    lines.push(`- ${label}（${type}）`);
+  }
+  return lines;
+}
+
+/** V2.1（#757）：直接消费 view.options 里的真实通过示例拼「这里可以」，无经核验示例时只列动作名，绝不编造未经预检的 sku/地点。 */
 function buildOptionCanLines(
   rawOptions: unknown[],
   here: Record<string, unknown> | null,
@@ -320,6 +348,13 @@ function buildOptionCanLines(
     const exJson = example ? JSON.stringify(example) : '';
     const summary = sanitizeSingleLineText(opt.summary);
 
+    // 预算裁剪剥离了 example 时，仅列动作名，不回退到货架、出口或书架拼未预检指令
+    if (!exJson) {
+      const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
+      lines.push(`- ${label}（${type}）`);
+      continue;
+    }
+
     if (type === 'buy') {
       const targetSku = asStr(example?.sku);
       const sortedGoods = targetSku
@@ -330,7 +365,7 @@ function buildOptionCanLines(
         .map((g) => `${sanitizeSingleLineText(g.name)} ${yen(asNum(g.price_yen) ?? 0)}`)
         .join('、');
       const label = sample ? `买：${sample}${sortedGoods.length > 3 ? '…' : ''}` : `买：${summary || '店内商品'}`;
-      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      lines.push(`- ${label}  ${exJson}`);
       continue;
     }
 
@@ -348,24 +383,29 @@ function buildOptionCanLines(
       const label = exitStr
         ? `去别处：${exitStr}${totalExits > pick.length ? `…共 ${totalExits} 处` : ''}`
         : `去别处：${summary || '其他地点'}`;
-      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      lines.push(`- ${label}  ${exJson}`);
       continue;
     }
 
     if (type === 'take_book') {
       const label = books.length > 0 ? `淘书（${books.length} 本）` : '淘书';
-      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      lines.push(`- ${label}  ${exJson}`);
       continue;
     }
 
     const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
-    lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+    lines.push(`- ${label}  ${exJson}`);
   }
   return lines;
 }
 
 /** 纯函数文字视图渲染：支持在城、在路上、不在城三种视图，不查库，严格 <= maxBytes（默认 1536）。 */
-export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TEXT_MAX_BYTES): string {
+export function renderSelfText(
+  view: Record<string, unknown>,
+  maxBytes = SELF_TEXT_MAX_BYTES,
+  opts?: RenderSelfTextOptions,
+): string {
+  const useRegistryMode = opts?.capabilityRegistryEnabled === true || Array.isArray(view.options);
   const me = asRec(view.me);
   const localTime = sanitizeSingleLineText(view.local_time) || fmtClockMs(asNum(view.at_ms)) || '';
   const location = asRec(view.location);
@@ -456,11 +496,13 @@ export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TE
       for (const rawOpt of view.options) {
         const opt = asRec(rawOpt);
         const type = asStr(opt?.type);
+        if (!type) continue;
         const ex = asRec(opt?.example);
-        if (!type || !ex) continue;
         const label = OPTION_TEXT_LABELS[type] ?? sanitizeSingleLineText(opt?.summary) ?? type;
-        transitCanLines.push(`- ${label}  ${JSON.stringify(ex)}`);
+        transitCanLines.push(ex ? `- ${label}  ${JSON.stringify(ex)}` : `- ${label}（${type}）`);
       }
+    } else if (useRegistryMode) {
+      transitCanLines.push(...buildRegistryCanOnlyLines(asArr(view.can)));
     } else {
       transitCanLines.push('- 提反馈  {"type":"feedback","category":"suggestion","text":"…"}');
     }
@@ -532,6 +574,9 @@ export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TE
   let canLines: string[];
   if (Array.isArray(view.options)) {
     canLines = buildOptionCanLines(view.options, here, goods, exits, books);
+  } else if (useRegistryMode) {
+    // V2.1 紧预算删掉 options 时只列动作名，绝不退回旧分支按货架/出口/书架首项造未经预检的指令
+    canLines = buildRegistryCanOnlyLines(asArr(view.can));
   } else {
     const canSet = new Set(asArr(view.can).map((x) => asStr(x)).filter(Boolean));
     canLines = [];
