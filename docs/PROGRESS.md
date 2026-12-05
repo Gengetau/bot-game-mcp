@@ -1,5 +1,24 @@
 # 开发进度与测试记录
 
+## 2026-12-05：晴空都 V2.1·引擎 能力注册表与新旧对拍（#756）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §3 AD-1、§8 不变量 1、§9 V2.1 与 §4.8 第 1 条，做不改行为的纯引擎重构：不新增动作、不改数据库 schema、不改视图输出、不需内核配合；不触碰 `takeout.ts`、`owner-dates.ts` 与外卖/邀约 HTTP 路由。
+- **地点能力声明（`catalog.ts`）**：
+  - 定义 AD-1 `Capability` 类型（活跃 8 类：`shop`、`vending`、`locker{scope}`、`stamp_desk`、`book_corner{mode}`、`trace_spot{label}`、`game_tables{games}`、`auction_house`；V2 预留 7 类 `activities`/`workplace`/`workbench`/`commission_board`/`consignment`/`postbox`/`doorstep` 仅定义类型不挂地点）。
+  - 为棱光街、云港、日和坂全部地点（含 V2.0b 日和坂 11 处与浮光川河岸）、小屋门口及隐藏私有房间补全 `capabilities`，并在 `validateCatalog()` 中增加能力与印章台一致性校验。
+  - 将 `goodsForPlace`/`findGoodAtPlace`、`traces.ts`（`TRACE_SPOTS`/`isTraceSpot`/`traceSpotLabel`）、`views.ts` 漂流书角判定及 `venue-games.ts` 场馆能力判定改由 `capabilities` 驱动。
+- **24 动作能力注册表与四步执行（`action-registry.ts`）**：
+  - 新增 `packages/engine/src/city/action-registry.ts`，将全部 24 个动作（17 个城市/桥接动作 + 7 个桌游茶屋/竞拍动作）注册为统一 `ActionDef`（`type`、`needs?`、`audience?`、`input`、`doc{summary,example}`、只读 `preflight`、`candidates?` 预留接口、`execute`）；全局动作（`auction_view`、`feedback`、`update_profile`、`inspect_item` 等）不设 `needs`。
+  - `performViaRegistry()` 走四步：查定义（`do`/`go_home` 仅对桥上室友存在，外部 bot 报错不可见；`owner_principal_restricted` 照旧）→ 校验入参 → 带完整入参跑只读 `preflight`（不写库、不消费随机源）→ 在 `c.commit()` 中 `execute`。
+  - 储物动作按 `locker.scope` 严格分流：车站柜（`scope='station'`，`state='locker'`，代取凭条、禁放家域物品）与家里储物箱（`scope='home'`，`state='space'`，本期尚未开放）处理器完全隔离、互不串线。
+- **开关与文档**：
+  - 新增 `city.capabilityRegistry.enabled`（环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY`，默认 `false`）：关闭时 `actions.ts` 走既有 `switch` 逐字节不变，开启后走注册表；旧 `switch` 本期保留。已同步记录至 `docs/CITY.md`。
+- **验证结果**（分支 `collab/756`）：
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：31 个测试文件、311 个测试全部通过（48.12s），含新增 `v2-1-capability-registry.test.ts`（12 个测试：能力审计、只读预检、储物 `scope` 隔离、全部 24 动作及全部 44 个现有 `PRECONDITION_FAILED` 细分原因的新旧逐字节回执/错误信封/钱包账本对拍）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 npx vitest run packages/engine/test/city --maxWorkers=2`（开关开）：31 个测试文件、311 个测试全部通过（36.02s）。
+  - `npm run build`：3 个 workspace 全部构建成功；`npm run docs` 重跑无意外变更。
+
 ## 2026-12-03：晴空都 V2.0·引擎 接入修缮
 
 - **背景与范围**：落地方案 `docs/city/V2-PLAN.md` 第 9 节 V2.0、AD-4、AD-5、第 5 节（5.3–5.7、5.9）、7.1 及附录 A，只改引擎仓库，不改数据库表结构（`city.db` 保持 schema v7、`mappings` 保持 v4、目录保持 `toto-p3.1`），未碰线上服务与配置。

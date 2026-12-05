@@ -56,6 +56,8 @@ export interface CityOptions {
   takeout?: { enabled?: boolean };
   /** 主人邀约功能开关（V2.0d，来自配置 city.ownerDates.enabled；未设时回退 params.ownerDatesEnabled，默认关） */
   ownerDates?: { enabled?: boolean };
+  /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
+  capabilityRegistry?: { enabled?: boolean };
 }
 
 export interface CityResident {
@@ -143,6 +145,7 @@ export class CityService {
   readonly devLogin: boolean;
   readonly takeoutEnabled: boolean;
   ownerDatesEnabled: boolean;
+  readonly capabilityRegistryEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
@@ -184,6 +187,7 @@ export class CityService {
     this.devLogin = Boolean(opts.devLogin);
     this.takeoutEnabled = Boolean(opts.takeout?.enabled ?? this.params.takeoutEnabled);
     this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
+    this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);

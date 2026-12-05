@@ -102,6 +102,12 @@ const SYNTHETIC_FICTIONAL_PACK: CityContentPack = {
       source: 'prototype-network',
       blurb: '西庭支线的木造顶棚小站。',
       goods: [],
+      capabilities: [
+        { kind: 'vending' },
+        { kind: 'locker', scope: 'station' },
+        { kind: 'stamp_desk' },
+        { kind: 'book_corner', mode: 'drift' },
+      ],
       actions: ['say', 'travel', 'consume', 'give'],
     },
   ],

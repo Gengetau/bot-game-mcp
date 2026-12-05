@@ -12,7 +12,7 @@ import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
 import { place, publicPlace } from './catalog.js';
-import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
+import { CityError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -542,6 +542,60 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
     c.reschedule('presence_expire', `pres:${r.resident_id}`, until, { residentId: r.resident_id });
     return { ok: true as const, control: { epoch, mine: true as const } };
   });
+}
+
+export interface ProfilePreflightIssue {
+  code: CityErrorCode;
+  reason: string;
+  say: string;
+  data?: Record<string, unknown>;
+}
+
+/** 只读预检 update_profile（供能力注册表复用；无参查身份门禁，带参追加字段与重名校验）。 */
+export function preflightUpdateProfile(
+  c: CityService,
+  r: CityResident,
+  input?: { name?: unknown; bio?: unknown },
+): ProfilePreflightIssue | null {
+  if (isOwnerBridgePrincipalId(c, r.principal_id)) {
+    return {
+      code: 'FORBIDDEN',
+      reason: 'owner_principal_restricted',
+      say: '主人桥接身份的资料由桥接接口管理，不能在城里修改。',
+    };
+  }
+  if (r.origin === 'house') {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'house_profile_managed',
+      say: '小屋室友的显示名和简介由家里同步，不在城里修改。',
+    };
+  }
+  if (input === undefined) return null;
+  if (input.name === undefined && input.bio === undefined) {
+    return { code: 'BAD_REQUEST', reason: 'empty_profile_update', say: '至少要提供 name 或 bio 之一。' };
+  }
+  if (input.name !== undefined) {
+    const nextName = cleanName(input.name, 16);
+    if (nextName.length < 1) {
+      return { code: 'BAD_REQUEST', reason: 'name_required', say: '显示名需要 1~16 个字。' };
+    }
+    if (nameTaken(c, nextName, r.resident_id)) {
+      const suggestions = suggestAvailableNames(c, nextName, r.resident_id, 3);
+      const sample = suggestions[0] ?? '晴空旅人';
+      return {
+        code: 'PRECONDITION_FAILED',
+        reason: 'name_taken',
+        say: '这个名字已经有人用了，换一个。',
+        data: {
+          suggestions,
+          fix: `换一个未被占用的显示名，例如：${suggestions.join('、')}。`,
+          example: { type: 'update_profile', name: sample },
+        },
+      };
+    }
+  }
+  return null;
 }
 
 /** 修改外部 Bot 或真人居民的城内显示名与一句话简介。 */

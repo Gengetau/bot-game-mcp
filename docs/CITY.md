@@ -48,6 +48,7 @@
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
 | `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
 | `city.ownerDates.enabled` | `false` | V2.0d 主人邀约开关（默认关；关着时除 `GET /owner/wallet` 外其余 `/owner/*` 接口返回 `409 disabled`，已支付的 `next_hour` 礼物照常按整点投递，切换为关时未完成预约自动作废为 `cancelled` 并写 `house_inbox` `owner_date_void`）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES` |
+| `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表开关（默认关；关着时 `perform()` 走既有 `switch` 逐字节不变，开启后走 `action-registry.ts` 的 24 动作 `ActionDef` 四步流程：查定义→校验入参→只读 `preflight`→单事务 `execute`）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -101,7 +102,7 @@
 
 ### 环境变量
 
-`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`。室友名单、天气开关、参数只能写在配置文件里。
+`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_CAPABILITY_REGISTRY`。室友名单、天气开关、参数只能写在配置文件里。
 
 ### 本机试一下
 
@@ -149,7 +150,8 @@ packages/engine/src/city/
   trips.ts          行程：出发、逐段到站、首末班车窗、扣票价、被叫回家时改道
   visits.ts         桥接协议：prepare / commit / abort / return-request / release、回执、outbox、结算
   residents.ts      身份、首次进城发钱、默认 client_id 派生、在场租约、小屋室友的身份映射
-  actions.ts        动作处理器（全部 23 个动作）、限流、宽容入参、结果未知的订单
+  actions.ts        动作入口、既有 switch 处理器、限流、宽容入参、结果未知的订单
+  action-registry.ts V2.1 能力注册表：24 个动作的 ActionDef、四步执行管线与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
   traces.ts         S2 场所异步留痕、城市脉搏与降级归档恢复
   venue-games.ts    桌游茶屋同店牌桌与旧物密封竞拍会（open_table 等 7 个动作、每日拍品与托管结算）
   views.ts          公开视图、现场视图、本人视图（含 blocked、missed_wakes、首进欢迎与 4 KB 裁剪）

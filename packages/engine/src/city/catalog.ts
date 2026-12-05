@@ -530,6 +530,27 @@ export interface ReservationSpec {
   closedWeekdays?: readonly number[];
 }
 
+/** 地点能力定义（V2.1 / AD-1）：地点用数据声明能力，动作处理器按能力而非地点 ID/类型写死判断。 */
+export type Capability =
+  | { kind: 'shop' }
+  | { kind: 'vending' }
+  | { kind: 'locker'; scope: 'station' | 'home' }
+  | { kind: 'stamp_desk' }
+  | { kind: 'book_corner'; mode: 'shelf' | 'drift' }
+  | { kind: 'trace_spot'; label: string }
+  | { kind: 'game_tables'; games: readonly string[] }
+  | { kind: 'auction_house' }
+  // V2 后续期预留能力类型：V2.1 只定义类型，不挂地点
+  | { kind: 'activities'; ids: readonly string[] }
+  | { kind: 'workplace'; jobs: readonly string[] }
+  | { kind: 'workbench'; recipes: readonly string[] }
+  | { kind: 'commission_board' }
+  | { kind: 'consignment'; types: readonly string[]; feePct: number }
+  | { kind: 'postbox' }
+  | { kind: 'doorstep'; target: 'house' | 'residential_hub' };
+
+export type CapabilityKind = Capability['kind'];
+
 export interface Place {
   id: string;
   area: AreaId;
@@ -557,6 +578,8 @@ export interface Place {
   privateRoomOf?: string;
   /** 隐藏包间编号（1..reservation.privateRooms） */
   roomNumber?: number;
+  /** 地点声明的能力（V2.1 / AD-1）：动作注册表按此判定地点能否执行对应能力动作 */
+  capabilities: readonly Capability[];
   /** 这里能做的动作（给视图看的提示；真正的判定在动作处理器里） */
   actions: string[];
   blurb: string;
@@ -568,6 +591,12 @@ export interface Place {
 
 const BASE_ACTIONS = ['say', 'travel', 'consume', 'give', 'read_item', 'inspect_item'];
 const STATION_ACTIONS = [...BASE_ACTIONS, 'buy', 'store_locker', 'take_locker', 'drift_book', 'take_book', 'stamp_station'];
+const STATION_CAPABILITIES: readonly Capability[] = [
+  { kind: 'vending' },
+  { kind: 'locker', scope: 'station' },
+  { kind: 'stamp_desk' },
+  { kind: 'book_corner', mode: 'drift' },
+];
 const RESERVATION_SLOTS: readonly string[] = ['17:30', '18:00', '18:30', '19:00', '19:30', '20:00'];
 
 const BASE_PLACES: readonly Place[] = [
@@ -585,6 +614,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 0,
     rain: 'none',
     goods: [],
+    capabilities: STATION_CAPABILITIES,
     actions: STATION_ACTIONS,
     blurb: '检票口外的大厅，人来人往，角落摆着 24 小时自动售货机、投币储物柜和漂流书角。',
     source: 'prototype-network',
@@ -603,6 +633,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 2,
     rain: 'notice',
     goods: [],
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '等人的地方。长椅不多，傍晚最热闹。',
     source: 'prototype-spaces',
@@ -621,6 +652,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 3,
     rain: 'none',
     goods: CONBINI_GOODS,
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '二十四小时开着，提供透明雨伞与夜间歇脚简餐。下雨天门口的伞架会空得很快。',
     source: 'fictional',
@@ -639,6 +671,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 18,
     rain: 'closed',
     goods: [],
+    capabilities: [{ kind: 'trace_spot', label: '河堤木牌' }],
     actions: BASE_ACTIONS,
     blurb: '河堤上的步道，天晴的傍晚能看到很远的桥。下雨时堤上很滑，不开放。',
     source: 'prototype-spaces',
@@ -661,6 +694,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'notebook', type: 'notebook', name: '笔记本', priceYen: 600 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '车站出口拐个弯就到的小书店，门口摆着当月新刊与文具架，雨天也常有人进来翻两页书。',
     source: 'fictional',
@@ -703,6 +737,7 @@ const BASE_PLACES: readonly Place[] = [
       etaMinutes: { min: 20, max: 30 },
       rainDelayMinutes: 10,
     },
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '从站前一路延伸到坡脚的老商店街，八百屋、鲜鱼摊、炸物铺和小食堂挨在一起，傍晚最有烟火气。',
     source: 'fictional',
@@ -727,6 +762,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cream_bun', type: 'cream_bun', name: '奶油面包', priceYen: 240 },
       { sku: 'bakery_set', type: 'bakery_set', name: '堂食面包套餐', priceYen: 600 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '坡道半腰的木框小面包房，早上刚出炉时整条巷子都是黄油香，靠窗留着两张可以堂食的小桌。',
     source: 'fictional',
@@ -768,6 +804,7 @@ const BASE_PLACES: readonly Place[] = [
       etaMinutes: { min: 25, max: 35 },
       rainDelayMinutes: 10,
     },
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '挂着藏青暖帘的窄门面拉面店，吧台后一直冒着热汤白气，分午市与晚市两段营业。',
     source: 'fictional',
@@ -790,6 +827,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'milk', type: 'milk', name: '牛奶', priceYen: 260 },
       { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '带老式砖砌烟囱的街坊澡堂，池水清亮，泡完澡可以在番台旁的冷柜拿一瓶冰牛奶。',
     source: 'fictional',
@@ -841,6 +879,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'coffee_beans', type: 'coffee_beans', name: '咖啡豆', priceYen: 520 },
       { sku: 'cola', type: 'cola', name: '可乐', priceYen: 160 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '住宅区主路旁的中型生鲜超市，生鲜蔬果、肉蛋乳品与日常粮油一应俱全，傍晚常能遇到下班采买的街坊。',
     source: 'fictional',
@@ -876,6 +915,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'umbrella', type: 'umbrella', name: '透明雨伞', priceYen: 550 },
       { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '日和坂坡上的二十四小时便利店，深夜也亮着白灯，零嘴饮料、应急食材与透明雨伞随时都能买到。',
     source: 'fictional',
@@ -894,6 +934,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 19,
     rain: 'notice',
     goods: [],
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '坡顶一带被樱木与长椅围起来的小公园，晴天晒太阳很舒服，傍晚能望见坡下的屋顶灯火。',
     source: 'prototype-spaces',
@@ -916,6 +957,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cake_set', type: 'cake_set', name: '蛋糕套餐', priceYen: 950 },
       { sku: 'coffee_beans', type: 'coffee_beans', name: '咖啡豆', priceYen: 520 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '通往浮光川巷口的安静小咖啡店，木桌配手冲咖啡和现切蛋糕，适合带本书坐一个下午。',
     source: 'fictional',
@@ -934,6 +976,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 22,
     rain: 'notice',
     goods: [],
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '石阶之上藏在樟树影里的安静神社，朱红鸟居后挂着绘马架，晨间常能听见清脆的风铃声。',
     source: 'prototype-spaces',
@@ -953,6 +996,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 15,
     rain: 'none',
     goods: [],
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '浮光川畔明亮安静的社区图书馆，两层阅览室窗外就是河岸树影，周一闭馆整理书架。',
     source: 'prototype-spaces',
@@ -980,6 +1024,7 @@ const BASE_PLACES: readonly Place[] = [
         { id: 'mizune_b', name: '水音·特选割烹', priceYen: 14000, durationMinutes: 120 },
       ],
     },
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '浮光川畔藏在竹篱后的全预约制割烹料理，木廊深处设有多间静谧包间，傍晚门前亮起暖黄提灯。',
     source: 'fictional',
@@ -1002,6 +1047,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'gift_bouquet', type: 'gift_bouquet', name: '花束', priceYen: 6000 },
       { sku: 'gift_flower_basket', type: 'gift_flower_basket', name: '花篮', priceYen: 12000 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '浮光川畔摆满当季鲜切花的小花店，门口水桶里浸着清晨刚理好的花枝，也能现扎花束与礼篮。',
     source: 'fictional',
@@ -1020,6 +1066,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 12,
     rain: 'none',
     goods: [],
+    capabilities: [],
     actions: [],
     blurb: '',
     source: 'fictional',
@@ -1040,6 +1087,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 0,
     rain: 'none',
     goods: [],
+    capabilities: STATION_CAPABILITIES,
     actions: STATION_ACTIONS,
     blurb: '东口的检票口外，头顶是百货店的连廊，角落设 24 小时自动售货机、投币储物柜与漂流书角。',
     source: 'prototype-network',
@@ -1063,6 +1111,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cheesecake', type: 'cheesecake', name: '烤芝士蛋糕', priceYen: 520 },
       { sku: 'coffee_beans', type: 'coffee_beans', name: '店里的咖啡豆（100 克）', priceYen: 900 },
     ],
+    capabilities: [{ kind: 'shop' }, { kind: 'trace_spot', label: '吧台留言簿' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '一楼只有吧台和四张小桌，墙上挂着一盏老煤油灯。',
     source: 'fictional',
@@ -1084,6 +1133,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'paperback', type: 'paperback', name: '文库本', priceYen: 800 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
     ],
+    capabilities: [{ kind: 'shop' }, { kind: 'book_corner', mode: 'shelf' }, { kind: 'trace_spot', label: '荐书黑板' }],
     actions: [...BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '两层的小书店，楼梯转角摆着店员手写的推荐卡，一角还设着古书二手架。',
     source: 'fictional',
@@ -1102,6 +1152,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 3,
     rain: 'none',
     goods: CONBINI_GOODS,
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '二十四小时亮着灯的街角便利店，深夜也能买到透明雨伞与热简餐。',
     source: 'fictional',
@@ -1127,6 +1178,7 @@ const BASE_PLACES: readonly Place[] = [
       assetId: e.assetId,
       contentTier: e.tier,
     })),
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '挂满当季针织衫、百褶裙与通勤外套的街角衣橱，木衣架按色系排得很整齐。',
     source: 'fictional',
@@ -1148,6 +1200,11 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
       { sku: 'cookie', type: 'cookie', name: '小袋曲奇', priceYen: 220 },
     ],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'game_tables', games: ['liars_dice', 'color_chain'] },
+      { kind: 'auction_house' },
+    ],
     actions: [...BASE_ACTIONS, 'buy', 'open_table', 'join_table', 'start_table', 'game_act', 'leave_table', 'auction_bid', 'auction_view'],
     blurb: '巷子深处的木门帘后摆着几张原木桌与旧物展柜，雨天也点着暖灯照常营业。',
     source: 'fictional',
@@ -1166,6 +1223,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 7,
     rain: 'notice',
     goods: [],
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '楼群中间的一片草坪，天好的时候坐满了人。',
     source: 'prototype-spaces',
@@ -1193,6 +1251,7 @@ const BASE_PLACES: readonly Place[] = [
         { id: 'seiryo_b', name: '星棱·甄选品鉴', priceYen: 16000, durationMinutes: 120 },
       ],
     },
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '棱光街东口安静小楼二层的预约制意式餐厅，黄铜壁灯与深胡桃木餐桌之间留出独立包间。',
     source: 'fictional',
@@ -1214,6 +1273,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'gift_macaron_box', type: 'gift_macaron_box', name: '马卡龙礼盒', priceYen: 2800 },
       { sku: 'gift_whole_cake', type: 'gift_whole_cake', name: '整颗蛋糕', priceYen: 4500 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '橱窗干净明亮的洋果子工坊，冷藏柜里排着马卡龙礼盒与现裱整颗蛋糕，系上缎带就能拎走。',
     source: 'fictional',
@@ -1233,6 +1293,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 0,
     rain: 'none',
     goods: [],
+    capabilities: STATION_CAPABILITIES,
     actions: STATION_ACTIONS,
     blurb: '南口的检票口外，立着 24 小时自动售货机、投币储物柜与漂流书角。',
     source: 'prototype-network',
@@ -1251,6 +1312,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 3,
     rain: 'none',
     goods: CONBINI_GOODS,
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '二十四小时开着，备有 ¥550 透明雨伞与晚归歇脚简餐。',
     source: 'fictional',
@@ -1269,6 +1331,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 4,
     rain: 'notice',
     goods: [],
+    capabilities: [{ kind: 'trace_spot', label: '露台寄语牌' }],
     actions: BASE_ACTIONS,
     blurb: '架在铁轨上方的步道，能看见电车一列一列地进站。',
     source: 'prototype-spaces',
@@ -1291,6 +1354,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cream_bun', type: 'cream_bun', name: '奶油面包', priceYen: 260 },
       { sku: 'cookie', type: 'cookie', name: '手工曲奇', priceYen: 280 },
     ],
+    capabilities: [{ kind: 'shop' }, { kind: 'trace_spot', label: '食客便签墙' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '出炉的时间写在门口的小黑板上。',
     source: 'fictional',
@@ -1312,6 +1376,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'notebook', type: 'notebook', name: '线装笔记本', priceYen: 600 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '试写台上放着几十种墨水，纸是随便用的。',
     source: 'fictional',
@@ -1337,6 +1402,7 @@ const BASE_PLACES: readonly Place[] = [
       assetId: e.assetId,
       contentTier: e.tier,
     })),
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '落地玻璃橱窗里陈列着都会连衣裙、派对礼服与度假泳装，试衣镜旁点着暖光灯。',
     source: 'fictional',
@@ -1362,6 +1428,7 @@ const BASE_PLACES: readonly Place[] = [
       assetId: e.assetId,
       contentTier: e.tier,
     })),
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '深色丝绒帘幕后的安静买手店，所有贴身内衣与私密礼服都装在无字缎带礼盒里交付。',
     source: 'fictional',
@@ -1389,6 +1456,7 @@ const BASE_PLACES: readonly Place[] = [
         { id: 'kumokaidan_b', name: '云阶·云端主厨', priceYen: 20000, durationMinutes: 150 },
       ],
     },
+    capabilities: [],
     actions: BASE_ACTIONS,
     blurb: '云港南口高楼之上的全预约制法式餐厅，宽阔落地窗映着夜色与泊港航灯，设有独立私密包间。',
     source: 'fictional',
@@ -1411,6 +1479,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'gift_hair_ornament', type: 'gift_hair_ornament', name: '发饰', priceYen: 4800 },
       { sku: 'gift_bracelet', type: 'gift_bracelet', name: '手链', priceYen: 15000 },
     ],
+    capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '云港南口安静的礼饰杂货店，玻璃展台里陈列着香薰蜡烛、发饰与细银手链，每件都配浅色礼盒。',
     source: 'fictional',
@@ -1442,6 +1511,7 @@ function buildPrivateRoomPlaces(places: readonly Place[]): Place[] {
         walkMinutes: p.walkMinutes,
         rain: 'none',
         goods: [],
+        capabilities: [],
         actions: BASE_ACTIONS,
         blurb: '',
         source: 'fictional',
@@ -1594,6 +1664,50 @@ export const publicPlace = (id: string): Place | undefined => {
   return p && !p.hidden ? p : undefined;
 };
 export const publicPlaces = (): Place[] => PLACES.filter((p) => !p.hidden);
+
+/** 地点声明的能力列表（纯函数；未定义地点返回空数组）。 */
+export const placeCapabilities = (p: Place | undefined): readonly Capability[] => (p ? p.capabilities : []);
+
+/** 查找地点上指定种类的能力声明。 */
+export function findCapability<K extends CapabilityKind>(
+  p: Place | undefined,
+  kind: K,
+): Extract<Capability, { kind: K }> | undefined {
+  if (!p) return undefined;
+  return p.capabilities.find((c): c is Extract<Capability, { kind: K }> => c.kind === kind);
+}
+
+/** 地点是否声明了指定能力。 */
+export function placeHasCapability(p: Place | undefined, kind: CapabilityKind): boolean {
+  return findCapability(p, kind) !== undefined;
+}
+
+/** 地点是否声明了指定能力之一（支持单能力或能力数组）。 */
+export function placeHasAnyCapability(p: Place | undefined, kinds: CapabilityKind | readonly CapabilityKind[]): boolean {
+  if (!p) return false;
+  return typeof kinds === 'string' ? placeHasCapability(p, kinds) : kinds.some((k) => placeHasCapability(p, k));
+}
+
+/** 查找目录中全部声明了指定能力的地点（含对应能力载荷）。 */
+export function placesWithCapability<K extends CapabilityKind>(
+  kind: K,
+): Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> {
+  const out: Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> = [];
+  for (const p of PLACES) {
+    const cap = findCapability(p, kind);
+    if (cap) out.push({ place: p, capability: cap });
+  }
+  return out;
+}
+
+/** 地点声明的漂流书角 / 古书二手架模式（替代按地点 ID/类型写死判断）。 */
+export const bookCornerMode = (p: Place | undefined): 'shelf' | 'drift' | null =>
+  findCapability(p, 'book_corner')?.mode ?? null;
+
+/** 地点声明的储物能力作用域（'station' 车站柜 vs 'home' 家里储物箱）。 */
+export const lockerScopeAt = (p: Place | undefined): 'station' | 'home' | null =>
+  findCapability(p, 'locker')?.scope ?? null;
+
 /** 支持外卖配送的公开地点。 */
 export const deliveryPlaces = (): Place[] => PLACES.filter((p) => !p.hidden && Boolean(p.delivery));
 /** 判断地点是否为预约制餐厅的隐藏包间节点。 */
@@ -1958,6 +2072,51 @@ export function validateCatalog(): string[] {
         problems.push(`包间地点 ${p.id} 的包间编号不对：${String(p.roomNumber)}`);
       }
     }
+    if (!Array.isArray(p.capabilities)) {
+      problems.push(`地点 ${p.id} 缺少 capabilities 声明`);
+    } else {
+      const capKinds = new Set<string>();
+      for (const cap of p.capabilities) {
+        if (capKinds.has(cap.kind)) {
+          problems.push(`地点 ${p.id} 重复声明能力：${cap.kind}`);
+        }
+        capKinds.add(cap.kind);
+        switch (cap.kind) {
+          case 'shop':
+            if (p.goods.length === 0 && !(p.id in APPAREL_SHOP_PLACES)) {
+              problems.push(`地点 ${p.id} 声明了 shop 能力但没有在售商品`);
+            }
+            break;
+          case 'locker':
+            if (cap.scope !== 'station' && cap.scope !== 'home') {
+              problems.push(`地点 ${p.id} 的 locker.scope 不合法：${String(cap.scope)}`);
+            }
+            break;
+          case 'stamp_desk':
+            if (!STAMP_BY_PLACE.has(p.id)) {
+              problems.push(`地点 ${p.id} 声明了 stamp_desk 能力但没有对应车站印章`);
+            }
+            break;
+          case 'book_corner':
+            if (cap.mode !== 'shelf' && cap.mode !== 'drift') {
+              problems.push(`地点 ${p.id} 的 book_corner.mode 不合法：${String(cap.mode)}`);
+            }
+            break;
+          case 'trace_spot':
+            if (typeof cap.label !== 'string' || !cap.label.trim()) {
+              problems.push(`地点 ${p.id} 的 trace_spot.label 不能为空`);
+            }
+            break;
+          case 'game_tables':
+            if (!Array.isArray(cap.games) || cap.games.length === 0 || (cap.games as readonly unknown[]).some((g) => typeof g !== 'string' || !g.trim())) {
+              problems.push(`地点 ${p.id} 的 game_tables.games 必须是非空游戏列表`);
+            }
+            break;
+          default:
+            break;
+        }
+      }
+    }
     if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
   }
   for (const gt of GIFT_ITEM_TYPES) {
@@ -1980,6 +2139,12 @@ export function validateCatalog(): string[] {
     if (!Number.isInteger(act.defaultMinutes) || act.defaultMinutes <= 0) problems.push(`桥上动作 ${act.id} 的默认时长不对`);
     for (const pid of act.places) {
       if (!PLACE_BY_ID.has(pid)) problems.push(`桥上动作 ${act.id} 的地点 ${pid} 不存在`);
+    }
+  }
+  for (const st of STATION_STAMPS) {
+    const sp = PLACE_BY_ID.get(st.placeId);
+    if (!sp || !placeHasCapability(sp, 'stamp_desk')) {
+      problems.push(`车站印章 ${st.stampId} 对应地点 ${st.placeId} 必须存在并声明 stamp_desk 能力`);
     }
   }
   if (!PLACE_BY_ID.get(HOUSE_STATION) || PLACE_BY_ID.get(HOUSE_STATION)?.type !== 'station') {
@@ -2014,7 +2179,7 @@ export function goodsForPlace(p: Place, ctx?: string | CatalogTimeContext): read
       contentTier: e.tier,
     }));
   }
-  if (p.type === 'station') {
+  if (placeHasCapability(p, 'vending')) {
     return vendingGoodsForMonth(t.jstMonth);
   }
   if (p.id === 'kumominato:muginohi' && isMuginohiEveningDiscount(t.minuteOfDay)) {
@@ -2047,7 +2212,7 @@ export function findGoodAtPlace(placeId: string, sku: string, ctx?: string | Cat
       };
     }
   }
-  if (allowOffWindow && p.type === 'station') {
+  if (allowOffWindow && placeHasCapability(p, 'vending')) {
     return ALL_VENDING_GOODS.find((g) => g.sku === sku);
   }
   if (allowOffWindow) {
