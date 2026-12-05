@@ -27,7 +27,7 @@ import {
   type RoutePlan,
   type TransitHours,
 } from './catalog.js';
-import { CityError, cityPrecondition } from './errors.js';
+import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
 import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
@@ -275,6 +275,92 @@ export function tripView(t: TripRow, c?: CityService, at?: number): TripView {
     source: 'simulated',
     rule_version: t.rule_version,
   };
+}
+
+export interface TripPreflightIssue {
+  code: CityErrorCode;
+  reason?: string;
+  say: string;
+  data?: Record<string, unknown>;
+}
+
+/** 只读预检出发条件（供能力注册表 travel.preflight 复用；绝不写库、不消耗随机源）。 */
+export function preflightStartTrip(
+  c: CityService,
+  r: CityResident,
+  toId: string,
+  at: number,
+  visit: VisitRow | null,
+): TripPreflightIssue | null {
+  const fromId = r.place_id;
+  if (!fromId || r.trip_id) return { code: 'PRECONDITION_FAILED', reason: 'in_transit', say: '你还在路上，到了再说。' };
+  if (fromId === toId) return { code: 'PRECONDITION_FAILED', reason: 'already_here', say: '你已经在这里了。' };
+  const route = planRoute(fromId, toId);
+  const dest = place(toId);
+  if (!route || !dest) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
+  const transitCheck = routeTransitCheck(c, route, at);
+  if (!transitCheck.ok) {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'transit_closed_night',
+      say: `现在电车已经停运了（首班 ${transitCheck.hours.first}，末班 ${transitCheck.hours.last}）。同片区步行和全天开放的地方照常能去。`,
+      data: {
+        line: transitCheck.line,
+        from: transitCheck.leg.from,
+        to: transitCheck.leg.to,
+        board_at_ms: transitCheck.boardAtMs,
+        hours: transitCheck.hours,
+        source: 'simulated',
+      },
+    };
+  }
+  const eta = at + route.minutes * 60_000;
+  const enter = canEnter(c, dest, eta);
+  if (!enter.ok) {
+    const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+    const bypassFullForDate =
+      enter.reason === 'place_full' &&
+      Boolean(resolveResidentDateArrival(c, r, dest.id, visitPlan?.owner_date_id ?? null, eta));
+    if (!bypassFullForDate) {
+      return { code: 'PRECONDITION_FAILED', reason: enter.reason, say: enter.message, data: { place: toId } };
+    }
+  }
+  if (visit) {
+    const guard = lastTrainSafeDepartMs(c, toId, at, eta);
+    if (guard && eta > guard.departByMs) {
+      return {
+        code: 'PRECONDITION_FAILED',
+        reason: 'last_train_cutoff',
+        say: '太晚了，过去之后就赶不上回日和坂的末班电车了。',
+        data: {
+          destination: toId,
+          eta_ms: eta,
+          safe_depart_by_ms: guard.departByMs,
+          last_train_close_ms: guard.closeMs,
+          source: 'simulated',
+        },
+      };
+    }
+  }
+  const w = wallet(c, r.resident_id);
+  const reserve = visit ? homeward(toId).fareYen : 0;
+  if (w.available < route.fareYen) {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'insufficient_funds',
+      say: `车费不够：去${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`,
+      data: { fare_yen: route.fareYen },
+    };
+  }
+  if (w.available - route.fareYen < reserve) {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'return_fare_reserved',
+      say: `去了就回不了家：去${dest.name}要 ¥${route.fareYen}，从那里回家还要留 ¥${reserve}。`,
+      data: { fare_yen: route.fareYen, return_reserve_yen: reserve },
+    };
+  }
+  return null;
 }
 
 /**

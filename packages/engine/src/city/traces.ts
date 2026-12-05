@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
-import { area as areaOf, place } from './catalog.js';
-import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
+import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
+import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
 import type { VisitRow } from './visits.js';
 import { allWeather, eventsToday } from './weather.js';
@@ -31,22 +31,32 @@ export interface TraceSpotSpec {
   label: string;
 }
 
-export const TRACE_SPOTS: readonly TraceSpotSpec[] = [
-  { placeId: 'ryokogai:kissa-tomoshibi', label: '吧台留言簿' },
-  { placeId: 'ryokogai:shiorido', label: '荐书黑板' },
-  { placeId: 'kumominato:muginohi', label: '食客便签墙' },
-  { placeId: 'kumominato:southern-terrace', label: '露台寄语牌' },
-  { placeId: 'hiyorizaka:fukogawa-riverbank', label: '河堤木牌' },
+const CANONICAL_TRACE_SPOT_ORDER = [
+  'ryokogai:kissa-tomoshibi',
+  'ryokogai:shiorido',
+  'kumominato:muginohi',
+  'kumominato:southern-terrace',
+  'hiyorizaka:fukogawa-riverbank',
 ];
 
-const TRACE_SPOT_MAP = new Map<string, TraceSpotSpec>(TRACE_SPOTS.map((s) => [s.placeId, s]));
+/** 从目录地点能力 { kind: 'trace_spot' } 派生全部留痕点（保持既有 5 处顺序以兼容测试与公开口径）。 */
+export const TRACE_SPOTS: readonly TraceSpotSpec[] = placesWithCapability('trace_spot')
+  .map(({ place: p, capability }) => ({ placeId: p.id, label: capability.label }))
+  .sort((a, b) => {
+    const ia = CANONICAL_TRACE_SPOT_ORDER.indexOf(a.placeId);
+    const ib = CANONICAL_TRACE_SPOT_ORDER.indexOf(b.placeId);
+    if (ia === -1 && ib === -1) return a.placeId.localeCompare(b.placeId);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
 
 export function isTraceSpot(placeId: string | null | undefined): boolean {
-  return typeof placeId === 'string' && TRACE_SPOT_MAP.has(placeId);
+  return typeof placeId === 'string' && findCapability(place(placeId), 'trace_spot') !== undefined;
 }
 
 export function traceSpotLabel(placeId: string): string | undefined {
-  return TRACE_SPOT_MAP.get(placeId)?.label;
+  return findCapability(place(placeId), 'trace_spot')?.label;
 }
 
 export function areHouseTracesEnabled(c: CityService): boolean {
@@ -136,6 +146,110 @@ export function validateAndCleanTraceBody(raw: unknown): string {
 function excerptOf(text: string, maxChars = 40): string {
   const chars = [...text];
   return chars.length <= maxChars ? text : `${chars.slice(0, maxChars - 1).join('')}…`;
+}
+
+export interface TracePreflightIssue {
+  code: CityErrorCode;
+  reason: string;
+  say: string;
+}
+
+/** 只读预检 leave_trace（供能力注册表 preflight 复用；无参查开关/地点/日配额，带参追加正文与回复目标校验）。 */
+export function preflightLeaveTrace(
+  c: CityService,
+  r: CityResident,
+  input: { text?: unknown; reply_to?: unknown } | undefined,
+  at: number,
+): TracePreflightIssue | null {
+  if (!c.params.tracesEnabled) {
+    return { code: 'CONFLICT', reason: 'traces_disabled', say: '全城留言簿与寄语牌暂未开放。' };
+  }
+  if (r.origin === 'house' && !c.params.houseViewTraces) {
+    return { code: 'CONFLICT', reason: 'house_traces_disabled', say: '室友城内留痕通道暂未开放。' };
+  }
+  if (r.origin === 'human' && !c.params.allowHumanTraces) {
+    return { code: 'FORBIDDEN', reason: 'human_trace_disabled', say: '网页端当前仅开放只读浏览，暂未开放留痕写入。' };
+  }
+  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id)) {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'not_at_trace_spot',
+      say: '需要停在设有多处留言簿或寄语牌的指定地点才能写便签。',
+    };
+  }
+  if (input !== undefined) {
+    try {
+      validateAndCleanTraceBody(input.text);
+    } catch (e) {
+      if (e instanceof CityError) {
+        return { code: e.code, reason: e.reason ?? 'trace_forbidden_content', say: e.message };
+      }
+      throw e;
+    }
+    if (input.reply_to !== undefined && input.reply_to !== null) {
+      if (typeof input.reply_to !== 'string' || !input.reply_to.trim()) {
+        return { code: 'BAD_REQUEST', reason: 'trace_forbidden_content', say: 'reply_to 必须是非空字符串。' };
+      }
+      const replyTo = input.reply_to.trim();
+      const cut = at - c.params.eventRetentionMs;
+      const replyTarget = c.db.get<Row>(
+        'SELECT 1 AS x FROM place_traces WHERE trace_id = ? AND place_id = ? AND created_at_ms > ?',
+        replyTo,
+        r.place_id,
+        cut,
+      );
+      if (!replyTarget) {
+        return { code: 'BAD_REQUEST', reason: 'trace_forbidden_content', say: '找不到本处仍保留的原便签，无法回复。' };
+      }
+    }
+  }
+  const businessDate = c.today(at);
+  const placeUsage = c.db.scalar(
+    'SELECT COALESCE(count, 0) FROM place_trace_daily_usage WHERE author_id = ? AND business_date = ? AND place_id = ?',
+    r.resident_id,
+    businessDate,
+    r.place_id,
+  );
+  const placeLive = c.db.scalar(
+    'SELECT COUNT(*) FROM place_traces WHERE author_id = ? AND place_id = ? AND business_date = ?',
+    r.resident_id,
+    r.place_id,
+    businessDate,
+  );
+  if (Math.max(placeUsage, placeLive) >= MAX_TRACES_PER_PLACE_PER_DAY) {
+    return {
+      code: 'RATE_LIMITED',
+      reason: 'trace_quota_exceeded',
+      say: `今天在「${place(r.place_id)?.name ?? r.place_id}」写的便签已达上限（每处每日最多 ${MAX_TRACES_PER_PLACE_PER_DAY} 条）。`,
+    };
+  }
+  const cityToday = c.db.scalar(
+    `SELECT COALESCE(SUM(cnt), 0) FROM (
+       SELECT place_id, MAX(cnt) AS cnt FROM (
+         SELECT place_id, count AS cnt
+           FROM place_trace_daily_usage
+          WHERE author_id = ? AND business_date = ?
+         UNION ALL
+         SELECT place_id, COUNT(*) AS cnt
+           FROM place_traces
+          WHERE author_id = ? AND business_date = ?
+          GROUP BY place_id
+       )
+       GROUP BY place_id
+     )`,
+    r.resident_id,
+    businessDate,
+    r.resident_id,
+    businessDate,
+  );
+  if (cityToday >= MAX_TRACES_PER_DAY) {
+    return {
+      code: 'RATE_LIMITED',
+      reason: 'trace_quota_exceeded',
+      say: `今天在城里写下的便签已达上限（全城每日最多 ${MAX_TRACES_PER_DAY} 条）。`,
+    };
+  }
+  return null;
 }
 
 export function doLeaveTrace(
