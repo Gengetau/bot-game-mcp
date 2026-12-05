@@ -9,6 +9,7 @@
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
+import { performViaRegistry } from './action-registry.js';
 import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, findGoodAtPlace, isCarryHome, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
@@ -771,6 +772,10 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
 
 /** 做一件事。调用方已经确认过身份、在场和限速。 */
 function perform(c: CityService, r: CityResident, action: unknown, at: number, visit: VisitRow | null, subject: string, receiptId?: string): Record<string, unknown> {
+  // V2.1 能力注册表开关（默认 false）：开启走四步注册表管线，关闭保持原 switch 逐字节不变
+  if (c.capabilityRegistryEnabled) {
+    return performViaRegistry(c, r, action, at, visit, subject, receiptId);
+  }
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
   switch (a.type) {

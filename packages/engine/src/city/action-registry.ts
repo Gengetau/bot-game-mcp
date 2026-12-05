@@ -1,0 +1,2403 @@
+/**
+ * 晴空都 V2.1（AD-1）：动作能力注册表与四步执行管线。
+ *
+ * 将全部 24 个城市动作收口为统一的 ActionDef：
+ *  - type / needs / audience / input（含别名与默认值）/ doc{summary,example} / preflight（纯只读）/ candidates? / execute
+ *  - performViaRegistry() 严格走四步：查定义 → 校验入参 → 带完整入参跑只读 preflight → 在 c.commit() 内 execute
+ *  - 储物按 locker.scope 分流：车站柜（scope='station'，state='locker'，代取凭条、禁放家域物品）与
+ *    家里储物箱（scope='home'，state='space'，本期尚未开放）处理器完全隔离、不串线。
+ *
+ * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
+ */
+import { sha256 } from '../core/ids.js';
+import { parseJson, type Row } from '../core/sqlite.js';
+import { sanitizeUserText } from '../core/text.js';
+import { actionDocOf } from './action-docs.js';
+import {
+  BOOK_SHELF_BUYBACK_YEN,
+  BOOK_SHELF_RESALE_YEN,
+  bookCornerMode,
+  bridgeActivitiesAtPlace,
+  findBridgeActivity,
+  findCapability,
+  findGoodAtPlace,
+  itemName,
+  itemType,
+  isStorable,
+  place,
+  placeHasAnyCapability,
+  placeHasCapability,
+  stationStampAtPlace,
+  type CapabilityKind,
+  type Place,
+} from './catalog.js';
+import { CityError, cityBadRequest, type CityErrorCode } from './errors.js';
+import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import {
+  SHOPS,
+  addPlain,
+  addPurchasedInstances,
+  annotatePaperback,
+  claimLockerDeposit,
+  cleanFlyleafInput,
+  cornerBooksAt,
+  createLockerDeposit,
+  driftBookToCorner,
+  heldItems,
+  hold,
+  ledger,
+  lockerItems,
+  purseOf,
+  sanitizeItemMeta,
+  storeToLocker,
+  takeBookFromCorner,
+  takeFromLocker,
+  takeItems,
+  transferItems,
+  wallet,
+  type ItemRow,
+  type LockerDepositRow,
+} from './ledger.js';
+import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
+import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
+import type { CityResident, CityService } from './service.js';
+import { stampAtStation } from './stamps.js';
+import { sanitizeSingleLineText } from './text-view.js';
+import { doLeaveTrace, preflightLeaveTrace } from './traces.js';
+import { placeOpen, preflightStartTrip, spendable, startTrip, tripView } from './trips.js';
+import {
+  VENUE_ACTIONS,
+  checkVenueTableStart,
+  defaultVenuePlaceId,
+  executeAuctionBidAt,
+  executeAuctionViewAt,
+  executeGameActAt,
+  executeJoinTableAt,
+  executeLeaveTable,
+  executeOpenTableAt,
+  executeStartTableAt,
+  getActiveVenueBid,
+  getActiveVenueSeat,
+  getVenueAuction,
+  getVenueTable,
+  listActiveVenueSeats,
+  listFormingVenueTablesAt,
+  listOpenVenueAuctionsAt,
+  previewDailyAuctionAt,
+  venueGameDef,
+  type VenueAuctionRow,
+} from './venue-games.js';
+import { MAX_SELF_VIEW_BYTES, cityItemsPage, resolvePublicPlaceInput } from './views.js';
+import {
+  beginReturn,
+  bodyEffect,
+  noteSpeech,
+  openVisitOf,
+  outboxActivityDone,
+  outboxPurchase,
+  visitById,
+  wake,
+  wakeForChat,
+  type VisitRow,
+} from './visits.js';
+
+// ───────────────────────── 核心接口（AD-1） ─────────────────────────
+
+/** 只读预检阻断项：默认映射为 PRECONDITION_FAILED；少数动作级门禁可指定对应错误码以与旧实现逐字节一致。 */
+export interface Blocker {
+  reason: string;
+  say: string;
+  until_ms?: number;
+  fix?: string | Record<string, unknown>;
+  /** 透传给 CityError.data 的结构化附加字段 */
+  data?: Record<string, unknown>;
+  /** 可选错误码覆盖（未设默认 PRECONDITION_FAILED） */
+  code?: CityErrorCode;
+}
+
+export interface ActionContext {
+  readonly city: CityService;
+  readonly at: number;
+  readonly visit: VisitRow | null;
+  readonly subject: string;
+  readonly receiptId?: string;
+}
+
+export type ReadCtx = ActionContext;
+export type CommitCtx = ActionContext;
+
+export interface ActionInputSchema<I> {
+  /** 解析并规范化原始动作入参（含别名与默认值）；非法入参抛 BAD_REQUEST */
+  parse(raw: Record<string, unknown>, ctx: ReadCtx, who: CityResident): I;
+}
+
+export interface ActionDef<I = Record<string, unknown>> {
+  readonly type: string;
+  /** 地点所需能力；全局动作（如 auction_view、feedback、update_profile、inspect_item 等）不设 */
+  readonly needs?: CapabilityKind | readonly CapabilityKind[];
+  /** 动作受众：'house' 表示仅桥上室友可见（do、go_home），外部 bot 查定义视为不存在 */
+  readonly audience?: 'both' | 'external' | 'house';
+  /** 入参校验器（含现有别名与默认值） */
+  readonly input: ActionInputSchema<I>;
+  /** 动作文档（与 action-docs.ts 共用 summary 与 example） */
+  readonly doc: { summary: string; example: Record<string, unknown> };
+  /** 只读预检：无参查动作级门槛，带参查具体目标（绝不写库、不消耗随机源） */
+  preflight(c: ReadCtx, who: CityResident, input?: Partial<I>): Blocker[];
+  /** 枚举当前地点候选入参（接口预留，具体枚举放 V2.1 第 2 张单） */
+  candidates?(c: ReadCtx, who: CityResident, place: Place): Partial<I>[];
+  /** 在 c.commit() 单事务内执行动作 */
+  execute(c: CommitCtx, who: CityResident, input: I): Record<string, unknown>;
+}
+
+// ───────────────────────── 共用工具 ─────────────────────────
+
+const ITEM_ID_LIKE_RE = /^(?:it|itm|curio)[_:]/i;
+
+const REGISTERED_CITY_ACTION_LIST = [
+  'travel',
+  'say',
+  'buy',
+  'consume',
+  'give',
+  'read_item',
+  'inspect_item',
+  'drift_book',
+  'take_book',
+  'store_locker',
+  'take_locker',
+  'stamp_station',
+  'leave_trace',
+  'update_profile',
+  'feedback',
+  'go_home',
+  ...VENUE_ACTIONS,
+] as const;
+
+const GAME_LABELS: Record<string, string> = {
+  liars_dice: 'liars_dice（大话骰）',
+  color_chain: 'color_chain（彩牌接龙）',
+};
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const trimmedStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
+function docFor(type: string, fallback: { summary: string; example: Record<string, unknown> }): { summary: string; example: Record<string, unknown> } {
+  const d = actionDocOf(type);
+  return d ? { summary: d.summary, example: d.example } : fallback;
+}
+
+function blocker(
+  reason: string,
+  say: string,
+  opts?: { code?: CityErrorCode; data?: Record<string, unknown>; until_ms?: number; fix?: string | Record<string, unknown> },
+): Blocker {
+  return {
+    reason,
+    say,
+    ...(opts?.code ? { code: opts.code } : {}),
+    ...(opts?.data ? { data: opts.data } : {}),
+    ...(opts?.until_ms !== undefined ? { until_ms: opts.until_ms } : {}),
+    ...(opts?.fix !== undefined ? { fix: opts.fix } : {}),
+  };
+}
+
+/** 将 preflight 返回的 Blocker 转为 CityError（默认 PRECONDITION_FAILED）。 */
+export function blockerToCityError(b: Blocker): CityError {
+  const code: CityErrorCode = b.code ?? 'PRECONDITION_FAILED';
+  const data = b.data ? { ...b.data } : undefined;
+  return new CityError(code, b.say, b.reason || undefined, data);
+}
+
+function unknownActionError(c: CityService, house: boolean): CityError {
+  const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (house ? x === 'update_profile' : x === 'go_home') return false;
+    if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
+    return true;
+  });
+  if (house) allowed.push('do');
+  return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
+}
+
+function checkQty(v: unknown, max: number): { ok: true; qty: number } | { ok: false; blocker: Blocker } {
+  if (v === undefined || v === null) return { ok: true, qty: 1 };
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > max) {
+    return {
+      ok: false,
+      blocker: blocker('bad_quantity', `qty 要是 1 到 ${max} 的整数。`, { code: 'BAD_REQUEST' }),
+    };
+  }
+  return { ok: true, qty: v };
+}
+
+function parseQtyStrict(v: unknown, max: number): number {
+  const res = checkQty(v, max);
+  if (!res.ok) throw blockerToCityError(res.blocker);
+  return res.qty;
+}
+
+function checkInTransit(who: CityResident): Blocker | null {
+  if (!who.place_id || who.trip_id) {
+    return blocker('in_transit', '你还在路上，到了再说。');
+  }
+  return null;
+}
+
+/** 宽容解析身上物品（item_id 与 item 互认，严格对齐 actions.ts resolveItem）。 */
+function resolveHeldItemReadonly(
+  c: CityService,
+  who: CityResident,
+  rawItemId: string,
+  rawItem: string,
+): { ok: true; what: { itemId?: string; type?: string }; type: string } | { ok: false; blocker: Blocker } {
+  const raw = rawItemId || rawItem;
+  if (!raw) {
+    return {
+      ok: false,
+      blocker: blocker('no_such_item', '要说清楚是哪件东西：item_id（视图 items 里的编号）或 item（物品类型，例如 "cookie"）。', {
+        code: 'BAD_REQUEST',
+      }),
+    };
+  }
+  const exact = heldItems(c, who.resident_id).find((i) => i.item_id === raw);
+  if (exact) return { ok: true, what: { itemId: exact.item_id }, type: exact.type };
+  if (itemType(raw)) return { ok: true, what: { type: raw }, type: raw };
+  if (rawItemId || ITEM_ID_LIKE_RE.test(raw) || Boolean(c.db.get('SELECT 1 AS x FROM items WHERE item_id = ?', raw))) {
+    return { ok: false, blocker: blocker('not_enough_items', '你身上没有这件东西。') };
+  }
+  return {
+    ok: false,
+    blocker: blocker('no_such_item', '要说清楚是哪件东西：item_id（视图 items 里的编号）或 item（物品类型，例如 "cookie"）。', {
+      code: 'BAD_REQUEST',
+    }),
+  };
+}
+
+/** 宽容解析物品选择器（item_id 与 item 互认，严格对齐 actions.ts resolveSelector）。 */
+function resolveSelectorReadonly(
+  c: CityService,
+  who: CityResident,
+  rawItemId: string,
+  rawItem: string,
+  scope: 'held' | 'locker',
+): { ok: true; what: { itemId?: string; type?: string } } | { ok: false; blocker: Blocker } {
+  const raw = rawItemId || rawItem;
+  if (!raw) {
+    return {
+      ok: false,
+      blocker: blocker('no_such_item', '要说清楚是哪件东西：item_id 或 item（物品类型）。', { code: 'BAD_REQUEST' }),
+    };
+  }
+  const pool = scope === 'locker' ? lockerItems(c, who.resident_id) : heldItems(c, who.resident_id);
+  if (pool.some((i) => i.item_id === raw)) return { ok: true, what: { itemId: raw } };
+  if (itemType(raw)) return { ok: true, what: { type: raw } };
+  if (rawItemId || ITEM_ID_LIKE_RE.test(raw) || Boolean(c.db.get('SELECT 1 AS x FROM items WHERE item_id = ?', raw))) {
+    return { ok: true, what: { itemId: raw } };
+  }
+  return { ok: true, what: { type: raw } };
+}
+
+function readOnlyRateCheck(
+  c: CityService,
+  subject: string,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+  at: number,
+  reason: string,
+  message: string,
+): Blocker | null {
+  const rows = c.db.all<{ at: number }>(
+    'SELECT at FROM rate_log WHERE subject = ? AND bucket = ? AND at > ? ORDER BY at',
+    subject,
+    bucket,
+    at - windowMs,
+  );
+  if (rows.length >= limit) {
+    const retryAfterMs = Math.max(1000, rows[rows.length - limit]!.at + windowMs - at);
+    return blocker(reason, message, {
+      code: 'RATE_LIMITED',
+      until_ms: at + retryAfterMs,
+      data: { retryAfterMs, retry_at_ms: at + retryAfterMs },
+    });
+  }
+  return null;
+}
+
+function noteRate(c: CityService, subject: string, bucket: string, at: number): void {
+  c.db.run('INSERT INTO rate_log(subject, bucket, at) VALUES (?,?,?)', subject, bucket, at);
+}
+
+function takeWakeToken(c: CityService, subject: string, bucket: string, burst: number, perHour: number, at: number): boolean {
+  const row = c.db.get<{ tokens: number; updated_at: number }>(
+    'SELECT tokens, updated_at FROM rate_buckets WHERE subject = ? AND bucket = ?',
+    subject,
+    bucket,
+  );
+  const tokens = Math.min(burst, (row?.tokens ?? burst) + ((at - (row?.updated_at ?? at)) / 3600_000) * perHour);
+  const ok = tokens >= 1;
+  c.db.run(
+    'INSERT INTO rate_buckets(subject, bucket, tokens, updated_at) VALUES (?,?,?,?) ON CONFLICT(subject, bucket) DO UPDATE SET tokens = excluded.tokens, updated_at = excluded.updated_at',
+    subject,
+    bucket,
+    ok ? tokens - 1 : tokens,
+    at,
+  );
+  return ok;
+}
+
+function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
+  return r.controller_id?.startsWith('web:') ? 'web' : 'world_act';
+}
+
+function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: string): { ok: true; data: Record<string, unknown> } | { ok: false; blocker: Blocker } {
+  const itemId = rawItemId.trim();
+  if (!itemId) {
+    return { ok: false, blocker: blocker('no_such_item', 'inspect_item 需要传 item_id。', { code: 'BAD_REQUEST' }) };
+  }
+  const row = c.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ? AND quantity > 0', itemId);
+  if (!row) {
+    return { ok: false, blocker: blocker('no_such_item', '找不到这件物品，或你无权查看详情。', { code: 'NOT_FOUND' }) };
+  }
+  const isMine = row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker');
+  const atHereCorner =
+    Boolean(r.place_id && !r.trip_id) &&
+    (row.state === 'shelf' || row.state === 'drift') &&
+    row.shelf_place_id === r.place_id;
+  const forMyPickup =
+    Boolean(r.place_id && !r.trip_id && row.state === 'locker') &&
+    Boolean(
+      c.db.get<LockerDepositRow & Row>(
+        "SELECT deposit_id FROM locker_deposits WHERE item_id = ? AND status = 'active' AND place_id = ? AND recipient_id = ?",
+        itemId,
+        r.place_id,
+        r.resident_id,
+      ),
+    );
+  if (!isMine && !atHereCorner && !forMyPickup) {
+    return { ok: false, blocker: blocker('no_such_item', '找不到这件物品，或你无权查看详情。', { code: 'NOT_FOUND' }) };
+  }
+  const rawMeta = row.instance === 1 ? parseJson<Record<string, unknown> | null>(row.meta_json, null) : null;
+  const meta = rawMeta ? sanitizeItemMeta(rawMeta) : null;
+  return {
+    ok: true,
+    data: {
+      item: {
+        item_id: row.item_id,
+        type: row.type,
+        name: itemName(row.type),
+        qty: row.quantity,
+        instance: row.instance === 1,
+        state: row.state,
+        ...(row.state === 'shelf' ? { price_yen: Number(row.shelf_price_yen ?? BOOK_SHELF_RESALE_YEN) } : {}),
+        ...(row.shelf_place_id ? { place_id: row.shelf_place_id } : {}),
+        ...(meta ? { meta } : {}),
+      },
+    },
+  };
+}
+
+function checkVenueCapability(who: CityResident, kind: 'game_tables' | 'auction_house'): { ok: true; placeId: string; placeObj: Place } | { ok: false; blocker: Blocker } {
+  if (who.in_city !== 1) return { ok: false, blocker: blocker('not_in_city', '你现在不在城里。') };
+  if (who.trip_id || !who.place_id) return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。') };
+  const p = place(who.place_id);
+  if (!p || !placeHasCapability(p, kind)) {
+    return {
+      ok: false,
+      blocker: blocker('not_at_venue', '必须先来到同一间桌游茶屋内才能参与。', {
+        data: { required_place: defaultVenuePlaceId(kind), current_place: who.place_id },
+      }),
+    };
+  }
+  return { ok: true, placeId: who.place_id, placeObj: p };
+}
+
+// ───────────────────────── 储物按 scope 分离处理器（需求 4） ─────────────────────────
+
+export interface StoreLockerInput {
+  item_id: string;
+  item: string;
+  rawQty: unknown;
+  rawRecipientId: unknown;
+  rawVoucher: unknown;
+}
+
+export interface TakeLockerInput {
+  voucher: string;
+  deposit_id: string;
+  item_id: string;
+  item: string;
+  rawQty: unknown;
+}
+
+/** 车站柜（scope='station'）：state='locker'，支持代取凭条/委托、禁放家域物品与现点饮品。 */
+function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Partial<StoreLockerInput>): Blocker[] {
+  if (!input) return [];
+  const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'held');
+  if (!sel.ok) return [sel.blocker];
+  const what = sel.what;
+  const qtyRes = checkQty(input.rawQty, 99);
+  if (!qtyRes.ok) return [qtyRes.blocker];
+  const qty = qtyRes.qty;
+  const recipientId =
+    input.rawRecipientId === undefined || input.rawRecipientId === null
+      ? undefined
+      : typeof input.rawRecipientId === 'string'
+        ? input.rawRecipientId.trim()
+        : null;
+  if (recipientId === null) {
+    return [blocker('bad_recipient', 'recipient_id 必须是居民 ID 字符串。', { code: 'BAD_REQUEST' })];
+  }
+  if (input.rawVoucher !== undefined && typeof input.rawVoucher !== 'boolean') {
+    return [blocker('bad_voucher', 'voucher 必须是布尔值。', { code: 'BAD_REQUEST' })];
+  }
+  const issueVoucher = input.rawVoucher === true;
+  const held = heldItems(c.city, who.resident_id);
+
+  // 分支 A：公共代取寄存（带 recipient_id 或 voucher: true）
+  if ((recipientId && recipientId.length > 0) || issueVoucher) {
+    if (recipientId) {
+      if (!c.city.resident(recipientId)) {
+        return [blocker('no_such_resident', '找不到这位受托居民。', { code: 'NOT_FOUND' })];
+      }
+    }
+    const activeCount = c.city.db.scalar(
+      "SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active'",
+      who.resident_id,
+    );
+    if (activeCount >= c.city.params.maxActiveLockerDeposits) {
+      return [
+        blocker('locker_deposit_limit', `你最多只能同时占用 ${c.city.params.maxActiveLockerDeposits} 个公共代取储物柜位。`),
+      ];
+    }
+    let candidates: ItemRow[];
+    let targetType: string;
+    if (what.itemId) {
+      const exact = held.find((i) => i.item_id === what.itemId);
+      if (!exact) return [blocker('not_enough_items', '你身上没有这件东西。')];
+      targetType = exact.type;
+      if (!isStorable(targetType)) return [blocker('not_storable', `${itemName(targetType)}是现点饮品，不能存进储物柜。`)];
+      if (exact.origin_ref !== null) return [blocker('carried_from_home', '从家里带出来的随身物品不能存入公共代取储物柜。')];
+      if (exact.borrowed_from !== null) return [blocker('item_borrowed', '借来的东西不能转存给别人领取。')];
+      candidates = [exact];
+    } else {
+      const t = what.type ?? '';
+      if (!t || !itemType(t)) {
+        return [blocker('no_such_item', '要说清楚是哪件东西：item_id 或 item。', { code: 'BAD_REQUEST' })];
+      }
+      targetType = t;
+      if (!isStorable(targetType)) return [blocker('not_storable', `${itemName(targetType)}是现点饮品，不能存进储物柜。`)];
+      const matching = held.filter((i) => i.type === targetType);
+      const storableRows = matching.filter((i) => i.origin_ref === null && i.borrowed_from === null);
+      if (storableRows.reduce((n, i) => n + i.quantity, 0) < qty) {
+        if (matching.some((i) => i.origin_ref !== null)) {
+          return [blocker('carried_from_home', '从家里带出来的随身物品不能存入公共代取储物柜。')];
+        }
+        if (matching.some((i) => i.borrowed_from !== null)) {
+          return [blocker('item_borrowed', '借来的东西不能转存给别人领取。')];
+        }
+        return [blocker('not_enough_items', '你身上没有这么多可寄存的物品。')];
+      }
+      candidates = storableRows;
+    }
+    const avail = candidates.reduce((n, i) => n + i.quantity, 0);
+    if (avail < qty) return [blocker('not_enough_items', '你身上没有这么多可寄存的物品。')];
+    const plainTotal = candidates.filter((i) => i.instance === 0).reduce((n, i) => n + i.quantity, 0);
+    if (what.itemId && candidates[0]!.instance === 1) {
+      if (qty !== 1) return [blocker('bad_quantity', '具名实例物品一次只能寄存 1 件。', { code: 'BAD_REQUEST' })];
+    } else if (plainTotal < qty) {
+      if (qty !== 1) return [blocker('bad_quantity', '具名实例物品一次只能寄存 1 件。', { code: 'BAD_REQUEST' })];
+      if (!candidates.find((i) => i.instance === 1)) {
+        return [blocker('not_enough_items', '你身上没有这么多可寄存的物品。')];
+      }
+    }
+    return [];
+  }
+
+  // 分支 B：个人车站储物柜
+  let candidates: ItemRow[];
+  let targetType: string;
+  if (what.itemId) {
+    const exact = held.find((i) => i.item_id === what.itemId);
+    if (!exact) return [blocker('not_enough_items', '你身上没有这件东西。')];
+    targetType = exact.type;
+    if (!isStorable(targetType)) return [blocker('not_storable', `${itemName(targetType)}是现点饮品，不能存进储物柜。`)];
+    if (exact.origin_ref !== null) return [blocker('carried_from_home', '从家里带出来的随身物品不能存进公共车站储物柜。')];
+    candidates = [exact];
+  } else {
+    const t = what.type ?? '';
+    if (!t || !itemType(t)) {
+      return [blocker('no_such_item', '要说清楚是哪件东西：item_id 或 item（物品类型）。', { code: 'BAD_REQUEST' })];
+    }
+    targetType = t;
+    if (!isStorable(targetType)) return [blocker('not_storable', `${itemName(targetType)}是现点饮品，不能存进储物柜。`)];
+    const matching = held.filter((i) => i.type === targetType);
+    const storableRows = matching.filter((i) => i.origin_ref === null);
+    const storableTotal = storableRows.reduce((n, i) => n + i.quantity, 0);
+    const allTotal = matching.reduce((n, i) => n + i.quantity, 0);
+    if (storableTotal < qty && allTotal >= qty) {
+      return [blocker('carried_from_home', '从家里带出来的随身物品不能存进公共车站储物柜。')];
+    }
+    candidates = storableRows;
+  }
+  const avail = candidates.reduce((n, i) => n + i.quantity, 0);
+  if (avail < qty) return [blocker('not_enough_items', '你身上没有这么多可寄存的物品。')];
+  const currentLocker = lockerItems(c.city, who.resident_id);
+  const currentQty = currentLocker.reduce((n, i) => n + i.quantity, 0);
+  if (currentQty + qty > c.city.params.maxLockerQty) {
+    return [blocker('locker_full', `储物柜最多存放 ${c.city.params.maxLockerQty} 件物品。`)];
+  }
+  let checkLeft = qty;
+  let addedEntries = 0;
+  let touchesPlain = false;
+  for (const row of candidates) {
+    if (checkLeft <= 0) break;
+    const n = Math.min(checkLeft, row.quantity);
+    if (row.instance === 1) addedEntries += 1;
+    else touchesPlain = true;
+    checkLeft -= n;
+  }
+  if (touchesPlain && !currentLocker.some((i) => i.type === targetType && i.instance === 0 && i.origin_ref === null)) {
+    addedEntries += 1;
+  }
+  if (currentLocker.length + addedEntries > c.city.params.maxLockerEntries) {
+    return [blocker('locker_full', `储物柜最多保留 ${c.city.params.maxLockerEntries} 格物品。`)];
+  }
+  return [];
+}
+
+function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: string, input: StoreLockerInput): Record<string, unknown> {
+  const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'held');
+  if (!sel.ok) throw blockerToCityError(sel.blocker);
+  const qty = parseQtyStrict(input.rawQty, 99);
+  const recipientId =
+    input.rawRecipientId === undefined || input.rawRecipientId === null
+      ? undefined
+      : typeof input.rawRecipientId === 'string'
+        ? input.rawRecipientId.trim()
+        : null;
+  if (recipientId === null) throw cityBadRequest('recipient_id 必须是居民 ID 字符串。', 'bad_recipient');
+  if (input.rawVoucher !== undefined && typeof input.rawVoucher !== 'boolean') {
+    throw cityBadRequest('voucher 必须是布尔值。', 'bad_voucher');
+  }
+  const issueVoucher = input.rawVoucher === true;
+  if ((recipientId && recipientId.length > 0) || issueVoucher) {
+    const created = createLockerDeposit(
+      c.city,
+      who.resident_id,
+      sel.what,
+      qty,
+      placeId,
+      { ...(recipientId ? { recipientId } : {}), issueVoucher, visitId: c.visit?.visit_id ?? null },
+      c.city.now(),
+    );
+    return {
+      status: 'completed',
+      deposit: {
+        deposit_id: created.deposit.deposit_id,
+        item_id: created.deposit.item_id,
+        type: created.deposit.type,
+        name: itemName(created.deposit.type),
+        qty: created.deposit.quantity,
+        place_id: created.deposit.place_id,
+        expires_at_ms: created.deposit.expires_at,
+        ...(created.deposit.recipient_id ? { recipient_id: created.deposit.recipient_id } : {}),
+        ...(created.voucherCode ? { voucher_code: created.voucherCode } : {}),
+      },
+    };
+  }
+  const stored = storeToLocker(c.city, who.resident_id, sel.what, qty, c.visit?.visit_id ?? null);
+  return { status: 'completed', stored: { ...stored, name: itemName(stored.type) } };
+}
+
+/** 家里储物箱（scope='home'，state='space'）：独立分支，不支持代取凭条/委托，V2.1 尚未开放住处。 */
+function preflightHomeStoreLocker(input?: Partial<StoreLockerInput>): Blocker[] {
+  if (
+    input &&
+    ((typeof input.rawRecipientId === 'string' && input.rawRecipientId.trim().length > 0) || input.rawVoucher === true)
+  ) {
+    return [blocker('home_locker_no_voucher', '家里储物箱仅限本人存放，不支持代取凭条或指定他人领取。', { code: 'BAD_REQUEST' })];
+  }
+  return [blocker('home_locker_unavailable', '家里储物箱暂未开放。')];
+}
+
+function executeHomeStoreLocker(): never {
+  throw blockerToCityError(blocker('home_locker_unavailable', '家里储物箱暂未开放。'));
+}
+
+function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: string, input?: Partial<TakeLockerInput>): Blocker[] {
+  if (!input) return [];
+  const voucher = input.voucher ?? '';
+  const depositId = input.deposit_id ?? '';
+  if (voucher || depositId) {
+    let deposit: LockerDepositRow | undefined;
+    if (voucher) {
+      deposit = c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(voucher));
+      if (!deposit) return [blocker('invalid_voucher', '取件凭条无效或已失效。', { code: 'NOT_FOUND' })];
+    } else {
+      deposit = c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', depositId);
+      if (!deposit) return [blocker('no_such_deposit', '找不到这格代取储物柜。', { code: 'NOT_FOUND' })];
+      if (deposit.voucher_hash !== null) {
+        return [blocker('voucher_required', '这格储物柜需要出示一次性取件凭条（voucher）才能领取。')];
+      }
+    }
+    if (deposit.status !== 'active') {
+      return [
+        blocker(
+          deposit.status === 'claimed' ? 'already_claimed' : 'voucher_expired',
+          '这笔储物柜寄存已领取或已超时释放。',
+        ),
+      ];
+    }
+    if (deposit.expires_at <= c.at) {
+      return [blocker('voucher_expired', '这笔储物柜寄存已超过租期上限。')];
+    }
+    if (deposit.recipient_id !== null && deposit.recipient_id !== who.resident_id && deposit.sender_id !== who.resident_id) {
+      return [blocker('not_recipient', '你不是这格储物柜指定的受托领取人。', { code: 'FORBIDDEN' })];
+    }
+    if (deposit.place_id !== placeId) {
+      return [
+        blocker('wrong_station', `这件物品寄存在其他车站的储物柜（${deposit.place_id}）。`, {
+          data: { place_id: deposit.place_id },
+        }),
+      ];
+    }
+    const item = c.city.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ?', deposit.item_id);
+    if (!item || item.state !== 'locker' || item.quantity < deposit.quantity) {
+      return [blocker('not_enough_items', '储物柜里的物品状态异常。')];
+    }
+    return [];
+  }
+
+  const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'locker');
+  if (!sel.ok) return [sel.blocker];
+  const what = sel.what;
+  const locker = lockerItems(c.city, who.resident_id);
+  if (what.itemId && !locker.some((i) => i.item_id === what.itemId)) {
+    return [blocker('not_enough_items', '你的储物柜里没有这件东西。')];
+  }
+  const qtyRes = checkQty(input.rawQty, 99);
+  if (!qtyRes.ok) return [qtyRes.blocker];
+  const qty = qtyRes.qty;
+  let candidates: ItemRow[];
+  if (what.itemId) {
+    const exact = locker.find((i) => i.item_id === what.itemId);
+    if (!exact) return [blocker('not_enough_items', '你的储物柜里没有这件东西。')];
+    candidates = [exact];
+  } else {
+    const t = what.type ?? '';
+    if (!t || !itemType(t)) {
+      return [blocker('no_such_item', '要说清楚是哪件东西：item_id 或 item（物品类型）。', { code: 'BAD_REQUEST' })];
+    }
+    candidates = locker.filter((i) => i.type === t);
+  }
+  const avail = candidates.reduce((n, i) => n + i.quantity, 0);
+  if (avail < qty) return [blocker('not_enough_items', '储物柜里没有这么多。')];
+  return [];
+}
+
+function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
+  if (input.voucher || input.deposit_id) {
+    const claimed = claimLockerDeposit(
+      c.city,
+      who.resident_id,
+      placeId,
+      { ...(input.deposit_id ? { depositId: input.deposit_id } : {}), ...(input.voucher ? { voucher: input.voucher } : {}) },
+      c.visit?.visit_id ?? null,
+      c.city.now(),
+    );
+    return {
+      status: 'completed',
+      retrieved: {
+        item_id: claimed.item_id,
+        type: claimed.type,
+        name: itemName(claimed.type),
+        qty: claimed.qty,
+        deposit_id: claimed.deposit.deposit_id,
+        from_resident_id: claimed.deposit.sender_id,
+      },
+    };
+  }
+  const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'locker');
+  if (!sel.ok) throw blockerToCityError(sel.blocker);
+  const qty = parseQtyStrict(input.rawQty, 99);
+  const retrieved = takeFromLocker(c.city, who.resident_id, sel.what, qty, c.visit?.visit_id ?? null);
+  return { status: 'completed', retrieved: { ...retrieved, name: itemName(retrieved.type) } };
+}
+
+function preflightHomeTakeLocker(input?: Partial<TakeLockerInput>): Blocker[] {
+  if (input && (input.voucher || input.deposit_id)) {
+    return [blocker('home_locker_no_voucher', '家里储物箱仅限本人存取，不支持凭条或代取编号。', { code: 'BAD_REQUEST' })];
+  }
+  return [blocker('home_locker_unavailable', '家里储物箱暂未开放。')];
+}
+
+function executeHomeTakeLocker(): never {
+  throw blockerToCityError(blocker('home_locker_unavailable', '家里储物箱暂未开放。'));
+}
+
+/** 按储物能力 scope 分流 preflight，保证车站柜（state='locker'）与家里储物箱（state='space'）互不串线。 */
+export function preflightLockerByScope(
+  scope: 'station' | 'home',
+  op: 'store' | 'take',
+  c: ReadCtx,
+  who: CityResident,
+  placeId: string,
+  input?: Partial<StoreLockerInput> | Partial<TakeLockerInput>,
+): Blocker[] {
+  if (scope === 'home') {
+    return op === 'store'
+      ? preflightHomeStoreLocker(input as Partial<StoreLockerInput> | undefined)
+      : preflightHomeTakeLocker(input as Partial<TakeLockerInput> | undefined);
+  }
+  return op === 'store'
+    ? preflightStationStoreLocker(c, who, input as Partial<StoreLockerInput> | undefined)
+    : preflightStationTakeLocker(c, who, placeId, input as Partial<TakeLockerInput> | undefined);
+}
+
+/** 按储物能力 scope 分流 execute，保证车站柜与家里储物箱处理器彻底隔离。 */
+export function executeLockerByScope(
+  scope: 'station' | 'home',
+  op: 'store' | 'take',
+  c: CommitCtx,
+  who: CityResident,
+  placeId: string,
+  input: StoreLockerInput | TakeLockerInput,
+): Record<string, unknown> {
+  if (scope === 'home') {
+    return op === 'store' ? executeHomeStoreLocker() : executeHomeTakeLocker();
+  }
+  return op === 'store'
+    ? executeStationStoreLocker(c, who, placeId, input as StoreLockerInput)
+    : executeStationTakeLocker(c, who, placeId, input as TakeLockerInput);
+}
+
+// ───────────────────────── 24 个动作定义 ─────────────────────────
+
+// 1. travel
+interface TravelInput {
+  to: string;
+}
+const travelDef: ActionDef<TravelInput> = {
+  type: 'travel',
+  audience: 'both',
+  doc: docFor('travel', { summary: '移动到公开地点。', example: { type: 'travel', to: 'ryokogai:kissa-tomoshibi' } }),
+  input: {
+    parse(raw) {
+      return { to: str(raw.to) };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    if (input?.to === undefined) return [];
+    const resolved = resolvePublicPlaceInput(input.to);
+    if (!resolved) {
+      return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
+    }
+    if ('ambiguous' in resolved) {
+      const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));
+      return [
+        blocker(
+          'ambiguous_place',
+          `目的地名称匹配到多个地点：${candidates.map((x) => `${x.name}（${x.id}）`).join('、')}。请改用具体地点编号。`,
+          {
+            code: 'BAD_REQUEST',
+            data: {
+              candidates,
+              fix: `请改用候选列表里的具体地点编号，例如 "${candidates[0]!.id}"。`,
+              example: { type: 'travel', to: candidates[0]!.id },
+            },
+          },
+        ),
+      ];
+    }
+    const issue = preflightStartTrip(c.city, who, resolved.place.id, c.at, c.visit);
+    if (issue) {
+      return [
+        blocker(issue.reason ?? '', issue.say, {
+          code: issue.code,
+          ...(issue.data ? { data: issue.data } : {}),
+        }),
+      ];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const resolved = resolvePublicPlaceInput(input.to);
+    if (!resolved || 'ambiguous' in resolved) {
+      throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
+    }
+    const dest = resolved.place;
+    const trip = startTrip(c.city, who, dest.id, 'travel', c.at, c.visit);
+    return {
+      status: 'accepted',
+      ...(resolved.matchedByName ? { resolved_to: dest.id } : {}),
+      trip: tripView(trip, c.city, c.at),
+    };
+  },
+};
+
+// 2. say
+interface SayInput {
+  text: string;
+}
+const sayDef: ActionDef<SayInput> = {
+  type: 'say',
+  audience: 'both',
+  doc: docFor('say', { summary: '在当前地点说话。', example: { type: 'say', text: '下午好，这里的咖啡真香。' } }),
+  input: {
+    parse(raw) {
+      return { text: sanitizeSingleLineText(sanitizeUserText(str(raw.text))) };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    if (input !== undefined) {
+      const text = input.text ?? '';
+      if (!text) return [blocker('text_empty', '要说的话不能是空的。', { code: 'BAD_REQUEST' })];
+      if ([...text].length > c.city.params.chatMaxChars) {
+        return [blocker('text_too_long', `一句话最多 ${c.city.params.chatMaxChars} 个字。`, { code: 'BAD_REQUEST' })];
+      }
+    }
+    const rate = readOnlyRateCheck(c.city, c.subject, 'chat', c.city.params.chatPerMinute, 60_000, c.at, 'chat', '说话太密了，歇一会儿再说。');
+    if (rate) return [rate];
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const text = input.text;
+    noteRate(c.city, c.subject, 'chat', c.at);
+    const audience = c.city.presentAt(placeId).filter((x) => x.resident_id !== who.resident_id);
+    const { lastInsertRowid } = c.city.db.run(
+      'INSERT INTO chat_messages(place_id, sender_id, body, sent_at) VALUES (?,?,?,?)',
+      placeId,
+      who.resident_id,
+      text,
+      c.at,
+    );
+    const messageId = Number(lastInsertRowid);
+    for (const id of [who.resident_id, ...audience.map((x) => x.resident_id)]) {
+      c.city.db.run('INSERT INTO chat_audience(resident_id, message_id) VALUES (?,?)', id, messageId);
+    }
+    const projection = { from: card(who), place: placeId, text, untrusted: true, message_id: messageId };
+    for (const o of audience) {
+      if (takeWakeToken(c.city, o.resident_id, 'wake', c.city.params.wakeBurst, c.city.params.wakePerHour, c.at)) {
+        c.city.emitTo([o.resident_id], 'chat', projection, c.at);
+      } else {
+        const key = `missed_wakes:${o.resident_id}`;
+        const prev = Number(c.city.db.getMeta(key) ?? 0);
+        const next = (Number.isFinite(prev) && prev > 0 ? Math.floor(prev) : 0) + 1;
+        c.city.db.setMeta(key, String(next));
+      }
+      if (c.visit) noteSpeech(c.city, c.visit, o, 'she', placeId, c.at);
+      if (o.origin === 'house') {
+        const theirs = openVisitOf(c.city, o.resident_id);
+        if (theirs && theirs.state === 'active') {
+          noteSpeech(c.city, theirs, who, 'other', placeId, c.at);
+          wakeForChat(c.city, visitById(c.city, theirs.visit_id)!, c.at, { from: { name: who.name }, place: placeId });
+        } else if (theirs) {
+          noteSpeech(c.city, theirs, who, 'other', placeId, c.at);
+        }
+      }
+    }
+    return { status: 'completed', message_id: messageId, heard_by: audience.length };
+  },
+};
+
+// 3. buy
+interface BuyInput {
+  sku: string;
+  rawQty: unknown;
+}
+const buyDef: ActionDef<BuyInput> = {
+  type: 'buy',
+  needs: ['shop', 'vending'],
+  audience: 'both',
+  doc: docFor('buy', { summary: '按当前地点 here.goods 里的 sku 购买商品。', example: { type: 'buy', sku: 'coffee', qty: 1 } }),
+  input: {
+    parse(raw) {
+      return { sku: str(raw.sku), rawQty: raw.qty };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    if (!placeHasAnyCapability(p, ['shop', 'vending'])) {
+      return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
+    }
+    if (input === undefined) {
+      if (!placeOpen(c.city, p, c.at).open) {
+        return [blocker('place_closed', `${p.name}现在不营业。`)];
+      }
+      return [];
+    }
+    const good = findGoodAtPlace(placeId, input.sku ?? '', c.city.catalogTime(c.at), false);
+    if (!good) return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
+    if (!placeOpen(c.city, p, c.at).open) return [blocker('place_closed', `${p.name}现在不营业。`)];
+    const qtyRes = checkQty(input.rawQty, 9);
+    if (!qtyRes.ok) return [qtyRes.blocker];
+    const total = good.priceYen * qtyRes.qty;
+    const can = spendable(c.city, who);
+    if (can.yen < total) {
+      if (wallet(c.city, who.resident_id).available >= total) {
+        return [
+          blocker(
+            'return_fare_reserved',
+            `买了就回不了家：这要 ¥${total}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            { data: { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen } },
+          ),
+        ];
+      }
+      return [
+        blocker('insufficient_funds', `钱不够：这要 ¥${total}，你能花的只有 ¥${can.yen}。`, {
+          data: { price_yen: total, spendable_yen: can.yen },
+        }),
+      ];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const good = findGoodAtPlace(placeId, input.sku, c.city.catalogTime(c.at), false)!;
+    const qty = parseQtyStrict(input.rawQty, 9);
+    const total = good.priceYen * qty;
+    const orderId = c.city.id('ord');
+    const insert = (status: 'pending' | 'completed') =>
+      c.city.db.run(
+        'INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        orderId,
+        who.resident_id,
+        c.visit?.visit_id ?? null,
+        placeId,
+        good.sku,
+        good.type,
+        qty,
+        total,
+        status,
+        c.at,
+        status === 'completed' ? c.at : null,
+      );
+    if (c.city.failpoints.purchaseUnknown?.({ residentId: who.resident_id, sku: good.sku })) {
+      hold(c.city, who.resident_id, total);
+      insert('pending');
+      c.city.emitTo([who.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, c.at);
+      return {
+        status: 'pending',
+        reason: 'outcome_unknown',
+        order_id: orderId,
+        ...(c.visit && c.receiptId ? { receipt_id: c.receiptId } : {}),
+        ...(c.visit ? { item_key: `${orderId}:0` } : {}),
+        held_yen: total,
+        purse_yen: wallet(c.city, who.resident_id).balance,
+      };
+    }
+    insert('completed');
+    ledger(
+      c.city,
+      `order:${orderId}`,
+      'purchase',
+      good.assetId ? good.name : itemName(good.type),
+      [[purseOf(who.resident_id), -total], [SHOPS, total]],
+      c.visit?.visit_id ?? null,
+    );
+    let itemId: string;
+    if (good.assetId) {
+      const ids = addPurchasedInstances(
+        c.city,
+        who.resident_id,
+        good.type,
+        qty,
+        { domain: 'city_shop', sku: good.sku, asset_id: good.assetId, place_id: placeId },
+        { title: good.name, created_at_ms: c.at },
+        c.visit?.visit_id ?? null,
+        'held',
+      );
+      itemId = ids[0]!;
+    } else {
+      itemId = addPlain(c.city, who.resident_id, good.type, qty, c.visit?.visit_id ?? null, 'acquired');
+    }
+    const rawKernel = kernelItemOf(good.type);
+    const kernel =
+      rawKernel?.kind === 'wardrobe_asset'
+        ? good.assetId
+          ? { kind: 'wardrobe_asset', item: good.assetId }
+          : null
+        : rawKernel;
+    const ingredientId = ingredientIdOf(good.type);
+    const itemKey = `${orderId}:0`;
+    if (c.visit) {
+      outboxPurchase(c.city, c.visit, c.at, {
+        what: good.name,
+        yen: -total,
+        detail: {
+          order_id: orderId,
+          ...(c.receiptId ? { receipt_id: c.receiptId } : {}),
+          item_key: itemKey,
+          engine_item_id: itemId,
+          place: placeId,
+          sku: good.sku,
+          type: good.type,
+          qty,
+          unit_price_yen: good.priceYen,
+          ...(kernel ? { kernel } : {}),
+          ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+        },
+      });
+    }
+    const receiptItem = {
+      ...(c.receiptId ? { receipt_id: c.receiptId } : {}),
+      order_id: orderId,
+      item_key: itemKey,
+      engine_item_id: itemId,
+      sku: good.sku,
+      type: good.type,
+      qty,
+      unit_price_yen: good.priceYen,
+      total_yen: total,
+      ...(kernel ? { kernel } : {}),
+      ...(ingredientId ? { ingredient_id: ingredientId } : {}),
+    };
+    return {
+      status: 'completed',
+      order_id: orderId,
+      ...(c.visit && c.receiptId ? { receipt_id: c.receiptId } : {}),
+      ...(c.visit ? { item_key: itemKey } : {}),
+      ...(c.visit && kernel ? { kernel } : {}),
+      ...(c.visit && ingredientId ? { ingredient_id: ingredientId } : {}),
+      item: {
+        item_id: itemId,
+        type: good.type,
+        name: good.assetId ? good.name : itemName(good.type),
+        qty,
+        ...(good.assetId ? { instance: true } : {}),
+        ...(c.visit && kernel ? { kernel } : {}),
+        ...(c.visit && ingredientId ? { ingredient_id: ingredientId } : {}),
+      },
+      ...(c.visit ? { receipt_items: [receiptItem] } : {}),
+      paid_yen: total,
+      purse_yen: wallet(c.city, who.resident_id).balance,
+    };
+  },
+};
+
+// 4. consume
+interface ConsumeInput {
+  item_id: string;
+  item: string;
+  rawQty: unknown;
+}
+const consumeDef: ActionDef<ConsumeInput> = {
+  type: 'consume',
+  audience: 'both',
+  doc: docFor('consume', { summary: '消耗身上可食用的食品或饮品。', example: { type: 'consume', item: 'coffee', qty: 1 } }),
+  input: {
+    parse(raw) {
+      return {
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawQty: raw.qty,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input) return [];
+    const resolved = resolveHeldItemReadonly(c.city, who, input.item_id ?? '', input.item ?? '');
+    if (!resolved.ok) return [resolved.blocker];
+    const kind = itemType(resolved.type)?.kind;
+    if (kind !== 'food' && kind !== 'drink') {
+      return [blocker('not_edible', `${itemName(resolved.type)}不是吃的喝的。`)];
+    }
+    const qtyRes = checkQty(input.rawQty, 9);
+    if (!qtyRes.ok) return [qtyRes.blocker];
+    const rows = heldItems(c.city, who.resident_id).filter((i) =>
+      resolved.what.itemId ? i.item_id === resolved.what.itemId : i.type === resolved.what.type,
+    );
+    const total = rows.reduce((n, i) => n + i.quantity, 0);
+    if (rows.length === 0 || total < qtyRes.qty) {
+      return [blocker('not_enough_items', '你身上没有这么多。')];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const resolved = resolveHeldItemReadonly(c.city, who, input.item_id, input.item);
+    if (!resolved.ok) throw blockerToCityError(resolved.blocker);
+    const { what, type } = resolved;
+    const kind = itemType(type)?.kind;
+    const qty = parseQtyStrict(input.rawQty, 9);
+    const engineKind = kind === 'drink' ? 'drank' : 'ate';
+    const effectId = c.visit
+      ? bodyEffect(c.city, c.visit, c.at, { engine_kind: engineKind, engine_type: type, qty, kernel_effect: kernelEffectOf(engineKind, type) })
+      : undefined;
+    takeItems(c.city, who.resident_id, what, qty, c.visit?.visit_id ?? null, 'consumed', effectId ? { effectId } : {});
+    return { status: 'completed', consumed: { type, name: itemName(type), qty }, ...(effectId ? { effect_id: effectId } : {}) };
+  },
+};
+
+// 5. give
+interface GiveInput {
+  to: string;
+  item_id: string;
+  item: string;
+  rawQty: unknown;
+}
+const giveDef: ActionDef<GiveInput> = {
+  type: 'give',
+  audience: 'both',
+  doc: docFor('give', { summary: '把随身物品送给此刻同地点的另一位居民。', example: { type: 'give', to: 'res_target', item: 'cookie', qty: 1 } }),
+  input: {
+    parse(raw) {
+      return {
+        to: str(raw.to),
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawQty: raw.qty,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    if (!input) return [];
+    const placeId = who.place_id!;
+    const to = c.city.presentAt(placeId).find((x) => x.resident_id === (input.to ?? '') && x.resident_id !== who.resident_id);
+    if (!to) return [blocker('not_here', '对方不在这里。')];
+    const resolved = resolveHeldItemReadonly(c.city, who, input.item_id ?? '', input.item ?? '');
+    if (!resolved.ok) return [resolved.blocker];
+    const qtyRes = checkQty(input.rawQty, 9);
+    if (!qtyRes.ok) return [qtyRes.blocker];
+    const rows = heldItems(c.city, who.resident_id).filter((i) =>
+      resolved.what.itemId ? i.item_id === resolved.what.itemId : i.type === resolved.what.type,
+    );
+    const total = rows.reduce((n, i) => n + i.quantity, 0);
+    if (rows.length === 0 || total < qtyRes.qty) {
+      return [blocker('not_enough_items', '你身上没有这么多。')];
+    }
+    let left = qtyRes.qty;
+    for (const row of rows) {
+      if (left <= 0) break;
+      if (row.borrowed_from !== null) {
+        return [blocker('item_borrowed', '借来的东西不能转送给别人。')];
+      }
+      left -= Math.min(left, row.quantity);
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const to = c.city.presentAt(placeId).find((x) => x.resident_id === input.to && x.resident_id !== who.resident_id)!;
+    const resolved = resolveHeldItemReadonly(c.city, who, input.item_id, input.item);
+    if (!resolved.ok) throw blockerToCityError(resolved.blocker);
+    const qty = parseQtyStrict(input.rawQty, 9);
+    const theirs = to.origin === 'house' ? (openVisitOf(c.city, to.resident_id) ?? null) : null;
+    const moved = transferItems(c.city, who.resident_id, to.resident_id, resolved.what, qty, c.visit?.visit_id ?? null, theirs?.visit_id ?? null);
+    const gift = {
+      type: resolved.type,
+      name: itemName(resolved.type),
+      qty,
+      ...(moved.instanceItemId ? { item_id: moved.instanceItemId, instance: true } : {}),
+    };
+    c.city.emitTo([to.resident_id], 'gift_received', { from: card(who), item: gift, place: placeId }, c.at);
+    if (theirs && theirs.state === 'active') {
+      wake(c.city, theirs, 'gift_received', c.at, { from: { name: who.name }, item: gift, place: placeId });
+    }
+    return { status: 'completed', given: gift, to: card(to) };
+  },
+};
+
+// 6. read_item
+interface ReadItemInput {
+  item_id: string;
+  item: string;
+  rawTitle: unknown;
+  rawNote: unknown;
+}
+const readItemDef: ActionDef<ReadItemInput> = {
+  type: 'read_item',
+  audience: 'both',
+  doc: docFor('read_item', { summary: '阅读手上的文库本并可选写下书名与扉页批注。', example: { type: 'read_item', item: 'paperback', note: '窗边读完第一章，很安静。' } }),
+  input: {
+    parse(raw) {
+      return {
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawTitle: raw.title,
+        rawNote: raw.note,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    if (!input) return [];
+    const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'held');
+    if (!sel.ok) return [sel.blocker];
+    if (input.rawTitle !== undefined && typeof input.rawTitle !== 'string') {
+      return [blocker('bad_title', 'title 必须是字符串。', { code: 'BAD_REQUEST' })];
+    }
+    const held = heldItems(c.city, who.resident_id);
+    let row: ItemRow | undefined;
+    if (sel.what.itemId) {
+      row = held.find((i) => i.item_id === sel.what.itemId);
+      if (!row) return [blocker('not_enough_items', '你身上没有这本书。')];
+    } else {
+      const t = sel.what.type ?? '';
+      if (!t || !itemType(t)) {
+        return [blocker('no_such_item', '要说清楚是哪本书：item_id 或 item。', { code: 'BAD_REQUEST' })];
+      }
+      row = held.find((i) => i.type === t && i.instance === 0) ?? held.find((i) => i.type === t);
+      if (!row) return [blocker('not_enough_items', '你身上没有文库本。')];
+    }
+    if (row.type !== 'paperback') {
+      return [blocker('not_readable', `${itemName(row.type)}不支持写读书扉页批注，当前仅支持文库本。`)];
+    }
+    try {
+      cleanFlyleafInput(input.rawNote);
+    } catch (e) {
+      if (e instanceof CityError) {
+        return [blocker(e.reason ?? 'bad_note', e.message, { code: e.code })];
+      }
+      throw e;
+    }
+    if (typeof input.rawTitle === 'string') {
+      const cleanTitle = sanitizeSingleLineText(sanitizeUserText(input.rawTitle));
+      if ([...cleanTitle].length > 40) {
+        return [blocker('text_too_long', '书名最多 40 个字。', { code: 'BAD_REQUEST' })];
+      }
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'held');
+    if (!sel.ok) throw blockerToCityError(sel.blocker);
+    const annotated = annotatePaperback(
+      c.city,
+      who.resident_id,
+      sel.what,
+      {
+        ...(typeof input.rawTitle === 'string' ? { title: input.rawTitle } : {}),
+        ...(input.rawNote !== undefined ? { note: input.rawNote as string } : {}),
+        placeId,
+        residentName: who.name,
+        visitId: c.visit?.visit_id ?? null,
+      },
+      c.at,
+    );
+    return { status: 'completed', item: { ...annotated, name: itemName(annotated.type), instance: true } };
+  },
+};
+
+// 7. inspect_item（全局动作，不设 needs）
+type InspectItemInput =
+  | { mode: 'page'; scope: 'held' | 'locker'; offset: number; limit: number }
+  | { mode: 'single'; raw: string };
+
+const inspectItemDef: ActionDef<InspectItemInput> = {
+  type: 'inspect_item',
+  audience: 'both',
+  doc: docFor('inspect_item', { summary: '查看物品详情或分页清单。', example: { type: 'inspect_item', scope: 'held', offset: 0, limit: 10 } }),
+  input: {
+    parse(raw) {
+      if (raw.item_id === undefined && raw.item === undefined && (raw.offset !== undefined || raw.limit !== undefined || raw.scope !== undefined)) {
+        const scope = raw.scope === undefined ? 'held' : raw.scope;
+        if (scope !== 'held' && scope !== 'locker') throw cityBadRequest('scope 只能是 held 或 locker。', 'bad_scope');
+        const offset = raw.offset === undefined ? 0 : Number(raw.offset);
+        if (!Number.isInteger(offset) || offset < 0) throw cityBadRequest('offset 要是非负整数。', 'bad_offset');
+        const limit = raw.limit === undefined ? 10 : Number(raw.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw cityBadRequest('limit 要是 1 到 20 的整数。', 'bad_limit');
+        return { mode: 'page', scope, offset, limit };
+      }
+      const key = trimmedStr(raw.item_id) || trimmedStr(raw.item);
+      if (!key) throw cityBadRequest('inspect_item 需要传 item_id 或 item。', 'no_such_item');
+      return { mode: 'single', raw: key };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input || input.mode !== 'single') return [];
+    const raw = input.raw ?? '';
+    if (itemType(raw)) {
+      const held = heldItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const locker = lockerItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const p = who.place_id && !who.trip_id ? place(who.place_id) : undefined;
+      const cornerMode = bookCornerMode(p);
+      const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
+      const pick =
+        held.find((i) => i.instance === 1) ??
+        held[0] ??
+        locker.find((i) => i.instance === 1) ??
+        locker[0] ??
+        corner[0];
+      if (!pick) {
+        return [blocker('no_such_item', '找不到这件物品，或你无权查看详情。', { code: 'NOT_FOUND' })];
+      }
+      const res = inspectSingleItemReadonly(c.city, who, pick.item_id);
+      return res.ok ? [] : [res.blocker];
+    }
+    const res = inspectSingleItemReadonly(c.city, who, raw);
+    return res.ok ? [] : [res.blocker];
+  },
+  execute(c, who, input) {
+    if (input.mode === 'page') {
+      return {
+        status: 'completed',
+        ...cityItemsPage(c.city, who, input.scope, input.offset, input.limit, MAX_SELF_VIEW_BYTES - 128),
+      };
+    }
+    const raw = input.raw;
+    if (itemType(raw)) {
+      const held = heldItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const locker = lockerItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const p = who.place_id && !who.trip_id ? place(who.place_id) : undefined;
+      const cornerMode = bookCornerMode(p);
+      const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
+      const pick =
+        held.find((i) => i.instance === 1) ??
+        held[0] ??
+        locker.find((i) => i.instance === 1) ??
+        locker[0] ??
+        corner[0];
+      if (!pick) throw new CityError('NOT_FOUND', '找不到这件物品，或你无权查看详情。', 'no_such_item');
+      const res = inspectSingleItemReadonly(c.city, who, pick.item_id);
+      if (!res.ok) throw blockerToCityError(res.blocker);
+      return { status: 'completed', ...res.data };
+    }
+    const res = inspectSingleItemReadonly(c.city, who, raw);
+    if (!res.ok) throw blockerToCityError(res.blocker);
+    return { status: 'completed', ...res.data };
+  },
+};
+
+// 8. drift_book
+interface DriftBookInput {
+  item_id: string;
+  item: string;
+  rawNote: unknown;
+}
+const driftBookDef: ActionDef<DriftBookInput> = {
+  type: 'drift_book',
+  needs: 'book_corner',
+  audience: 'both',
+  doc: docFor('drift_book', { summary: '投入二手书架或漂流角。', example: { type: 'drift_book', item: 'paperback', note: '留给下一位翻开的人。' } }),
+  input: {
+    parse(raw) {
+      return {
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawNote: raw.note,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    if (input !== undefined) {
+      const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'held');
+      if (!sel.ok) return [sel.blocker];
+      const cap = findCapability(p, 'book_corner');
+      if (!cap) {
+        return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
+      }
+      if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
+        return [blocker('place_closed', `${p.name}现在不营业。`)];
+      }
+      const held = heldItems(c.city, who.resident_id);
+      const row = sel.what.itemId
+        ? held.find((i) => i.item_id === sel.what.itemId)
+        : held.find((i) => i.type === (sel.what.type ?? ''));
+      if (!row) return [blocker('not_enough_items', '你身上没有这本书。')];
+      if (row.type !== 'paperback') return [blocker('not_driftable', '只有文库本可以放上古书二手架或漂流角。')];
+      if (row.instance !== 1) return [blocker('not_annotated', '需要先读过或写过批注（instance = 1）的文库本才能漂流或卖入二手架。')];
+      if (row.origin_ref !== null) return [blocker('carried_from_home', '从家里带出来的物品不能放入漂流角。')];
+      if (row.borrowed_from !== null) return [blocker('item_borrowed', '借来的书不能转手或漂流。')];
+      try {
+        cleanFlyleafInput(input.rawNote);
+      } catch (e) {
+        if (e instanceof CityError) return [blocker(e.reason ?? 'bad_note', e.message, { code: e.code })];
+        throw e;
+      }
+      return [];
+    }
+    const cap = findCapability(p, 'book_corner');
+    if (!cap) {
+      return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
+    }
+    if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
+      return [blocker('place_closed', `${p.name}现在不营业。`)];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    const cap = findCapability(p, 'book_corner')!;
+    const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'held');
+    if (!sel.ok) throw blockerToCityError(sel.blocker);
+    const noteArg =
+      typeof input.rawNote === 'string'
+        ? input.rawNote
+        : input.rawNote === undefined
+          ? undefined
+          : (input.rawNote as string);
+    if (cap.mode === 'shelf') {
+      const res = driftBookToCorner(
+        c.city,
+        who.resident_id,
+        sel.what,
+        'shelf',
+        placeId,
+        who.name,
+        c.visit?.visit_id ?? null,
+        c.at,
+        noteArg,
+        BOOK_SHELF_RESALE_YEN,
+      );
+      ledger(
+        c.city,
+        `shelf_sell:${res.item_id}:${c.city.id('tx')}`,
+        'shelf_sell',
+        '古书寄售',
+        [
+          [SHOPS, -BOOK_SHELF_BUYBACK_YEN],
+          [purseOf(who.resident_id), BOOK_SHELF_BUYBACK_YEN],
+        ],
+        c.visit?.visit_id ?? null,
+      );
+      if (c.visit) {
+        outboxPurchase(c.city, c.visit, c.at, { what: '古书寄售', yen: BOOK_SHELF_BUYBACK_YEN, detail: { place: placeId, item_id: res.item_id } });
+      }
+      return {
+        status: 'completed',
+        mode: 'shelf',
+        item: { ...res, name: itemName(res.type), instance: true, resale_yen: BOOK_SHELF_RESALE_YEN },
+        received_yen: BOOK_SHELF_BUYBACK_YEN,
+        purse_yen: wallet(c.city, who.resident_id).balance,
+      };
+    }
+    const res = driftBookToCorner(
+      c.city,
+      who.resident_id,
+      sel.what,
+      'drift',
+      placeId,
+      who.name,
+      c.visit?.visit_id ?? null,
+      c.at,
+      noteArg,
+    );
+    return { status: 'completed', mode: 'drift', item: { ...res, name: itemName(res.type), instance: true } };
+  },
+};
+
+// 9. take_book
+interface TakeBookInput {
+  raw: string;
+}
+function resolveCornerBookId(
+  c: CityService,
+  mode: 'shelf' | 'drift',
+  placeId: string,
+  raw: string,
+): { ok: true; itemId: string } | { ok: false; blocker: Blocker } {
+  if (!itemType(raw)) return { ok: true, itemId: raw };
+  const matches = cornerBooksAt(c, mode, placeId, 5).filter((b) => b.type === raw);
+  if (matches.length === 1) return { ok: true, itemId: matches[0]!.item_id };
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      blocker: blocker('ambiguous_item', `架上有 ${matches.length} 本${itemName(raw)}，请指定具体的 item_id。`, {
+        code: 'BAD_REQUEST',
+        data: {
+          candidates: matches.map((b) => b.item_id),
+          example: { type: 'take_book', item_id: matches[0]!.item_id },
+        },
+      }),
+    };
+  }
+  return { ok: true, itemId: raw };
+}
+
+const takeBookDef: ActionDef<TakeBookInput> = {
+  type: 'take_book',
+  needs: 'book_corner',
+  audience: 'both',
+  doc: docFor('take_book', { summary: '淘取二手书或漂流书。', example: { type: 'take_book', item_id: 'it_book001' } }),
+  input: {
+    parse(raw) {
+      return { raw: trimmedStr(raw.item_id) || trimmedStr(raw.item) };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    if (input !== undefined && !input.raw) {
+      return [blocker('no_such_item', 'take_book 需要传 item_id。', { code: 'BAD_REQUEST' })];
+    }
+    const cap = findCapability(p, 'book_corner');
+    if (!cap) {
+      return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以淘取漂流文库本。')];
+    }
+    if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
+      return [blocker('place_closed', `${p.name}现在不营业。`)];
+    }
+    if (!input) return [];
+    const resolved = resolveCornerBookId(c.city, cap.mode, placeId, input.raw ?? '');
+    if (!resolved.ok) return [resolved.blocker];
+    const row = c.city.db.get<ItemRow & Row>(
+      'SELECT * FROM items WHERE item_id = ? AND state = ? AND shelf_place_id = ? AND quantity = 1',
+      resolved.itemId,
+      cap.mode,
+      placeId,
+    );
+    if (!row) {
+      return [
+        blocker('no_such_item', cap.mode === 'shelf' ? '二手架上已经没有这本书了。' : '架上已经没有这本书了。', {
+          code: 'NOT_FOUND',
+        }),
+      ];
+    }
+    if (cap.mode === 'shelf') {
+      const price = Number(row.shelf_price_yen ?? BOOK_SHELF_RESALE_YEN);
+      const can = spendable(c.city, who);
+      if (can.yen < price) {
+        if (wallet(c.city, who.resident_id).available >= price) {
+          return [
+            blocker(
+              'return_fare_reserved',
+              `买了就回不了家：这要 ¥${price}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+              {
+                data: {
+                  price_yen: price,
+                  return_reserve_yen: can.returnReserveYen,
+                  spendable_yen: can.yen,
+                },
+              },
+            ),
+          ];
+        }
+        return [
+          blocker('insufficient_funds', `钱不够：这要 ¥${price}，你能花的只有 ¥${can.yen}。`, {
+            data: { price_yen: price, spendable_yen: can.yen },
+          }),
+        ];
+      }
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    const cap = findCapability(p, 'book_corner')!;
+    const resolved = resolveCornerBookId(c.city, cap.mode, placeId, input.raw);
+    if (!resolved.ok) throw blockerToCityError(resolved.blocker);
+    const itemId = resolved.itemId;
+    if (cap.mode === 'shelf') {
+      const taken = takeBookFromCorner(c.city, who.resident_id, itemId, 'shelf', placeId, c.visit?.visit_id ?? null, c.at);
+      const price = taken.priceYen;
+      const txKey = `shelf_buy:${itemId}:${c.city.id('tx')}`;
+      ledger(c.city, txKey, 'purchase', '古书二手架', [[purseOf(who.resident_id), -price], [SHOPS, price]], c.visit?.visit_id ?? null);
+      if (c.visit) outboxPurchase(c.city, c.visit, c.at, { what: '古书二手架', yen: -price, detail: { place: placeId, item_id: itemId } });
+      return {
+        status: 'completed',
+        mode: 'shelf',
+        item: { item_id: taken.row.item_id, type: taken.row.type, name: itemName(taken.row.type), instance: true },
+        paid_yen: price,
+        purse_yen: wallet(c.city, who.resident_id).balance,
+      };
+    }
+    const taken = takeBookFromCorner(c.city, who.resident_id, itemId, 'drift', placeId, c.visit?.visit_id ?? null, c.at);
+    return {
+      status: 'completed',
+      mode: 'drift',
+      item: { item_id: taken.row.item_id, type: taken.row.type, name: itemName(taken.row.type), instance: true },
+    };
+  },
+};
+
+// 10. store_locker（按 locker.scope 分流：station vs home）
+const storeLockerDef: ActionDef<StoreLockerInput> = {
+  type: 'store_locker',
+  needs: 'locker',
+  audience: 'both',
+  doc: docFor('store_locker', { summary: '存入车站储物柜。', example: { type: 'store_locker', item: 'notebook', qty: 1 } }),
+  input: {
+    parse(raw) {
+      return {
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawQty: raw.qty,
+        rawRecipientId: raw.recipient_id,
+        rawVoucher: raw.voucher,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const cap = findCapability(place(placeId), 'locker');
+    if (!cap) return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
+    return preflightLockerByScope(cap.scope, 'store', c, who, placeId, input);
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const cap = findCapability(place(placeId), 'locker')!;
+    return executeLockerByScope(cap.scope, 'store', c, who, placeId, input);
+  },
+};
+
+// 11. take_locker（按 locker.scope 分流：station vs home）
+const takeLockerDef: ActionDef<TakeLockerInput> = {
+  type: 'take_locker',
+  needs: 'locker',
+  audience: 'both',
+  doc: docFor('take_locker', { summary: '从储物柜取出物品。', example: { type: 'take_locker', item: 'notebook', qty: 1 } }),
+  input: {
+    parse(raw) {
+      return {
+        voucher: trimmedStr(raw.voucher),
+        deposit_id: trimmedStr(raw.deposit_id),
+        item_id: trimmedStr(raw.item_id),
+        item: trimmedStr(raw.item),
+        rawQty: raw.qty,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const cap = findCapability(place(placeId), 'locker');
+    if (!cap) return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
+    return preflightLockerByScope(cap.scope, 'take', c, who, placeId, input);
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const cap = findCapability(place(placeId), 'locker')!;
+    return executeLockerByScope(cap.scope, 'take', c, who, placeId, input);
+  },
+};
+
+// 12. stamp_station
+type EmptyInput = Record<string, never>;
+const stampStationDef: ActionDef<EmptyInput> = {
+  type: 'stamp_station',
+  needs: 'stamp_desk',
+  audience: 'both',
+  doc: docFor('stamp_station', { summary: '在开放车站大厅加盖纪念章。', example: { type: 'stamp_station' } }),
+  input: {
+    parse() {
+      return {};
+    },
+  },
+  preflight(_c, who) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const p = place(placeId);
+    if (!placeHasCapability(p, 'stamp_desk') || !stationStampAtPlace(placeId)) {
+      return [blocker('not_at_stamp_desk', '这里没有车站印章台，请先前往开放车站的大厅。')];
+    }
+    return [];
+  },
+  execute(c, who) {
+    return stampAtStation(c.city, who, who.place_id!, c.at, c.visit?.visit_id ?? null);
+  },
+};
+
+// 13. leave_trace
+interface LeaveTraceInput {
+  text: unknown;
+  reply_to: unknown;
+}
+const leaveTraceDef: ActionDef<LeaveTraceInput> = {
+  type: 'leave_trace',
+  needs: 'trace_spot',
+  audience: 'both',
+  doc: docFor('leave_trace', { summary: '在留言簿或寄语牌留痕。', example: { type: 'leave_trace', text: '傍晚的露台微风很舒服。' } }),
+  input: {
+    parse(raw) {
+      return { text: raw.text, reply_to: raw.reply_to };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightLeaveTrace(c.city, who, input, c.at);
+    return issue ? [blocker(issue.reason, issue.say, { code: issue.code })] : [];
+  },
+  execute(c, who, input) {
+    return doLeaveTrace(c.city, who, { text: input.text, reply_to: input.reply_to }, c.at, c.visit);
+  },
+};
+
+// 14. update_profile（全局动作，不设 needs）
+interface UpdateProfileInput {
+  name?: unknown;
+  bio?: unknown;
+}
+const updateProfileDef: ActionDef<UpdateProfileInput> = {
+  type: 'update_profile',
+  audience: 'both',
+  doc: docFor('update_profile', { summary: '更新自己的城内显示名或一句话简介。', example: { type: 'update_profile', bio: '喜欢逛书店和喝手冲的旅人。' } }),
+  input: {
+    parse(raw) {
+      return {
+        ...(raw.name !== undefined ? { name: raw.name } : {}),
+        ...(raw.bio !== undefined ? { bio: raw.bio } : {}),
+      };
+    },
+  },
+  preflight(c, who, input) {
+    if (c.visit) {
+      return [blocker('house_profile_managed', '小屋室友的显示名和简介由家里同步，不在城里修改。')];
+    }
+    const issue = preflightUpdateProfile(c.city, who, input);
+    if (!issue) return [];
+    return [blocker(issue.reason, issue.say, { code: issue.code, ...(issue.data ? { data: issue.data } : {}) })];
+  },
+  execute(c, who, input) {
+    const profile = updateResidentProfile(c.city, who, { name: input.name, bio: input.bio });
+    return { status: 'completed', profile };
+  },
+};
+
+// 15. feedback（全局动作，不设 needs）
+interface FeedbackActionInput {
+  category?: unknown;
+  text?: unknown;
+}
+const feedbackDef: ActionDef<FeedbackActionInput> = {
+  type: 'feedback',
+  audience: 'both',
+  doc: docFor('feedback', { summary: '提交城市反馈。', example: { type: 'feedback', category: 'suggestion', text: '希望书店傍晚也能看到推荐书单。' } }),
+  input: {
+    parse(raw) {
+      return { category: raw.category, text: raw.text };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input) return [];
+    const submitter = feedbackSubmitterOf(c.city, who, c.visit?.visit_id ?? null);
+    const issue = preflightFeedback(c.city, submitter, input, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    const submitter = feedbackSubmitterOf(c.city, who, c.visit?.visit_id ?? null);
+    const channel = c.visit ? 'bridge' : feedbackChannelOf(who);
+    return { ...recordFeedback(c.city, submitter, { category: input.category, text: input.text }, channel, c.at) };
+  },
+};
+
+// 16. do（仅桥上室友；V2.1 不挂 activities 能力，沿用 BRIDGE_ACTIVITIES 数据）
+interface BridgeDoInput {
+  activity: string;
+  rawMinutes: unknown;
+}
+const doDef: ActionDef<BridgeDoInput> = {
+  type: 'do',
+  audience: 'house',
+  doc: {
+    summary: '在支持对应活动的地点执行一次桥上日常活动（仅常驻居民外出访问通道可用）。',
+    example: { type: 'do', activity: 'stroll', minutes: 20 },
+  },
+  input: {
+    parse(raw) {
+      return { activity: trimmedStr(raw.activity), rawMinutes: raw.minutes };
+    },
+  },
+  preflight(c, who, input) {
+    const tr = checkInTransit(who);
+    if (tr) return [tr];
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    if (!input) {
+      if (bridgeActivitiesAtPlace(placeId).length === 0) {
+        return [blocker('activity_not_available', `在${p.name}没有可做的活动。`, { data: { place: placeId } })];
+      }
+      const open = placeOpen(c.city, p, c.at);
+      if (!open.open) {
+        return [
+          blocker(
+            open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
+            open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+          ),
+        ];
+      }
+      return [];
+    }
+    const spec = input.activity ? findBridgeActivity(input.activity) : undefined;
+    if (!spec) return [blocker('unknown_activity', '不认识这个活动。', { code: 'BAD_REQUEST' })];
+    if (input.rawMinutes !== undefined) {
+      if (typeof input.rawMinutes !== 'number' || !Number.isInteger(input.rawMinutes) || input.rawMinutes < 1 || input.rawMinutes > 240) {
+        return [blocker('bad_duration', 'minutes 要是 1 到 240 的整数。', { code: 'BAD_REQUEST' })];
+      }
+    }
+    if (!spec.places.includes(placeId)) {
+      return [
+        blocker('activity_not_available', `在${p.name}不能做「${spec.label}」。`, {
+          data: { place: placeId, activity: spec.id },
+        }),
+      ];
+    }
+    const open = placeOpen(c.city, p, c.at);
+    if (!open.open) {
+      return [
+        blocker(
+          open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
+          open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+        ),
+      ];
+    }
+    const costYen = spec.costYen;
+    if (costYen > 0) {
+      const can = spendable(c.city, who);
+      if (can.yen < costYen) {
+        if (wallet(c.city, who.resident_id).available >= costYen) {
+          return [
+            blocker(
+              'return_fare_reserved',
+              `花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+              {
+                data: {
+                  price_yen: costYen,
+                  return_reserve_yen: can.returnReserveYen,
+                  spendable_yen: can.yen,
+                },
+              },
+            ),
+          ];
+        }
+        return [
+          blocker('insufficient_funds', `钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, {
+            data: { price_yen: costYen, spendable_yen: can.yen },
+          }),
+        ];
+      }
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const visit = c.visit!;
+    const placeId = who.place_id!;
+    const p = place(placeId)!;
+    const spec = findBridgeActivity(input.activity)!;
+    const minutes = typeof input.rawMinutes === 'number' ? input.rawMinutes : spec.defaultMinutes;
+    const costYen = spec.costYen;
+    const activityId = c.city.id('act');
+    if (costYen > 0) {
+      ledger(
+        c.city,
+        `activity:${activityId}:fee`,
+        'activity_fee',
+        spec.label,
+        [[purseOf(who.resident_id), -costYen], [SHOPS, costYen]],
+        visit.visit_id,
+      );
+      outboxPurchase(c.city, visit, c.at, {
+        what: spec.label,
+        yen: -costYen,
+        detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
+      });
+    }
+    outboxActivityDone(c.city, visit, c.at, {
+      activity_id: activityId,
+      activity: spec.id,
+      label: spec.label,
+      place: placeId,
+      place_name: p.name,
+      minutes,
+      ...(costYen > 0 ? { paid_yen: costYen } : {}),
+    });
+    return {
+      status: 'completed',
+      activity_id: activityId,
+      activity: spec.id,
+      label: spec.label,
+      place: placeId,
+      minutes,
+      paid_yen: costYen,
+      purse_yen: wallet(c.city, who.resident_id).balance,
+    };
+  },
+};
+
+// 17. go_home（仅桥上室友）
+const goHomeDef: ActionDef<EmptyInput> = {
+  type: 'go_home',
+  audience: 'house',
+  doc: docFor('go_home', { summary: '仅常驻居民外出访问通道可用的返程动作。', example: { type: 'go_home' } }),
+  input: {
+    parse() {
+      return {};
+    },
+  },
+  preflight() {
+    return [];
+  },
+  execute(c) {
+    const visit = c.visit!;
+    return {
+      status: 'accepted',
+      returning: beginReturn(c.city, visit, 'self', c.at) || visitById(c.city, visit.visit_id)?.state === 'returning',
+    };
+  },
+};
+
+// 18. open_table
+interface OpenTableInput {
+  game: string;
+  options: Record<string, unknown>;
+}
+const openTableDef: ActionDef<OpenTableInput> = {
+  type: 'open_table',
+  needs: 'game_tables',
+  audience: 'both',
+  doc: docFor('open_table', { summary: '在支持牌桌的场所未入座时开一桌游戏。', example: { type: 'open_table', game: 'liars_dice' } }),
+  input: {
+    parse(raw) {
+      const options =
+        raw.options && typeof raw.options === 'object' && !Array.isArray(raw.options)
+          ? (raw.options as Record<string, unknown>)
+          : {};
+      return { game: trimmedStr(raw.game) || 'liars_dice', options };
+    },
+  },
+  preflight(c, who, input) {
+    const venue = checkVenueCapability(who, 'game_tables');
+    if (!venue.ok) return [venue.blocker];
+    if (getActiveVenueSeat(c.city, who.resident_id)) {
+      return [blocker('already_seated', '你已经坐在一张牌桌上了，先退出当前牌桌再开新桌。')];
+    }
+    if (!input) return [];
+    const cap = findCapability(venue.placeObj, 'game_tables')!;
+    const game = input.game ?? 'liars_dice';
+    if (!cap.games.includes(game)) {
+      const supported = cap.games.map((g) => GAME_LABELS[g] ?? g).join('、');
+      return [blocker('unsupported_game', `桌游茶屋目前支持：${supported}。`, { code: 'BAD_REQUEST' })];
+    }
+    const def = venueGameDef(game);
+    const parsed = def.optionsSchema.safeParse(input.options ?? {});
+    if (!parsed.success) {
+      return [
+        blocker(
+          'invalid_options',
+          `牌桌选项无效：${parsed.error.issues.map((i) => i.message).join('；')}`,
+          { code: 'BAD_REQUEST' },
+        ),
+      ];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const def = venueGameDef(input.game);
+    const parsed = def.optionsSchema.parse(input.options);
+    return executeOpenTableAt(c.city, who, placeId, input.game, parsed, c.at);
+  },
+};
+
+// 19. join_table
+interface JoinTableInput {
+  table_id: string;
+}
+const joinTableDef: ActionDef<JoinTableInput> = {
+  type: 'join_table',
+  needs: 'game_tables',
+  audience: 'both',
+  doc: docFor('join_table', { summary: '在桌游茶屋加入凑桌中的牌桌。', example: { type: 'join_table', table_id: 'tbl_001' } }),
+  input: {
+    parse(raw) {
+      return { table_id: trimmedStr(raw.table_id) };
+    },
+  },
+  preflight(c, who, input) {
+    const venue = checkVenueCapability(who, 'game_tables');
+    if (!venue.ok) return [venue.blocker];
+    if (getActiveVenueSeat(c.city, who.resident_id)) {
+      return [blocker('already_seated', '你已经坐在一张牌桌上了。')];
+    }
+    if (!input) return [];
+    const requestedId = input.table_id ?? '';
+    let table = requestedId ? getVenueTable(c.city, requestedId) : undefined;
+    if (!requestedId) {
+      const forming = listFormingVenueTablesAt(c.city, venue.placeId);
+      if (forming.length === 1) table = forming[0];
+      else if (forming.length > 1) {
+        return [blocker('ambiguous_table', '茶屋里有多张凑桌中的牌桌，请指定 table_id。', { code: 'BAD_REQUEST' })];
+      }
+    }
+    if (!table || table.place_id !== venue.placeId) {
+      return [blocker('no_such_table', '没有这张牌桌。', { code: 'NOT_FOUND' })];
+    }
+    if (table.status !== 'forming') {
+      return [blocker('table_not_forming', '这张牌桌已经开局或结束了。')];
+    }
+    const def = venueGameDef(table.game_type);
+    const seats = listActiveVenueSeats(c.city, table.table_id);
+    if (seats.length >= def.maxPlayers) {
+      return [blocker('table_full', '这张牌桌已经满员了。')];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const placeId = who.place_id!;
+    const table = input.table_id
+      ? getVenueTable(c.city, input.table_id)!
+      : listFormingVenueTablesAt(c.city, placeId)[0]!;
+    return executeJoinTableAt(c.city, who, table, c.at);
+  },
+};
+
+// 20. start_table
+interface StartTableInput {
+  table_id: string;
+}
+const startTableDef: ActionDef<StartTableInput> = {
+  type: 'start_table',
+  needs: 'game_tables',
+  audience: 'both',
+  doc: docFor('start_table', { summary: '在桌游茶屋已入座且人数满足条件时开局。', example: { type: 'start_table' } }),
+  input: {
+    parse(raw) {
+      return { table_id: trimmedStr(raw.table_id) };
+    },
+  },
+  preflight(c, who, input) {
+    const venue = checkVenueCapability(who, 'game_tables');
+    if (!venue.ok) return [venue.blocker];
+    const mySeat = getActiveVenueSeat(c.city, who.resident_id);
+    const tableId = (input?.table_id ?? '') || mySeat?.table_id || '';
+    if (!tableId) {
+      return [blocker('not_seated', '你当前不在任何牌桌上，请先开桌或入座。')];
+    }
+    const table = getVenueTable(c.city, tableId);
+    if (!table || table.place_id !== venue.placeId) {
+      return [blocker('no_such_table', '没有这张牌桌。', { code: 'NOT_FOUND' })];
+    }
+    if (table.status !== 'forming') {
+      return [blocker('table_not_forming', '这张牌桌不在等待开局状态。')];
+    }
+    const seats = listActiveVenueSeats(c.city, table.table_id);
+    if (!seats.some((s) => s.resident_id === who.resident_id)) {
+      return [blocker('not_seated', '只有同桌在座的人才能开局。')];
+    }
+    for (const s of seats) {
+      const p = c.city.mustResident(s.resident_id);
+      if (p.in_city !== 1 || p.trip_id || p.place_id !== table.place_id) {
+        return [blocker('player_not_at_venue', `${p.name}已经不在茶屋里了。`)];
+      }
+    }
+    const checkErr = checkVenueTableStart(c.city, table, seats);
+    if (checkErr !== null) {
+      return [blocker('cannot_start_table', checkErr)];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const mySeat = getActiveVenueSeat(c.city, who.resident_id);
+    const tableId = input.table_id || mySeat!.table_id;
+    const table = getVenueTable(c.city, tableId)!;
+    return executeStartTableAt(c.city, table, c.at);
+  },
+};
+
+// 21. game_act
+interface GameActInput {
+  table_id: string;
+  rawInput: Record<string, unknown>;
+  actionName: string;
+}
+const gameActDef: ActionDef<GameActInput> = {
+  type: 'game_act',
+  needs: 'game_tables',
+  audience: 'both',
+  doc: docFor('game_act', { summary: '在茶屋进行中的牌桌提交游戏动作。', example: { type: 'game_act', input: { action: 'challenge' } } }),
+  input: {
+    parse(raw) {
+      const rawInput =
+        raw.input && typeof raw.input === 'object' && !Array.isArray(raw.input)
+          ? (raw.input as Record<string, unknown>)
+          : raw;
+      const actionName = trimmedStr(rawInput.game_action ?? rawInput.move ?? rawInput.action);
+      return {
+        table_id: trimmedStr(raw.table_id),
+        rawInput,
+        actionName,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const venue = checkVenueCapability(who, 'game_tables');
+    if (!venue.ok) return [venue.blocker];
+    const mySeat = getActiveVenueSeat(c.city, who.resident_id);
+    const tableId = (input?.table_id ?? '') || mySeat?.table_id || '';
+    if (!mySeat || mySeat.table_id !== tableId) {
+      return [blocker('not_seated', '你当前不在进行中的牌桌上。')];
+    }
+    const table = getVenueTable(c.city, tableId);
+    if (!table || table.status !== 'running' || !table.record_json) {
+      return [blocker('table_not_running', '这张牌桌没有在进行中。')];
+    }
+    if (mySeat.game_seat === null) {
+      return [blocker('no_seat', '座位还没有分配。')];
+    }
+    if (input !== undefined && (!input.actionName || input.actionName === 'game_act')) {
+      return [blocker('missing_game_action', '请指定游戏动作。', { code: 'BAD_REQUEST' })];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const mySeat = getActiveVenueSeat(c.city, who.resident_id)!;
+    const table = getVenueTable(c.city, input.table_id || mySeat.table_id)!;
+    return executeGameActAt(c.city, table, mySeat.game_seat!, input.rawInput, input.actionName, c.at);
+  },
+};
+
+// 22. leave_table（不设 needs：离座只看是否入座，与旧实现一致）
+const leaveTableDef: ActionDef<EmptyInput> = {
+  type: 'leave_table',
+  audience: 'both',
+  doc: docFor('leave_table', { summary: '退出当前在座的牌桌。', example: { type: 'leave_table' } }),
+  input: {
+    parse() {
+      return {};
+    },
+  },
+  preflight(c, who) {
+    if (!getActiveVenueSeat(c.city, who.resident_id)) {
+      return [blocker('not_seated', '你当前不在任何牌桌上。')];
+    }
+    return [];
+  },
+  execute(c, who) {
+    const seat = getActiveVenueSeat(c.city, who.resident_id)!;
+    return executeLeaveTable(c.city, who, seat.table_id, c.at);
+  },
+};
+
+// 23. auction_bid
+interface AuctionBidInput {
+  auction_id: string;
+  rawYen: unknown;
+}
+function resolveAuctionReadonly(
+  c: CityService,
+  who: CityResident,
+  auctionId: string,
+  at: number,
+): { ok: true; auction: VenueAuctionRow } | { ok: false; blocker: Blocker } {
+  const defaultPlace = defaultVenuePlaceId('auction_house');
+  if (auctionId) {
+    let auction = getVenueAuction(c, auctionId);
+    if (!auction) {
+      // 只读预览每日场次：若尚未生成但恰好命中本时段固定场次，无需写库即可预检
+      const preview = previewDailyAuctionAt(c, defaultPlace, at);
+      if (preview && preview.auction_id === auctionId) auction = preview;
+    }
+    if (!auction) {
+      return { ok: false, blocker: blocker('no_such_auction', '没有这场旧物竞拍会。', { code: 'NOT_FOUND' }) };
+    }
+    if (who.in_city !== 1) return { ok: false, blocker: blocker('not_in_city', '你现在不在城里。') };
+    if (who.trip_id || !who.place_id) return { ok: false, blocker: blocker('in_transit', '你还在路上，到了再说。') };
+    if (who.place_id !== auction.place_id) {
+      return {
+        ok: false,
+        blocker: blocker('not_at_venue', '必须先来到同一间桌游茶屋内才能参与。', {
+          data: { required_place: auction.place_id, current_place: who.place_id },
+        }),
+      };
+    }
+    return { ok: true, auction };
+  }
+
+  const venue = checkVenueCapability(who, 'auction_house');
+  if (!venue.ok) return venue;
+  const openList = listOpenVenueAuctionsAt(c, venue.placeId, at);
+  if (openList.length === 1) return { ok: true, auction: openList[0]! };
+  if (openList.length > 1) {
+    return { ok: false, blocker: blocker('ambiguous_auction', '当前有多场竞拍，请指定 auction_id。', { code: 'BAD_REQUEST' }) };
+  }
+  const preview = previewDailyAuctionAt(c, venue.placeId, at);
+  if (preview) return { ok: true, auction: preview };
+  return { ok: false, blocker: blocker('no_such_auction', '没有这场旧物竞拍会。', { code: 'NOT_FOUND' }) };
+}
+
+const auctionBidDef: ActionDef<AuctionBidInput> = {
+  type: 'auction_bid',
+  needs: 'auction_house',
+  audience: 'both',
+  doc: docFor('auction_bid', { summary: '在桌游茶屋对开放中的旧物密封竞拍出价。', example: { type: 'auction_bid', yen: 500 } }),
+  input: {
+    parse(raw) {
+      return { auction_id: trimmedStr(raw.auction_id), rawYen: raw.yen };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input) {
+      const venue = checkVenueCapability(who, 'auction_house');
+      return venue.ok ? [] : [venue.blocker];
+    }
+    const res = resolveAuctionReadonly(c.city, who, input.auction_id ?? '', c.at);
+    if (!res.ok) return [res.blocker];
+    const auction = res.auction;
+    if (auction.status !== 'open' || c.at < auction.opens_at || c.at >= auction.closes_at) {
+      return [blocker('auction_closed', '这场旧物竞拍会已截标或尚未开场。')];
+    }
+    const bidYen = input.rawYen;
+    if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {
+      return [
+        blocker('invalid_bid', `出价必须是不少于起拍价 ¥${auction.reserve_yen} 的正整数日元。`, { code: 'BAD_REQUEST' }),
+      ];
+    }
+    if (getActiveVenueBid(c.city, auction.auction_id, who.resident_id)) {
+      return [blocker('already_bid', '密封竞拍每人每场只能出价一次，不可修改。')];
+    }
+    const can = spendable(c.city, who);
+    if (can.yen < bidYen) {
+      if (wallet(c.city, who.resident_id).available >= bidYen) {
+        return [
+          blocker(
+            'return_fare_reserved',
+            `出价后就回不了家：出价 ¥${bidYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            { data: { bid_yen: bidYen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen } },
+          ),
+        ];
+      }
+      return [
+        blocker('insufficient_funds', `钱不够：出价 ¥${bidYen}，你能花的只有 ¥${can.yen}。`, {
+          data: { bid_yen: bidYen, spendable_yen: can.yen },
+        }),
+      ];
+    }
+    return [];
+  },
+  execute(c, who, input) {
+    const res = resolveAuctionReadonly(c.city, who, input.auction_id, c.at);
+    if (!res.ok) throw blockerToCityError(res.blocker);
+    return executeAuctionBidAt(c.city, who, res.auction.place_id, res.auction.auction_id, input.rawYen as number, c.at, c.visit);
+  },
+};
+
+// 24. auction_view（全局动作，不设 needs）
+interface AuctionViewInput {
+  auction_id: string;
+}
+const auctionViewDef: ActionDef<AuctionViewInput> = {
+  type: 'auction_view',
+  audience: 'both',
+  doc: docFor('auction_view', { summary: '查看指定 auction_id 或茶屋近期竞拍场次。', example: { type: 'auction_view' } }),
+  input: {
+    parse(raw) {
+      return { auction_id: trimmedStr(raw.auction_id) };
+    },
+  },
+  preflight() {
+    return [];
+  },
+  execute(c, who, input) {
+    return executeAuctionViewAt(c.city, who, input.auction_id, c.at);
+  },
+};
+
+// ───────────────────────── 注册表与四步 perform ─────────────────────────
+
+/** 全量 24 个动作定义清单。 */
+export const ACTION_DEFS: readonly ActionDef<any>[] = [
+  travelDef,
+  sayDef,
+  buyDef,
+  consumeDef,
+  giveDef,
+  readItemDef,
+  inspectItemDef,
+  driftBookDef,
+  takeBookDef,
+  storeLockerDef,
+  takeLockerDef,
+  stampStationDef,
+  leaveTraceDef,
+  updateProfileDef,
+  feedbackDef,
+  doDef,
+  goHomeDef,
+  openTableDef,
+  joinTableDef,
+  startTableDef,
+  gameActDef,
+  leaveTableDef,
+  auctionBidDef,
+  auctionViewDef,
+];
+
+/** 按动作 type 索引的能力注册表。 */
+export const ACTION_REGISTRY: ReadonlyMap<string, ActionDef<any>> = new Map(ACTION_DEFS.map((d) => [d.type, d]));
+
+export function getActionDef(type: string): ActionDef<any> | undefined {
+  return ACTION_REGISTRY.get(type);
+}
+
+/**
+ * 能力注册表四步执行（V2.1 / AD-1）：
+ *  1. 查定义（do / go_home 仅对桥上室友存在，外部 bot 查不到且报错不暴露）；
+ *  2. 校验入参（含别名与默认值）；
+ *  3. 带完整入参跑只读 preflight（有阻断则抛对应 CityError，默认 PRECONDITION_FAILED）；
+ *  4. 在 c.commit() 单事务内执行 execute。
+ */
+export function performViaRegistry(
+  c: CityService,
+  r: CityResident,
+  action: unknown,
+  at: number,
+  visit: VisitRow | null,
+  subject: string,
+  receiptId?: string,
+): Record<string, unknown> {
+  if (!action || typeof action !== 'object' || Array.isArray(action)) {
+    throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
+  }
+  const a = action as Record<string, unknown>;
+  const type = typeof a.type === 'string' ? a.type : '';
+
+  // 1) 查定义：house 专属动作（do、go_home）对外部 bot 视作不存在
+  const def = ACTION_REGISTRY.get(type);
+  if (!def || (def.audience === 'house' && !visit)) {
+    throw unknownActionError(c, visit !== null);
+  }
+
+  const ctx: ActionContext = {
+    city: c,
+    at,
+    visit,
+    subject,
+    ...(receiptId !== undefined ? { receiptId } : {}),
+  };
+
+  // 2) 校验入参
+  const parsed = def.input.parse(a, ctx, r);
+
+  // 3) 带完整入参跑只读 preflight
+  const blockers = def.preflight(ctx, r, parsed);
+  if (blockers.length > 0) {
+    // 兼容旧 doStartTable()：仅在实际执行入口走到旧开局校验失败（cannot_start_table）时，
+    // 保留旧路径在 sharedRunner.create() 前分配 gameId 的随机源推进，确保同一种子下后续回执逐字节一致；
+    // preflight() 本身维持纯只读，直接调用绝不消耗随机源。
+    if (def.type === 'start_table' && blockers[0]!.reason === 'cannot_start_table') {
+      c.id('vg');
+    }
+    throw blockerToCityError(blockers[0]!);
+  }
+
+  // 4) 在 commit 里 execute（嵌套调用自动并入外层事务）
+  return c.commit(() => def.execute(ctx, r, parsed));
+}

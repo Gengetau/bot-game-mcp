@@ -55,6 +55,7 @@ export interface CityTestOpts {
   params?: Record<string, unknown>;
   takeout?: { enabled?: boolean };
   ownerDates?: { enabled?: boolean };
+  capabilityRegistry?: { enabled?: boolean };
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -124,6 +125,11 @@ export class CityTest {
 export function makeCity(opts: CityTestOpts = {}): CityTest {
   const clock = opts.clock ?? new FakeClock();
   if (!opts.clock) clock.t = opts.at ?? T0;
+  const envCapReg =
+    process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true';
+  const hasExplicitCapReg =
+    opts.capabilityRegistry !== undefined ||
+    (opts.params !== undefined && 'capabilityRegistryEnabled' in opts.params);
   const c = createCity({
     dbPath: opts.dbPath ?? ':memory:',
     now: clock.now,
@@ -133,6 +139,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     ...(opts.params ? { params: opts.params } : {}),
     ...(opts.takeout ? { takeout: opts.takeout } : {}),
     ...(opts.ownerDates ? { ownerDates: opts.ownerDates } : {}),
+    ...(opts.capabilityRegistry
+      ? { capabilityRegistry: opts.capabilityRegistry }
+      : !hasExplicitCapReg && envCapReg
+        ? { capabilityRegistry: { enabled: true } }
+        : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);
