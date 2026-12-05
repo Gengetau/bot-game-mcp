@@ -38,6 +38,7 @@ import {
   createTakeoutOrder,
   engineTypeOf,
   getTakeoutOrder,
+  getTakeoutOrderByRequest,
   ingredientIdOf,
   isCarryHome,
   isTakeoutEnabled,
@@ -324,6 +325,11 @@ describe('V2.0c 3：正常下单、送达、打烊不受影响、记账对账与
     const pendingView = getTakeoutOrder(t.c, r1.takeout_id);
     expectSchemaValid('TakeoutOrderDetail', pendingView);
     expect(pendingView.status).toBe('pending');
+    // 按 request_id 只读核对：查得到同一笔；查不到 404 no_such_request（内核人工放款前据此确认引擎没接）
+    expect(getTakeoutOrderByRequest(t.c, 'tko-order-ramen-001')).toEqual(pendingView);
+    expect(() => getTakeoutOrderByRequest(t.c, 'tko-never-sent-01')).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND', reason: 'no_such_request' }),
+    );
     expect(runReconcile(t.c, 'pending-takeout').ok).toBe(true);
 
     // 13:25 下雨时再点一单小食堂（用引擎 resident_id，payer = self）

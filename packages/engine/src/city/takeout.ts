@@ -545,6 +545,24 @@ export function getTakeoutOrder(c: CityService, takeoutId: string): TakeoutOrder
   return rowToOrderDetail(row);
 }
 
+/**
+ * GET /city/bridge/v1/takeout/orders/by-request/:request_id：按下单时的 request_id 只读查订单。
+ *
+ * 给内核核对「回包丢失、手里没有 takeout_id」的单用：查到就返回订单（内核据此补上 takeout_id 继续对账）；
+ * 查不到返回 404 NOT_FOUND，reason 固定为 no_such_request，内核只认这个 reason 判「引擎没接这单」。
+ * 下单在同一事务里写 takeout_orders，所以查不到即没有扣款。不受外卖开关影响（关开关后仍要能对账）。
+ */
+export function getTakeoutOrderByRequest(c: CityService, requestId: string): TakeoutOrderDetail {
+  if (!BRIDGE_REQUEST_ID_RE.test(requestId)) {
+    throw cityBadRequest('request_id 格式不合法（8~160 个字母、数字或 -_.:）。', 'bad_request_id');
+  }
+  const row = c.db.get<TakeoutOrderRow & Row>('SELECT * FROM takeout_orders WHERE request_id = ?', requestId);
+  if (!row) {
+    throw new CityError('NOT_FOUND', '引擎没有这个请求号的外卖单。', 'no_such_request');
+  }
+  return rowToOrderDetail(row);
+}
+
 // ───────────────────────── 送达、超时退款与调度安装 ─────────────────────────
 
 /**

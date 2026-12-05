@@ -50,6 +50,7 @@ import {
   findGiftGood,
   finishOwnerReservation,
   getOwnerReservation,
+  getOwnerGiftByRequest,
   getOwnerWallet,
   giftShopPlaces,
   heldItems,
@@ -1231,12 +1232,22 @@ describe('V2.0d 6：主人送礼（in_person 与 next_hour，含余额、幂等�
       kind: 'owner_gift_delivered',
       payload: {
         gift_id: nextHouse.gift_id,
+        request_id: 'gift-next-house-01',
         resident_id: 'claire',
         item: 'gift_macaron_box',
         note: '留给晚上的点心',
         deliver: 'next_hour',
       },
     });
+    // 按 request_id 只读查礼物单：查得到返回回执；查不到 404 no_such_request（内核据此判「引擎没接」）
+    expect(getOwnerGiftByRequest(t.c, 'gift-next-house-01')).toMatchObject({
+      gift_id: nextHouse.gift_id,
+      request_id: 'gift-next-house-01',
+      status: 'delivered',
+    });
+    expect(() => getOwnerGiftByRequest(t.c, 'gift-never-sent-01')).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND', reason: 'no_such_request' }),
+    );
     // 外部居民收到私有事件与背包物品，不污染 house_inbox
     expect(inboxAfter.some((i) => i.payload.gift_id === nextExt.gift_id)).toBe(false);
     expect(heldItems(t.c, extBot.id).some((i) => i.type === 'gift_bracelet' && i.quantity === 1)).toBe(true);
