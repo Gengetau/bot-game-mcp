@@ -503,6 +503,27 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     expect(getActionDef('leave_trace')!.preflight(ctx, who, { text: '你好', reply_to: undefined })).toHaveLength(1);
 
     expect(countState()).toEqual(before);
+
+    // 验证 start_table.preflight() 直接调用命中 cannot_start_table 时同样严格只读且绝不消耗随机源
+    const refCity = makeCity({ seed: 'preflight-rng-parity', capabilityRegistry: { enabled: true } });
+    const probeCity = makeCity({ seed: 'preflight-rng-parity', capabilityRegistry: { enabled: true } });
+    const refBot = refCity.bot('探针A', { id: 'pf1', entry: 'ryokogai:station', stay: true });
+    const probeBot = probeCity.bot('探针A', { id: 'pf1', entry: 'ryokogai:station', stay: true });
+    refBot.go(BOARDGAME_CHAYA_ID);
+    probeBot.go(BOARDGAME_CHAYA_ID);
+    refBot.act({ type: 'open_table', game: 'liars_dice' });
+    const probeTbl = probeBot.act({ type: 'open_table', game: 'liars_dice' });
+    const probeWho = probeCity.c.mustResident(probeBot.id);
+    const probeBlockers = getActionDef('start_table')!.preflight(
+      { city: probeCity.c, at: probeCity.clock.t, visit: null, subject: probeWho.resident_id },
+      probeWho,
+      { table_id: probeTbl.table_id },
+    );
+    expect(probeBlockers[0]?.reason).toBe('cannot_start_table');
+    // preflight 未消耗随机源：两个同种子实例的下一次 ID 分配仍完全一致
+    expect(probeCity.c.id('vg')).toBe(refCity.c.id('vg'));
+    refCity.c.close();
+    probeCity.c.close();
     t.c.close();
   });
 
@@ -869,13 +890,14 @@ describe('晴空都 V2.1：新旧实现逐字节对拍（24 动作全覆盖 + �
     dual.act(p1, { type: 'game_act', input: { action: 'challenge' } }, { code: 'PRECONDITION_FAILED', reason: 'not_seated' });
     dual.act(p1, { type: 'leave_table' }, { code: 'PRECONDITION_FAILED', reason: 'not_seated' });
 
-    // open_table + already_seated + table_not_running(forming 时 game_act)
+    // open_table + already_seated + cannot_start_table(单人开局失败，与后续成功开局同序列对拍) + table_not_running(forming 时 game_act)
     const tbl = dual.act(p1, {
       type: 'open_table',
       game: 'liars_dice',
       options: { lives: 1, dice_per_player: 2, random_seats: false },
     });
     dual.act(p1, { type: 'open_table', game: 'liars_dice' }, { code: 'PRECONDITION_FAILED', reason: 'already_seated' });
+    dual.act(p1, { type: 'start_table', table_id: tbl.table_id }, { code: 'PRECONDITION_FAILED', reason: 'cannot_start_table' });
     dual.act(p1, { type: 'game_act', table_id: tbl.table_id, input: { action: 'challenge' } }, { code: 'PRECONDITION_FAILED', reason: 'table_not_running' });
 
     // join_table + player_not_at_venue 守卫（临时把 p2 地点置离后马上还原）
@@ -886,8 +908,9 @@ describe('晴空都 V2.1：新旧实现逐字节对拍（24 动作全覆盖 + �
     dual.off.c.db.run('UPDATE residents SET place_id = ? WHERE resident_id = ?', BOARDGAME_CHAYA_ID, p2.off.id);
     dual.on.c.db.run('UPDATE residents SET place_id = ? WHERE resident_id = ?', BOARDGAME_CHAYA_ID, p2.on.id);
 
-    // start_table + table_not_forming（running 后重复 start / 新人 join）
-    dual.act(p1, { type: 'start_table', table_id: tbl.table_id });
+    // 紧接在单人开局失败之后由第二人补齐并成功开局：验证同一 seeded 序列下 game_id 与回执逐字节一致
+    const started = dual.act(p1, { type: 'start_table', table_id: tbl.table_id });
+    expect(started.game_id).toMatch(/^vg_/);
     dual.act(p1, { type: 'start_table', table_id: tbl.table_id }, { code: 'PRECONDITION_FAILED', reason: 'table_not_forming' });
     dual.act(p3, { type: 'join_table', table_id: tbl.table_id }, { code: 'PRECONDITION_FAILED', reason: 'table_not_forming' });
 
@@ -948,14 +971,6 @@ describe('晴空都 V2.1：新旧实现逐字节对拍（24 动作全覆盖 + �
     dual.act(p2, { type: 'auction_bid', auction_id: 'auc:parity:future', yen: 500 }, { code: 'PRECONDITION_FAILED', reason: 'auction_closed' });
 
     dual.close();
-
-    // 单独对拍 cannot_start_table（旧实现失败前预取了 gameId 会推进 1 次 RNG，新实现 preflight 只读不消费 RNG，故独立成组避免污染后续 ID 对拍）
-    const soloDual = new DualCity({ at: T0, seed: 'parity-venue-solo' }, coveredActions, coveredReasons);
-    const solo = soloDual.bot('独坐客', { id: 'vg_solo', entry: 'ryokogai:station', stay: true });
-    soloDual.go(solo, BOARDGAME_CHAYA_ID);
-    const soloTbl = soloDual.act(solo, { type: 'open_table', game: 'liars_dice' });
-    soloDual.act(solo, { type: 'start_table', table_id: soloTbl.table_id }, { code: 'PRECONDITION_FAILED', reason: 'cannot_start_table' });
-    soloDual.close();
   });
 
   it('对拍完备性校验：全部 24 个动作与全部 44 个现有 PRECONDITION_FAILED 原因均完成至少 1 次逐字节对拍', () => {
