@@ -303,6 +303,20 @@
     },
     {
       "method": "GET",
+      "path": "/city/bridge/v1/takeout/orders/by-request/{request_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/TakeoutOrderDetail"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/city/bridge/v1/house-inbox",
       "query": {
         "after_seq": "上一次返回的 next_after_seq，非负整数（默认 0）",
@@ -510,6 +524,20 @@
         "PRECONDITION_FAILED",
         "RATE_LIMITED",
         "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/owner/gifts/by-request/{request_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/OwnerGiftReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
       ]
     }
   ],

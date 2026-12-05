@@ -59,6 +59,7 @@ import {
   createOwnerPrincipal,
   createOwnerReservation,
   finishOwnerReservation,
+  getOwnerGiftByRequest,
   getOwnerReservation,
   getOwnerWallet,
   listOwnerVenues,
@@ -82,7 +83,14 @@ import {
 } from './residents.js';
 import type { CityService } from './service.js';
 import { stampBookView } from './stamps.js';
-import { createTakeoutOrder, getTakeoutOrder, readHouseInbox, takeoutMenu, takeoutReconcileSummary } from './takeout.js';
+import {
+  createTakeoutOrder,
+  getTakeoutOrder,
+  getTakeoutOrderByRequest,
+  readHouseInbox,
+  takeoutMenu,
+  takeoutReconcileSummary,
+} from './takeout.js';
 import { areHouseTracesEnabled, cityPulseView, readTraceReplies } from './traces.js';
 import { SELF_VIEW_MAX_BYTES, chatHistory, publicCityView, routePreview, selfView } from './views.js';
 import { BRIDGE_PROTOCOL, abortVisit, commitVisit, describeVisit, prepareVisit, readOutbox, releaseVisit, requestReturn } from './visits.js';
@@ -991,6 +999,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.get('/takeout/menu', sync(() => takeoutMenu(c)));
   bridge.post('/takeout/orders', sync((req) => createTakeoutOrder(c, body(req))));
   bridge.get('/takeout/orders/:id', sync((req) => getTakeoutOrder(c, String(req.params.id ?? ''))));
+  // 按 request_id 只读核对（回包丢失时用；查不到 404 no_such_request）
+  bridge.get('/takeout/orders/by-request/:request_id', sync((req) => getTakeoutOrderByRequest(c, String(req.params.request_id ?? ''))));
   // V2.0d 主人邀约（除 GET /owner/wallet 外，关开关时均返回 409 disabled）
   bridge.post('/owner/principal', sync((req) => createOwnerPrincipal(c, body(req))));
   bridge.get('/owner/wallet', sync((req) => getOwnerWallet(c, req.query.owner_id)));
@@ -1003,6 +1013,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/owner/reservations/:id/arrive', sync((req) => arriveOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
   bridge.post('/owner/reservations/:id/finish', sync((req) => finishOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
   bridge.post('/owner/gifts', sync((req) => createOwnerGift(c, body(req))));
+  bridge.get('/owner/gifts/by-request/:request_id', sync((req) => getOwnerGiftByRequest(c, String(req.params.request_id ?? ''))));
   bridge.get(
     '/house-inbox',
     sync((req) => {
