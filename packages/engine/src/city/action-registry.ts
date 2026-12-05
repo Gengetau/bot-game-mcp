@@ -2389,6 +2389,12 @@ export function performViaRegistry(
   // 3) 带完整入参跑只读 preflight
   const blockers = def.preflight(ctx, r, parsed);
   if (blockers.length > 0) {
+    // 兼容旧 doStartTable()：仅在实际执行入口走到旧开局校验失败（cannot_start_table）时，
+    // 保留旧路径在 sharedRunner.create() 前分配 gameId 的随机源推进，确保同一种子下后续回执逐字节一致；
+    // preflight() 本身维持纯只读，直接调用绝不消耗随机源。
+    if (def.type === 'start_table' && blockers[0]!.reason === 'cannot_start_table') {
+      c.id('vg');
+    }
     throw blockerToCityError(blockers[0]!);
   }
 
