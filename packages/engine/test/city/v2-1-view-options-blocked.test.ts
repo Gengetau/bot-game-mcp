@@ -16,8 +16,16 @@
  *     - blocked 里的每项 example 原样提交 perform 均得到同一个 reason；
  *     - 文字视图「这里可以」抽出的每条 JSON 示例原样提交 perform 也均成功。
  */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
+import { GameManager } from '../../src/core/manager.js';
+import { SeededRng } from '../../src/core/rng.js';
 import { localToUtc } from '../../src/core/time.js';
+import type { Identity } from '../../src/core/types.js';
+import { createRegistry } from '../../src/games/index.js';
+import { Authenticator, type SessionContext } from '../../src/mcp/auth.js';
+import { createMcpServer } from '../../src/mcp/server.js';
 import {
   BOARDGAME_CHAYA_ID,
   CityError,
@@ -383,6 +391,244 @@ describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多
     const compacted = enforceSelfViewBudget(bloated, SELF_VIEW_MAX_BYTES, 0);
     expect(utf8Bytes(compacted)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Array.isArray(compacted.can)).toBe(true);
+  });
+
+  it('紧预算（900 B 回退 / enforceSelfViewBudget 删 options / 剥离 example）下开启注册表绝不从货架、出口或书架重造未预检指令；关开关旧文本逐字节不变', () => {
+    // 书店「栞堂」货架首项文库本 ¥800（买不起）、次项明信片 ¥150（买得起），且二手架有 ¥350 旧书（买不起）
+    const setupShop = (enabled: boolean) => {
+      const t = makeCity({ at: jst('2026-11-17', 12, 0), capabilityRegistry: { enabled } });
+      const seller = t.bot('寄售客', { entry: 'ryokogai:station' });
+      const b = t.bot('紧预算客', { entry: 'ryokogai:station' });
+      seller.go('ryokogai:shiorido');
+      seller.act({ type: 'buy', sku: 'paperback' });
+      seller.act({ type: 'read_item', item: 'paperback', title: '旧书一册', note: '留给下一人' });
+      seller.act({ type: 'drift_book', item: 'paperback' });
+      b.go('ryokogai:shiorido');
+      drainWalletTo(t, b.id, 200);
+      return { t, b };
+    };
+
+    // 1) 宽预算（4 KB）：开启注册表时给出通过预检的 postcard（¥150），照抄必成功
+    const wide = setupShop(true);
+    const vWide = wide.b.view();
+    expect(Array.isArray(vWide.options)).toBe(true);
+    const wideText = renderSelfText(vWide, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
+    expect(wideText).toContain('"sku":"postcard"');
+    expect(wideText).not.toContain('"sku":"paperback"');
+    for (const ex of extractCanSectionExamples(wideText)) {
+      const fresh = setupShop(true);
+      expect(fresh.b.act(ex).ok).toBe(true);
+    }
+
+    // 2) 压到 MCP 回退预算 900 B（selfView 与 enforceSelfViewBudget 均会删掉 options，但保留 can=['say','travel','buy',...]）
+    const v900 = wide.b.view({ maxBytes: 900 });
+    expect(utf8Bytes(v900)).toBeLessThanOrEqual(900);
+    expect('options' in v900).toBe(false);
+    expect(v900.can).toContain('buy');
+    const txt900 = renderSelfText(v900, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
+    expect(txt900).toContain('这里可以：');
+    expect(txt900).toContain('- 买（buy）');
+    expect(txt900).not.toContain('"sku":"paperback"');
+    expect(extractCanSectionExamples(txt900)).toEqual([]);
+
+    // 3) 即使 877 B 级紧预算投影仍保留 here.goods（首项 ¥800 买不起）/ here.exits / here.books（¥350 买不起），
+    //    在删掉 options 或仅剥离 options[].example 时，V2.1 也只列动作名，绝不重造未通过预检的 JSON 指令
+    const enforced = enforceSelfViewBudget(structuredClone(vWide), 900, 0);
+    expect('options' in enforced).toBe(false);
+    const withShelfButNoOptions: Record<string, unknown> = {
+      ...enforced,
+      here: {
+        ...(vWide.here as Record<string, unknown>),
+      },
+      can: ['say', 'travel', 'buy', 'take_book'],
+    };
+    const txtNoOptions = renderSelfText(withShelfButNoOptions, SELF_TEXT_MAX_BYTES, {
+      capabilityRegistryEnabled: true,
+    });
+    expect(txtNoOptions).toContain('- 买（buy）');
+    expect(txtNoOptions).toContain('- 去别处（travel）');
+    expect(txtNoOptions).toContain('- 淘书（take_book）');
+    expect(txtNoOptions).not.toContain('"sku":"paperback"');
+    expect(txtNoOptions).not.toContain('"type":"buy"');
+    expect(txtNoOptions).not.toContain('"type":"travel"');
+    expect(txtNoOptions).not.toContain('"type":"take_book"');
+    expect(extractCanSectionExamples(txtNoOptions)).toEqual([]);
+
+    const strippedExamples: Record<string, unknown> = {
+      ...vWide,
+      options: (vWide.options as ViewOptionItem[]).map(({ type, summary }) => ({ type, summary })),
+    };
+    const txtNoEx = renderSelfText(strippedExamples, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
+    expect(txtNoEx).toContain('- 买（buy）');
+    expect(txtNoEx).not.toContain('"sku":"paperback"');
+    expect(extractCanSectionExamples(txtNoEx)).toEqual([]);
+
+    // 4) 在路上视图被紧预算删掉 options 时，同样不造旧版 feedback 指令
+    const tTransit = makeCity({ at: T0, capabilityRegistry: { enabled: true } });
+    const bTransit = tTransit.bot('在途紧预算', { entry: 'ryokogai:station' });
+    bTransit.act({ type: 'travel', to: KISSA });
+    const vTransitNoOpt = { ...bTransit.view() };
+    delete vTransitNoOpt.options;
+    const txtTransit = renderSelfText(vTransitNoOpt, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
+    expect(txtTransit).not.toContain('"type":"feedback"');
+
+    // 5) 开关关闭时：默认调用与显式 capabilityRegistryEnabled: false 均保持旧版文字逐字节不变
+    const off = setupShop(false);
+    const vOff = off.b.view();
+    expect('options' in vOff).toBe(false);
+    const legacyDefault = renderSelfText(vOff);
+    const legacyExplicit = renderSelfText(vOff, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: false });
+    expect(legacyExplicit).toBe(legacyDefault);
+    expect(legacyDefault).toContain('"sku":"paperback"'); // 确认旧路径原封不动
+  });
+
+  it('MCP world_view 等待回包（带 cursor 且大事件压紧预算）下文字视图绝不造失败示例，抽出指令原样 world_act 必成功', async () => {
+    const AGENTS = [
+      { key: 'key-reader', id: '8101', name: '买书客' },
+      { key: 'key-chatter', id: '8102', name: '话痨邻座' },
+    ];
+    const READER: Identity = { id: '8101', name: '买书客' };
+    const CHATTER: Identity = { id: '8102', name: '话痨邻座' };
+
+    const t = makeCity({
+      at: jst('2026-11-17', 12, 0),
+      params: { chatPerMinute: 100, wakeBurst: 50, wakePerHour: 100 },
+      capabilityRegistry: { enabled: true },
+    });
+    const manager = new GameManager({ registry: createRegistry(), rng: new SeededRng('mcp-tight-view') });
+    const auth = new Authenticator({ mode: 'keys', adminKeys: [], agents: AGENTS }, manager);
+    const deps = { manager, auth, version: 'test', city: { city: t.c } };
+    const connect = async (who: Identity) => {
+      const ctx: SessionContext = { identity: who, fixed: true, transport: 'memory' };
+      const server = createMcpServer(deps, ctx);
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'test-client', version: '1.0.0' });
+      await server.connect(b);
+      await client.connect(a);
+      return client;
+    };
+
+    const reader = await connect(READER);
+    const chatter = await connect(CHATTER);
+
+    const enterReader = (await reader.callTool({
+      name: 'enter_world',
+      arguments: { world_id: 'city', entry: 'ryokogai:station', format: 'json' },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(enterReader.isError).not.toBe(true);
+    const readerId = JSON.parse(enterReader.content[0]!.text).resident_id as string;
+
+    await chatter.callTool({
+      name: 'enter_world',
+      arguments: { world_id: 'city', entry: 'ryokogai:station', format: 'json' },
+    });
+
+    // 两人去书店「栞堂」（货架首项 paperback ¥800，次项 postcard ¥150），把买书客余额压到 ¥200
+    const go1 = (await reader.callTool({
+      name: 'world_act',
+      arguments: { action: { type: 'travel', to: 'ryokogai:shiorido' } },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(go1.isError).not.toBe(true);
+    const go2 = (await chatter.callTool({
+      name: 'world_act',
+      arguments: { action: { type: 'travel', to: 'ryokogai:shiorido' } },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(go2.isError).not.toBe(true);
+    t.run(5 * MIN);
+    drainWalletTo(t, readerId, 200);
+
+    // 0) 宽预算下（刷长聊天前）：world_view(format="text") 给出通过预检的 postcard（¥150），绝不给 paperback（¥800）
+    const wideTextRes = (await reader.callTool({
+      name: 'world_view',
+      arguments: { format: 'text' },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(wideTextRes.isError).not.toBe(true);
+    const wideText = wideTextRes.content[0]!.text;
+    expect(wideText).toContain('"sku":"postcard"');
+    expect(wideText).not.toContain('"sku":"paperback"');
+
+    // 记录旧游标，再由同场邻座刷多条长聊天把 new_events 撑满，迫使 world_view(cursor) 进入紧预算裁剪/回退路径
+    const beforeRes = (await reader.callTool({
+      name: 'world_view',
+      arguments: { format: 'json' },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    const oldCursor = JSON.parse(beforeRes.content[0]!.text).cursor as string;
+
+    for (let i = 0; i < 8; i++) {
+      const sayRes = (await chatter.callTool({
+        name: 'world_act',
+        arguments: {
+          action: {
+            type: 'say',
+            text: `第${i + 1}条长书评：` + '书店木架上摆着很多旧文库本和手绘明信片，午后光线正好。'.repeat(9),
+          },
+        },
+      })) as { isError?: boolean; content: { type: string; text: string }[] };
+      expect(sayRes.isError, sayRes.content[0]?.text).not.toBe(true);
+    }
+
+    // 先确认带 cursor 的 JSON 等待回包确实因 new_events 压紧预算删掉了 options，同时保留 can=['say','travel','buy',...]
+    const waitJsonRes = (await reader.callTool({
+      name: 'world_view',
+      arguments: { format: 'json', cursor: oldCursor, wait_seconds: 0 },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(waitJsonRes.isError).not.toBe(true);
+    const waitJson = JSON.parse(waitJsonRes.content[0]!.text) as Record<string, unknown>;
+    expect(Array.isArray(waitJson.new_events) && (waitJson.new_events as unknown[]).length > 0).toBe(true);
+    expect('options' in waitJson).toBe(false);
+    expect(waitJson.can).toContain('buy');
+
+    // 1) format="text" 带 cursor 等待回包：绝不能出现买不起的 paperback 示例，只列动作名或经核验示例
+    const waitTextRes = (await reader.callTool({
+      name: 'world_view',
+      arguments: { format: 'text', cursor: oldCursor, wait_seconds: 0 },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(waitTextRes.isError).not.toBe(true);
+    const waitText = waitTextRes.content[0]!.text;
+    expect(Buffer.byteLength(waitText, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
+    expect(waitText).toContain('这里可以：');
+    expect(waitText).toContain('- 买（buy）');
+    expect(waitText).not.toContain('"sku":"paperback"');
+    const waitTextExamples = extractCanSectionExamples(waitText);
+
+    // 2) format="both" 带 cursor 等待回包：JSON <= 4 KB、文字 <= 1.5 KB，文字块同样绝不出现 paperback
+    const waitBothRes = (await reader.callTool({
+      name: 'world_view',
+      arguments: { format: 'both', cursor: oldCursor, wait_seconds: 0 },
+    })) as { isError?: boolean; content: { type: string; text: string }[] };
+    expect(waitBothRes.isError).not.toBe(true);
+    expect(waitBothRes.content.length).toBe(2);
+    expect(Buffer.byteLength(waitBothRes.content[0]!.text, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+    const bothText = waitBothRes.content[1]!.text;
+    expect(Buffer.byteLength(bothText, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
+    expect(bothText).not.toContain('"sku":"paperback"');
+    const bothTextExamples = extractCanSectionExamples(bothText);
+
+    // 3) 把宽预算与等待回包抽出的每条 JSON 示例原样提交 world_act，确认绝不静态失败
+    const allExamples = [...extractCanSectionExamples(wideText), ...waitTextExamples, ...bothTextExamples];
+    expect(allExamples.some((ex) => ex.type === 'buy' && ex.sku === 'postcard')).toBe(true);
+    // 非移动类先执行，移动类最后执行，避免在途挡住后续验证
+    const ordered = [
+      ...allExamples.filter((ex) => ex.type !== 'travel'),
+      ...allExamples.filter((ex) => ex.type === 'travel').slice(0, 1),
+    ];
+    let topupSeq = 0;
+    for (const ex of ordered) {
+      const actRes = (await reader.callTool({
+        name: 'world_act',
+        arguments: { action: ex },
+      })) as { isError?: boolean; content: { type: string; text: string }[] };
+      expect(actRes.isError, `world_view 示例 ${JSON.stringify(ex)} 提交失败：${actRes.content[0]?.text}`).not.toBe(true);
+      if (ex.type === 'buy') {
+        topupSeq += 1;
+        t.c.commit(() => {
+          ledger(t.c, `test:topup:${readerId}:${topupSeq}`, 'purchase', '测试补回', [
+            [SHOPS, -150],
+            [purseOf(readerId), 150],
+          ]);
+        });
+      }
+    }
   });
 });
 
