@@ -9,7 +9,7 @@
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
-import { localParts, localToUtc, nextDate } from '../core/time.js';
+import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
   AREAS,
   BOOK_SHELF_RESALE_YEN,
@@ -23,7 +23,6 @@ import {
   area,
   bookCornerMode,
   bridgeActivitiesAtPlace,
-  clockMinutes,
   formatPlaceHours,
   goodsForPlace,
   homeward,
@@ -31,7 +30,6 @@ import {
   isStorable,
   itemName,
   itemType,
-  openAt,
   place,
   planRoute,
   publicPlace,
@@ -39,7 +37,6 @@ import {
   station,
   stationStamp,
   transitHoursOpenAt,
-  type AreaId,
   type Place,
   type SourceReference,
   type TransitHours,
@@ -61,10 +58,20 @@ import { card } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampSummary } from './stamps.js';
 import { canLeaveTraceForViewer, projectPlaceTraces } from './traces.js';
-import { placeOpen, routeTransitCheck, runningTrip, spendable, tripView, type TripRow } from './trips.js';
+import {
+  nextPlaceOpenMs,
+  nextRainClearMs,
+  nextTransitOpenMs,
+  placeOpen,
+  routeTransitCheck,
+  runningTrip,
+  spendable,
+  tripView,
+  type TripRow,
+} from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
-import { eventsToday, isQingkongMode, isRainCode, weatherBrief, weatherOf } from './weather.js';
+import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
   id: 'qingkong-weather',
@@ -82,9 +89,11 @@ export const SELF_VIEW_MAX_BYTES = 4096;
 export interface CityBlocker {
   action: string;
   target?: string;
+  example?: Record<string, unknown>;
   reason: string;
   say: string;
   until_ms?: number;
+  fix?: string | Record<string, unknown>;
 }
 
 const normPlaceName = (raw: string): string =>
@@ -134,49 +143,6 @@ export function clearMissedWakes(c: CityService, residentId: string): void {
   c.commit(() => {
     c.db.run('DELETE FROM meta WHERE key = ?', key);
   });
-}
-
-function nextPlaceOpenMs(c: CityService, p: Place, at: number): number | undefined {
-  const windows = p.hourWindows && p.hourWindows.length > 0 ? p.hourWindows : p.hours ? [p.hours] : [];
-  if (windows.length === 0) return undefined;
-  const lp = localParts(c.params.timezone, at);
-  if (openAt(p, lp.hour * 60 + lp.minute, lp.weekday)) return undefined;
-  // 按日推进（最多 8 天）同时兼容分段营业（如拉面店午休后 17:00）与星期公休（周一/周四）
-  for (let offset = 0; offset <= 7; offset++) {
-    const dateStr = offset === 0 ? lp.date : nextDate(lp.date, offset);
-    const weekday = (lp.weekday + offset) % 7;
-    if (p.closedWeekdays && p.closedWeekdays.includes(weekday)) continue;
-    for (const w of windows) {
-      const openMin = clockMinutes(w.open);
-      const cand = localToUtc(c.params.timezone, dateStr, Math.floor(openMin / 60), openMin % 60);
-      if (cand > at) return cand;
-    }
-  }
-  return undefined;
-}
-
-function nextTransitOpenMs(c: CityService, hours: TransitHours, at: number): number | undefined {
-  const firstMin = clockMinutes(hours.first);
-  const lp = localParts(c.params.timezone, at);
-  const fh = Math.floor(firstMin / 60);
-  const fm = firstMin % 60;
-  const todayFirst = localToUtc(c.params.timezone, lp.date, fh, fm);
-  if (todayFirst > at) return todayFirst;
-  return localToUtc(c.params.timezone, nextDate(lp.date, 1), fh, fm);
-}
-
-function nextRainClearMs(c: CityService, areaId: AreaId, at: number): number | undefined {
-  const snap = weatherOf(c, areaId);
-  if (!snap) return undefined;
-  if (typeof snap.clear_window_at_ms === 'number' && snap.clear_window_at_ms > at) {
-    return snap.clear_window_at_ms;
-  }
-  for (const h of snap.hourly) {
-    if (h.at_ms <= at) continue;
-    const raining = h.rain !== undefined ? h.rain : isRainCode(h.code, h.precip_mm);
-    if (!raining) return h.at_ms;
-  }
-  return undefined;
 }
 
 /** 提前计算当前受阻项（V2.0 5.6）：在路上、当前店/出口打烊、雨天关闭、电车夜间停运，尽量附 until_ms。 */
@@ -572,6 +538,7 @@ export function sceneView(
     booksCap?: number;
     includeTraces?: boolean;
     tracesCap?: number;
+    dropActions?: boolean;
   } = {},
 ): Record<string, unknown> {
   const p = place(placeId)!;
@@ -691,7 +658,7 @@ export function sceneView(
     goods,
     ...(goods.length < allGoods.length ? { goods_truncated: allGoods.length - goods.length } : {}),
     ...(books.length > 0 ? { books } : {}),
-    actions,
+    ...(opts.dropActions ? {} : { actions }),
     exits,
     ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
     recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
@@ -954,35 +921,47 @@ export function selfView(
     has_voucher: d.voucher_hash !== null,
   }));
   const pending = c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id).map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
-  const placeActions = r.place_id ? (place(r.place_id)?.actions ?? ['travel']) : ['travel'];
-  const hereActions =
-    r.place_id === HOUSE_ENTRANCE
-      ? ['say', 'travel']
-      : canLeaveTraceForViewer(c, r, r.place_id ?? '') && !placeActions.includes('leave_trace')
-        ? [...placeActions, 'leave_trace']
-        : placeActions;
-  const canBridgeDo =
-    r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
-  const actions = !inCity
-    ? []
-    : visit?.state === 'returning'
-      ? ['say', 'go_home']
-      : trip
-        ? visit
-          ? ['go_home']
-          : []
-        : [
-            ...hereActions,
-            ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
-            ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
-          ];
+  const useCapRegistry = c.capabilityRegistryEnabled;
+  let allOptions: ViewOption[] | undefined;
+  let actions: string[];
+  let allBlocked: Array<CityBlocker | ViewBlocked>;
+  if (useCapRegistry) {
+    // V2.1（AD-1 / #757）：开启能力注册表开关时走双层 preflight；can 保留等于 options 动作名列表以兼容旧客户端
+    const evaluated = evaluateViewCapabilities(c, r, trip, visit, now);
+    allOptions = evaluated.options;
+    actions = allOptions.map((o) => o.type);
+    allBlocked = evaluated.blocked;
+  } else {
+    const placeActions = r.place_id ? (place(r.place_id)?.actions ?? ['travel']) : ['travel'];
+    const hereActions =
+      r.place_id === HOUSE_ENTRANCE
+        ? ['say', 'travel']
+        : canLeaveTraceForViewer(c, r, r.place_id ?? '') && !placeActions.includes('leave_trace')
+          ? [...placeActions, 'leave_trace']
+          : placeActions;
+    const canBridgeDo =
+      r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
+    actions = !inCity
+      ? []
+      : visit?.state === 'returning'
+        ? ['say', 'go_home']
+        : trip
+          ? visit
+            ? ['go_home']
+            : []
+          : [
+              ...hereActions,
+              ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
+              ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
+            ];
+    allBlocked = computeBlockers(c, r, trip, now);
+  }
   const control =
     r.origin === 'house'
       ? { epoch: visit?.domain_epoch ?? 0, mine: Boolean(visit) }
       : { epoch: r.control_epoch, mine: Boolean(inCity && (opts.clientId ? r.controller_id === opts.clientId : r.controller_id === null)) };
   const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const missedWakes = readMissedWakes(c, r.resident_id);
-  const allBlocked = computeBlockers(c, r, trip, now);
 
   const itemOffset =
     allItems.length === 0 ? 0 : Math.min(Math.max(0, Math.floor(opts.itemOffset ?? 0)), allItems.length - 1);
@@ -996,12 +975,19 @@ export function selfView(
   const hasExplicitLockerOffset = opts.lockerOffset !== undefined;
   const herePlaceObj = inCity && r.place_id && !trip ? place(r.place_id) : undefined;
   const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now)).length : 0;
+  const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
+  const inVenueTable = 'venue_table' in venueSelf;
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
   let lockerCap = lockerRemain;
   let blockedCap = allBlocked.length;
+  let dropBlockedFix = false;
   let compactBlocked = false;
+  let dropBlockedExample = false;
+  let dropOptionExamples = false;
+  let dropOptions = false;
+  let dropHereActions = false;
   let compactPeople = false;
   let peopleCap: number | undefined;
   let exitCap = 24;
@@ -1028,9 +1014,20 @@ export function selfView(
     const shownPending = pendingCap !== undefined ? pending.slice(0, pendingCap) : pending;
     const shownPickups = depositCap !== undefined ? lockerPickups.slice(0, depositCap) : lockerPickups;
     const shownDeposits = depositCap !== undefined ? lockerDeposits.slice(0, depositCap) : lockerDeposits;
-    const shownBlocked = allBlocked.slice(0, blockedCap).map((b) =>
-      compactBlocked ? { ...b, say: truncateBudgetChars(b.say, 24) } : b,
-    );
+    const shownBlocked = allBlocked.slice(0, blockedCap).map((b) => {
+      if (!dropBlockedFix && !compactBlocked && !dropBlockedExample) return b;
+      const copy: Record<string, unknown> = { ...b };
+      if (dropBlockedFix) delete copy.fix;
+      if (dropBlockedExample) delete copy.example;
+      if (compactBlocked) copy.say = truncateBudgetChars(b.say, 24);
+      return copy;
+    });
+    const shownOptions =
+      allOptions !== undefined && !dropOptions
+        ? dropOptionExamples
+          ? allOptions.map(({ type, summary }) => ({ type, summary }))
+          : allOptions
+        : undefined;
     const itemsNextOffset = itemOffset + items.length < allItems.length ? itemOffset + items.length : null;
     const lockerNextOffset = lockerOffset + locker.length < allLocker.length ? lockerOffset + locker.length : null;
     const meCard = card(r);
@@ -1092,11 +1089,13 @@ export function selfView(
               ...(booksCap !== undefined ? { booksCap } : {}),
               ...(opts.includeTraces !== undefined ? { includeTraces: opts.includeTraces } : {}),
               tracesCap,
+              ...(dropHereActions ? { dropActions: true } : {}),
             })
           : null,
       ...(visit ? { visit: visitBrief(c, visit, r) } : {}),
-      ...(inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {}),
+      ...venueSelf,
       can: actions,
+      ...(shownOptions !== undefined ? { options: shownOptions } : {}),
       ...(shownBlocked.length > 0 ? { blocked: shownBlocked } : {}),
       // V2.0（5.4）：外来居民视图精简掉占位字段 action_window/context/mappings_version；室友桥接与人类网页保留兼容
       ...(r.origin === 'external'
@@ -1115,13 +1114,44 @@ export function selfView(
 
   let out = build();
   while (byteLen(out) > maxBytes) {
-    if (!compactBlocked && blockedCap > 0) {
+    if (useCapRegistry && !dropBlockedFix && blockedCap > 0) {
+      dropBlockedFix = true;
+    } else if (!compactBlocked && blockedCap > 0) {
       compactBlocked = true;
-    } else if (blockedCap > 2) {
+    } else if (!useCapRegistry && blockedCap > 2) {
       blockedCap = Math.max(2, blockedCap - 2);
     } else if (exitCap > 8) {
       // 各片区扩充地点后出口较多，先收紧多余出口（保留各片区车站），再裁剪现场聊天与背包
       exitCap = Math.max(8, exitCap - 4);
+    } else if (useCapRegistry && !compactWeather) {
+      compactWeather = true;
+    } else if (useCapRegistry && !compactPlace) {
+      compactPlace = true;
+    } else if (useCapRegistry && eventCap === undefined) {
+      eventCap = 0;
+    } else if (useCapRegistry && !compactPeople) {
+      compactPeople = true;
+    } else if (useCapRegistry && !compactMeBio) {
+      compactMeBio = true;
+    } else if (useCapRegistry && !compactNote) {
+      compactNote = true;
+    } else if (useCapRegistry && tracesCap > 1) {
+      tracesCap = 1;
+    } else if (useCapRegistry && exitCap > (inVenueTable ? 2 : indent > 0 ? 7 : 4)) {
+      const targetExitCap = inVenueTable ? 2 : indent > 0 ? 7 : 4;
+      exitCap = Math.max(targetExitCap, exitCap - 2);
+    } else if (useCapRegistry && (inVenueTable || herePlaceObj?.type === 'station') && (goodsCap ?? hereGoodsTotal) > 2) {
+      goodsCap = Math.max(2, (goodsCap ?? hereGoodsTotal) - 2);
+    } else if (useCapRegistry && !dropHereActions && herePlaceObj) {
+      // 顶层已有 can 与 options，预算吃紧时先省去冗余的 here.actions（与 enforceSelfViewBudget 一致）
+      dropHereActions = true;
+    } else if (useCapRegistry && blockedCap > 2) {
+      // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
+      blockedCap = Math.max(2, blockedCap - 2);
+    } else if (useCapRegistry && !dropOptionExamples && allOptions && allOptions.length > 0) {
+      dropOptionExamples = true;
+    } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {
+      dropOptions = true;
     } else if (chatCap > 2) {
       chatCap = Math.max(2, chatCap - 2);
     } else if (itemCap > 6 && lockerCap > 6) {
@@ -1133,7 +1163,7 @@ export function selfView(
       lockerCap--;
     } else if ((goodsCap ?? hereGoodsTotal) > 12) {
       goodsCap = Math.max(12, (goodsCap ?? hereGoodsTotal) - 4);
-    } else if (blockedCap > 0) {
+    } else if (!useCapRegistry && blockedCap > 0) {
       blockedCap = 0;
     } else if (chatCap > 0) {
       chatCap = 0;
@@ -1195,6 +1225,10 @@ export function selfView(
       compactNote = true;
     } else if (!dropItemMeta) {
       dropItemMeta = true;
+    } else if (useCapRegistry && !dropBlockedExample && blockedCap > 0) {
+      dropBlockedExample = true;
+    } else if (useCapRegistry && blockedCap > 0) {
+      blockedCap = 0;
     } else if ((peopleCap ?? 2) > 0) {
       // 尽量保留至少 1~2 位同场居民可见，直到出口与商品都裁剪完才归零
       peopleCap = 0;
@@ -1233,16 +1267,33 @@ export function enforceSelfViewBudget(
   delete out.note;
   if (bytes(out) <= maxBytes) return out;
 
-  // V2.0（§6）：优先压缩再裁减 blocked，确保附带事件流压紧预算时不挤占核心视图或超 4 KB
+  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB
   if (Array.isArray(out.blocked) && out.blocked.length > 0) {
-    out.blocked = (out.blocked as Array<Record<string, unknown>>).map((b) =>
-      b && typeof b === 'object' && typeof b.say === 'string' ? { ...b, say: truncateBudgetChars(b.say, 24) } : b,
-    );
+    out.blocked = (out.blocked as Array<Record<string, unknown>>).map((b) => {
+      if (!b || typeof b !== 'object') return b;
+      const copy: Record<string, unknown> = { ...b };
+      delete copy.fix;
+      delete copy.example;
+      if (typeof copy.say === 'string') copy.say = truncateBudgetChars(copy.say, 24);
+      return copy;
+    });
     if (bytes(out) <= maxBytes) return out;
     while ((out.blocked as unknown[]).length > 0 && bytes(out) > maxBytes) {
       (out.blocked as unknown[]).pop();
     }
     if ((out.blocked as unknown[]).length === 0) delete out.blocked;
+    if (bytes(out) <= maxBytes) return out;
+  }
+
+  if (Array.isArray(out.options) && out.options.length > 0) {
+    out.options = (out.options as Array<Record<string, unknown>>).map((o) => {
+      if (!o || typeof o !== 'object') return o;
+      const copy: Record<string, unknown> = { ...o };
+      delete copy.example;
+      return copy;
+    });
+    if (bytes(out) <= maxBytes) return out;
+    delete out.options;
     if (bytes(out) <= maxBytes) return out;
   }
 
