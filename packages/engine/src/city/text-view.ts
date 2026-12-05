@@ -230,12 +230,15 @@ function buildWelcomeLine(view: Record<string, unknown>): string | null {
   return `初到提示：${summary}${notice ? `（${notice}）` : ''}`;
 }
 
-function buildBlockedLines(view: Record<string, unknown>): string[] {
+function buildBlockedLines(view: Record<string, unknown>, herePlaceId = ''): string[] {
   const blocked = asArr(view.blocked);
   const out: string[] = [];
-  for (const raw of blocked.slice(0, 5)) {
+  for (const raw of blocked) {
+    if (out.length >= 5) break;
     const b = asRec(raw);
     if (!b) continue;
+    // 只列与当前地点相关的受阻项（如其他车站的储物柜代取不占本处名额）
+    if (herePlaceId && asStr(b.action) === 'take_locker' && asStr(b.reason) === 'wrong_station') continue;
     const say = sanitizeSingleLineText(b.say);
     if (!say) continue;
     const untilMs = asNum(b.until_ms);
@@ -243,6 +246,122 @@ function buildBlockedLines(view: Record<string, unknown>): string[] {
     out.push(`- ${say}${clock}`);
   }
   return out;
+}
+
+const OPTION_TEXT_PRIORITY: Record<string, number> = {
+  buy: 1,
+  do: 2,
+  game_act: 3,
+  start_table: 4,
+  join_table: 5,
+  open_table: 6,
+  auction_bid: 7,
+  take_book: 8,
+  drift_book: 9,
+  take_locker: 10,
+  store_locker: 11,
+  stamp_station: 12,
+  leave_trace: 13,
+  say: 14,
+  travel: 15,
+  consume: 16,
+  give: 17,
+  read_item: 18,
+  leave_table: 19,
+  auction_view: 20,
+  go_home: 21,
+  inspect_item: 22,
+  update_profile: 23,
+};
+
+const OPTION_TEXT_LABELS: Record<string, string> = {
+  say: '说话',
+  do: '活动',
+  consume: '吃/喝',
+  give: '送人',
+  read_item: '读书',
+  inspect_item: '看物品',
+  drift_book: '放书',
+  take_book: '淘书',
+  store_locker: '存储物柜',
+  take_locker: '取储物柜',
+  stamp_station: '盖车站章',
+  leave_trace: '留言留痕',
+  update_profile: '改名片',
+  open_table: '开牌桌',
+  join_table: '入座牌桌',
+  start_table: '牌桌开局',
+  game_act: '牌桌出招',
+  leave_table: '离开牌桌',
+  auction_bid: '竞拍出价',
+  auction_view: '看竞拍',
+  go_home: '回家',
+};
+
+/** V2.1（#757）：直接消费 view.options 里的真实通过示例拼「这里可以」，绝不编造未经预检的 sku/地点。 */
+function buildOptionCanLines(
+  rawOptions: unknown[],
+  here: Record<string, unknown> | null,
+  goods: Record<string, unknown>[],
+  exits: Record<string, unknown>[],
+  books: unknown[],
+): string[] {
+  const parsed = rawOptions
+    .map((o) => asRec(o))
+    .filter((o): o is Record<string, unknown> => Boolean(o && asStr(o.type)))
+    .sort((a, b) => (OPTION_TEXT_PRIORITY[asStr(a.type)] ?? 99) - (OPTION_TEXT_PRIORITY[asStr(b.type)] ?? 99));
+
+  const lines: string[] = [];
+  for (const opt of parsed) {
+    const type = asStr(opt.type);
+    // 常规全局工具（看物品、改名片）仅在动作较少时附带，避免在文字视图 1.5 KB 预算内挤掉核心地点动作
+    if ((type === 'inspect_item' || type === 'update_profile') && lines.length >= 5) continue;
+    const example = asRec(opt.example);
+    const exJson = example ? JSON.stringify(example) : '';
+    const summary = sanitizeSingleLineText(opt.summary);
+
+    if (type === 'buy') {
+      const targetSku = asStr(example?.sku);
+      const sortedGoods = targetSku
+        ? [...goods].sort((a, b) => Number(asStr(a.sku) !== targetSku) - Number(asStr(b.sku) !== targetSku))
+        : goods;
+      const sample = sortedGoods
+        .slice(0, 3)
+        .map((g) => `${sanitizeSingleLineText(g.name)} ${yen(asNum(g.price_yen) ?? 0)}`)
+        .join('、');
+      const label = sample ? `买：${sample}${sortedGoods.length > 3 ? '…' : ''}` : `买：${summary || '店内商品'}`;
+      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      continue;
+    }
+
+    if (type === 'travel') {
+      const targetTo = asStr(example?.to);
+      const openExits = exits.filter((e) => e.open !== false && !e.transit_closed);
+      const basePool = openExits.length > 0 ? openExits : exits;
+      const sortedExits = targetTo
+        ? [...basePool].sort((a, b) => Number(asStr(a.id) !== targetTo) - Number(asStr(b.id) !== targetTo))
+        : basePool;
+      const pick = sortedExits.slice(0, 3);
+      const exitStr = pick.map((e) => `${sanitizeSingleLineText(e.name)} ${asNum(e.minutes) ?? 0}分`).join('、');
+      const exitsTrunc = asNum(here?.exits_truncated) ?? 0;
+      const totalExits = exits.length + exitsTrunc;
+      const label = exitStr
+        ? `去别处：${exitStr}${totalExits > pick.length ? `…共 ${totalExits} 处` : ''}`
+        : `去别处：${summary || '其他地点'}`;
+      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      continue;
+    }
+
+    if (type === 'take_book') {
+      const label = books.length > 0 ? `淘书（${books.length} 本）` : '淘书';
+      lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+      continue;
+    }
+
+    const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
+    lines.push(exJson ? `- ${label}  ${exJson}` : `- ${label}`);
+  }
+  return lines;
 }
 
 /** 纯函数文字视图渲染：支持在城、在路上、不在城三种视图，不查库，严格 <= maxBytes（默认 1536）。 */
@@ -332,15 +451,26 @@ export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TE
       blockedLines.push(`- 在路上：预计 ${eta || '稍后'} 抵达${toName}后再执行地点动作`);
     }
 
+    const transitCanLines: string[] = ['- 等待到站  world_wait（携带下方 cursor）'];
+    if (Array.isArray(view.options)) {
+      for (const rawOpt of view.options) {
+        const opt = asRec(rawOpt);
+        const type = asStr(opt?.type);
+        const ex = asRec(opt?.example);
+        if (!type || !ex) continue;
+        const label = OPTION_TEXT_LABELS[type] ?? sanitizeSingleLineText(opt?.summary) ?? type;
+        transitCanLines.push(`- ${label}  ${JSON.stringify(ex)}`);
+      }
+    } else {
+      transitCanLines.push('- 提反馈  {"type":"feedback","category":"suggestion","text":"…"}');
+    }
+
     return fitToBudget(
       {
         header,
         coreLines,
         welcomeLine: buildWelcomeLine(view),
-        canLines: [
-          '- 等待到站  world_wait（携带下方 cursor）',
-          '- 提反馈  {"type":"feedback","category":"suggestion","text":"…"}',
-        ],
+        canLines: transitCanLines,
         blockedLines,
         chatLines: [],
         traceLines: [],
@@ -391,52 +521,57 @@ export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TE
     coreLines.push(`牌桌中：${sanitizeSingleLineText(vt.game)}（${sanitizeSingleLineText(vt.status)}）${prompt ? ` · ${truncateChars(prompt, 40)}` : ''}`);
   }
 
-  // 这里可以：基于 view.can 与 here 投影构造具体示例
-  const canSet = new Set(asArr(view.can).map((x) => asStr(x)).filter(Boolean));
-  const canLines: string[] = [];
+  // 这里可以：开启 V2.1 能力注册表（含 view.options）时直接用 options 的通过示例；关闭时走原 V2.0 view.can 逐字节不变
   const goods = asArr(here?.goods)
     .map((g) => asRec(g))
     .filter((g): g is Record<string, unknown> => Boolean(g));
-  if (canSet.has('buy') && goods.length > 0 && placeObj?.open !== false) {
-    const sample = goods
-      .slice(0, 3)
-      .map((g) => `${sanitizeSingleLineText(g.name)} ${yen(asNum(g.price_yen) ?? 0)}`)
-      .join('、');
-    const firstSku = sanitizeSingleLineText(goods[0]!.sku);
-    canLines.push(`- 买：${sample}${goods.length > 3 ? '…' : ''}  {"type":"buy","sku":"${firstSku}"}`);
-  }
-  if (canSet.has('say')) {
-    canLines.push('- 说话  {"type":"say","text":"…"}');
-  }
   const exits = asArr(here?.exits)
     .map((e) => asRec(e))
     .filter((e): e is Record<string, unknown> => Boolean(e));
-  if (canSet.has('travel') && exits.length > 0) {
-    const openExits = exits.filter((e) => e.open !== false && !e.transit_closed);
-    const pick = (openExits.length > 0 ? openExits : exits).slice(0, 3);
-    const exitStr = pick
-      .map((e) => `${sanitizeSingleLineText(e.name)} ${asNum(e.minutes) ?? 0}分`)
-      .join('、');
-    const firstExitId = sanitizeSingleLineText(pick[0]!.id);
-    const exitsTrunc = asNum(here?.exits_truncated) ?? 0;
-    const totalExits = exits.length + exitsTrunc;
-    canLines.push(`- 去别处：${exitStr}${totalExits > pick.length ? `…共 ${totalExits} 处` : ''}  {"type":"travel","to":"${firstExitId}"}`);
-  }
-  const stampBook = asRec(view.stamp_book);
-  if (canSet.has('stamp_station') && stampBook?.here_stamped !== true) {
-    canLines.push('- 盖车站章  {"type":"stamp_station"}');
-  }
-  if (canSet.has('leave_trace')) {
-    canLines.push('- 留言留痕  {"type":"leave_trace","text":"…"}');
-  }
   const books = asArr(here?.books);
-  if (canSet.has('take_book') && books.length > 0) {
-    const b0 = asRec(books[0]);
-    const bId = sanitizeSingleLineText(b0?.item_id);
-    if (bId) canLines.push(`- 淘书（${books.length} 本）  {"type":"take_book","item_id":"${bId}"}`);
-  }
-  if (canSet.has('open_table') || asArr(here?.auctions).length > 0) {
-    canLines.push('- 茶屋牌桌 / 竞拍  {"type":"open_table","game":"liars_dice"} 或 {"type":"auction_view"}');
+  let canLines: string[];
+  if (Array.isArray(view.options)) {
+    canLines = buildOptionCanLines(view.options, here, goods, exits, books);
+  } else {
+    const canSet = new Set(asArr(view.can).map((x) => asStr(x)).filter(Boolean));
+    canLines = [];
+    if (canSet.has('buy') && goods.length > 0 && placeObj?.open !== false) {
+      const sample = goods
+        .slice(0, 3)
+        .map((g) => `${sanitizeSingleLineText(g.name)} ${yen(asNum(g.price_yen) ?? 0)}`)
+        .join('、');
+      const firstSku = sanitizeSingleLineText(goods[0]!.sku);
+      canLines.push(`- 买：${sample}${goods.length > 3 ? '…' : ''}  {"type":"buy","sku":"${firstSku}"}`);
+    }
+    if (canSet.has('say')) {
+      canLines.push('- 说话  {"type":"say","text":"…"}');
+    }
+    if (canSet.has('travel') && exits.length > 0) {
+      const openExits = exits.filter((e) => e.open !== false && !e.transit_closed);
+      const pick = (openExits.length > 0 ? openExits : exits).slice(0, 3);
+      const exitStr = pick
+        .map((e) => `${sanitizeSingleLineText(e.name)} ${asNum(e.minutes) ?? 0}分`)
+        .join('、');
+      const firstExitId = sanitizeSingleLineText(pick[0]!.id);
+      const exitsTrunc = asNum(here?.exits_truncated) ?? 0;
+      const totalExits = exits.length + exitsTrunc;
+      canLines.push(`- 去别处：${exitStr}${totalExits > pick.length ? `…共 ${totalExits} 处` : ''}  {"type":"travel","to":"${firstExitId}"}`);
+    }
+    const stampBook = asRec(view.stamp_book);
+    if (canSet.has('stamp_station') && stampBook?.here_stamped !== true) {
+      canLines.push('- 盖车站章  {"type":"stamp_station"}');
+    }
+    if (canSet.has('leave_trace')) {
+      canLines.push('- 留言留痕  {"type":"leave_trace","text":"…"}');
+    }
+    if (canSet.has('take_book') && books.length > 0) {
+      const b0 = asRec(books[0]);
+      const bId = sanitizeSingleLineText(b0?.item_id);
+      if (bId) canLines.push(`- 淘书（${books.length} 本）  {"type":"take_book","item_id":"${bId}"}`);
+    }
+    if (canSet.has('open_table') || asArr(here?.auctions).length > 0) {
+      canLines.push('- 茶屋牌桌 / 竞拍  {"type":"open_table","game":"liars_dice"} 或 {"type":"auction_view"}');
+    }
   }
 
   // 跨玩家聊天与留痕：强制使用 quoteMultilineUntrusted 做行前缀与定界符隔离
@@ -469,7 +604,7 @@ export function renderSelfText(view: Record<string, unknown>, maxBytes = SELF_TE
       coreLines,
       welcomeLine: buildWelcomeLine(view),
       canLines,
-      blockedLines: buildBlockedLines(view),
+      blockedLines: buildBlockedLines(view, placeId),
       chatLines,
       traceLines,
       footer,
