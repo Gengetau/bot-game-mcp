@@ -171,8 +171,8 @@ class DualCity {
     private readonly coveredActions: Set<string>,
     private readonly coveredReasons: Set<string>,
   ) {
-    this.off = makeCity({ ...opts, capabilityRegistry: { enabled: false } });
-    this.on = makeCity({ ...opts, capabilityRegistry: { enabled: true } });
+    this.off = makeCity({ ...opts, capabilityRegistry: { enabled: false }, housing: { enabled: false } });
+    this.on = makeCity({ ...opts, capabilityRegistry: { enabled: true }, housing: { enabled: false } });
     expect(this.off.c.capabilityRegistryEnabled).toBe(false);
     expect(this.on.c.capabilityRegistryEnabled).toBe(true);
   }
@@ -439,12 +439,13 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 24 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    expect(ACTION_DEFS).toHaveLength(24);
-    expect(ACTION_REGISTRY.size).toBe(24);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...ALL_24_ACTIONS].sort());
+  it('ACTION_REGISTRY 精确注册全部 26 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all26 = [...ALL_24_ACTIONS, 'move_in', 'move_home'];
+    expect(ACTION_DEFS).toHaveLength(26);
+    expect(ACTION_REGISTRY.size).toBe(26);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all26].sort());
 
-    for (const type of ALL_24_ACTIONS) {
+    for (const type of all26) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -618,7 +619,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
 
   it('do / go_home 对外部 bot 报错不可见，owner_principal_restricted 在新旧实现下逐字节一致', () => {
     for (const enabled of [false, true]) {
-      const t = makeCity({ capabilityRegistry: { enabled }, ownerDates: { enabled: true } });
+      const t = makeCity({ capabilityRegistry: { enabled }, housing: { enabled: false }, ownerDates: { enabled: true } });
       const ext = t.bot('访客甲', { entry: 'ryokogai:station', stay: true });
 
       const errDo = rejects(() => ext.act({ type: 'do', activity: 'stroll' }), 'BAD_REQUEST', 'unknown_action');

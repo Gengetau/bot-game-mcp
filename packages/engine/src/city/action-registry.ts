@@ -24,6 +24,7 @@ import {
   findCapability,
   findGoodAtPlace,
   goodsForPlace,
+  homePlace,
   itemName,
   itemType,
   isStorable,
@@ -33,12 +34,23 @@ import {
   planRoute,
   publicPlace,
   publicPlaces,
+  residentialDistrictByHub,
   stationStampAtPlace,
   type CapabilityKind,
   type Place,
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import {
+  activeResidenceOf,
+  executeExternalGoHome,
+  executeMoveHome,
+  executeMoveIn,
+  openVacantHomes,
+  preflightExternalGoHome,
+  preflightMoveHome,
+  preflightMoveIn,
+} from './housing.js';
 import {
   SHOPS,
   activeLockerDepositsForRecipient,
@@ -154,8 +166,10 @@ export interface ActionDef<I = Record<string, unknown>> {
   readonly type: string;
   /** 地点所需能力；全局动作（如 auction_view、feedback、update_profile、inspect_item 等）不设 */
   readonly needs?: CapabilityKind | readonly CapabilityKind[];
-  /** 动作受众：'house' 表示仅桥上室友可见（do、go_home），外部 bot 查定义视为不存在 */
+  /** 动作受众：'house' 表示仅桥上室友可见（do），外部 bot 查定义视为不存在 */
   readonly audience?: 'both' | 'external' | 'house';
+  /** 可选功能开关门禁：返回 false 时视作未注册（unknown_action） */
+  readonly enabled?: (c: CityService) => boolean;
   /** 入参校验器（含现有别名与默认值） */
   readonly input: ActionInputSchema<I>;
   /** 动作文档（与 action-docs.ts 共用 summary 与 example） */
@@ -189,6 +203,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'go_home',
+  'move_in',
+  'move_home',
   ...VENUE_ACTIONS,
 ] as const;
 
@@ -229,7 +245,9 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
-    if (house ? x === 'update_profile' : x === 'go_home') return false;
+    if (house && (x === 'update_profile' || x === 'move_in' || x === 'move_home')) return false;
+    if (!house && x === 'go_home' && !c.housingEffective) return false;
+    if ((x === 'move_in' || x === 'move_home') && !c.housingEffective) return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     return true;
   });
@@ -815,7 +833,7 @@ const travelDef: ActionDef<TravelInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
-    const resolved = resolvePublicPlaceInput(input.to);
+    const resolved = resolvePublicPlaceInput(input.to, { includeHousing: c.city.housingEffective });
     if (!resolved) {
       return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
     }
@@ -848,9 +866,9 @@ const travelDef: ActionDef<TravelInput> = {
     }
     return [];
   },
-  candidates(_c, _who, p) {
+  candidates(c, _who, p) {
     // 与 sceneView 出口口径一致：当前街区公开地点 + 其他开放街区代表车站（同片区优先、按耗时升序，最多 24 处）
-    return publicPlaces()
+    return publicPlaces({ includeHousing: c.city.housingEffective })
       .filter((x) => x.id !== p.id && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
       .map((x) => {
         const route = planRoute(p.id, x.id);
@@ -862,7 +880,7 @@ const travelDef: ActionDef<TravelInput> = {
       .map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
-    const resolved = resolvePublicPlaceInput(input.to);
+    const resolved = resolvePublicPlaceInput(input.to, { includeHousing: c.city.housingEffective });
     if (!resolved || 'ambiguous' in resolved) {
       throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
     }
@@ -2100,25 +2118,37 @@ const doDef: ActionDef<BridgeDoInput> = {
   },
 };
 
-// 17. go_home（仅桥上室友）
+// 17. go_home（室友照旧回小屋；V2.2 开住宅开关后对外来/人类居民开放，走独立 purpose='go_home' 正常票价）
 const goHomeDef: ActionDef<EmptyInput> = {
   type: 'go_home',
-  audience: 'house',
-  doc: docFor('go_home', { summary: '仅常驻居民外出访问通道可用的返程动作。', example: { type: 'go_home' } }),
+  audience: 'both',
+  doc: docFor('go_home', { summary: '回家（外来居民回自己的住处，按正常票价扣费；室友回栖光馆）。', example: { type: 'go_home' } }),
   input: {
     parse() {
       return {};
     },
   },
-  preflight() {
-    return [];
+  preflight(c, who) {
+    if (c.visit) return [];
+    const issue = preflightExternalGoHome(c.city, who, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
   },
-  execute(c) {
-    const visit = c.visit!;
-    return {
-      status: 'accepted',
-      returning: beginReturn(c.city, visit, 'self', c.at) || visitById(c.city, visit.visit_id)?.state === 'returning',
-    };
+  execute(c, who) {
+    if (c.visit) {
+      const visit = c.visit;
+      return {
+        status: 'accepted',
+        returning: beginReturn(c.city, visit, 'self', c.at) || visitById(c.city, visit.visit_id)?.state === 'returning',
+      };
+    }
+    return executeExternalGoHome(c.city, who, c.at);
   },
 };
 
@@ -2531,9 +2561,90 @@ const auctionViewDef: ActionDef<AuctionViewInput> = {
   },
 };
 
+// 25. move_in（V2.2 首次入住或封存后重选：任意处、免费、立即）
+interface HomeSelectInput {
+  home: string;
+}
+const moveInDef: ActionDef<HomeSelectInput> = {
+  type: 'move_in',
+  audience: 'external',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('move_in', {
+    summary: '首次入住（或封存后重选）一间开放空房，任意处可办、免费、立即生效。',
+    example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+  }),
+  input: {
+    parse(raw) {
+      const home = trimmedStr(raw.home) || trimmedStr(raw.home_id);
+      if (!home) throw cityBadRequest('move_in 需要提供住处编号 home（先用 world_query what="homes" 看开放空房）。', 'bad_home');
+      return { home };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightMoveIn(c.city, who, input?.home);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c) {
+    return openVacantHomes(c.city)
+      .slice(0, 3)
+      .map((u) => ({ home: u.id }));
+  },
+  execute(c, who, input) {
+    return executeMoveIn(c.city, who, input.home, c.at);
+  },
+};
+
+// 26. move_home（V2.2 搬家：须站在目标住宅区公开街口当面办，¥3,000 进 sys:housing，7 天一次，储物箱与陈设跟走）
+const moveHomeDef: ActionDef<HomeSelectInput> = {
+  type: 'move_home',
+  audience: 'external',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('move_home', {
+    summary: '在目标住宅区公开街口当面办理搬家（¥3,000，7 天冷却，储物箱与陈设跟走）。',
+    example: { type: 'move_home', home: 'kumominato:home:shiomidai-401' },
+  }),
+  input: {
+    parse(raw) {
+      const home = trimmedStr(raw.home) || trimmedStr(raw.home_id);
+      if (!home) throw cityBadRequest('move_home 需要提供目标住处编号 home（先用 world_query what="homes" 看开放空房）。', 'bad_home');
+      return { home };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightMoveHome(c.city, who, c.at, input?.home);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    const dist = residentialDistrictByHub(p.id);
+    if (!dist) return [];
+    const cur = activeResidenceOf(c.city, who.resident_id)?.home_id;
+    return openVacantHomes(c.city, dist.id)
+      .filter((u) => u.id !== cur)
+      .slice(0, 3)
+      .map((u) => ({ home: u.id }));
+  },
+  execute(c, who, input) {
+    return executeMoveHome(c.city, who, input.home, c.at);
+  },
+};
+
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 24 个动作定义清单。 */
+/** 全量 26 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -2559,6 +2670,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   leaveTableDef,
   auctionBidDef,
   auctionViewDef,
+  moveInDef,
+  moveHomeDef,
 ];
 
 /** 按动作 type 索引的能力注册表。 */
@@ -2590,9 +2703,14 @@ export function performViaRegistry(
   const a = action as Record<string, unknown>;
   const type = typeof a.type === 'string' ? a.type : '';
 
-  // 1) 查定义：house 专属动作（do、go_home）对外部 bot 视作不存在
+  // 1) 查定义：检查动作是否已注册、功能开关是否启用以及受众门禁（house 专属动作对外部视作不存在，关住宅开关时隐藏 move_in/move_home/外来 go_home）
   const def = ACTION_REGISTRY.get(type);
-  if (!def || (def.audience === 'house' && !visit)) {
+  if (
+    !def ||
+    (def.enabled && !def.enabled(c)) ||
+    (def.audience === 'house' && !visit) ||
+    (def.type === 'go_home' && !visit && !c.housingEffective)
+  ) {
     throw unknownActionError(c, visit !== null);
   }
 
@@ -2659,7 +2777,9 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   do: '日常活动',
-  go_home: '踏上归程',
+  go_home: '回家',
+  move_in: '选房入住',
+  move_home: '当面搬家',
   open_table: '开牌桌',
   join_table: '加入牌桌',
   start_table: '开局',
@@ -2733,6 +2853,9 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
     case 'auction_bid':
     case 'auction_view':
       return typeof cand.auction_id === 'string' && cand.auction_id ? cand.auction_id : undefined;
+    case 'move_in':
+    case 'move_home':
+      return typeof cand.home === 'string' && cand.home ? cand.home : undefined;
     default:
       return undefined;
   }
@@ -2747,7 +2870,7 @@ function formatCandidateBlockerSay(
   at: number,
 ): string {
   if (type === 'travel' && typeof cand.to === 'string') {
-    const dest = publicPlace(cand.to);
+    const dest = publicPlace(cand.to, { includeHousing: c.housingEffective });
     if (dest && !b.say.includes(dest.name)) {
       return `去${dest.name}：${b.say}`;
     }
@@ -2893,17 +3016,32 @@ export function evaluateViewCapabilities(
           example: defaultExampleForAction(c, goHome),
         });
       }
+    } else if (c.housingEffective && who.origin !== 'house') {
+      // 首次入住（或封存后重选）任意处可办，在路上也可以 move_in
+      if (!activeResidenceOf(c, who.resident_id) && moveInDef.preflight(ctx, who).length === 0) {
+        const vacant = openVacantHomes(c);
+        if (vacant.length > 0) {
+          options.push({
+            type: moveInDef.type,
+            summary: viewSummaryFor(moveInDef),
+            example: { type: 'move_in', home: vacant[0]!.id },
+          });
+        }
+      }
     }
     // 室友 returning 期间 visitAct 仅放行 say / go_home / feedback，因此用 say 触发 in_transit 以保持原因码严格一致
     const probeDef = visit?.state === 'returning' ? sayDef : travelDef;
     const probeExample =
       visit?.state === 'returning'
         ? defaultExampleForAction(c, sayDef)
-        : { type: 'travel', to: publicPlaces()[0]?.id ?? 'ryokogai:station' };
+        : { type: 'travel', to: publicPlaces({ includeHousing: c.housingEffective })[0]?.id ?? 'ryokogai:station' };
     const bList = probeDef.preflight(ctx, who);
     const blocked: ViewBlocked[] = [];
     if (bList.length > 0) {
-      const destName = publicPlace(trip.to_place)?.name ?? '目的地';
+      const destName =
+        publicPlace(trip.to_place, { includeHousing: c.housingEffective })?.name ??
+        homePlace(trip.to_place)?.homeSpec?.doorplate ??
+        '目的地';
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
       blocked.push(buildViewBlocked(probeDef.type, undefined, probeExample, bList[0]!, say));
     }
@@ -2921,6 +3059,9 @@ export function evaluateViewCapabilities(
   } else if (herePlace.id === HOUSE_ENTRANCE) {
     actionNames.push('say', 'travel');
     if (visit) actionNames.push('go_home');
+  } else if (herePlace.homeSpec) {
+    // 私有住处屋内：本人可出门、吃喝、读书、看物品、改名片（后续 2/2 接入储物箱/陈设/门牌）
+    actionNames.push('travel', 'consume', 'read_item', 'inspect_item', 'update_profile');
   } else {
     actionNames.push('say', 'travel');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
@@ -2947,6 +3088,15 @@ export function evaluateViewCapabilities(
     if (who.origin === 'house') {
       if (visit) actionNames.push('go_home');
     } else {
+      if (c.housingEffective) {
+        const activeRes = activeResidenceOf(c, who.resident_id);
+        if (!activeRes) {
+          actionNames.push('move_in');
+        } else {
+          if (herePlace.id !== activeRes.home_id) actionNames.push('go_home');
+          if (herePlace.residentialDistrict) actionNames.push('move_home');
+        }
+      }
       actionNames.push('update_profile');
     }
   }

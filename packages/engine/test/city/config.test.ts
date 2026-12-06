@@ -37,6 +37,12 @@ describe('city 配置', () => {
       takeout: { enabled: false },
       ownerDates: { enabled: false },
       capabilityRegistry: { enabled: false },
+      housing: {
+        enabled: false,
+        openDistricts: ['south-alley', 'terrace-south'],
+        autoExpandThreshold: 0.7,
+        openHighTierDistricts: [],
+      },
       house: [],
       params: {},
     });
@@ -66,6 +72,32 @@ describe('city 配置', () => {
       load({ city: { capabilityRegistry: { enabled: true } } }, { BOTGAME_CITY_CAPABILITY_REGISTRY: '0' }).city
         .capabilityRegistry,
     ).toEqual({ enabled: false });
+  });
+
+  it('住宅区开关 city.housing 默认关、首批开南巷/露台南低区，支持配置与环境变量覆盖', () => {
+    expect(load({}).city.housing).toEqual({
+      enabled: false,
+      openDistricts: ['south-alley', 'terrace-south'],
+      autoExpandThreshold: 0.7,
+      openHighTierDistricts: [],
+    });
+    expect(
+      load(
+        {},
+        {
+          BOTGAME_CITY_HOUSING: '1',
+          BOTGAME_CITY_HOUSING_OPEN_DISTRICTS: 'south-alley,terrace-south,sakaue',
+        },
+      ).city.housing,
+    ).toEqual({
+      enabled: true,
+      openDistricts: ['south-alley', 'terrace-south', 'sakaue'],
+      autoExpandThreshold: 0.7,
+      openHighTierDistricts: [],
+    });
+    expect(
+      load({ city: { housing: { enabled: true } } }, { BOTGAME_CITY_HOUSING: '0' }).city.housing.enabled,
+    ).toBe(false);
   });
 
   it('环境变量：开关、数据库路径、桥接密钥、城市专用入口与公网 MCP 地址', () => {

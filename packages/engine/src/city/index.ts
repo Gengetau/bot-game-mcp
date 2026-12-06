@@ -2,6 +2,7 @@
  * 晴空都城市世界的入口。设计和接口契约见 docs/CITY.md，桥接协议见 docs/city/bridge-v1.schema.json。
  */
 import { installActions } from './actions.js';
+import { installHousing } from './housing.js';
 import { ensureSystemAccounts } from './ledger.js';
 import { installOwnerDates } from './owner-dates.js';
 import { resolveCityParams } from './params.js';
@@ -43,6 +44,7 @@ export function createCity(opts: CityOptions): CityService {
     installVenueGames(c);
     installTakeout(c);
     installOwnerDates(c);
+    installHousing(c);
   } catch (e) {
     c.close();
     throw e;
@@ -54,9 +56,10 @@ export * from './action-docs.js';
 export * from './action-registry.js';
 export * from './actions.js';
 export * from './catalog.js';
-export { CITY_SCHEMA_VERSION } from './db.js';
+export { CITY_SCHEMA, CITY_SCHEMA_VERSION } from './db.js';
 export * from './errors.js';
 export * from './feedback.js';
+export * from './housing.js';
 export * from './ledger.js';
 export * from './mappings.js';
 export * from './owner-dates.js';

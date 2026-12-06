@@ -15,6 +15,7 @@
  */
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
+import { checkHousingReconcile } from './housing.js';
 import { BRIDGE, accountBalance, ledgerImbalance, purseOf } from './ledger.js';
 import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './owner-dates.js';
 import type { CityService } from './service.js';
@@ -145,6 +146,9 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
 
     // 主人邀约一节：核对补额来源 sys:owner_topup、约会双人结账与礼物扣款分录
     const ownerDatesCheck = checkOwnerDatesReconcile(c, err);
+
+    // V2.2 住宅区与住处：核对住处状态、陈设位与空间物品归属一致性
+    checkHousingReconcile(c, err);
 
     const ok = !findings.some((f) => f.level === 'error');
     const { lastInsertRowid } = c.db.run('INSERT INTO reconcile_reports(ran_at, trigger, ok, findings_json) VALUES (?,?,?,?)', now, trigger, ok ? 1 : 0, JSON.stringify(findings));

@@ -5,7 +5,7 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { CityError, findPrincipal, isHouseIdentity, renderCityGuide } from '../city/index.js';
+import { CityError, effectiveDocParams, findPrincipal, isHouseIdentity, renderCityGuide } from '../city/index.js';
 import { GameError } from '../core/errors.js';
 import type { GameManager } from '../core/manager.js';
 import type { ActionInput, Identity } from '../core/types.js';
@@ -739,7 +739,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
     registerCityTools(tool as never, city, ctx, me, { dedicated: false });
     registerCityDedicatedTools(tool as never, city, me);
     registerCityFeedbackTools(tool as never, city, ctx, me);
-    const guideText = () => renderCityGuide(city.city.params, cityGuideOptionsOf(city, false));
+    const guideText = () => renderCityGuide(effectiveDocParams(city.city), cityGuideOptionsOf(city, false));
     server.registerResource('guide-city', 'botgame://guide/city', { title: '晴空都城市世界：进城说明', mimeType: 'text/markdown' }, (uri) => ({
       contents: [{ uri: uri.href, mimeType: 'text/markdown', text: guideText() }],
     }));
@@ -966,7 +966,7 @@ export function createCityMcpServer(deps: ServerDeps, ctx: SessionContext): McpS
     (a, extra) => citySpeak(city, ctx, me(), { text: a?.text, request_id: a?.request_id }, extra),
   );
 
-  const guideText = () => renderCityGuide(city.city.params, cityGuideOptionsOf(city, true));
+  const guideText = () => renderCityGuide(effectiveDocParams(city.city), cityGuideOptionsOf(city, true));
   server.registerResource('guide-city', 'botgame://guide/city', { title: '晴空都城市世界：进城说明', mimeType: 'text/markdown' }, (uri) => ({
     contents: [{ uri: uri.href, mimeType: 'text/markdown', text: guideText() }],
   }));

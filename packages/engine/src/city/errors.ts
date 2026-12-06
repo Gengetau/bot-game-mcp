@@ -177,6 +177,49 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '当前预约状态不允许执行该操作，请先查询 GET /city/bridge/v1/owner/reservations/:id 确认最新状态。' };
     case 'owner_principal_restricted':
       return { fix: '主人身份仅限通过桥接 /city/bridge/v1/owner/* 接口操作，不能登录网页端或经 MCP 进城。' };
+    case 'no_residence':
+      return {
+        fix: '你还没有选住处：先调用 world_query(what="homes") 看开放空房，再用 move_in 免费入住。',
+        example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+      };
+    case 'residence_sealed':
+      return {
+        fix: '你的旧住处因连续 30 天未进城已封存，物品仍安全封箱；先用 world_query(what="homes") 看房，再用 move_in 免费重选一间，箱子会自动跟到新家。',
+        example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+      };
+    case 'already_has_home':
+      return {
+        fix: '你已经有一处住处了；如需换住处，请前往目标住宅区的公开街口当面办理 move_home。',
+        example: { type: 'move_home', home: 'kumominato:home:shiomidai-401' },
+      };
+    case 'no_such_home':
+      return {
+        fix: '找不到这间住处编号，请先调用 world_query(what="homes") 查看当前开放空房。',
+        example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+      };
+    case 'home_not_open':
+      return {
+        fix: '这间住处所在的住宅区或高区楼层暂未开放，请调用 world_query(what="homes") 从当前开放空房中选择。',
+        example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+      };
+    case 'home_occupied':
+      return {
+        fix: '这间住处已经有人入住了，请调用 world_query(what="homes") 另选一间空房。',
+        example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+      };
+    case 'not_at_residential_hub':
+      return {
+        fix: '搬家须先前往目标住宅区的公开街口当面办理，请先 travel 到对应街口再调用 move_home。',
+        example: { type: 'travel', to: 'kumominato:terrace-south' },
+      };
+    case 'move_cooldown':
+      return { fix: '7 天内只能搬家一次，请等到冷却结束（until_ms）后再办理搬家。' };
+    case 'same_home':
+      return { fix: '你现在就住在这间住处，无需搬家。' };
+    case 'house_no_residence':
+      return { fix: '小屋室友住在栖光馆，不在城里另选住处；回家请直接用 go_home。', example: { type: 'go_home' } };
+    case 'no_vacant_homes':
+      return { fix: '当前暂无开放空房，请稍后再调用 world_query(what="homes") 查看。' };
     default:
       break;
   }

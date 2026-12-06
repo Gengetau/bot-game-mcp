@@ -14,7 +14,13 @@ import { dirname, join } from 'node:path';
 import { CryptoRng, type Rng } from '../core/rng.js';
 import { parseJson, type Row, type SqliteDb } from '../core/sqlite.js';
 import { businessDate, localParts } from '../core/time.js';
-import { CITY_WORLD_ID, CITY_WORLD_NAME, validateCatalog, type CatalogTimeContext } from './catalog.js';
+import {
+  CITY_WORLD_ID,
+  CITY_WORLD_NAME,
+  validateCatalog,
+  type CatalogTimeContext,
+  type ResidentialDistrictId,
+} from './catalog.js';
 import { openCityDb } from './db.js';
 import { CityError } from './errors.js';
 import { resolveCityParams, type CityParams } from './params.js';
@@ -35,6 +41,13 @@ export interface HouseMemberConfig {
   bio?: string;
   /** 她在 QQ 侧的 bot 密钥对应的身份 id：这些身份在城市世界里只能看、不能进城（ENTRY_VIA_HOME_ONLY） */
   qqIds?: string[];
+}
+
+export interface CityHousingConfig {
+  enabled?: boolean;
+  openDistricts?: readonly ResidentialDistrictId[];
+  autoExpandThreshold?: number;
+  openHighTierDistricts?: readonly ResidentialDistrictId[];
 }
 
 export interface CityOptions {
@@ -58,6 +71,8 @@ export interface CityOptions {
   ownerDates?: { enabled?: boolean };
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
+  /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
+  housing?: CityHousingConfig;
 }
 
 export interface CityResident {
@@ -100,6 +115,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   locker_expire: 4,
   venue_table_tick: 4,
   venue_auction_settle: 4,
+  home_seal_check: 8,
   reconcile_daily: 9,
   prune: 9,
 };
@@ -146,7 +162,17 @@ export class CityService {
   readonly takeoutEnabled: boolean;
   ownerDatesEnabled: boolean;
   readonly capabilityRegistryEnabled: boolean;
+  readonly housingEnabled: boolean;
+  readonly housingSchemaReady: boolean;
+  readonly housingOpenDistricts: readonly ResidentialDistrictId[];
+  readonly housingAutoExpandThreshold: number;
+  readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
+
+  /** V2.2 住宅区总生效态：须同时打开 city.housing.enabled 与 city.capabilityRegistry.enabled，且库已迁移到 schema v10 才生效。 */
+  get housingEffective(): boolean {
+    return this.housingEnabled && this.capabilityRegistryEnabled && this.housingSchemaReady;
+  }
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
   readonly hooks = {
@@ -188,6 +214,18 @@ export class CityService {
     this.takeoutEnabled = Boolean(opts.takeout?.enabled ?? this.params.takeoutEnabled);
     this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
+    this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
+    this.housingOpenDistricts = opts.housing?.openDistricts
+      ? [...new Set(opts.housing.openDistricts)]
+      : ['south-alley', 'terrace-south'];
+    const rawThreshold = opts.housing?.autoExpandThreshold;
+    this.housingAutoExpandThreshold =
+      typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) && rawThreshold >= 0 && rawThreshold <= 1
+        ? rawThreshold
+        : 0.7;
+    this.housingOpenHighTierDistricts = opts.housing?.openHighTierDistricts
+      ? [...new Set(opts.housing.openHighTierDistricts)]
+      : [];
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -196,6 +234,10 @@ export class CityService {
     }
     this.emitter.setMaxListeners(0);
     this.db = openCityDb(opts.dbPath);
+    // 兼容旧版本降级回放测试：库表未迁移到 v10 时即使环境变量开了 housing 也不激活住宅表查询
+    this.housingSchemaReady =
+      this.db.userVersion() >= 10 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays')") === 2;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');

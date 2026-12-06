@@ -1,5 +1,32 @@
 # 开发进度与测试记录
 
+## 2026-12-06：晴空都 V2.2·引擎 1/2 住宅区与住处（#786）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.2、§6（方案 v8 顺延至 v10，因 v8/v9 已被外卖与邀约占用）、§7.1、§8 不变量 6、§9 V2.2 与 §12，落地住宅区目录、schema v10 与退物降级脚本、看房/入住/回家/搬家/空置封存主干逻辑及 `sys:housing` 账户；开关 `city.housing.enabled` 默认 `false`（且须同时打开 `city.capabilityRegistry.enabled` 才生效，关闭时现状逐字节不变）。储物箱读写、陈设摆撤、门牌编辑、门前、邻里板与栖光馆门前留给 V2.2 2/2。
+- **住宅区目录与分批开放（`catalog.ts` / `config.ts` / `params.ts` / `housing.ts` / `stamps.ts`）**：
+  - 目录升至 `toto-p3.5`，新增 4 片住宅区、4 处公开街口（`residentialHub`：`ryokogai:south-alley`、`kumominato:terrace-south`、`hiyorizaka:sakaue`、`hiyorizaka:kawabe`）与 42 间 `hidden: true` 私有住处：南巷「灯下公寓」12 间（低 6 + 高 6）、露台南「汐见台」16 间（低 6 + 高 10）、坂上「日向庄」8 间（低 4 + 高 4）、河畔「柳巷长屋」6 间（全低 6）；每间带门牌、楼层、窗景并绑定所属街口，上下楼步行固定 1–2 分钟，同片区往返经街口近路寻路；`validateCatalog()` 增补全量住宅区拓扑与路由校验。
+  - 配置新增 `city.housing`（`enabled: false`、`openDistricts: ['south-alley', 'terrace-south']`、`autoExpandThreshold: 0.7`、`openHighTierDistricts: []`，配套环境变量 `BOTGAME_CITY_HOUSING` / `BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`）：默认开南巷、露台南低区共 12 间，单楼已开房入住满七成自动开同楼高区（至 28 间）；坂上、河畔目录建好默认不开。
+- **Schema v10 与退物降级脚本（`db.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - 迁移至 `CITY_SCHEMA_VERSION = 10`：一次建齐 `residences`（`active` / `sealed`，封存置空 `home_id` 并置 `seal_notice_pending`）、`home_displays`（`UNIQUE(item_id)`）、`door_notes`、`door_events`、`house_presence`，以 `CREATE TABLE IF NOT EXISTS` 保障既有 v8 `house_inbox`，并将 `trips.purpose` 约束扩展至 `('travel', 'return', 'go_home')`。
+  - 降级脚本新增 `--to 9`（含 `--dry-run` 与 `--max-locker-entries` / `--max-locker-qty`）：`VACUUM INTO` 备份后，先清陈设并将所有非茶屋竞拍的住处 `space` 物品按「在城退随身（合并普通堆叠）→ 不在城退个人储物柜 → 柜满留所属片区车站待领（`locker_deposits`，绝不进 `lost_found`）」全量退回并写 `item_events`，疏散滞留私有住处/住宅街口居民回所属车站，取消 `home_seal_check` 作业，校验零残留、外键与完整性后再删除 5 张 v10 新表（保留 `house_inbox` 与茶屋竞拍品）、恢复 `trips.purpose` 约束并回拨 `user_version = 9`。
+- **动作、看房、视图与空置封存（`action-registry.ts` / `housing.ts` / `ledger.ts` / `trips.ts` / `visits.ts` / `views.ts` / `text-view.ts` / `mcp/city.ts` / `http.ts` / `reconcile.ts`）**：
+  - `ledger.ts` 新增 `HOUSING = 'sys:housing'` 并纳入 `SYSTEM_ACCOUNTS`。
+  - 注册表扩至 26 个动作：接入 `move_in`（首次任意处、免费、立即）、`move_home`（须到目标住宅区街口当面办，扣 ¥3,000 入 `sys:housing`，原因键 `move:<resident_id>:<n>`，7 天冷却，箱子与陈设随迁），并将 `go_home` 开放给外来/人类居民（独立 `purpose: 'go_home'` 按正常票价扣费，未选房/封存报错引导选房；室友照旧回小屋）。
+  - `world_query what=homes` 支持任意地点看房（可选 `district` / `area`），返回开放空房楼层、窗景、到站分钟、身边地点与同楼邻居（匿名住户只计人数，绝不泄名或房号）；首次进城欢迎信息附住处告知（只告知不替选）；末班车提醒改称「回自己家」；公开视图与 `/city/` 仅追加每片已住户数与开放空房数。
+  - 新增 `home_seal_check` 作业（按最早到期时刻精确排程）：连续 30 天未进城自动封存（陈设归箱、物品冻结、`home_id` 置空、离线位置疏散至街口），回城视图持久提示，免费重选新房后箱内物品随迁；`reconcile.ts` 接入住处与陈设一致性检查。
+  - 同步更新 `action-docs.ts`、`docs/CITY.md` 并执行 `npm run docs` 刷新全部 5 份生成文档。
+- **降级演练结果**：因开发容器未挂载线上库目录，在基于真实 v9 迁移构建的仿真线上库副本（6 室友、4 外部居民、既有 `house_inbox`、茶屋竞拍 `space` 物品、搬家费入 `sys:housing`、在城/离线/满柜三路退物）上完成 `v9 → v10 → --to 9 --dry-run → --to 9 → 真实 v9 引擎打开对账与车站领件 → 重升 v10 对账` 闭环演练：
+  - `--dry-run` 预检：`residences_total=4`（`active=4`）、`home_displays_total=3`、`space_items_to_return=5`、`go_home_trips_finished=2`。
+  - `--to 9` 执行：`cleared_displays=3`、`returned_to_held=2`、`returned_to_locker=2`、`parked_at_station=1`（`kumominato:station` `active` 待领）、`item_events_logged=5`、`evacuated_residents=3`、`cancelled_seal_jobs=1`、`house_inbox_preserved=true`。
+  - 降级后校验：`user_version=9`、`integrity_check=ok`、`foreign_key_check=0`、`lost_found=0`、残留住处 `space` 物品 `0`、残留住处位置 `0`、茶屋竞拍品仍为 `space`、全库账本净和 `0`（`sys:housing=3000`）；重升回 v10 后 `runReconcile` 零错误。上线前建议对生产库离线副本再演练一遍 `--to 9`。
+- **验证结果**（分支 `collab/786`）：
+  - `npm run docs`：5 份生成文件连续两次执行 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：34 个测试文件、351 个测试全部通过（53.74s），含新增 `v2-2-housing.test.ts`（8 个测试：双开关逐字节不变、目录/分批开放/七成自动扩层、`world_query what=homes` 隐私匿名统计、`move_in`/`move_home`/`go_home` 正常票价与冷却、30 天空置封存与重选恢复、陈设与对账、降级拦截与退物）与 `v2-2-housing-downgrade.test.ts`（真实 v9 ↔ v10 升级、退物降级与 v9 对账领件闭环）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 BOTGAME_CITY_HOUSING=1 npx vitest run packages/engine/test/city --maxWorkers=2`（双开关开）：34 个测试文件、351 个测试全部通过（48.04s）。
+  - `npx vitest run packages/agent-kit/test --maxWorkers=2`：5 个测试文件、33 个测试全部通过（2.92s）。
+  - `npm run build`：3 个 workspace 全部构建成功。
+
 ## 2026-12-05：晴空都 V2.1·引擎 视图 options 与 blocked（#757）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §3 AD-1（视图双层检查）、§8 不变量 1（视图与处理器共用同一段 preflight）、§5.5 文字视图、§6 4 KB 预算阶梯与附录 B，在 `city.capabilityRegistry.enabled` 开启时为本人视图与文字视图接入双层预检、候选枚举、`options`/`blocked` 投影与 `can` 向后兼容；开关默认保持 `false`（关闭时视图与文字视图逐字节不变）。不改动作行为、不改数据库 schema、不需内核配合；不触碰 `takeout.ts`、`owner-dates.ts`、外卖/邀约路由及 `canViewOwnerInRoom`。
