@@ -27,10 +27,12 @@ import {
   CITY_WORLD_NAME,
   CityError,
   FARE_RULE_VERSION,
+  HOME_PLACES,
   HOUSE_ENTRANCE,
   ITEM_TYPES,
   MOUNTED_CONTENT_PACKS,
   NEIGHBORHOODS,
+  RESIDENTIAL_DISTRICTS,
   SOURCES,
   STATION_STAMPS,
   STATIONS,
@@ -171,7 +173,9 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
       ITEM_TYPES,
       STATION_STAMPS,
       SOURCES,
-      publicPlaces: publicPlaces(),
+      RESIDENTIAL_DISTRICTS,
+      HOME_PLACES,
+      publicPlaces: publicPlaces({ includeHousing: true }),
     });
 
     for (const a of AREAS) {
@@ -204,7 +208,7 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
       world_id: 'city',
       name: '晴空都',
       timezone: 'JST',
-      city_catalog_version: 'toto-p3.4',
+      city_catalog_version: 'toto-p3.5',
       city_text_version: 'toto-text-1.1',
     });
 
@@ -228,7 +232,7 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
     const catBody = (await catRes.json()) as Record<string, unknown>;
     expect(catBody).toMatchObject({
       protocol: 'city-bridge/1',
-      city_catalog_version: 'toto-p3.4',
+      city_catalog_version: 'toto-p3.5',
       city_text_version: 'toto-text-1.1',
       handover_node: 'hiyorizaka:ai-house:entrance',
     });

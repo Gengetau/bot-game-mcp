@@ -798,6 +798,107 @@ const MIGRATIONS: readonly string[] = [
     created_at INTEGER NOT NULL
   ) STRICT, WITHOUT ROWID;
   `,
+  // v10：V2.2 住宅区与住处（residences、home_displays、door_notes、door_events、house_presence，补齐 IF NOT EXISTS 的 house_inbox，并放宽 trips.purpose 以支持外来居民独立 go_home）。
+  `
+  -- 放宽 trips.purpose 检查约束以支持外来居民回自己家（purpose='go_home'，按正常票价扣费，与室友免兜底 return 隔离）。
+  CREATE TABLE trips_v10 (
+    trip_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_id TEXT,
+    purpose TEXT NOT NULL CHECK (purpose IN ('travel','return','go_home')),
+    from_place TEXT NOT NULL,
+    to_place TEXT NOT NULL,
+    legs_json TEXT NOT NULL,
+    leg_index INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('running','arrived','stopped','cancelled','diverted')),
+    stop_reason TEXT,
+    started_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    rule_version TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'simulated'
+  ) STRICT;
+  INSERT INTO trips_v10 SELECT * FROM trips;
+  DROP TABLE trips;
+  ALTER TABLE trips_v10 RENAME TO trips;
+  CREATE UNIQUE INDEX trips_one_running ON trips(resident_id) WHERE status = 'running';
+
+  -- 外来居民与人类玩家的私有住处归属（一户一居；连续 30 天未进城封存时 status='sealed'、home_id=NULL 释放房源唯一约束，并置 seal_notice_pending=1）。
+  CREATE TABLE residences (
+    resident_id TEXT PRIMARY KEY REFERENCES residents(resident_id),
+    home_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('active','sealed')),
+    doorplate_note TEXT NOT NULL DEFAULT '',
+    doorplate_anonymous INTEGER NOT NULL DEFAULT 0 CHECK (doorplate_anonymous IN (0,1)),
+    notes_open INTEGER NOT NULL DEFAULT 1 CHECK (notes_open IN (0,1)),
+    move_count INTEGER NOT NULL DEFAULT 0 CHECK (move_count >= 0),
+    moved_in_at INTEGER NOT NULL,
+    last_moved_at INTEGER,
+    sealed_at INTEGER,
+    sealed_home_id TEXT,
+    seal_notice_pending INTEGER NOT NULL DEFAULT 0 CHECK (seal_notice_pending IN (0,1)),
+    updated_at INTEGER NOT NULL,
+    CHECK ((status = 'active' AND home_id IS NOT NULL) OR (status = 'sealed' AND home_id IS NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX residences_active_home ON residences(home_id) WHERE status = 'active' AND home_id IS NOT NULL;
+  CREATE INDEX residences_status ON residences(status, updated_at);
+
+  -- 屋内陈设位（最多 5 格；item_id 全局唯一，与储物箱互斥盘点；供 V2.2 2/2 单使用，1/2 封存与搬家已联动）。
+  CREATE TABLE home_displays (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    slot INTEGER NOT NULL CHECK (slot >= 1 AND slot <= 5),
+    item_id TEXT NOT NULL UNIQUE REFERENCES items(item_id),
+    is_public INTEGER NOT NULL DEFAULT 1 CHECK (is_public IN (0,1)),
+    placed_at INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, slot)
+  ) STRICT, WITHOUT ROWID;
+
+  -- 门前便签（居民住处与栖光馆共用；供 V2.2 2/2 单使用）。
+  CREATE TABLE door_notes (
+    note_id TEXT PRIMARY KEY,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('residence','house')),
+    target_id TEXT NOT NULL,
+    author_id TEXT NOT NULL REFERENCES residents(resident_id),
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    read_at INTEGER,
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX door_notes_target ON door_notes(target_kind, target_id, created_at DESC);
+  CREATE INDEX door_notes_author_day ON door_notes(author_id, business_date);
+
+  -- 门前敲门与来访记录（用于频控与来访提示；供 V2.2 2/2 单使用）。
+  CREATE TABLE door_events (
+    event_id TEXT PRIMARY KEY,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('residence','house')),
+    target_id TEXT NOT NULL,
+    visitor_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visitor_name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('knock','note')),
+    quiet_hours INTEGER NOT NULL DEFAULT 0 CHECK (quiet_hours IN (0,1)),
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX door_events_target ON door_events(target_kind, target_id, created_at DESC);
+  CREATE INDEX door_events_visitor_target ON door_events(visitor_id, target_kind, target_id, created_at);
+
+  -- 栖光馆谁在家（内核上报投影；供 V2.2 2/2 单使用）。
+  CREATE TABLE house_presence (
+    actor_id TEXT PRIMARY KEY,
+    at_home INTEGER NOT NULL DEFAULT 0 CHECK (at_home IN (0,1)),
+    updated_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+
+  -- 室友家域跨访问收件流（v8 已建，此处幂等确保存在；降级回 v9 时不得删除）。
+  CREATE TABLE IF NOT EXISTS house_inbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_inbox_kind ON house_inbox(kind, seq);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

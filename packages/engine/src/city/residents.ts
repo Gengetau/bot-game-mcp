@@ -13,6 +13,7 @@ import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
 import { place, publicPlace } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
+import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -419,12 +420,22 @@ export function enterCity(
       }
     }
     // 第一次进城落在入口车站；之后回来还在上次离开的地方（在路上的行程照常到站）
-    // 若离线期间上次停留的隐藏包间已不再属于本人当前有效约会，则回退至所属主餐厅大厅，绝不误入他人包间
+    // 若离线期间上次停留的隐藏包间已不再属于本人当前有效约会，则回退至所属主餐厅大厅，绝不误入他人包间；
+    // 若上次停留的私有住处已封存或不再归本人持有（或住宅区开关已关闭），则回退至所属住宅区街口或默认入口车站。
     let placeId = r.place_id;
     if (placeId) {
       const savedPlace = place(placeId);
       if (savedPlace?.privateRoomOf && !canViewOwnerInRoom(c, placeId, r.resident_id)) {
         placeId = savedPlace.privateRoomOf;
+      } else if (savedPlace?.homeSpec) {
+        const owned = activeResidenceOf(c, r.resident_id);
+        if (!c.housingEffective) {
+          placeId = c.params.entryPlace;
+        } else if (!owned || owned.home_id !== placeId) {
+          placeId = savedPlace.homeSpec.hubPlaceId;
+        }
+      } else if (savedPlace?.residentialDistrict && !c.housingEffective) {
+        placeId = c.params.entryPlace;
       }
     }
     if (!placeId && !r.trip_id) {
@@ -636,9 +647,11 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
   );
   c.cancelJob(`pres:${r.resident_id}`);
   for (const fn of c.hooks.departPlace) fn(r.resident_id, r.place_id, bumpEpoch ? 'left_city' : 'presence_expire', at);
-  if (r.place_id && publicPlace(r.place_id)) {
+  if (r.place_id && publicPlace(r.place_id, { includeHousing: c.housingEffective })) {
     c.emitTo(c.presentAt(r.place_id).filter((x) => x.resident_id !== r.resident_id).map((x) => x.resident_id), 'left', { who: card(r), place: r.place_id }, at);
   }
+  // 居民离城后刷新 30 天空置封存检查计划（无活跃住处且关开关时为空操作）
+  refreshSealCheckSchedule(c, at);
 }
 
 /** 外部 bot 或真人玩家主动离开。钱和东西都留着；在路上的行程照常到站，只是人不在场。 */

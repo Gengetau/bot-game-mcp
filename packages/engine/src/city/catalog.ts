@@ -25,7 +25,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.4';
+export const CITY_CATALOG_VERSION = 'toto-p3.5';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -483,7 +483,49 @@ export type PlaceType =
   | 'bathhouse'
   | 'shrine'
   | 'library'
-  | 'entrance';
+  | 'entrance'
+  | 'residence';
+
+/** 四片住宅区标识（V2.2）：南巷、露台南、坂上、河畔。 */
+export type ResidentialDistrictId = 'south-alley' | 'terrace-south' | 'sakaue' | 'kawabe';
+
+export type HomeTier = 'low' | 'high';
+
+/** 单间私有住处的静态目录属性（不进库，由目录按楼生成并绑定所属 residentialHub）。 */
+export interface HomeUnitSpec {
+  id: string;
+  districtId: ResidentialDistrictId;
+  buildingId: string;
+  buildingName: string;
+  hubPlaceId: string;
+  unit: string;
+  /** 虚构门牌（沿用二期空间设计规则：<片区>·<街名> <号> 号 <楼名> <房号>） */
+  doorplate: string;
+  floor: number;
+  tier: HomeTier;
+  windowView: string;
+  /** 上下楼到所属 residentialHub 的固定步行分钟（1–2 分钟） */
+  stairsMinutes: 1 | 2;
+}
+
+/** 住宅区定义：每片一个公开 residentialHub 街口与一栋住宅楼。 */
+export interface ResidentialDistrictSpec {
+  id: ResidentialDistrictId;
+  name: string;
+  area: AreaId;
+  neighborhood: string;
+  hubPlaceId: string;
+  hubName: string;
+  hubBlurb: string;
+  station: string;
+  walkMinutes: number;
+  buildingId: string;
+  buildingName: string;
+  streetAddress: string;
+  blurb: string;
+  nearbyPlaceIds: readonly string[];
+  units: readonly HomeUnitSpec[];
+}
 /** 雨天策略：none 不受影响；notice 照常开放但提示；closed 下雨时关闭（已经在里面的人不赶，只是不能再进） */
 export type RainPolicy = 'none' | 'notice' | 'closed';
 
@@ -578,6 +620,12 @@ export interface Place {
   privateRoomOf?: string;
   /** 隐藏包间编号（1..reservation.privateRooms） */
   roomNumber?: number;
+  /** 若为住宅区公开街口（residentialHub），标识所属住宅区编号（开关关闭时对公开列表与寻路隐身） */
+  residentialDistrict?: ResidentialDistrictId;
+  /** 若为私有住处（hidden: true），绑定所属住宅区公开街口地点编号 */
+  residentialHub?: string;
+  /** 若为私有住处，附带门牌、楼层、窗景与上下楼分钟元数据 */
+  homeSpec?: HomeUnitSpec;
   /** 地点声明的能力（V2.1 / AD-1）：动作注册表按此判定地点能否执行对应能力动作 */
   capabilities: readonly Capability[];
   /** 这里能做的动作（给视图看的提示；真正的判定在动作处理器里） */
@@ -1525,6 +1573,253 @@ function buildPrivateRoomPlaces(places: readonly Place[]): Place[] {
   return rooms;
 }
 
+// ───────────────────────── 住宅区与私有住处目录（V2.2） ─────────────────────────
+
+function makeUnits(
+  districtId: ResidentialDistrictId,
+  area: AreaId,
+  buildingId: string,
+  buildingName: string,
+  hubPlaceId: string,
+  streetAddress: string,
+  slug: string,
+  specs: readonly { unit: string; floor: number; tier: HomeTier; stairsMinutes: 1 | 2; windowView: string }[],
+): HomeUnitSpec[] {
+  return specs.map((s) => ({
+    id: `${area}:home:${slug}-${s.unit}`,
+    districtId,
+    buildingId,
+    buildingName,
+    hubPlaceId,
+    unit: s.unit,
+    doorplate: `${streetAddress} ${buildingName} ${s.unit}`,
+    floor: s.floor,
+    tier: s.tier,
+    windowView: s.windowView,
+    stairsMinutes: s.stairsMinutes,
+  }));
+}
+
+/** 四片住宅区目录：南巷「灯下公寓」12 间、露台南「汐见台」16 间、坂上「日向庄」8 间、河畔「柳巷长屋」6 间（共 42 间）。 */
+export const RESIDENTIAL_DISTRICTS: readonly ResidentialDistrictSpec[] = [
+  {
+    id: 'south-alley',
+    name: '南巷',
+    area: 'ryokogai',
+    neighborhood: 'ryokogai:east',
+    hubPlaceId: 'ryokogai:south-alley',
+    hubName: '棱光街·南巷',
+    hubBlurb: '商业区背后的安静公寓街口，立着门牌一览、邻里板和两张长椅，下楼走几步就是书店和喫茶店。',
+    station: 'st:ryokogai',
+    walkMinutes: 6,
+    buildingId: 'bldg:tomoshibi-apt',
+    buildingName: '灯下公寓',
+    streetAddress: '棱光街·南巷 9 号',
+    blurb: '商业区背后的五层公寓，下楼就是书店和喫茶店，两条铁道线都到。',
+    nearbyPlaceIds: ['ryokogai:minami-park', 'ryokogai:shiorido', 'ryokogai:kissa-tomoshibi', 'ryokogai:boardgame-chaya'],
+    units: makeUnits(
+      'south-alley',
+      'ryokogai',
+      'bldg:tomoshibi-apt',
+      '灯下公寓',
+      'ryokogai:south-alley',
+      '棱光街·南巷 9 号',
+      'tomoshibi',
+      [
+        // 低区 6 间（2–3 楼）
+        { unit: '201', floor: 2, tier: 'low', stairsMinutes: 1, windowView: '南棱光公园树冠与巷口路灯' },
+        { unit: '202', floor: 2, tier: 'low', stairsMinutes: 1, windowView: '商业街背面的街灯和招牌' },
+        { unit: '203', floor: 2, tier: 'low', stairsMinutes: 1, windowView: '喫茶店暖黄窗格与石砖窄巷' },
+        { unit: '301', floor: 3, tier: 'low', stairsMinutes: 1, windowView: '南棱光公园草坪与斜阳' },
+        { unit: '302', floor: 3, tier: 'low', stairsMinutes: 1, windowView: '街灯和招牌交错的棱光街屋顶' },
+        { unit: '303', floor: 3, tier: 'low', stairsMinutes: 1, windowView: '书店檐廊与晚间亮灯的茶屋巷口' },
+        // 高区 6 间（4–5 楼）
+        { unit: '401', floor: 4, tier: 'high', stairsMinutes: 2, windowView: '南棱光公园全景与东口连廊' },
+        { unit: '402', floor: 4, tier: 'high', stairsMinutes: 2, windowView: '随天色变幻的商场外墙与街灯' },
+        { unit: '403', floor: 4, tier: 'high', stairsMinutes: 2, windowView: '东口街区错落的瓦顶与灯火' },
+        { unit: '501', floor: 5, tier: 'high', stairsMinutes: 2, windowView: '整片棱光街灯海与远处铁道光带' },
+        { unit: '502', floor: 5, tier: 'high', stairsMinutes: 2, windowView: '变色商场立面与开阔夜空' },
+        { unit: '503', floor: 5, tier: 'high', stairsMinutes: 2, windowView: '南巷屋脊与远眺云港方向的航灯' },
+      ],
+    ),
+  },
+  {
+    id: 'terrace-south',
+    name: '露台南',
+    area: 'kumominato',
+    neighborhood: 'kumominato:south',
+    hubPlaceId: 'kumominato:terrace-south',
+    hubName: '云港·露台南',
+    hubBlurb: '吹得到海风的高层住宅中庭，设有门牌一览、邻里板和面向港湾的长椅，走几分钟就是露台步道与面包店。',
+    station: 'st:kumominato',
+    walkMinutes: 7,
+    buildingId: 'bldg:shiomidai',
+    buildingName: '汐见台',
+    streetAddress: '云港·露台南路 18 号',
+    blurb: '吹得到海风的高层公寓，高层看得到泊港飞艇和整片海湾，两条铁道线都到。',
+    nearbyPlaceIds: ['kumominato:southern-terrace', 'kumominato:muginohi', 'kumominato:kamitsuki'],
+    units: makeUnits(
+      'terrace-south',
+      'kumominato',
+      'bldg:shiomidai',
+      '汐见台',
+      'kumominato:terrace-south',
+      '云港·露台南路 18 号',
+      'shiomidai',
+      [
+        // 低区 6 间（4–6 楼）
+        { unit: '401', floor: 4, tier: 'low', stairsMinutes: 1, windowView: '露台步道灯柱与并列进站的电车' },
+        { unit: '402', floor: 4, tier: 'low', stairsMinutes: 1, windowView: '港湾海风与面包店暖灯' },
+        { unit: '501', floor: 5, tier: 'low', stairsMinutes: 1, windowView: '南口跨线轨道与黄昏云影' },
+        { unit: '502', floor: 5, tier: 'low', stairsMinutes: 1, windowView: '海面薄雾与文具店屋檐' },
+        { unit: '601', floor: 6, tier: 'low', stairsMinutes: 1, windowView: '云港南口步道与站前钟塔' },
+        { unit: '602', floor: 6, tier: 'low', stairsMinutes: 1, windowView: '远方海湾与低空滑过的飞艇影' },
+        // 高区 10 间（10–14 楼）
+        { unit: '1001', floor: 10, tier: 'high', stairsMinutes: 2, windowView: '高楼天际线与缓缓入港的飞艇' },
+        { unit: '1002', floor: 10, tier: 'high', stairsMinutes: 2, windowView: '整片云港海湾与泊港航灯' },
+        { unit: '1101', floor: 11, tier: 'high', stairsMinutes: 2, windowView: '跨线轨道光带与海风吹过的云海' },
+        { unit: '1102', floor: 11, tier: 'high', stairsMinutes: 2, windowView: '港湾波光与楼顶泊位灯标' },
+        { unit: '1201', floor: 12, tier: 'high', stairsMinutes: 2, windowView: '云港全貌与南口钟塔远景' },
+        { unit: '1202', floor: 12, tier: 'high', stairsMinutes: 2, windowView: '广阔海面与飞艇起降航道' },
+        { unit: '1301', floor: 13, tier: 'high', stairsMinutes: 2, windowView: '层叠云海、航灯与远方棱光街光晕' },
+        { unit: '1302', floor: 13, tier: 'high', stairsMinutes: 2, windowView: '晴空海港与高空泊船桅灯' },
+        { unit: '1401', floor: 14, tier: 'high', stairsMinutes: 2, windowView: '顶层俯瞰泊港飞艇与整片云港海湾' },
+        { unit: '1402', floor: 14, tier: 'high', stairsMinutes: 2, windowView: '无遮挡海天一线与入夜星灯' },
+      ],
+    ),
+  },
+  {
+    id: 'sakaue',
+    name: '坂上',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    hubPlaceId: 'hiyorizaka:sakaue',
+    hubName: '日和坂·坂上',
+    hubBlurb: '坡上的安静小路街口，和栖光馆在同一条街上，木牌门牌一览旁摆着邻里板和树荫长椅。',
+    station: 'st:hiyorizaka',
+    walkMinutes: 12,
+    buildingId: 'bldg:hinata-so',
+    buildingName: '日向庄',
+    streetAddress: '日和坂·坂上小路 12 号',
+    blurb: '坡上安静小路的二层木造公寓，和栖光馆做邻居，身边是便利店、公园和神社。',
+    nearbyPlaceIds: ['hiyorizaka:konbini', 'hiyorizaka:park', 'hiyorizaka:shrine', 'hiyorizaka:supermarket'],
+    units: makeUnits(
+      'sakaue',
+      'hiyorizaka',
+      'bldg:hinata-so',
+      '日向庄',
+      'hiyorizaka:sakaue',
+      '日和坂·坂上小路 12 号',
+      'hinata',
+      [
+        // 低区 4 间（1 楼）
+        { unit: '101', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '坡道石阶与院墙边的山茶树' },
+        { unit: '102', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '坂上小路的木篱与午后阳光' },
+        { unit: '103', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '庭院青苔与邻街老洋房屋檐' },
+        { unit: '104', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '坡道转角路灯与樟树绿荫' },
+        // 高区 4 间（2 楼）
+        { unit: '201', floor: 2, tier: 'high', stairsMinutes: 1, windowView: '坡道尽头的樱木与远方屋顶灯火' },
+        { unit: '202', floor: 2, tier: 'high', stairsMinutes: 1, windowView: '日和坂连绵坡道与晚霞天空' },
+        { unit: '203', floor: 2, tier: 'high', stairsMinutes: 1, windowView: '神社石阶树影与钱汤砖砌烟囱' },
+        { unit: '204', floor: 2, tier: 'high', stairsMinutes: 1, windowView: '坡下商店街灯火与远处浮光川' },
+      ],
+    ),
+  },
+  {
+    id: 'kawabe',
+    name: '河畔',
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    hubPlaceId: 'hiyorizaka:kawabe',
+    hubName: '日和坂·河畔',
+    hubBlurb: '柳巷以东靠河的安静小巷口，摆着门牌一览、邻里板和望得见河堤的长椅，出门便是浮光川。',
+    station: 'st:hiyorizaka',
+    walkMinutes: 16,
+    buildingId: 'bldg:yanagi-nagaya',
+    buildingName: '柳巷长屋',
+    streetAddress: '日和坂·柳巷 6 号',
+    blurb: '柳巷以东靠河的带小院连排长屋，出门就是浮光川河岸、咖啡店与图书馆。',
+    nearbyPlaceIds: ['hiyorizaka:fukogawa-riverbank', 'hiyorizaka:cafe', 'hiyorizaka:library'],
+    units: makeUnits(
+      'kawabe',
+      'hiyorizaka',
+      'bldg:yanagi-nagaya',
+      '柳巷长屋',
+      'hiyorizaka:kawabe',
+      '日和坂·柳巷 6 号',
+      'yanagi',
+      [
+        // 一层长屋 6 间（全低区）
+        { unit: '101', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '浮光川河面波光与垂柳小院' },
+        { unit: '102', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '河堤步道与铁桥上的晚霞' },
+        { unit: '103', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '小院石灯与河岸归巢水鸟' },
+        { unit: '104', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '浮光川下游灯影与静谧竹篱' },
+        { unit: '105', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '河岸草坡与图书馆暖色窗灯' },
+        { unit: '106', floor: 1, tier: 'low', stairsMinutes: 1, windowView: '柳巷石板路与巷口咖啡香气' },
+      ],
+    ),
+  },
+];
+
+function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
+  const hubs: Place[] = [];
+  const homes: Place[] = [];
+  for (const d of RESIDENTIAL_DISTRICTS) {
+    hubs.push({
+      id: d.hubPlaceId,
+      area: d.area,
+      neighborhood: d.neighborhood,
+      name: d.hubName,
+      type: 'plaza',
+      indoor: false,
+      hours: null,
+      capacity: 60,
+      station: d.station,
+      walkMinutes: d.walkMinutes,
+      rain: 'notice',
+      goods: [],
+      residentialDistrict: d.id,
+      capabilities: [],
+      actions: BASE_ACTIONS,
+      blurb: d.hubBlurb,
+      source: 'fictional',
+      fictional: true,
+    });
+    for (const u of d.units) {
+      homes.push({
+        id: u.id,
+        area: d.area,
+        neighborhood: d.neighborhood,
+        name: `${u.buildingName} ${u.unit}`,
+        type: 'residence',
+        indoor: true,
+        hours: null,
+        capacity: 4,
+        station: d.station,
+        walkMinutes: d.walkMinutes + u.stairsMinutes,
+        rain: 'none',
+        goods: [],
+        residentialHub: d.hubPlaceId,
+        homeSpec: u,
+        capabilities: [],
+        actions: ['say', 'travel', 'consume', 'read_item', 'inspect_item'],
+        blurb: `${u.doorplate}（${u.floor} 楼），窗外可见${u.windowView}。`,
+        source: 'fictional',
+        fictional: true,
+        hidden: true,
+      });
+    }
+  }
+  return { hubs, homes };
+}
+
+const RESIDENTIAL_BUILT = buildResidentialPlaces();
+/** 四片住宅区的公开街口节点（开关关闭时对公开视图与常规寻路隐身）。 */
+export const RESIDENTIAL_HUB_PLACES: readonly Place[] = RESIDENTIAL_BUILT.hubs;
+/** 全部 42 间不公开私有住处节点（hidden: true）。 */
+export const HOME_PLACES: readonly Place[] = RESIDENTIAL_BUILT.homes;
+export const RESIDENTIAL_HUB_IDS: ReadonlySet<string> = new Set(RESIDENTIAL_HUB_PLACES.map((p) => p.id));
+
 const RAW_PLACES: readonly Place[] = [
   ...BASE_PLACES,
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.places),
@@ -1533,6 +1828,8 @@ const RAW_PLACES: readonly Place[] = [
 export const PLACES: readonly Place[] = [
   ...RAW_PLACES,
   ...buildPrivateRoomPlaces(RAW_PLACES),
+  ...RESIDENTIAL_HUB_PLACES,
+  ...HOME_PLACES,
 ];
 
 const BASE_STAMPS: readonly StationStampSpec[] = [
@@ -1570,7 +1867,7 @@ export const STATION_STAMPS: readonly StationStampSpec[] = [
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.stamps ?? []),
 ];
 
-/** 不经过车站的步行近路（无向）。小屋在日和坂坡上与浮光川之间，去周边日常地点不用绕回站前。 */
+/** 不经过车站的步行近路（无向）。小屋和四片住宅区街口去周边日常地点直接经街口步行，不用绕回站前。 */
 export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[] = [
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:fukogawa-riverbank', minutes: 9 },
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:shotengai', minutes: 9 },
@@ -1585,6 +1882,42 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:library', minutes: 6 },
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:kappo-mizune', minutes: 10 },
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:kawahana', minutes: 8 },
+  // ── 南巷（灯下公寓）街口步行近路 ──
+  { a: 'ryokogai:south-alley', b: 'ryokogai:minami-park', minutes: 3 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:shiorido', minutes: 4 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:kissa-tomoshibi', minutes: 5 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:boardgame-chaya', minutes: 5 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:suzuran-closet', minutes: 5 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:shirozato', minutes: 5 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:seiryo', minutes: 6 },
+  { a: 'ryokogai:south-alley', b: 'ryokogai:ekimae-conbini', minutes: 5 },
+  // ── 露台南（汐见台）街口步行近路 ──
+  { a: 'kumominato:terrace-south', b: 'kumominato:southern-terrace', minutes: 3 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:muginohi', minutes: 4 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:kamitsuki', minutes: 5 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:lumiere-atelier', minutes: 5 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:shiobako', minutes: 5 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:velours-intime', minutes: 6 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:kumokaidan', minutes: 6 },
+  { a: 'kumominato:terrace-south', b: 'kumominato:south-conbini', minutes: 6 },
+  // ── 坂上（日向庄）街口步行近路 ──
+  { a: 'hiyorizaka:sakaue', b: HOUSE_ENTRANCE, minutes: 2 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:konbini', minutes: 4 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:sento', minutes: 4 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:supermarket', minutes: 6 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:park', minutes: 6 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:shrine', minutes: 9 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:bakery', minutes: 7 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:library', minutes: 7 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:cafe', minutes: 8 },
+  { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:kawabe', minutes: 8 },
+  // ── 河畔（柳巷长屋）街口步行近路 ──
+  { a: 'hiyorizaka:kawabe', b: HOUSE_ENTRANCE, minutes: 8 },
+  { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:fukogawa-riverbank', minutes: 3 },
+  { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:cafe', minutes: 4 },
+  { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:library', minutes: 5 },
+  { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:kawahana', minutes: 6 },
+  { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:kappo-mizune', minutes: 6 },
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -1652,18 +1985,32 @@ const STATION_BY_ID = new Map(STATIONS.map((s) => [s.id, s]));
 const AREA_BY_ID = new Map(AREAS.map((a) => [a.id, a]));
 const STAMP_BY_STATION = new Map(STATION_STAMPS.map((s) => [s.stationId, s]));
 const STAMP_BY_PLACE = new Map(STATION_STAMPS.map((s) => [s.placeId, s]));
+const RESIDENTIAL_DISTRICT_BY_ID = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.id, d]));
+const RESIDENTIAL_DISTRICT_BY_HUB = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.hubPlaceId, d]));
+const HOME_PLACE_BY_ID = new Map(HOME_PLACES.map((p) => [p.id, p]));
 
 export const place = (id: string): Place | undefined => PLACE_BY_ID.get(id);
 export const station = (id: string): StationComplex | undefined => STATION_BY_ID.get(id);
 export const area = (id: string): Area | undefined => AREA_BY_ID.get(id as AreaId);
 export const stationStamp = (stationId: string): StationStampSpec | undefined => STAMP_BY_STATION.get(stationId);
 export const stationStampAtPlace = (placeId: string): StationStampSpec | undefined => STAMP_BY_PLACE.get(placeId);
-/** 公开的地点（外部 bot 能去、能看到的）。 */
-export const publicPlace = (id: string): Place | undefined => {
+export const residentialDistrict = (id: string): ResidentialDistrictSpec | undefined =>
+  RESIDENTIAL_DISTRICT_BY_ID.get(id as ResidentialDistrictId);
+export const residentialDistrictByHub = (hubPlaceId: string): ResidentialDistrictSpec | undefined =>
+  RESIDENTIAL_DISTRICT_BY_HUB.get(hubPlaceId);
+export const homePlace = (id: string): Place | undefined => HOME_PLACE_BY_ID.get(id);
+export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpec);
+export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
+
+/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口以保证关开关时现状逐字节不变；includeHousing=true 时纳入四片住宅区街口。 */
+export const publicPlace = (id: string, opts?: { includeHousing?: boolean }): Place | undefined => {
   const p = PLACE_BY_ID.get(id);
-  return p && !p.hidden ? p : undefined;
+  if (!p || p.hidden) return undefined;
+  if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
+  return p;
 };
-export const publicPlaces = (): Place[] => PLACES.filter((p) => !p.hidden);
+export const publicPlaces = (opts?: { includeHousing?: boolean }): Place[] =>
+  PLACES.filter((p) => !p.hidden && (opts?.includeHousing === true || !p.residentialDistrict));
 
 /** 地点声明的能力列表（纯函数；未定义地点返回空数组）。 */
 export const placeCapabilities = (p: Place | undefined): readonly Capability[] => (p ? p.capabilities : []);
@@ -1787,7 +2134,8 @@ function trainPath(fromStation: string, toStation: string): TransitEdge[] | null
 }
 
 /**
- * 从一个地点到另一个地点怎么走：步行到车站 → 乘车 → 步行到目的地。同一个车站周边的两个地点直接步行。
+ * 从一个地点到另一个地点怎么走：步行到车站 → 乘车 → 步行到目的地。同一个车站周边的两个地点直接步行；
+ * 私有住处绑定所属 residentialHub，上下楼固定 1–2 分钟，同片区往返身边地点经街口寻路（不绕车站翻倍）。
  * 这里不判断营业、容量、公开与否（那是调用方的事），只算路。到不了或地点不存在返回 null。
  */
 export function planRoute(fromId: string, toId: string): RoutePlan | null {
@@ -1795,11 +2143,31 @@ export function planRoute(fromId: string, toId: string): RoutePlan | null {
   const to = PLACE_BY_ID.get(toId);
   if (!from || !to || fromId === toId) return null;
   const legs: LegPlan[] = [];
-  // 隐藏包间与所属主餐厅之间直接 1 分钟步行可达
-  if (from.privateRoomOf === toId || to.privateRoomOf === fromId) {
+  // 1) 私有住处与所属 residentialHub 之间上下楼固定步行 1–2 分钟
+  if (from.homeSpec && from.homeSpec.hubPlaceId === toId) {
+    legs.push({ mode: 'walk', from: fromId, to: toId, minutes: from.homeSpec.stairsMinutes, fareYen: 0 });
+  } else if (to.homeSpec && to.homeSpec.hubPlaceId === fromId) {
+    legs.push({ mode: 'walk', from: fromId, to: toId, minutes: to.homeSpec.stairsMinutes, fareYen: 0 });
+  } else if (from.privateRoomOf === toId || to.privateRoomOf === fromId) {
+    // 2) 隐藏包间与所属主餐厅之间直接 1 分钟步行可达
     legs.push({ mode: 'walk', from: fromId, to: toId, minutes: 1, fareYen: 0 });
+  } else if (from.homeSpec || to.homeSpec) {
+    // 3) 涉及私有住处的路线：先下楼到所属街口，再走街口地面/铁道路网，最后上楼到目标住处
+    const groundFromId = from.homeSpec?.hubPlaceId ?? fromId;
+    const groundToId = to.homeSpec?.hubPlaceId ?? toId;
+    if (from.homeSpec) {
+      legs.push({ mode: 'walk', from: fromId, to: groundFromId, minutes: from.homeSpec.stairsMinutes, fareYen: 0 });
+    }
+    if (groundFromId !== groundToId) {
+      const groundRoute = planRoute(groundFromId, groundToId);
+      if (!groundRoute) return null;
+      legs.push(...groundRoute.legs);
+    }
+    if (to.homeSpec) {
+      legs.push({ mode: 'walk', from: groundToId, to: toId, minutes: to.homeSpec.stairsMinutes, fareYen: 0 });
+    }
   } else {
-    // 查步行近路时将隐藏包间折算到所属主餐厅，确保从包间回小屋门口同样走近路
+    // 4) 常规地点与隐藏包间：查步行近路时将隐藏包间折算到所属主餐厅，确保从包间回小屋门口同样走近路
     const effFrom = from.privateRoomOf ?? fromId;
     const effTo = to.privateRoomOf ?? toId;
     const shortcut = WALK_SHORTCUTS.find((s) => (s.a === effFrom && s.b === effTo) || (s.b === effFrom && s.a === effTo));
@@ -2151,6 +2519,49 @@ export function validateCatalog(): string[] {
     problems.push('日和坂站交接点必须存在且为车站');
   }
   if (!PLACE_BY_ID.get(HOUSE_ENTRANCE)?.hidden) problems.push('小屋门口必须是不公开的节点');
+  // 住宅区与私有住处目录自检：四片区、唯一门牌、楼层与上下楼耗时、街口寻路可达
+  dup(RESIDENTIAL_DISTRICTS.map((d) => d.id), '住宅区');
+  dup(RESIDENTIAL_DISTRICTS.map((d) => d.buildingId), '住宅楼');
+  dup(RESIDENTIAL_DISTRICTS.map((d) => d.hubPlaceId), '住宅区街口');
+  const seenDoorplates = new Set<string>();
+  const expectedCounts: Record<ResidentialDistrictId, number> = {
+    'south-alley': 12,
+    'terrace-south': 16,
+    sakaue: 8,
+    kawabe: 6,
+  };
+  for (const d of RESIDENTIAL_DISTRICTS) {
+    if (!AREA_BY_ID.has(d.area)) problems.push(`住宅区 ${d.id} 的片区 ${d.area} 不存在`);
+    if (!STATION_BY_ID.has(d.station)) problems.push(`住宅区 ${d.id} 的车站 ${d.station} 不存在`);
+    const hub = PLACE_BY_ID.get(d.hubPlaceId);
+    if (!hub || hub.hidden || hub.residentialDistrict !== d.id) {
+      problems.push(`住宅区 ${d.id} 的公开街口 ${d.hubPlaceId} 不存在或未绑定 residentialDistrict`);
+    }
+    for (const np of d.nearbyPlaceIds) {
+      const target = PLACE_BY_ID.get(np);
+      if (!target || target.hidden) problems.push(`住宅区 ${d.id} 的身边地点 ${np} 不存在或非公开`);
+    }
+    if (d.units.length !== expectedCounts[d.id]) {
+      problems.push(`住宅区 ${d.id} 应有 ${expectedCounts[d.id]} 间住处，实际为 ${d.units.length}`);
+    }
+    for (const u of d.units) {
+      if (seenDoorplates.has(u.doorplate)) problems.push(`住处门牌重复：${u.doorplate}`);
+      seenDoorplates.add(u.doorplate);
+      if (!u.doorplate.trim() || !u.windowView.trim()) problems.push(`住处 ${u.id} 缺少门牌或窗景描述`);
+      if (!Number.isInteger(u.floor) || u.floor < 1) problems.push(`住处 ${u.id} 楼层不对：${String(u.floor)}`);
+      if (!Number.isInteger(u.stairsMinutes) || u.stairsMinutes < 1 || u.stairsMinutes > 2) {
+        problems.push(`住处 ${u.id} 上下楼步行耗时须为 1–2 分钟，实际为 ${String(u.stairsMinutes)}`);
+      }
+      const hp = PLACE_BY_ID.get(u.id);
+      if (!hp || !hp.hidden || hp.type !== 'residence' || hp.residentialHub !== d.hubPlaceId || !hp.homeSpec) {
+        problems.push(`住处地点 ${u.id} 未正确注册为隐藏私有住处`);
+      }
+      const rHub = planRoute(u.id, d.hubPlaceId);
+      if (!rHub || rHub.minutes !== u.stairsMinutes || rHub.fareYen !== 0) {
+        problems.push(`住处 ${u.id} 到所属街口 ${d.hubPlaceId} 的步行路线不对`);
+      }
+    }
+  }
   return problems;
 }
 
