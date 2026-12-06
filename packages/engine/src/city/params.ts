@@ -77,6 +77,16 @@ export const cityParamsSchema = z.object({
   ownerDatesEnabled: z.boolean().default(false),
   /** 地点能力注册表开关（供测试/参数覆盖；生产配置以 city.capabilityRegistry.enabled 为准，默认关） */
   capabilityRegistryEnabled: z.boolean().default(false),
+  /** 住宅区与住处开关（供测试/参数覆盖；生产配置以 city.housing.enabled 为准，须同时开启 capabilityRegistryEnabled 才生效，默认关） */
+  housingEnabled: z.boolean().default(false),
+  /** 搬家手续费（日元），进入 sys:housing */
+  housingMoveFeeYen: z.number().int().min(0).default(3000),
+  /** 搬家冷却时长（毫秒），默认 7 天 */
+  housingMoveCooldownMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 连续未进城空置封存阈值（毫秒），默认 30 天 */
+  housingSealAfterMs: z.number().int().min(60_000).default(30 * 24 * 3600_000),
+  /** 空置封存巡检作业周期（毫秒），默认每 6 小时检查一次 */
+  housingSealCheckIntervalMs: z.number().int().min(60_000).default(6 * 3600_000),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

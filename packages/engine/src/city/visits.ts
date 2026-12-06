@@ -384,17 +384,18 @@ export function transitWindowAt(
 }
 
 /**
- * 从某个地点回日和坂小屋门口，在当前运营日终电停运前安全踏上归途的最晚动身时刻。
+ * 从某个地点回到目标住处（小屋门口或外来居民的私有住处），在当前运营日终电停运前安全踏上归途的最晚动身时刻。
  * 同片区纯步行返家（无需乘车）返回 null；含铁道乘车段时，确保每一段乘车都在末班截止前至少留出安全余量（不少于 1 分钟）。
  */
-export function lastTrainSafeDepartMs(
+export function lastTrainSafeDepartToMs(
   c: CityService,
   fromPlaceId: string,
+  targetPlaceId: string,
   refMs: number = c.now(),
   arrivalAtMs?: number,
 ): { departByMs: number; closeMs: number } | null {
-  if (fromPlaceId === HOUSE_ENTRANCE) return null;
-  const r = planRoute(fromPlaceId, HOUSE_ENTRANCE);
+  if (fromPlaceId === targetPlaceId) return null;
+  const r = planRoute(fromPlaceId, targetPlaceId);
   if (!r) return null;
   const marginMs = Math.max(60_000, c.params.returnMarginMs);
   let offsetMin = 0;
@@ -416,6 +417,18 @@ export function lastTrainSafeDepartMs(
     offsetMin += leg.minutes;
   }
   return best;
+}
+
+/**
+ * 从某个地点回日和坂小屋门口，在当前运营日终电停运前安全踏上归途的最晚动身时刻。
+ */
+export function lastTrainSafeDepartMs(
+  c: CityService,
+  fromPlaceId: string,
+  refMs: number = c.now(),
+  arrivalAtMs?: number,
+): { departByMs: number; closeMs: number } | null {
+  return lastTrainSafeDepartToMs(c, fromPlaceId, HOUSE_ENTRANCE, refMs, arrivalAtMs);
 }
 
 /** 室友访问的实际自动返程截止时刻：min(原访问到期时刻回推, 当日终电前安全返程最晚动身时刻)。 */

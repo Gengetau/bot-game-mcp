@@ -17,6 +17,7 @@ import {
   parseOpenMeteo,
   planRoute,
   publicCityView,
+  publicPlaces,
   refreshWeather,
   validateCatalog,
   weatherOf,
@@ -38,8 +39,8 @@ describe('目录', () => {
     expect(planRoute(KISSA, 'kumominato:station')).toMatchObject({ minutes: 16, fareYen: 200 });
     // 小屋和河岸之间有近路，不用绕回站前
     expect(planRoute(HOUSE_ENTRANCE, 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fareYen: 0 });
-    // 日和坂开放站前、浮光川河岸、坡上日常街区与预约餐厅/花店（共 17 处公开地点，不含隐藏小屋门口与包间）
-    expect(PLACES.filter((p) => p.area === 'hiyorizaka' && !p.hidden).map((p) => p.id)).toEqual([
+    // 日和坂开放站前、浮光川河岸、坡上日常街区与预约餐厅/花店（默认关住宅开关时共 17 处公开地点，不含隐藏小屋门口、包间与住宅街口）
+    expect(publicPlaces().filter((p) => p.area === 'hiyorizaka').map((p) => p.id)).toEqual([
       'hiyorizaka:station',
       'hiyorizaka:ekimae-plaza',
       'hiyorizaka:ekimae-conbini',
@@ -141,7 +142,11 @@ describe('外部 bot', () => {
     rejects(() => b.act({ type: 'travel', to: 'ryokogai:station' }), 'PRECONDITION_FAILED', 'already_here');
     rejects(() => b.act({ type: 'travel', to: 'nowhere:at-all' }), 'NOT_FOUND', 'no_such_place');
     rejects(() => b.act({ type: 'fly' }), 'BAD_REQUEST', 'unknown_action');
-    rejects(() => b.act({ type: 'go_home' }), 'BAD_REQUEST', 'unknown_action');
+    if (t.c.housingEffective) {
+      rejects(() => b.act({ type: 'go_home' }), 'PRECONDITION_FAILED', 'no_residence');
+    } else {
+      rejects(() => b.act({ type: 'go_home' }), 'BAD_REQUEST', 'unknown_action');
+    }
   });
 
   it('到了才发现满了：留在最近的车站', () => {

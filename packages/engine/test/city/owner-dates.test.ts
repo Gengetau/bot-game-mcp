@@ -150,7 +150,7 @@ function setupOwner(
 
 describe('V2.0d 1：目录（3 预约餐厅 + 3 礼物商店 + 8 件礼物）与 mappings v7', () => {
   it('3 家预约餐厅、14 间隐藏包间、3 家礼物商店与 8 件礼物规格齐全并通过 validateCatalog', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.4');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.5');
     expect(MAPPINGS.version).toBe(7);
     expect(validateCatalog()).toEqual([]);
     expect(publicPlaces()).toHaveLength(35);
@@ -1531,8 +1531,8 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     };
 
     const t1 = makeCity({ dbPath: file, at: jst('2026-11-17', 17, 45), ownerDates: { enabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(9);
-    expect(t1.c.db.userVersion()).toBe(9);
+    expect(CITY_SCHEMA_VERSION).toBe(10);
+    expect(t1.c.db.userVersion()).toBe(10);
 
     const owner = setupOwner(t1, { topupYen: 80_000, tag: 'dg' });
     const startAt = jst('2026-11-17', 18, 0);
@@ -1606,6 +1606,12 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     raw4.prepare('UPDATE residents SET place_id = NULL WHERE resident_id = ?').run(claireRow.resident_id);
     raw4.close();
 
+    // 先由 v10 栈顶降级至 v9，再验证 v9 -> v8 正式放行
+    const rolled9 = JSON.parse(
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '9'], { encoding: 'utf8' }).trim(),
+    );
+    expect(rolled9).toMatchObject({ ok: true, from_version: 10, to_version: 9, house_inbox_preserved: true });
+
     // dry-run 与正式 --to 8 均放行
     expect(runDowngrade('--dry-run')).toMatchObject({
       ok: true,
@@ -1638,9 +1644,9 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     expect(v8Db.scalar('SELECT COUNT(*) FROM owner_links')).toBe(2);
     v8Db.close();
 
-    // 重升回 v9：历史钱包余额与账目原样保留且对账通过
+    // 重升回最新版（v10）：历史钱包余额与账目原样保留且对账通过
     const t4 = makeCity({ dbPath: file, at: jst('2026-11-17', 18, 10), ownerDates: { enabled: true } });
-    expect(t4.c.db.userVersion()).toBe(9);
+    expect(t4.c.db.userVersion()).toBe(10);
     expect(getOwnerWallet(t4.c, owner.owner_id).balance_yen).toBe(80_000 - 2500);
     expect(runReconcile(t4.c, 'reupgrade-v9').ok).toBe(true);
     t4.c.close();

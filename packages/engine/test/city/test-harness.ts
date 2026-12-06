@@ -222,6 +222,17 @@ export async function createIsolatedCityHarness(opts: IsolatedCityHarnessOptions
               process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' ||
               process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true'),
       },
+      housing: {
+        ...config.city.housing,
+        ...((opts.cityOverrides?.housing as Record<string, unknown> | undefined) ?? {}),
+        enabled:
+          (opts.cityOverrides?.housing as { enabled?: boolean } | undefined)?.enabled ??
+          (opts.cityParams && 'housingEnabled' in opts.cityParams
+            ? Boolean(opts.cityParams.housingEnabled)
+            : config.city.housing.enabled ||
+              process.env.BOTGAME_CITY_HOUSING === '1' ||
+              process.env.BOTGAME_CITY_HOUSING === 'true'),
+      },
       now: clock.now,
       rng: new SeededRng(`${config.seed ?? 'test'}:city:${bootSeq}`),
       house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),

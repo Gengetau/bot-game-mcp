@@ -3,6 +3,13 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 9：仅 v10 -> v9（V2.2 住宅区退物降级）。删表前严格按规格先把屋内储物箱与陈设位物品（state='space' 且非茶屋竞拍）退回：
+ *    1) 门禁：PRAGMA user_version === 10、v10 五表与 house_inbox 存在、无进行中 go_home 或以住处/住宅区街口为目的地的行程；
+ *    2) 退物：在城居民退回随身（普通堆叠自动合并防撞 items_plain_stack），不在城居民退回个人储物柜，柜满留对应片区车站待领
+ *       （locker_deposits status='active'、recipient_id=本人、voucher_hash=NULL，绝不进 lost_found），全部写 item_events；
+ *    3) 迁出停在私有住处或住宅区街口的居民至对应片区车站，清理 home_seal_check 定时作业，历史已完成 go_home 行程折为 travel 并还原 trips CHECK；
+ *    4) 校验无残留陈设/住处 space 物品/滞留居民/待跑封存作业后，删除 v10 五表（residences、home_displays、door_notes、door_events、house_presence），
+ *       保留 v8 的 house_inbox，并回拨 PRAGMA user_version = 9。
  *  - --to 8：仅 v9 -> v8。依次执行回退门禁（--dry-run 与正式写锁内均校验）：
  *    1) 校验 PRAGMA user_version === 9 且 v9 四张主人邀约表（owner_links、reservations、owner_gift_orders、owner_requests）完整存在；
  *    2) 拒绝存在未终结订位（reservations.status IN ('held','confirmed','kept')），需先关闭主人邀约开关使未完成订位作废为 cancelled；
@@ -38,6 +45,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [9, 10],
   [8, 9],
   [7, 8],
   [6, 7],
@@ -46,10 +54,36 @@ const SUPPORTED_TARGETS = new Map([
   [3, 4],
 ]);
 
+const RESIDENTIAL_HUB_PLACE_IDS = [
+  'ryokogai:south-alley',
+  'kumominato:terrace-south',
+  'hiyorizaka:sakaue',
+  'hiyorizaka:kawabe',
+];
+
+function stationForPlace(placeId) {
+  if (typeof placeId === 'string') {
+    if (placeId.startsWith('ryokogai:')) return 'ryokogai:station';
+    if (placeId.startsWith('hiyorizaka:')) return 'hiyorizaka:station';
+    if (placeId.startsWith('kumominato:')) return 'kumominato:station';
+  }
+  return 'kumominato:station';
+}
+
 const V5_DOWNGRADE_SCRIPT = fileURLToPath(new URL('./city-schema-downgrade-v5.mjs', import.meta.url));
 
 function parseArgs(argv) {
-  const out = { db: '', to: 5, backup: '', dryRun: false, kernelInboxSeq: null, v7TakeoutLedgerCompat: false };
+  const out = {
+    db: '',
+    to: 5,
+    backup: '',
+    dryRun: false,
+    kernelInboxSeq: null,
+    v7TakeoutLedgerCompat: false,
+    maxLockerEntries: 30,
+    maxLockerQty: 200,
+    hasMaxLockerOpt: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--db') out.db = String(argv[++i] ?? '');
@@ -67,13 +101,32 @@ function parseArgs(argv) {
       }
       out.kernelInboxSeq = n;
     } else if (a === '--v7-takeout-ledger-compat') out.v7TakeoutLedgerCompat = true;
-    else if (!a.startsWith('-') && !out.db) out.db = a;
+    else if (a === '--max-locker-entries') {
+      const raw = String(argv[++i] ?? '').trim();
+      if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+        throw new Error(`--max-locker-entries 必须是正整数，收到：${raw || '(空)'}`);
+      }
+      out.maxLockerEntries = Number(raw);
+      out.hasMaxLockerOpt = true;
+    } else if (a === '--max-locker-qty') {
+      const raw = String(argv[++i] ?? '').trim();
+      if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+        throw new Error(`--max-locker-qty 必须是正整数，收到：${raw || '(空)'}`);
+      }
+      out.maxLockerQty = Number(raw);
+      out.hasMaxLockerOpt = true;
+    } else if (!a.startsWith('-') && !out.db) out.db = a;
     else throw new Error(`未知参数：${a}`);
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
-  if (!SUPPORTED_TARGETS.has(out.to)) throw new Error(`本脚本仅支持 --to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  if (!SUPPORTED_TARGETS.has(out.to)) {
+    throw new Error(`本脚本仅支持 --to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+  }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
+  }
+  if (out.to !== 9 && out.hasMaxLockerOpt) {
+    throw new Error('--max-locker-entries 与 --max-locker-qty 仅适用于 --to 9 降级');
   }
   return out;
 }
@@ -150,6 +203,278 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v10 -> v9 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 10 且 v10 五张住宅表与 house_inbox 完整存在；
+ *  2) 拒绝存在进行中的 go_home 行程，或以私有住处/住宅区街口为目的地的在途行程（停机前须等其到站）。
+ */
+function inspectV10ToV9Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 10) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays', 'door_notes', 'door_events', 'house_presence', 'house_inbox')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 6) throw new Error('v10 住宅表或 house_inbox 缺失，拒绝降级');
+
+  const runningGoHome = Number(
+    db.prepare("SELECT count(*) AS n FROM trips WHERE status = 'running' AND purpose = 'go_home'").get()?.n ?? 0,
+  );
+  if (runningGoHome > 0) {
+    throw new Error(`存在 ${runningGoHome} 趟进行中的 go_home 行程，请先关闭住宅开关并等待在途行程到站后再降级`);
+  }
+
+  const hubListSql = RESIDENTIAL_HUB_PLACE_IDS.map(sqlString).join(',');
+  const runningHousingDest = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM trips WHERE status = 'running' AND (to_place LIKE '%:home:%' OR to_place IN (${hubListSql}))`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (runningHousingDest > 0) {
+    throw new Error(`存在 ${runningHousingDest} 趟前往私有住处或住宅区街口的在途行程，请等待到站后再降级`);
+  }
+
+  const residencesTotal = Number(db.prepare('SELECT count(*) AS n FROM residences').get()?.n ?? 0);
+  const residencesActive = Number(db.prepare("SELECT count(*) AS n FROM residences WHERE status = 'active'").get()?.n ?? 0);
+  const residencesSealed = Number(db.prepare("SELECT count(*) AS n FROM residences WHERE status = 'sealed'").get()?.n ?? 0);
+  const displaysTotal = Number(db.prepare('SELECT count(*) AS n FROM home_displays').get()?.n ?? 0);
+  const spaceItemsToReturn = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM items i
+         WHERE i.state = 'space' AND i.quantity > 0
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)`,
+      )
+      .get()?.n ?? 0,
+  );
+  const goHomeFinished = Number(
+    db.prepare("SELECT count(*) AS n FROM trips WHERE purpose = 'go_home' AND status <> 'running'").get()?.n ?? 0,
+  );
+
+  return {
+    residences_total: residencesTotal,
+    residences_active: residencesActive,
+    residences_sealed: residencesSealed,
+    home_displays_total: displaysTotal,
+    space_items_to_return: spaceItemsToReturn,
+    go_home_trips_finished: goHomeFinished,
+  };
+}
+
+/**
+ * 执行 v10 -> v9 退物、疏散、trips 约束回退、残留核对与删表（须在 BEGIN IMMEDIATE 事务内调用）。
+ */
+function executeV10ToV9Downgrade(db, args) {
+  const gate = inspectV10ToV9Gates(db);
+  const maxItemTs = Number(db.prepare('SELECT COALESCE(MAX(updated_at), 0) AS m FROM items').get()?.m ?? 0);
+  const maxTripTs = Number(db.prepare('SELECT COALESCE(MAX(ends_at), 0) AS m FROM trips').get()?.m ?? 0);
+  const refNow = Math.max(Date.now(), maxItemTs + 1, maxTripTs + 1);
+  const stationHoldExpiresAt = refNow + 365 * 24 * 3600_000;
+
+  // 1) 先清陈设位（归箱，底层 items 仍处于 space，随后一并退物）
+  const clearedDisplays = Number(db.prepare('DELETE FROM home_displays').run().changes ?? 0);
+
+  // 2) 退回全部非茶屋竞拍的 space 物品：在城退随身，不在城退个人储物柜，柜满留车站待领（不进 lost_found），全部写 item_events
+  const spaceItems = db
+    .prepare(
+      `SELECT i.item_id, i.owner_id, i.type, i.quantity, i.instance, i.origin_ref, i.visit_id,
+              r.in_city, r.place_id AS resident_place,
+              res.home_id, res.sealed_home_id
+       FROM items i
+       JOIN residents r ON r.resident_id = i.owner_id
+       LEFT JOIN residences res ON res.resident_id = i.owner_id
+       WHERE i.state = 'space' AND i.quantity > 0
+         AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       ORDER BY i.owner_id ASC, i.created_at ASC, i.item_id ASC`,
+    )
+    .all();
+
+  const findHeldPlain = db.prepare(
+    "SELECT item_id FROM items WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'held' LIMIT 1",
+  );
+  const findLockerPlain = db.prepare(
+    `SELECT item_id FROM items
+     WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'locker' AND quantity > 0
+       AND NOT EXISTS (SELECT 1 FROM locker_deposits d WHERE d.item_id = items.item_id)
+     LIMIT 1`,
+  );
+  const lockerUsageStmt = db.prepare(
+    `SELECT COUNT(*) AS entries, COALESCE(SUM(quantity), 0) AS qty
+     FROM items
+     WHERE owner_id = ? AND state = 'locker' AND quantity > 0
+       AND NOT EXISTS (SELECT 1 FROM locker_deposits d WHERE d.item_id = items.item_id AND d.status = 'active')`,
+  );
+  const logItemEvent = db.prepare(
+    'INSERT INTO item_events(visit_id, resident_id, item_id, type, origin_ref, quantity, fate, effect_id, counterparty, at) VALUES (?,?,?,?,?,?,?,NULL,?,?)',
+  );
+  const insertDeposit = db.prepare(
+    `INSERT INTO locker_deposits(
+       deposit_id, item_id, sender_id, recipient_id, voucher_hash, place_id, type, quantity, status, created_at, expires_at, resolved_at, claimed_by
+     ) VALUES (?,?,?,?,NULL,?,?,?,'active',?,?,NULL,NULL)`,
+  );
+
+  let returnedToHeld = 0;
+  let returnedToLocker = 0;
+  let parkedAtStation = 0;
+  let itemEventsLogged = 0;
+  let depSeq = 0;
+
+  for (const it of spaceItems) {
+    const qty = Number(it.quantity);
+    if (Number(it.in_city) === 1) {
+      // 在城居民：退回随身（普通堆叠先尝试合并，防止触发 items_plain_stack 唯一约束冲突）
+      if (Number(it.instance) === 0 && it.origin_ref === null) {
+        const existingHeld = findHeldPlain.get(it.owner_id, it.type);
+        if (existingHeld) {
+          db.prepare('UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE item_id = ?').run(qty, refNow, existingHeld.item_id);
+          db.prepare("UPDATE items SET quantity = 0, state = 'disposed', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+          logItemEvent.run(it.visit_id ?? null, it.owner_id, existingHeld.item_id, it.type, null, qty, 'retrieved', 'housing_downgrade_v9', refNow);
+        } else {
+          db.prepare("UPDATE items SET state = 'held', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+          logItemEvent.run(it.visit_id ?? null, it.owner_id, it.item_id, it.type, null, qty, 'retrieved', 'housing_downgrade_v9', refNow);
+        }
+      } else {
+        db.prepare("UPDATE items SET state = 'held', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+        logItemEvent.run(it.visit_id ?? null, it.owner_id, it.item_id, it.type, it.origin_ref ?? null, qty, 'retrieved', 'housing_downgrade_v9', refNow);
+      }
+      returnedToHeld += 1;
+      itemEventsLogged += 1;
+      continue;
+    }
+
+    // 不在城居民：优先退个人储物柜，柜满留对应片区车站待领（locker_deposits），绝不进 lost_found
+    const usage = lockerUsageStmt.get(it.owner_id);
+    const curEntries = Number(usage?.entries ?? 0);
+    const curQty = Number(usage?.qty ?? 0);
+    const existingLocker =
+      Number(it.instance) === 0 && it.origin_ref === null ? findLockerPlain.get(it.owner_id, it.type) : undefined;
+    const neededEntries = existingLocker ? 0 : 1;
+
+    if (curEntries + neededEntries <= args.maxLockerEntries && curQty + qty <= args.maxLockerQty) {
+      if (existingLocker) {
+        db.prepare('UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE item_id = ?').run(qty, refNow, existingLocker.item_id);
+        db.prepare("UPDATE items SET quantity = 0, state = 'disposed', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+        logItemEvent.run(it.visit_id ?? null, it.owner_id, existingLocker.item_id, it.type, null, qty, 'stored', 'housing_downgrade_v9', refNow);
+      } else {
+        db.prepare("UPDATE items SET state = 'locker', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+        logItemEvent.run(it.visit_id ?? null, it.owner_id, it.item_id, it.type, it.origin_ref ?? null, qty, 'stored', 'housing_downgrade_v9', refNow);
+      }
+      returnedToLocker += 1;
+      itemEventsLogged += 1;
+    } else {
+      const stationPlace = stationForPlace(it.home_id || it.sealed_home_id || it.resident_place);
+      db.prepare("UPDATE items SET state = 'locker', updated_at = ? WHERE item_id = ?").run(refNow, it.item_id);
+      const depHash = createHash('sha256')
+        .update(`${it.item_id}:${refNow}:${++depSeq}`)
+        .digest('hex')
+        .slice(0, 12);
+      const depositId = `dep_v9_${depHash}`;
+      insertDeposit.run(depositId, it.item_id, it.owner_id, it.owner_id, stationPlace, it.type, qty, refNow, stationHoldExpiresAt);
+      logItemEvent.run(it.visit_id ?? null, it.owner_id, it.item_id, it.type, it.origin_ref ?? null, qty, 'stored', stationPlace, refNow);
+      parkedAtStation += 1;
+      itemEventsLogged += 1;
+    }
+  }
+
+  // 3) 疏散停留在私有住处或住宅区街口的居民至对应片区车站
+  const hubListSql = RESIDENTIAL_HUB_PLACE_IDS.map(sqlString).join(',');
+  const strandedResidents = db
+    .prepare(
+      `SELECT resident_id, place_id FROM residents WHERE place_id LIKE '%:home:%' OR place_id IN (${hubListSql})`,
+    )
+    .all();
+  for (const r of strandedResidents) {
+    const destStation = stationForPlace(r.place_id);
+    db.prepare('UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?').run(destStation, r.resident_id);
+  }
+
+  // 4) 清理 home_seal_check 定时作业，避免 v9 引擎启动对账报未知作业
+  const cancelledSealJobs = Number(db.prepare("DELETE FROM scheduled_jobs WHERE kind = 'home_seal_check'").run().changes ?? 0);
+
+  // 5) 历史已完成 go_home 行程折回 travel 并还原 trips 表的 v9 purpose CHECK
+  db.exec(`
+    CREATE TABLE trips_v9 (
+      trip_id TEXT PRIMARY KEY,
+      resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+      visit_id TEXT,
+      purpose TEXT NOT NULL CHECK (purpose IN ('travel','return')),
+      from_place TEXT NOT NULL,
+      to_place TEXT NOT NULL,
+      legs_json TEXT NOT NULL,
+      leg_index INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN ('running','arrived','stopped','cancelled','diverted')),
+      stop_reason TEXT,
+      started_at INTEGER NOT NULL,
+      ends_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      rule_version TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'simulated'
+    ) STRICT;
+    INSERT INTO trips_v9
+      SELECT trip_id, resident_id, visit_id,
+             CASE WHEN purpose = 'go_home' THEN 'travel' ELSE purpose END,
+             from_place, to_place, legs_json, leg_index, status, stop_reason,
+             started_at, ends_at, finished_at, rule_version, source
+      FROM trips;
+    DROP TABLE trips;
+    ALTER TABLE trips_v9 RENAME TO trips;
+    CREATE UNIQUE INDEX trips_one_running ON trips(resident_id) WHERE status = 'running';
+  `);
+
+  // 6) 删表前强制核对零残留（陈设、住处 space 物品、滞留居民、待跑封存作业、go_home 行程）
+  const remDisplays = Number(db.prepare('SELECT count(*) AS n FROM home_displays').get()?.n ?? 0);
+  const remSpaceItems = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM items i
+         WHERE i.state = 'space' AND i.quantity > 0
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)`,
+      )
+      .get()?.n ?? 0,
+  );
+  const remResidents = Number(
+    db
+      .prepare(`SELECT count(*) AS n FROM residents WHERE place_id LIKE '%:home:%' OR place_id IN (${hubListSql})`)
+      .get()?.n ?? 0,
+  );
+  const remSealJobs = Number(
+    db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'").get()?.n ?? 0,
+  );
+  const remGoHome = Number(db.prepare("SELECT count(*) AS n FROM trips WHERE purpose = 'go_home'").get()?.n ?? 0);
+  if (remDisplays !== 0 || remSpaceItems !== 0 || remResidents !== 0 || remSealJobs !== 0 || remGoHome !== 0) {
+    throw new Error(
+      `退物后残留校验失败：displays=${remDisplays}, space_items=${remSpaceItems}, stranded_residents=${remResidents}, seal_jobs=${remSealJobs}, go_home=${remGoHome}`,
+    );
+  }
+
+  // 7) 删除 v10 新增五表（house_inbox 为 v8 既有表，严禁删除）并回拨版本号至 9
+  db.exec(`
+    DROP TABLE IF EXISTS home_displays;
+    DROP TABLE IF EXISTS door_notes;
+    DROP TABLE IF EXISTS door_events;
+    DROP TABLE IF EXISTS house_presence;
+    DROP TABLE IF EXISTS residences;
+    PRAGMA user_version = 9;
+  `);
+
+  return {
+    ...gate,
+    cleared_displays: clearedDisplays,
+    returned_to_held: returnedToHeld,
+    returned_to_locker: returnedToLocker,
+    parked_at_station: parkedAtStation,
+    item_events_logged: itemEventsLogged,
+    evacuated_residents: strandedResidents.length,
+    cancelled_seal_jobs: cancelledSealJobs,
+    house_inbox_preserved: true,
+  };
 }
 
 /**
@@ -335,7 +660,14 @@ function main() {
     if (currentVersion !== expectedFrom) {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
-    const preview = args.to === 8 ? inspectV9ToV8Gates(db) : args.to === 7 ? inspectV8ToV7Gates(db, args) : null;
+    const preview =
+      args.to === 9
+        ? inspectV10ToV9Gates(db)
+        : args.to === 8
+          ? inspectV9ToV8Gates(db)
+          : args.to === 7
+            ? inspectV8ToV7Gates(db, args)
+            : null;
     if (args.dryRun) {
       process.stdout.write(
         JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
@@ -351,7 +683,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 8) {
+      if (args.to === 9) {
+        extraOut = executeV10ToV9Downgrade(db, args);
+      } else if (args.to === 8) {
         const v8Gate = inspectV9ToV8Gates(db);
         // v9 是纯增量表。保留四张表及主人主体/居民/账户/账本历史原样冻结在库中不删除，
         // 保持复式记账平衡与外键完整，便于再次升级 v9 无损衔接。

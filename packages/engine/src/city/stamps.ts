@@ -11,10 +11,10 @@ import {
   CITY_CATALOG_VERSION,
   FARE_RULE_VERSION,
   MOUNTED_CONTENT_PACKS,
-  PLACES,
   STATIONS,
   STATION_STAMPS,
   area,
+  publicPlaces,
   station,
   stationStampAtPlace,
   type StationStampSpec,
@@ -54,7 +54,7 @@ export function recordCatalogActivation(c: CityService, at: number): void {
   const summary = {
     packs: MOUNTED_CONTENT_PACKS.map((p) => ({ pack_id: p.packId, version: p.version, district_id: p.district.id })),
     stations: STATIONS.length,
-    places: PLACES.filter((p) => !p.hidden).length,
+    places: publicPlaces({ includeHousing: c.housingEffective }).length,
     stamps: STATION_STAMPS.length,
   };
   c.db.run(

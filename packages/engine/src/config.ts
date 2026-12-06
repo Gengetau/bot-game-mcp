@@ -139,6 +139,27 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** V2.2 住宅区与住处开关及分批开放配置（默认关，且须同时开启 capabilityRegistry 才生效） */
+      housing: z
+        .object({
+          enabled: z.boolean().default(false),
+          /** 当前开放的住宅区列表（默认第一批：南巷、露台南；坂上、河畔目录已就绪、默认不开） */
+          openDistricts: z
+            .array(z.enum(['south-alley', 'terrace-south', 'sakaue', 'kawabe']))
+            .default(['south-alley', 'terrace-south']),
+          /** 同楼低区住满该比例（默认 0.7 即七成）自动扩开同楼高区 */
+          autoExpandThreshold: z.number().min(0).max(1).default(0.7),
+          /** 直接放开高区的住宅区列表（默认空，由入住率达标自动扩开） */
+          openHighTierDistricts: z
+            .array(z.enum(['south-alley', 'terrace-south', 'sakaue', 'kawabe']))
+            .default([]),
+        })
+        .default({
+          enabled: false,
+          openDistricts: ['south-alley', 'terrace-south'],
+          autoExpandThreshold: 0.7,
+          openHighTierDistricts: [],
+        }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -164,6 +185,12 @@ export const configSchema = z.object({
       takeout: { enabled: false },
       ownerDates: { enabled: false },
       capabilityRegistry: { enabled: false },
+      housing: {
+        enabled: false,
+        openDistricts: ['south-alley', 'terrace-south'],
+        autoExpandThreshold: 0.7,
+        openHighTierDistricts: [],
+      },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -215,7 +242,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_DEV_LOGIN !== undefined ||
     env.BOTGAME_CITY_TAKEOUT !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES !== undefined ||
-    env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined
+    env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
+    env.BOTGAME_CITY_HOUSING !== undefined ||
+    env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -246,6 +275,17 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         ...(raw.city.capabilityRegistry ?? {}),
         enabled: env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true',
       };
+    }
+    if (env.BOTGAME_CITY_HOUSING !== undefined || env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined) {
+      raw.city.housing = { ...(raw.city.housing ?? {}) };
+      if (env.BOTGAME_CITY_HOUSING !== undefined) {
+        raw.city.housing.enabled = env.BOTGAME_CITY_HOUSING === '1' || env.BOTGAME_CITY_HOUSING === 'true';
+      }
+      if (env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined) {
+        raw.city.housing.openDistricts = env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
     }
   }
   if (env.BOTGAME_SCRIPTS_DIR !== undefined) raw.scriptsDir = env.BOTGAME_SCRIPTS_DIR || null;

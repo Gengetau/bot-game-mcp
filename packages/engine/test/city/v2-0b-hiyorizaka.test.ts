@@ -125,7 +125,7 @@ const DAILY_INGREDIENTS = [
 
 describe('V2.0b 1：日和坂目录、营业时间、星期公休、堂食与 4KB 视图预算', () => {
   it('11 处日和坂新地点对齐 §3.1，总公开地点 35，validateCatalog() 零错误，货架按规格售卖', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.4');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.5');
     expect(HOUSE_STATION).toBe('hiyorizaka:station');
     expect(publicPlaces()).toHaveLength(35);
     expect(validateCatalog()).toEqual([]);

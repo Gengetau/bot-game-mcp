@@ -495,8 +495,9 @@ describe('F12：随身钱包只剩回程车费', () => {
     expect(commit.payload).toMatchObject({ trip: null, plan_blocked: 'return_fare_reserved' });
     expect(k.records('decision_wake')).toEqual([expect.objectContaining({ reason: 'plan_blocked', why: 'return_fare_reserved', destination: KISSA })]);
     expect(k.view().location).toEqual({ place: HOUSE_ENTRANCE });
-    // 不花钱的地方还是能去（河岸走得到）
-    expect(k.view().here.exits.find((x: any) => x.id === 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fare_yen: 0 });
+    // 不花钱的地方还是能去（河岸走得到；住宅区打开后日和坂出口更多，默认 4KB 视图下按最近排序，不截断时河岸仍在出口里）
+    expect(k.view().here.exits.some((x: any) => x.fare_yen === 0)).toBe(true);
+    expect(k.view({ maxBytes: 8192 }).here.exits.find((x: any) => x.id === 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fare_yen: 0 });
     expect(k.act({ type: 'go_home' }).state).toBe('settled');
     k.pull();
     expect(k.settlement).toMatchObject({ purse_final_yen: 300, items: [] });
@@ -540,9 +541,17 @@ describe('F15：外部 bot 的动作上限', () => {
   it('外部 bot 的报错里没有 go_home，也没有「小屋」', () => {
     const t = makeCity();
     const b = t.bot('小B');
-    for (const type of ['go_home', 'fly']) {
-      const e = rejects(() => b.act({ type }), 'BAD_REQUEST', 'unknown_action');
-      expect(e.message.includes('go_home') || e.message.includes('小屋')).toBe(false);
+    if (t.c.housingEffective) {
+      // V2.2 住宅区打开后 go_home 对外来居民开放（未选房引导选房），但仍绝不提「小屋」
+      const eHome = rejects(() => b.act({ type: 'go_home' }), 'PRECONDITION_FAILED', 'no_residence');
+      expect(eHome.message).not.toContain('小屋');
+      const eFly = rejects(() => b.act({ type: 'fly' }), 'BAD_REQUEST', 'unknown_action');
+      expect(eFly.message).not.toContain('小屋');
+    } else {
+      for (const type of ['go_home', 'fly']) {
+        const e = rejects(() => b.act({ type }), 'BAD_REQUEST', 'unknown_action');
+        expect(e.message.includes('go_home') || e.message.includes('小屋')).toBe(false);
+      }
     }
     // 室友那边照常列出 go_home
     const k = t.kernel('nia');
