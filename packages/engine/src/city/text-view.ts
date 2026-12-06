@@ -7,7 +7,7 @@
  *  3. 输出总 UTF-8 字节数严格 <= maxBytes（默认 1536），末尾保留一行紧凑 JSON 元数据 {cursor, control}。
  */
 import { localClock } from '../core/time.js';
-import { area as areaById, publicPlace } from './catalog.js';
+import { area as areaById, homePlace, publicPlace } from './catalog.js';
 
 export const SELF_TEXT_MAX_BYTES = 1536;
 
@@ -73,7 +73,7 @@ function areaLabel(id: string): string {
 
 function placeLabel(id: string): string {
   if (!id) return '';
-  return publicPlace(id)?.name ?? id;
+  return publicPlace(id, { includeHousing: true })?.name ?? homePlace(id)?.homeSpec?.doorplate ?? id;
 }
 
 function truncateChars(s: string, maxChars: number): string {
@@ -226,8 +226,46 @@ function buildWelcomeLine(view: Record<string, unknown>): string | null {
   if (!w) return null;
   const summary = sanitizeSingleLineText(w.summary ?? w.title ?? '');
   const notice = sanitizeSingleLineText(w.notice ?? '');
-  if (!summary && !notice) return null;
-  return `初到提示：${summary}${notice ? `（${notice}）` : ''}`;
+  const housing = asRec(w.housing);
+  const housingNote = housing ? sanitizeSingleLineText(housing.note ?? '') : '';
+  if (!summary && !notice && !housingNote) return null;
+  return `初到提示：${summary}${housingNote ? ` ${housingNote}` : ''}${notice ? `（${notice}）` : ''}`;
+}
+
+function buildResidenceLines(view: Record<string, unknown>, skipIfAtHome = false): string[] {
+  const res = asRec(view.residence);
+  if (!res) return [];
+  if (res.status === 'sealed') {
+    const frozen = asNum(res.frozen_items_count) ?? 0;
+    const oldAddr = sanitizeSingleLineText(res.sealed_doorplate ?? '');
+    return [
+      `住处封存提醒：旧住处${oldAddr ? `（${oldAddr}）` : ''}因长期未进城已封存，${frozen} 项物品已安全封箱；可用 world_query(what="homes") 看房并用 move_in 免费重选，箱子跟到新家。`,
+    ];
+  }
+  if (res.status === 'active') {
+    const atHome = res.at_home === true;
+    if (atHome && skipIfAtHome) return [];
+    const doorplate = sanitizeSingleLineText(res.doorplate ?? res.home_id ?? '');
+    const lines: string[] = [];
+    if (atHome) {
+      const win = sanitizeSingleLineText(res.window_view ?? '');
+      lines.push(`住处：${doorplate}（在家${win ? ` · 窗外：${win}` : ''}）`);
+    } else {
+      const mins = asNum(res.homeward_minutes);
+      const fare = asNum(res.homeward_fare_yen);
+      const homeNote =
+        mins !== null ? `（回自己家约 ${mins} 分钟${fare && fare > 0 ? `，${yen(fare)}` : ''}）` : '';
+      lines.push(`住处：${doorplate}${homeNote}`);
+      const departBy = asNum(res.last_train_home_by_ms);
+      if (departBy !== null) {
+        const departClk = fmtClockMs(departBy);
+        const closeClk = fmtClockMs(asNum(res.last_train_home_close_ms));
+        lines.push(`末班车提醒：回自己家最晚 ${departClk} 出发${closeClk ? `（终电 ${closeClk}）` : ''}。`);
+      }
+    }
+    return lines;
+  }
+  return [];
 }
 
 function buildBlockedLines(view: Record<string, unknown>, herePlaceId = ''): string[] {
@@ -269,6 +307,8 @@ const OPTION_TEXT_PRIORITY: Record<string, number> = {
   read_item: 18,
   leave_table: 19,
   auction_view: 20,
+  move_in: 14,
+  move_home: 15,
   go_home: 21,
   inspect_item: 22,
   update_profile: 23,
@@ -297,6 +337,8 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   leave_table: '离开牌桌',
   auction_bid: '竞拍出价',
   auction_view: '看竞拍',
+  move_in: '选房入住',
+  move_home: '当面搬家',
   go_home: '回家',
 };
 
@@ -445,6 +487,7 @@ export function renderSelfText(
 
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
+    coreLines.push(...buildResidenceLines(view));
 
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -482,6 +525,7 @@ export function renderSelfText(
     ];
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
+    coreLines.push(...buildResidenceLines(view));
     if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -545,12 +589,18 @@ export function renderSelfText(
       ? `同场：${people.slice(0, 5).join('、')}${people.length > 5 || peopleTrunc > 0 ? ` 等 ${people.length + peopleTrunc} 人` : ''}。`
       : '此刻这里没有其他人。';
 
+  const isPrivateRes = placeObj?.private_residence === true;
+  const doorplate = sanitizeSingleLineText(placeObj?.doorplate ?? placeName);
+  const windowView = sanitizeSingleLineText(placeObj?.window_view ?? '');
   const coreLines: string[] = [
-    `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}）。${rainNotice ? `${rainNotice}` : ''}${peopleText}`,
+    isPrivateRes
+      ? `你在自己家：${doorplate}（${placeId}）。${windowView ? `窗外：${windowView}。` : ''}`
+      : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}）。${rainNotice ? `${rainNotice}` : ''}${peopleText}`,
   ];
 
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
+  coreLines.push(...buildResidenceLines(view, isPrivateRes));
 
   if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
   const missed = buildMissedWakesLine(view);

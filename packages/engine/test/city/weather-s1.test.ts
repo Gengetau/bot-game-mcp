@@ -477,8 +477,21 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(9);
+    expect(CITY_SCHEMA_VERSION).toBe(10);
     c1.close();
+
+    // 0) 真实 v10 库不允许跳级降到 v8 / v7 / v6 / v5 / v4 / v3，先 --to 9 栈顶降级至 v9。
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '8'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '7'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '6'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '5'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '4'], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '3'], { stdio: 'pipe' })).toThrow();
+    const checkV10 = new DatabaseSync(dbPath);
+    expect(checkV10.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+    checkV10.close();
+    const out9 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '9'], { encoding: 'utf8' });
+    expect(JSON.parse(out9.trim())).toMatchObject({ ok: true, from_version: 10, to_version: 9, house_inbox_preserved: true });
 
     // 0a) 真实 v9 库不允许跳级降到 v7 / v6 / v5 / v4 / v3，先 --to 8 栈顶降级至 v8。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '7'], { stdio: 'pipe' })).toThrow();

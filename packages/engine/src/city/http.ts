@@ -48,6 +48,7 @@ import {
   publicPlaces,
   station,
 } from './catalog.js';
+import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
 import { MAPPINGS } from './mappings.js';
@@ -269,6 +270,14 @@ export function renderCityPage(c: CityService): string {
     })
     .join('');
   const events = (v.events_today as any[]).map((e) => `<li><b>${esc(e.title)}</b> <small>${esc(clock(e.starts_at_ms))}–${esc(clock(e.ends_at_ms))}</small><br>${esc(e.body)}</li>`).join('');
+  const districts = Array.isArray(v.residential_districts)
+    ? (v.residential_districts as any[])
+        .map(
+          (d) =>
+            `<li><b>${esc(d.area_name)}·${esc(d.name)}（${esc(d.building_name)}）</b> <small>${d.open ? `已住 ${esc(d.occupied_count)} 户 · 开放空房 ${esc(d.open_vacant_count)} 间` : '筹备中（暂未开放）'}</small><br>${esc(d.blurb)}</li>`,
+        )
+        .join('')
+    : '';
   const edges = (v.transit.edges as any[])
     .map(
       (e) =>
@@ -282,6 +291,7 @@ export function renderCityPage(c: CityService): string {
 <body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small><a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${areas}
+${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
 <section><h2>电车</h2><p><small>${esc(v.transit.note)}（规则版本 ${esc(v.transit.rule_version)}）</small></p><ul>${edges}</ul></section>
 <section><h2>来源</h2><ul>${sources}</ul><p><small>天气数据：${isQingkongMode(c) ? '晴空都自研天象引擎（Qingkong City Climate Engine）' : '<a href="https://open-meteo.com/">Open-Meteo</a>（CC BY 4.0）'}。目录版本 ${esc(v.city_catalog_version)}，文案版本 ${esc(v.city_text_version)}。</small></p></section>
 </body></html>`;
@@ -345,7 +355,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(renderConnectPage(c.params, connectOpts()));
+      res.send(renderConnectPage(effectiveDocParams(c), connectOpts()));
     } catch (e) {
       sendError(res, e, log);
     }
@@ -356,7 +366,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(renderConnectText(c.params, connectOpts()));
+      res.send(renderConnectText(effectiveDocParams(c), connectOpts()));
     } catch (e) {
       sendError(res, e, log);
     }
@@ -952,7 +962,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         carry_home: isCarryHome(i.type),
         storable: isStorable(i.type),
       })),
-      places: publicPlaces().map((p) => ({
+      places: publicPlaces({ includeHousing: c.housingEffective }).map((p) => ({
         id: p.id,
         name: p.name,
         area: p.area,

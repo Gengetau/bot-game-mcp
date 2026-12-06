@@ -25,6 +25,7 @@ import {
   bridgeActivitiesAtPlace,
   formatPlaceHours,
   goodsForPlace,
+  homePlace,
   homeward,
   isCarryHome,
   isStorable,
@@ -34,6 +35,7 @@ import {
   planRoute,
   publicPlace,
   publicPlaces,
+  residentialDistrict,
   station,
   stationStamp,
   transitHoursOpenAt,
@@ -42,6 +44,14 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
+import {
+  activeResidenceOf,
+  countHomeBoxItems,
+  countHomeDisplayItems,
+  publicResidentialSummary,
+  residenceViewFor,
+  welcomeHousingSummary,
+} from './housing.js';
 import {
   activeLockerDepositsBySender,
   activeLockerDepositsForRecipient,
@@ -107,17 +117,18 @@ const normPlaceName = (raw: string): string =>
  */
 export function resolvePublicPlaceInput(
   raw: string,
+  opts?: { includeHousing?: boolean },
 ): { place: Place; matchedByName: boolean } | { ambiguous: Place[] } | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
-  const exactId = publicPlace(trimmed);
+  const exactId = publicPlace(trimmed, opts);
   if (exactId) return { place: exactId, matchedByName: false };
   // 带冒号的视为地点 ID 写法，未命中精确 ID 直接判无，避免意外子串撞上名称或旧编号
   if (trimmed.includes(':')) return null;
 
   const norm = normPlaceName(trimmed);
   if (!norm) return null;
-  const all = publicPlaces();
+  const all = publicPlaces(opts);
 
   const exactNames = all.filter((p) => normPlaceName(p.name) === norm);
   if (exactNames.length === 1) return { place: exactNames[0]!, matchedByName: true };
@@ -149,7 +160,10 @@ export function clearMissedWakes(c: CityService, residentId: string): void {
 function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefined, at: number): CityBlocker[] {
   if (!r.in_city) return [];
   if (trip) {
-    const destName = publicPlace(trip.to_place)?.name ?? '目的地';
+    const destName =
+      publicPlace(trip.to_place, { includeHousing: c.housingEffective })?.name ??
+      homePlace(trip.to_place)?.homeSpec?.doorplate ??
+      '目的地';
     return [
       {
         action: 'travel',
@@ -194,7 +208,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   let closedTransitUntil: number | undefined;
   const closedExits: CityBlocker[] = [];
 
-  for (const x of publicPlaces()) {
+  for (const x of publicPlaces({ includeHousing: c.housingEffective })) {
     if (x.id === here.id) continue;
     if (x.area !== here.area && !(x.type === 'station' && area(x.area)?.openness !== 'cataloged')) continue;
     const route = planRoute(here.id, x.id);
@@ -262,6 +276,7 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
     here: placeName,
     granted_yen: grantedYen,
     summary: `已到${placeName}（${placeId}），启动资金 ¥${grantedYen.toLocaleString('en-US')}（只发一次）。`,
+    ...(c.housingEffective ? { housing: welcomeHousingSummary(c) } : {}),
     first_steps: [
       { do: `去${nearbyName}`, example: { type: 'travel', to: nearbyId } },
       isStation
@@ -400,7 +415,7 @@ export interface SelfViewOptions {
 export function publicCityView(c: CityService): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now);
-  const places = publicPlaces();
+  const places = publicPlaces({ includeHousing: c.housingEffective });
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   return {
     world_id: c.worldId,
@@ -437,6 +452,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
           here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name })),
         })),
     })),
+    ...(c.housingEffective ? { residential_districts: publicResidentialSummary(c) } : {}),
     transit: {
       note: '耗时、票价与首末班时间都是模拟值，不是真实时刻表和实时运价。',
       source: 'simulated',
@@ -484,7 +500,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
 /** 城里此刻在公开地点的居民名录。 */
 export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; place: string }[] {
   const out: { id: string; name: string; bio?: string; place: string }[] = [];
-  for (const p of publicPlaces()) for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
+  for (const p of publicPlaces({ includeHousing: c.housingEffective })) for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
   return out;
 }
 
@@ -544,7 +560,7 @@ export function sceneView(
   const p = place(placeId)!;
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
   // CONTENT-PACK-SPEC §3.2：exits 只含当前街区公开地点 + 其他开放街区的代表车站（上限 <= 24），跨街区内部店铺仍可直接 travel 或 route 预览
-  const allExits = publicPlaces()
+  const allExits = publicPlaces({ includeHousing: c.housingEffective })
     .filter((x) => x.id !== placeId && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
     .map((x) => {
       const route = planRoute(placeId, x.id);
@@ -613,6 +629,38 @@ export function sceneView(
         recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
         weather,
       };
+    }
+    if (p.homeSpec) {
+      // 不变量 6：私有住处仅对当前活跃住户本人投影门牌、楼层、窗景与出口，绝不对外公开或返空壳
+      const owned = activeResidenceOf(c, viewer.resident_id);
+      if (owned && owned.home_id === p.id) {
+        const spec = p.homeSpec;
+        const d = residentialDistrict(spec.districtId);
+        return {
+          place: {
+            id: p.id,
+            name: p.name,
+            area: p.area,
+            type: p.type,
+            private_residence: true,
+            doorplate: spec.doorplate,
+            district_id: spec.districtId,
+            district_name: d?.name ?? spec.districtId,
+            building_name: spec.buildingName,
+            hub_place_id: spec.hubPlaceId,
+            floor: spec.floor,
+            window_view: spec.windowView,
+          },
+          people: [],
+          goods: [],
+          home_box_count: countHomeBoxItems(c, viewer.resident_id),
+          home_displays_count: countHomeDisplayItems(c, viewer.resident_id),
+          exits,
+          ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
+          recent_chat: [],
+          weather,
+        };
+      }
     }
     return { place: { id: p.id, name: p.name, area: p.area, type: p.type }, people: [], goods: [], exits, recent_chat: [], weather };
   }
@@ -689,7 +737,7 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
 /** 公开地点之间的路线、耗时与模拟票价试算（支持地点名；隐藏节点一律返回 404 no_such_place）。 */
 export function routePreview(c: CityService, fromRaw: string, toRaw: string): Record<string, unknown> {
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
-    const res = resolvePublicPlaceInput(raw);
+    const res = resolvePublicPlaceInput(raw, { includeHousing: c.housingEffective });
     if (!res) throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
     if ('ambiguous' in res) {
       const candidates = res.ambiguous.map((p) => ({ id: p.id, name: p.name }));
@@ -961,6 +1009,7 @@ export function selfView(
       ? { epoch: visit?.domain_epoch ?? 0, mine: Boolean(visit) }
       : { epoch: r.control_epoch, mine: Boolean(inCity && (opts.clientId ? r.controller_id === opts.clientId : r.controller_id === null)) };
   const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
+  const residence = residenceViewFor(c, r, now);
   const missedWakes = readMissedWakes(c, r.resident_id);
 
   const itemOffset =
@@ -1073,6 +1122,7 @@ export function selfView(
       ...(shownPickups.length ? { locker_pickups: shownPickups } : {}),
       ...(shownDeposits.length ? { locker_deposits: shownDeposits } : {}),
       stamp_book: stampBook,
+      ...(residence ? { residence } : {}),
       ...(missedWakes > 0 ? { missed_wakes: missedWakes } : {}),
       ...(shownPending.length ? { pending_orders: shownPending } : {}),
       ...(shownPending.length < pending.length ? { pending_orders_truncated: pending.length - shownPending.length } : {}),

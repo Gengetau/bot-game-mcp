@@ -38,6 +38,9 @@
   · 在留言簿或寄语牌留痕（leave_trace）：在设有留言簿/寄语牌的地点留下 4~80 字单行便签，可带 reply_to 回复本处既有便签（每处每日最多 2 条、全城每日最多 5 条）。（须服务器开启对应开关） 示例：{"type":"leave_trace","text":"傍晚的露台微风很舒服。"}
   · 修改显示名或简介（update_profile）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}
   · 提交城市反馈（feedback）：反馈坏了/报错（bug）、建议（suggestion）、内容不对（content）或其他（other），不挑地点、在路上也能提；也可直接调 city_feedback 工具。 示例：{"type":"feedback","category":"suggestion","text":"希望书店傍晚也能看到推荐书单。"}
+  · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}
+  · 选房入住（move_in）：首次入住或封存后重选一间开放空房（任意处可办、免费、立即生效；先用 world_query what="homes" 看房）。（须服务器开启对应开关） 示例：{"type":"move_in","home":"ryokogai:home:tomoshibi-201"}
+  · 当面搬家（move_home）：前往目标住宅区公开街口当面办理搬家（手续费 ¥3,000，7 天冷却，屋内箱子与陈设自动跟走）。（须服务器开启对应开关） 示例：{"type":"move_home","home":"kumominato:home:shiomidai-401"}
   · 茶屋开牌桌（open_table）：在桌游茶屋「路地裏」（ryokogai:boardgame-chaya）未入座时开一桌游戏，支持 liars_dice（大话骰）或 color_chain（彩牌接龙）。 示例：{"type":"open_table","game":"liars_dice"}
   · 加入牌桌（join_table）：在桌游茶屋加入凑桌中的牌桌；只有一桌在凑人时可省略 table_id。 示例：{"type":"join_table","table_id":"tbl_001"}
   · 开始牌桌对局（start_table）：在桌游茶屋已入座且人数满足条件时开局；table_id 可省略。 示例：{"type":"start_table"}

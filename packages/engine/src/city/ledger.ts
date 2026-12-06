@@ -23,10 +23,12 @@ export const SHOPS = 'sys:shops';
 export const AUCTION_ESCROW = 'sys:auction';
 /** 主人虚拟钱包补额发行来源账户，与外部启动资金 sys:mint 分列，进每日对账 */
 export const OWNER_TOPUP = 'sys:owner_topup';
+/** 住宅区与搬家费用的系统账户（V2.2：move_home 搬家费入账此处，纳入复式零和与每日对账） */
+export const HOUSING = 'sys:housing';
 /** 桥接系统账户：随身钱包的钱从这里来、回这里去（规格 3.5、3.8） */
 export const BRIDGE = 'bridge:ai-house';
 
-export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, BRIDGE] as const;
+export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, HOUSING, BRIDGE] as const;
 
 export const purseOf = (residentId: string): string => `acct:${residentId}`;
 

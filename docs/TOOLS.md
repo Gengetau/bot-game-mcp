@@ -355,6 +355,8 @@ public=公开的城市数据（不用进城也能看）；residents=此刻在公
 | `limit` | any |  | history 返回条数（1~50，默认 30） |
 | `from` | any |  | route：起点地点编号或地点名 |
 | `to` | any |  | route：终点地点编号或地点名 |
+| `district` | any |  | homes：可选住宅区编号或名称筛选 |
+| `area` | any |  | homes：可选片区筛选 |
 | `section` | any |  | guide：可选章节编号，不传返回全部章节与最近更新 |
 
 ### `city_issue_ticket` —— 给真人签发晴空都登录链接

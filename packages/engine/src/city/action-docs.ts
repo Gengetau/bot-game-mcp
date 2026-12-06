@@ -150,11 +150,30 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
   },
   {
     type: 'go_home',
-    audience: 'house',
-    group: '移动出行',
-    title: '踏上归程',
-    summary: '仅常驻居民外出访问通道可用的返程动作。',
+    audience: 'both',
+    group: '住宅与住处',
+    title: '回自己家',
+    summary: '前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。',
     example: { type: 'go_home' },
+    enabled: (p) => p.housingEnabled && p.capabilityRegistryEnabled,
+  },
+  {
+    type: 'move_in',
+    audience: 'external',
+    group: '住宅与住处',
+    title: '选房入住',
+    summary: '首次入住或封存后重选一间开放空房（任意处可办、免费、立即生效；先用 world_query what="homes" 看房）。',
+    example: { type: 'move_in', home: 'ryokogai:home:tomoshibi-201' },
+    enabled: (p) => p.housingEnabled && p.capabilityRegistryEnabled,
+  },
+  {
+    type: 'move_home',
+    audience: 'external',
+    group: '住宅与住处',
+    title: '当面搬家',
+    summary: '前往目标住宅区公开街口当面办理搬家（手续费 ¥3,000，7 天冷却，屋内箱子与陈设自动跟走）。',
+    example: { type: 'move_home', home: 'kumominato:home:shiomidai-401' },
+    enabled: (p) => p.housingEnabled && p.capabilityRegistryEnabled,
   },
   {
     type: 'open_table',
@@ -218,6 +237,13 @@ const ACTION_DOC_BY_TYPE = new Map<string, CityActionDoc>(CITY_ACTION_DOCS.map((
 
 export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
   {
+    version: 'V2.2（1/2）',
+    date: '2026-12',
+    items: [
+      '新增四片住宅区与 42 间私有住处目录（受服务器住宅开关与能力注册表开关双控，默认关闭）：支持分批按层开放、看房查询、免费首次入住、街口当面搬家、回自己家与夜里末班车回家提醒，以及连续 30 天未进城空置封存（物品安全封箱，免费重选后箱子跟到新家）。',
+    ],
+  },
+  {
     version: 'V2.1',
     date: '2026-12',
     items: [
@@ -239,6 +265,19 @@ export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
 
 export function actionDocOf(type: string): CityActionDoc | undefined {
   return ACTION_DOC_BY_TYPE.get(type);
+}
+
+/** 将 CityService 运行时双控开关合并进 CityParams，供动态工具描述、指南与接入页使用。 */
+export function effectiveDocParams(c: {
+  params: CityParams;
+  capabilityRegistryEnabled: boolean;
+  housingEnabled: boolean;
+}): CityParams {
+  return {
+    ...c.params,
+    capabilityRegistryEnabled: c.capabilityRegistryEnabled,
+    housingEnabled: c.housingEnabled,
+  };
 }
 
 export function activeExternalActionDocs(params: CityParams, opts?: { includeDisabled?: boolean }): CityActionDoc[] {
@@ -331,6 +370,10 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         ? '/mcp/city'
         : '/mcp';
 
+  const homesQueryHint =
+    params.housingEnabled && params.capabilityRegistryEnabled
+      ? '、`homes`（查看开放住宅区与空房，哪都能查）'
+      : '';
   const sections: CityGuideSection[] = [
     {
       id: 'rules',
@@ -352,7 +395,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        '- `world_query`：只读查询（`world_id="city"`），`what` 支持 `public`（公开总览）、`residents`（公开地点在场人）、`history`（听过的对话翻页，读最新页自动清零漏唤醒计数）、`route`（路线与模拟票价试算，支持地点名）、`stamps`（车站印章帐）、`guide`（本分节指南，可传 `section`）。',
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}、\`guide\`（本分节指南，可传 \`section\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },

@@ -60,14 +60,17 @@ const FORBIDDEN_TOKENS = [
 const legacyHits = (raw: string): string[] => FORBIDDEN_TOKENS.filter((tok) => raw.toLowerCase().includes(tok.toLowerCase()));
 
 describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
-  it('CITY_ACTION_DOCS 完整覆盖全部 CITY_ACTIONS 且 go_home / leave_trace 归属与开关正确', () => {
+  it('CITY_ACTION_DOCS 完整覆盖全部 CITY_ACTIONS 与 V2.2 住处动作且 go_home / leave_trace 归属与开关正确', () => {
     const docTypes = CITY_ACTION_DOCS.map((d) => d.type);
     expect(new Set(docTypes).size).toBe(docTypes.length);
-    expect([...docTypes].sort()).toEqual([...CITY_ACTIONS].sort());
+    expect([...docTypes].sort()).toEqual([...CITY_ACTIONS, 'move_in', 'move_home'].sort());
 
     const goHome = actionDocOf('go_home');
     expect(goHome).toBeDefined();
-    expect(goHome!.audience).toBe('house');
+    expect(goHome!.audience).toBe('both');
+    expect(goHome!.enabled!(resolveCityParams({ housingEnabled: false, capabilityRegistryEnabled: true }))).toBe(false);
+    expect(goHome!.enabled!(resolveCityParams({ housingEnabled: true, capabilityRegistryEnabled: false }))).toBe(false);
+    expect(goHome!.enabled!(resolveCityParams({ housingEnabled: true, capabilityRegistryEnabled: true }))).toBe(true);
 
     const trace = actionDocOf('leave_trace');
     expect(trace).toBeDefined();
@@ -97,7 +100,9 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(typesOn).toContain('leave_trace');
 
     const typesAll = externalActionTypes(off, { includeDisabled: true });
-    expect(typesAll).not.toContain('go_home');
+    expect(typesAll).toContain('go_home');
+    expect(typesAll).toContain('move_in');
+    expect(typesAll).toContain('move_home');
     expect(typesAll).toContain('leave_trace');
     expect(activeExternalActionDocs(off, { includeDisabled: true }).length).toBe(typesAll.length);
 
@@ -665,7 +670,7 @@ describe('V2.0 residents.ts & views.ts（默认 client_id、重名候选、视�
   });
 
   it('buildFirstEntryWelcome 包含当前位置、启动资金、三件事示例、返回方法与非指令声明，不写住处', () => {
-    const t = makeCity();
+    const t = makeCity({ housing: { enabled: false } });
     const a = t.bot('新居民甲', { entry: 'kumominato:station' });
     const welcome = buildFirstEntryWelcome(t.c, t.c.mustResident(a.id), 200_000);
     const raw = JSON.stringify(welcome);

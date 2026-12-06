@@ -29,9 +29,11 @@ import {
   claimCityControl,
   clearMissedWakes,
   defaultMcpClientId,
+  effectiveDocParams,
   enterCity,
   feedbackSubmitterOf,
   findPrincipal,
+  homePlace,
   houseResidentOfActor,
   inspectSingleItem,
   isHouseIdentity,
@@ -41,9 +43,11 @@ import {
   normalizeClientId,
   publicCityView,
   publicPlace,
+  queryHomes,
   renderCityGuide,
   renderSelfText,
   renderWorldActDescription,
+  residenceViewFor,
   resolveCityParams,
   routePreview,
   runningTrip,
@@ -507,12 +511,14 @@ function enter(
   };
   const compactWelcome = (w: Record<string, unknown>, level: 1 | 2): Record<string, unknown> => {
     const rawSteps = Array.isArray(w.first_steps) ? (w.first_steps as Record<string, unknown>[]) : [];
+    const housingObj = w.housing && typeof w.housing === 'object' ? (w.housing as Record<string, unknown>) : undefined;
     if (level === 1) {
       return {
         ...(w.title !== undefined ? { title: w.title } : {}),
         ...(w.here !== undefined ? { here: w.here } : {}),
         ...(w.granted_yen !== undefined ? { granted_yen: w.granted_yen } : {}),
         ...(w.summary !== undefined ? { summary: w.summary } : {}),
+        ...(housingObj ? { housing: housingObj } : {}),
         first_steps: rawSteps.map((s) => ({
           ...(s.do !== undefined ? { do: s.do } : s.title !== undefined ? { title: s.title } : {}),
           ...(s.example !== undefined ? { example: s.example } : {}),
@@ -523,6 +529,15 @@ function enter(
     }
     return {
       ...(w.summary !== undefined ? { summary: w.summary } : {}),
+      ...(housingObj
+        ? {
+            housing: {
+              has_home: housingObj.has_home ?? false,
+              ...(housingObj.open_vacant_total !== undefined ? { open_vacant_total: housingObj.open_vacant_total } : {}),
+              ...(housingObj.note !== undefined ? { note: housingObj.note } : {}),
+            },
+          }
+        : {}),
       first_steps: rawSteps.map((s) => s.example).filter(Boolean),
       ...(w.how_to_return !== undefined ? { how_to_return: w.how_to_return } : {}),
       ...(w.notice !== undefined ? { notice: w.notice } : {}),
@@ -596,16 +611,24 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     };
   }
   const activeTrip = runningTrip(c, r.resident_id);
-  const lastP = r.place_id ? publicPlace(r.place_id) : undefined;
+  const lastP = r.place_id
+    ? (publicPlace(r.place_id, { includeHousing: c.housingEffective }) ?? (c.housingEffective ? homePlace(r.place_id) : undefined))
+    : undefined;
   const w = wallet(c, r.resident_id);
   const canSpend = spendable(c, r);
   const tripProjected = activeTrip ? tripView(activeTrip, c, now) : null;
-  const lastPlaceObj = lastP ? { id: lastP.id, name: lastP.name, area: lastP.area } : null;
-  const destName = activeTrip ? (publicPlace(activeTrip.to_place)?.name ?? activeTrip.to_place) : null;
+  const lastPlaceName = lastP?.homeSpec ? lastP.homeSpec.doorplate : lastP?.name;
+  const lastPlaceObj = lastP ? { id: lastP.id, name: lastPlaceName ?? lastP.name, area: lastP.area } : null;
+  const destName = activeTrip
+    ? (publicPlace(activeTrip.to_place, { includeHousing: c.housingEffective })?.name ??
+      homePlace(activeTrip.to_place)?.homeSpec?.doorplate ??
+      activeTrip.to_place)
+    : null;
+  const residence = residenceViewFor(c, r, now);
   const say = activeTrip
     ? `你现在不在城里，但有一趟在途行程正在前往「${destName}」（后台会照常到站）。调用 enter_world 即可回到城里。`
     : lastP
-      ? `你现在不在城里，上次停留在「${lastP.name}」。调用 enter_world 即可回到城里，钱包和随身物品都会保留。`
+      ? `你现在不在城里，上次停留在「${lastPlaceName ?? lastP.name}」。调用 enter_world 即可回到城里，钱包和随身物品都会保留。`
       : '你现在不在城里。调用 enter_world 即可回到城里，钱包和随身物品都会保留。';
   return {
     world_id: c.worldId,
@@ -617,6 +640,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     me: { ...card(r), origin: r.origin, in_city: false },
     control: { epoch: r.control_epoch, mine: false },
     wallet: { yen: w.balance, held_yen: w.held, spendable_yen: canSpend.yen },
+    ...(residence ? { residence } : {}),
     location: null,
     last_place: lastPlaceObj,
     trip: tripProjected,
@@ -1013,16 +1037,29 @@ function query(
     assertCityWorldId(rawArgs.world_id);
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
     if (!what) {
-      throw new CityError('BAD_REQUEST', 'world_query 需要提供 what（public / residents / history / route / stamps / guide）。', 'bad_query_what', {
+      const supported = c.housingEffective
+        ? 'public / residents / history / route / stamps / homes / guide'
+        : 'public / residents / history / route / stamps / guide';
+      throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supported}）。`, 'bad_query_what', {
         fix: '指定要查询的 what 类型，例如 what="public" 或 what="guide"。',
         example: { what: 'public' },
       });
     }
     // 公开视图与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
     if (what === 'public') return publicCityView(c);
+    if (what === 'homes' && c.housingEffective) {
+      // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
+      const district = parseOptionalString(rawArgs.district, 'district', 64, { what: 'homes', district: 'south-alley' }, 'bad_district');
+      const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'homes', area: 'ryokogai' }, 'bad_area');
+      return queryHomes(c, {
+        ...(district ? { district } : {}),
+        ...(areaFilter ? { area: areaFilter } : {}),
+      });
+    }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
-      const sections = cityGuideSections(c.params, guideOpts);
+      const docParams = effectiveDocParams(c);
+      const sections = cityGuideSections(docParams, guideOpts);
       const secRaw = rawArgs.section;
       if (secRaw !== undefined && secRaw !== null && String(secRaw).trim() !== '') {
         if (typeof secRaw !== 'string') {
@@ -1052,7 +1089,7 @@ function query(
       return {
         world_id: c.worldId,
         sections,
-        guide: renderCityGuide(c.params, guideOpts),
+        guide: renderCityGuide(docParams, guideOpts),
         recent_updates: CITY_RECENT_UPDATES,
       };
     }
@@ -1086,8 +1123,11 @@ function query(
       return hist;
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
-    throw new CityError('BAD_REQUEST', '晴空都城市世界当前支持的查询有：public / residents / history / route / stamps / guide。', 'not_available', {
-      fix: '把 what 改成 public、residents、history、route、stamps 或 guide 之一。',
+    const supported = c.housingEffective
+      ? 'public / residents / history / route / stamps / homes / guide'
+      : 'public / residents / history / route / stamps / guide';
+    throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supported}。`, 'not_available', {
+      fix: `把 what 改成 ${supported} 之一。`,
       example: { what: 'public' },
     });
   });
@@ -1296,7 +1336,7 @@ export function registerCityTools(
     'world_act',
     {
       title: '在城里做一件事',
-      description: renderWorldActDescription(deps.city.params),
+      description: renderWorldActDescription(effectiveDocParams(deps.city)),
       inputSchema: {
         request_id: z.any().optional().describe('这次动作的幂等编号（8~80 位字母数字或 ._-:；可省略，省略时按会话与请求号自动派生）'),
         action_window: z.any().optional().describe('兼容旧客户端的可选字段（晴空都可省略）'),
@@ -1360,15 +1400,25 @@ export function registerCityTools(
     'world_query',
     {
       title: '查城里的资料',
-      description:
-        'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；guide=分节城市指南与最近更新（可选 section）。',
+      description: deps.city.housingEffective
+        ? 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）；guide=分节城市指南与最近更新（可选 section）。'
+        : 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；guide=分节城市指南与最近更新（可选 section）。',
       inputSchema: {
-        what: z.any().optional().describe('查询类型：public / residents / history / route / stamps / guide'),
+        what: z
+          .any()
+          .optional()
+          .describe(
+            deps.city.housingEffective
+              ? '查询类型：public / residents / history / route / stamps / homes / guide'
+              : '查询类型：public / residents / history / route / stamps / guide',
+          ),
         world_id: z.any().optional().describe('世界编号（可省略，默认 city）'),
         before: z.any().optional().describe('history 翻页：上一页返回的 next（支持数字或数字字符串）'),
         limit: z.any().optional().describe('history 返回条数（1~50，默认 30）'),
         from: z.any().optional().describe('route：起点地点编号或地点名'),
         to: z.any().optional().describe('route：终点地点编号或地点名'),
+        district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
+        area: z.any().optional().describe('homes：可选片区筛选'),
         section: z.any().optional().describe('guide：可选章节编号，不传返回全部章节与最近更新'),
       },
       readOnly: true,
