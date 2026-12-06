@@ -870,9 +870,9 @@ export function executeExternalGoHome(
 
 // ───────────────────────── 空置封存作业（home_seal_check） ─────────────────────────
 
-/** 立即检查并封存所有满足「离线 + 无在途行程 + 连续 30 天未进城」条件的活跃住处。须在事务内调用。 */
+/** 立即检查并封存所有满足「离线 + 无在途行程 + 连续 30 天未进城」条件的活跃住处。须在事务内调用，且仅在 housingEffective=true 时生效。 */
 export function runHomeSealCheck(c: CityService, now: number): number {
-  if (!hasHousingTables(c)) return 0;
+  if (!c.housingEffective || !hasHousingTables(c)) return 0;
   const threshold = c.params.housingSealAfterMs;
   const candidates = c.db.all<
     {
@@ -936,13 +936,11 @@ export function runHomeSealCheck(c: CityService, now: number): number {
 
 /**
  * 刷新下一次 home_seal_check 定时作业时刻：
- *  - 未开开关且无活跃住处时不排任何作业（保障关开关零副作用）；
- *  - 有活跃离线住处时，取默认巡检周期与「最早将满 30 天封存的时刻」中更早者，既低开销又不滞后。
+ *  - 统一以 housingEffective 为闸门：关闭时不排程也不续排，保留既有住处与陈设；
+ *  - 开启后有活跃离线住处时，取默认巡检周期与「最早将满 30 天封存的时刻」中更早者，既低开销又不滞后。
  */
 export function refreshSealCheckSchedule(c: CityService, now: number): void {
-  if (!hasHousingTables(c)) return;
-  const activeCount = c.db.scalar("SELECT COUNT(*) FROM residences WHERE status = 'active'");
-  if (!c.housingEffective && activeCount === 0) return;
+  if (!c.housingEffective || !hasHousingTables(c)) return;
 
   const earliest = c.db.get<{ next_seal_at: number | null }>(
     `SELECT MIN(res.last_seen_at + ?) AS next_seal_at
@@ -962,13 +960,18 @@ export function refreshSealCheckSchedule(c: CityService, now: number): void {
 
 export function installHousing(c: CityService): void {
   c.jobHandlers.set('home_seal_check', (_payload, _job, now) => {
+    // 开关关闭时即使历史上残留了旧排程，也不得封存或续排，保留已有住处与陈设
+    if (!c.housingEffective || !hasHousingTables(c)) return;
     runHomeSealCheck(c, now);
     refreshSealCheckSchedule(c, now);
   });
   c.hooks.recover.push((now) => {
     if (!hasHousingTables(c)) return;
-    const activeCount = c.db.scalar("SELECT COUNT(*) FROM residences WHERE status = 'active'");
-    if (!c.housingEffective && activeCount === 0) return;
+    if (!c.housingEffective) {
+      // 关开关重启时撤掉历史 pending 封存作业，既不封存也不续排（未开过时无匹配行，零副作用）；既有在途 go_home 行程仍由 trip_leg 正常收尾
+      c.cancelJob(SEAL_CHECK_DEDUPE_KEY);
+      return;
+    }
     runHomeSealCheck(c, now);
     refreshSealCheckSchedule(c, now);
   });

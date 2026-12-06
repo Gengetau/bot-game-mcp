@@ -64,6 +64,7 @@ import {
   purseOf,
   queryHomes,
   renderSelfText,
+  runHomeSealCheck,
   runReconcile,
   selfView,
   SHOPS,
@@ -541,6 +542,121 @@ describe('V2.2 住宅区与住处（1/2）：分批开放、看房、入住、�
     expect(t.c.db.get<any>('SELECT state, quantity FROM items WHERE item_id = ?', boxId)).toEqual({ state: 'space', quantity: 5 });
     expect(t.c.db.get<any>('SELECT state, quantity FROM items WHERE item_id = ?', dispId)).toEqual({ state: 'space', quantity: 1 });
     expect(runReconcile(t.c, 'after_seal_restore').ok).toBe(true);
+  });
+
+  it('开关关闭（housingEffective=false）重启与旧排程触发均不得封存或续排、保留住处与陈设，既有在途 go_home 照常收尾，重开后再恢复排程封存', () => {
+    const dir = makeTmpDir('housing-seal-gate-');
+    const file = join(dir, 'city.db');
+
+    // 1. 开启开关：A 入住 201 + 摆陈设 + 离线；B 入住 202 + 发起在途 go_home 后停机
+    const tOn = makeHousingCity({ dbPath: file, at: T0 });
+    const a = tOn.bot('离线住户甲', { entry: 'ryokogai:station', stay: false });
+    a.act({ type: 'move_in', home: 'ryokogai:home:tomoshibi-201' });
+    const boxId = insertSpaceItem(tOn.c, a.id, 'cookie', 3);
+    const dispId = insertSpaceItem(tOn.c, a.id, 'notebook', 1, { instance: true, displaySlot: 1 });
+    leaveCity(tOn.c, a.id);
+
+    const b = tOn.bot('在途住户乙', { entry: 'kumominato:station', stay: false });
+    b.act({ type: 'move_in', home: 'ryokogai:home:tomoshibi-202' });
+    const goTrip = b.act({ type: 'go_home' });
+    expect(goTrip.trip.purpose).toBe('go_home');
+    // 确认此时库里确实存在一条待触发的 home_seal_check 排程
+    expect(
+      tOn.c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'"),
+    ).toBe(1);
+    tOn.c.close();
+
+    // 2. 关掉 housing 开关并在 31 天后重启：恢复钩子、旧排程、直接调用 runHomeSealCheck 与离城均不得封存或续排；在途 go_home 照常到站收尾
+    const after31Days = T0 + 31 * 24 * HOUR;
+    const tOff = makeCity({
+      dbPath: file,
+      at: after31Days,
+      capabilityRegistry: { enabled: true },
+      housing: { enabled: false },
+    });
+    expect(tOff.c.housingEffective).toBe(false);
+
+    // 2a. B 的在途 go_home 已按原定时刻收尾到达 202
+    expect(tOff.c.db.get<any>('SELECT status, to_place FROM trips WHERE trip_id = ?', goTrip.trip.trip_id)).toEqual({
+      status: 'arrived',
+      to_place: 'ryokogai:home:tomoshibi-202',
+    });
+    expect(tOff.c.mustResident(b.id).place_id).toBe('ryokogai:home:tomoshibi-202');
+    expect(tOff.c.mustResident(b.id).trip_id).toBeNull();
+
+    // 2b. A 虽离线满 31 天，但住处、房号与陈设原样保留，未发封存事件，且无残留 pending 封存排程
+    expect(tOff.c.db.get<any>('SELECT status, home_id, seal_notice_pending FROM residences WHERE resident_id = ?', a.id)).toEqual({
+      status: 'active',
+      home_id: 'ryokogai:home:tomoshibi-201',
+      seal_notice_pending: 0,
+    });
+    expect(tOff.c.db.scalar('SELECT COUNT(*) FROM home_displays WHERE resident_id = ? AND item_id = ?', a.id, dispId)).toBe(1);
+    expect(tOff.c.db.get<any>('SELECT state, quantity FROM items WHERE item_id = ?', boxId)).toEqual({ state: 'space', quantity: 3 });
+    expect(
+      tOff.c.db.scalar("SELECT COUNT(*) FROM resident_events WHERE resident_id = ? AND type = 'residence_sealed'", a.id),
+    ).toBe(0);
+    expect(
+      tOff.c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'"),
+    ).toBe(0);
+
+    // 2c. 即使手工塞回旧 pending home_seal_check 作业、直接调 runHomeSealCheck 或居民离城，也绝不封存、绝不续排
+    expect(tOff.c.commit(() => runHomeSealCheck(tOff.c, after31Days + MIN))).toBe(0);
+    tOff.c.commit(() => {
+      tOff.c.reschedule('home_seal_check', 'housing:seal_check', after31Days + MIN, {});
+    });
+    tOff.run(2 * HOUR);
+    const pB = tOff.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', b.principalId);
+    enterCity(tOff.c, pB);
+    leaveCity(tOff.c, b.id);
+    expect(tOff.c.db.get<any>('SELECT status, home_id FROM residences WHERE resident_id = ?', a.id)).toEqual({
+      status: 'active',
+      home_id: 'ryokogai:home:tomoshibi-201',
+    });
+    expect(tOff.c.db.scalar('SELECT COUNT(*) FROM home_displays WHERE resident_id = ? AND item_id = ?', a.id, dispId)).toBe(1);
+    expect(
+      tOff.c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'"),
+    ).toBe(0);
+    expect(
+      tOff.c.db.scalar("SELECT COUNT(*) FROM resident_events WHERE resident_id = ? AND type = 'residence_sealed'", a.id),
+    ).toBe(0);
+    expect(runReconcile(tOff.c, 'housing_disabled_with_active_homes').ok).toBe(true);
+    tOff.c.close();
+
+    // 2d. 仅开 housing 但关 capabilityRegistry（housingEffective 仍为 false）重启同样不封存、不续排
+    const tCapOff = makeCity({
+      dbPath: file,
+      at: after31Days + 3 * HOUR,
+      capabilityRegistry: { enabled: false },
+      housing: { enabled: true },
+    });
+    expect(tCapOff.c.housingEffective).toBe(false);
+    expect(tCapOff.c.db.get<any>('SELECT status, home_id FROM residences WHERE resident_id = ?', a.id)).toEqual({
+      status: 'active',
+      home_id: 'ryokogai:home:tomoshibi-201',
+    });
+    expect(tCapOff.c.db.scalar('SELECT COUNT(*) FROM home_displays WHERE resident_id = ? AND item_id = ?', a.id, dispId)).toBe(1);
+    expect(
+      tCapOff.c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'"),
+    ).toBe(0);
+    tCapOff.c.close();
+
+    // 3. 重新同时开启双开关后，启动恢复立刻接回排程并对离线超 30 天的 A 执行封存
+    const tReopen = makeHousingCity({ dbPath: file, at: after31Days + 4 * HOUR });
+    expect(tReopen.c.housingEffective).toBe(true);
+    expect(tReopen.c.db.get<any>('SELECT status, home_id, seal_notice_pending FROM residences WHERE resident_id = ?', a.id)).toEqual({
+      status: 'sealed',
+      home_id: null,
+      seal_notice_pending: 1,
+    });
+    expect(tReopen.c.db.scalar('SELECT COUNT(*) FROM home_displays WHERE resident_id = ?', a.id)).toBe(0);
+    expect(
+      tReopen.c.db.scalar("SELECT COUNT(*) FROM resident_events WHERE resident_id = ? AND type = 'residence_sealed'", a.id),
+    ).toBe(1);
+    expect(
+      tReopen.c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE kind = 'home_seal_check' AND status = 'pending'"),
+    ).toBe(1);
+    expect(runReconcile(tReopen.c, 'housing_reopened_sealed').ok).toBe(true);
+    tReopen.c.close();
   });
 });
 
