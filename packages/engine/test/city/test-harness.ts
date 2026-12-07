@@ -223,6 +223,15 @@ export async function createIsolatedCityHarness(opts: IsolatedCityHarnessOptions
                 process.env.BOTGAME_CITY_OWNER_DATES_MENU === '1' ||
                 process.env.BOTGAME_CITY_OWNER_DATES_MENU === 'true'),
         },
+        atTable: {
+          enabled:
+            (opts.cityOverrides?.ownerDates as { atTable?: { enabled?: boolean } } | undefined)?.atTable?.enabled ??
+            (opts.cityParams && 'ownerDatesAtTableEnabled' in opts.cityParams
+              ? Boolean(opts.cityParams.ownerDatesAtTableEnabled)
+              : config.city.ownerDates.atTable.enabled ||
+                process.env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === '1' ||
+                process.env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === 'true'),
+        },
       },
       capabilityRegistry: {
         enabled:

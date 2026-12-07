@@ -137,8 +137,14 @@ export const configSchema = z.object({
               enabled: z.boolean().default(false),
             })
             .default({ enabled: false }),
+          /** 主人邀约到店点菜子开关（V2.0f）：默认关，依赖 city.ownerDates.enabled，与 menu 开关互不依赖；关时拒绝 mode=at_table 与在席点菜接口 */
+          atTable: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
         })
-        .default({ enabled: false, menu: { enabled: false } }),
+        .default({ enabled: false, menu: { enabled: false }, atTable: { enabled: false } }),
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
       capabilityRegistry: z
         .object({
@@ -196,7 +202,7 @@ export const configSchema = z.object({
       params: {},
       weather: true,
       takeout: { enabled: false },
-      ownerDates: { enabled: false, menu: { enabled: false } },
+      ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
       capabilityRegistry: { enabled: false },
       housing: {
         enabled: false,
@@ -257,6 +263,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_TAKEOUT !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined ||
+    env.BOTGAME_CITY_OWNER_DATES_AT_TABLE !== undefined ||
     env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
@@ -280,7 +287,11 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_TAKEOUT !== undefined) {
       raw.city.takeout = { ...(raw.city.takeout ?? {}), enabled: env.BOTGAME_CITY_TAKEOUT === '1' || env.BOTGAME_CITY_TAKEOUT === 'true' };
     }
-    if (env.BOTGAME_CITY_OWNER_DATES !== undefined || env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined) {
+    if (
+      env.BOTGAME_CITY_OWNER_DATES !== undefined ||
+      env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined ||
+      env.BOTGAME_CITY_OWNER_DATES_AT_TABLE !== undefined
+    ) {
       raw.city.ownerDates = { ...(raw.city.ownerDates ?? {}) };
       if (env.BOTGAME_CITY_OWNER_DATES !== undefined) {
         raw.city.ownerDates.enabled = env.BOTGAME_CITY_OWNER_DATES === '1' || env.BOTGAME_CITY_OWNER_DATES === 'true';
@@ -289,6 +300,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         raw.city.ownerDates.menu = {
           ...(raw.city.ownerDates.menu ?? {}),
           enabled: env.BOTGAME_CITY_OWNER_DATES_MENU === '1' || env.BOTGAME_CITY_OWNER_DATES_MENU === 'true',
+        };
+      }
+      if (env.BOTGAME_CITY_OWNER_DATES_AT_TABLE !== undefined) {
+        raw.city.ownerDates.atTable = {
+          ...(raw.city.ownerDates.atTable ?? {}),
+          enabled: env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === '1' || env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === 'true',
         };
       }
     }

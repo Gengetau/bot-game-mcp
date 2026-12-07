@@ -3,6 +3,15 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 11：仅 v12 -> v11（V2.0f 到店点菜回退）。
+ *    1) 门禁：PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在、
+ *       不存在已结算且合计为 ¥0 的 at_table 邀约（v11 约束 total_yen > 0 无法对账零元结账）、
+ *       且所有已结算 at_table 邀约的 settled_total_yen、total_yen 与 reservation_orders 实点合计一致；
+ *    2) 处理未结算 at_table 邀约（held/confirmed/kept）：按现行作废流程置 cancelled（cancel_by='system', cancel_reason='disabled'），
+ *       取消关联定时作业、清出包间内主人并将仍在包间内的居民迁回餐厅大厅、向室友 house_inbox 追加 owner_date_void（结账前未扣款，无需退款分录）；
+ *    3) 读取 reservation_orders 明细并删除 reservation_orders，重建 reservations_v11 恢复 v11 约束与索引
+ *       （既有 course / menu 邀约原样保留；有实点明细的 at_table 折写为 v11 兼容 menu 行以维持对账平衡；
+ *       零点菜的未结算/已取消/爽约 at_table 折写为 course='at_table' 占位行，不触发扣款），清理 meta['owner_dates_at_table_enabled'] 并回拨 PRAGMA user_version = 11。
  *  - --to 10：仅 v11 -> v10（V2.0e 邀约点菜回退）。
  *    1) 门禁：PRAGMA user_version === 11、reservations 含 v11 新增列（mode/menu_items_json/total_yen/per_head_yen）、
  *       且不存在总价为奇数日元的已结算 menu 邀约（否则无法在 v10 表达为 course_price_yen * 2，v10 对账会报差额）；
@@ -52,6 +61,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [11, 12],
   [10, 11],
   [9, 10],
   [8, 9],
@@ -80,6 +90,31 @@ function stationForPlace(placeId) {
 }
 
 const V5_DOWNGRADE_SCRIPT = fileURLToPath(new URL('./city-schema-downgrade-v5.mjs', import.meta.url));
+const MAPPINGS_JSON_PATH = fileURLToPath(new URL('../docs/city/mappings.json', import.meta.url));
+
+function loadRestaurantMenuLookup() {
+  const map = new Map();
+  try {
+    if (!existsSync(MAPPINGS_JSON_PATH)) return map;
+    const doc = JSON.parse(readFileSync(MAPPINGS_JSON_PATH, 'utf8'));
+    const menus = doc?.restaurant_menus;
+    if (!menus || typeof menus !== 'object') return map;
+    for (const [placeId, list] of Object.entries(menus)) {
+      if (!Array.isArray(list)) continue;
+      for (const dish of list) {
+        if (dish && typeof dish.id === 'string') {
+          map.set(`${placeId}::${dish.id}`, {
+            name: typeof dish.name === 'string' && dish.name ? dish.name : dish.id,
+            category: typeof dish.category === 'string' && dish.category ? dish.category : 'main',
+          });
+        }
+      }
+    }
+  } catch {
+    /* 回退到 item_id 展示名 */
+  }
+  return map;
+}
 
 function parseArgs(argv) {
   const out = {
@@ -129,7 +164,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -212,6 +247,341 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v12 -> v11 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在；
+ *  2) 拒绝存在已结算且合计为 ¥0 的 at_table 邀约（v11 约束 total_yen > 0 无法对账零元结账）；
+ *  3) 核对已结算 at_table 邀约的 settled_total_yen、total_yen 与 reservation_orders 实点合计一致。
+ */
+function inspectV12ToV11Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 12) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const hasOrdersTbl = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'reservation_orders'").get()?.n ?? 0,
+  );
+  if (hasOrdersTbl !== 1) {
+    throw new Error('缺少 v12 表 reservation_orders，拒绝降级');
+  }
+  const cols = new Set(db.prepare('PRAGMA table_info(reservations)').all().map((c) => String(c.name)));
+  for (const col of ['mode', 'menu_items_json', 'total_yen', 'per_head_yen']) {
+    if (!cols.has(col)) {
+      throw new Error(`reservations 缺少列 ${col}，拒绝降级`);
+    }
+  }
+
+  const zeroSettled = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0").get()?.n ?? 0,
+  );
+  if (zeroSettled > 0) {
+    throw new Error(
+      `存在 ${zeroSettled} 笔已结算且合计为 ¥0 的到店点菜（at_table）邀约（v11 约束 total_yen > 0 无法兼容零元结账对账），拒绝降级到 v11`,
+    );
+  }
+
+  const mismatchedSettled = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM reservations r
+         WHERE r.mode = 'at_table' AND r.status = 'settled'
+           AND (
+             COALESCE(r.settled_total_yen, -1) <> r.total_yen
+             OR COALESCE((SELECT SUM(o.qty * o.unit_price_yen) FROM reservation_orders o WHERE o.reservation_id = r.reservation_id), 0) <> r.total_yen
+           )`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (mismatchedSettled > 0) {
+    throw new Error(`数据不一致：存在 ${mismatchedSettled} 笔已结算到店点菜邀约的实点合计与结算金额不符，拒绝降级`);
+  }
+
+  const atTableTotal = Number(db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table'").get()?.n ?? 0);
+  const atTableUnfinished = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table' AND status IN ('held', 'confirmed', 'kept')").get()?.n ?? 0,
+  );
+  const atTableSettled = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table' AND status = 'settled'").get()?.n ?? 0,
+  );
+  const ordersTotal = Number(db.prepare('SELECT count(*) AS n FROM reservation_orders').get()?.n ?? 0);
+
+  return {
+    at_table_reservations_total: atTableTotal,
+    at_table_reservations_unfinished: atTableUnfinished,
+    at_table_reservations_settled: atTableSettled,
+    reservation_orders_total: ordersTotal,
+  };
+}
+
+/**
+ * 执行 v12 -> v11 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  1) 按现行作废流程作废所有未结算的 at_table 邀约（held/confirmed/kept -> cancelled, cancel_by='system', cancel_reason='disabled'），
+ *     取消待跑定时作业、撤出包间主人、迁出包间居民至餐厅大厅、给室友追加 house_inbox owner_date_void（结账前未扣款，无需退款分录）；
+ *  2) 读取 reservation_orders 明细后删除 reservation_orders，并重建 reservations_v11 恢复 v11 约束与全部索引
+ *     （既有 course / menu 原样保留；含实点明细的 at_table 折写为 v11 兼容 menu 行；零点菜非结算 at_table 折写为 course='at_table' 占位行）；
+ *  3) 清理 meta['owner_dates_at_table_enabled'] 并回拨 PRAGMA user_version = 11。
+ */
+function executeV12ToV11Downgrade(db) {
+  const gate = inspectV12ToV11Gates(db);
+  const maxResvTs = Number(db.prepare('SELECT COALESCE(MAX(updated_at), 0) AS m FROM reservations').get()?.m ?? 0);
+  const refNow = Math.max(Date.now(), maxResvTs + 1);
+
+  const unfinishedAtTables = db
+    .prepare(
+      `SELECT reservation_id, owner_id, resident_id, caller_resident_id, owner_date_id, place_id, room_place_id, status, owner_arrived_at
+       FROM reservations
+       WHERE mode = 'at_table' AND status IN ('held', 'confirmed', 'kept')
+       ORDER BY created_at ASC, reservation_id ASC`,
+    )
+    .all();
+
+  const cancelJobStmt = db.prepare(
+    "UPDATE scheduled_jobs SET status = 'cancelled', processed_at = ? WHERE dedupe_key = ? AND status = 'pending'",
+  );
+  const isHouseStmt = db.prepare('SELECT 1 AS x FROM house_members WHERE resident_id = ?');
+  const appendInboxStmt = db.prepare('INSERT INTO house_inbox(kind, payload, created_at) VALUES (?, ?, ?)');
+
+  let voidedAtTableReservations = 0;
+  let cancelledJobs = 0;
+  let evictedOwners = 0;
+  let evacuatedResidents = 0;
+  let inboxVoidsWritten = 0;
+
+  for (const row of unfinishedAtTables) {
+    const upd = db
+      .prepare(
+        "UPDATE reservations SET status = 'cancelled', cancel_by = 'system', cancel_reason = 'disabled', updated_at = ? WHERE reservation_id = ? AND status IN ('held', 'confirmed', 'kept')",
+      )
+      .run(refNow, row.reservation_id);
+    if (Number(upd.changes ?? 0) === 0) continue;
+    voidedAtTableReservations += 1;
+
+    for (const key of [
+      `owner_resv_expire:${row.reservation_id}`,
+      `owner_date_check:${row.reservation_id}`,
+      `owner_date_settle:${row.reservation_id}`,
+    ]) {
+      cancelledJobs += Number(cancelJobStmt.run(refNow, key).changes ?? 0);
+    }
+
+    // 撤出仍在该包间内的主人（仅当无其他未结束场次占用同一包间时）
+    const owner = db.prepare('SELECT in_city, place_id FROM residents WHERE resident_id = ?').get(row.owner_id);
+    if (owner && owner.place_id === row.room_place_id) {
+      const otherOwnerInRoom = db
+        .prepare(
+          "SELECT 1 AS x FROM reservations WHERE room_place_id = ? AND owner_id = ? AND reservation_id <> ? AND (status = 'kept' OR (status = 'confirmed' AND owner_arrived_at IS NOT NULL))",
+        )
+        .get(row.room_place_id, row.owner_id, row.reservation_id);
+      if (!otherOwnerInRoom) {
+        db.prepare(
+          'UPDATE residents SET in_city = 0, place_id = NULL, trip_id = NULL, present_until = 0, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?',
+        ).run(refNow, row.owner_id);
+        evictedOwners += 1;
+      }
+    }
+
+    // 仍在包间内的居民静默迁回餐厅大厅（绝不替居民发起回家）
+    const res = db.prepare('SELECT place_id, trip_id FROM residents WHERE resident_id = ?').get(row.resident_id);
+    if (res && res.place_id === row.room_place_id && res.trip_id === null) {
+      const otherResInRoom = db
+        .prepare(
+          "SELECT 1 AS x FROM reservations WHERE room_place_id = ? AND resident_id = ? AND reservation_id <> ? AND (status = 'kept' OR (status = 'confirmed' AND resident_arrived_at IS NOT NULL))",
+        )
+        .get(row.room_place_id, row.resident_id, row.reservation_id);
+      if (!otherResInRoom) {
+        db.prepare('UPDATE residents SET place_id = ?, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?').run(
+          row.place_id,
+          refNow,
+          row.resident_id,
+        );
+        evacuatedResidents += 1;
+      }
+    }
+
+    if (isHouseStmt.get(row.resident_id)) {
+      appendInboxStmt.run(
+        'owner_date_void',
+        JSON.stringify({
+          reservation_id: row.reservation_id,
+          owner_date_id: row.owner_date_id,
+          resident_id: row.caller_resident_id,
+          place_id: row.place_id,
+          reason: 'disabled',
+        }),
+        refNow,
+      );
+      inboxVoidsWritten += 1;
+    }
+  }
+
+  // 在删除 reservation_orders 前读出所有明细，供含实点记录的 at_table 折写为 v11 menu_items_json
+  const dishLookup = loadRestaurantMenuLookup();
+  const ordersByResv = new Map();
+  for (const ord of db
+    .prepare(
+      'SELECT reservation_id, seq, ordered_by, item_id, qty, unit_price_yen, created_at FROM reservation_orders ORDER BY reservation_id ASC, seq ASC',
+    )
+    .all()) {
+    const list = ordersByResv.get(ord.reservation_id) ?? [];
+    list.push(ord);
+    ordersByResv.set(ord.reservation_id, list);
+  }
+  const allResvRows = db.prepare('SELECT * FROM reservations ORDER BY created_at ASC, reservation_id ASC').all();
+
+  // 先删引用 reservations 的子表 reservation_orders，再重建 reservations_v11
+  db.exec(`
+    DROP TABLE IF EXISTS reservation_orders;
+    CREATE TABLE reservations_v11 (
+      reservation_id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL UNIQUE,
+      payload_hash TEXT NOT NULL,
+      place_id TEXT NOT NULL,
+      room_number INTEGER NOT NULL CHECK (room_number >= 1),
+      room_place_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'course' CHECK (mode IN ('course','menu')),
+      course TEXT,
+      course_price_yen INTEGER CHECK (course_price_yen IS NULL OR course_price_yen > 0),
+      menu_items_json TEXT,
+      total_yen INTEGER NOT NULL CHECK (total_yen > 0),
+      per_head_yen INTEGER NOT NULL CHECK (per_head_yen > 0),
+      duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+      start_at INTEGER NOT NULL,
+      end_at INTEGER NOT NULL,
+      owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+      resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+      caller_resident_id TEXT NOT NULL,
+      owner_date_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','kept','missed','settled')),
+      hold_until INTEGER NOT NULL,
+      cancel_by TEXT,
+      cancel_reason TEXT,
+      absent TEXT CHECK (absent IS NULL OR absent IN ('owner','resident','both')),
+      owner_arrived_at INTEGER,
+      resident_arrived_at INTEGER,
+      kept_at INTEGER,
+      settled_at INTEGER,
+      settled_total_yen INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      CHECK (
+        (mode = 'course' AND course IS NOT NULL AND course_price_yen IS NOT NULL AND menu_items_json IS NULL)
+        OR
+        (mode = 'menu' AND course IS NULL AND course_price_yen IS NULL AND menu_items_json IS NOT NULL)
+      )
+    ) STRICT;
+  `);
+
+  const insertV11 = db.prepare(`
+    INSERT INTO reservations_v11(
+      reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+      mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+      duration_minutes, start_at, end_at,
+      owner_id, resident_id, caller_resident_id, owner_date_id,
+      status, hold_until, cancel_by, cancel_reason, absent,
+      owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+      created_at, updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `);
+
+  for (const row of allResvRows) {
+    let nextMode = row.mode;
+    let nextCourse = row.course;
+    let nextCoursePrice = row.course_price_yen;
+    let nextMenuJson = row.menu_items_json;
+    let nextTotalYen = Number(row.total_yen);
+    let nextPerHeadYen = Number(row.per_head_yen);
+
+    if (row.mode === 'at_table') {
+      const orders = ordersByResv.get(row.reservation_id) ?? [];
+      if (orders.length > 0) {
+        const menuItems = orders.map((o) => {
+          const info = dishLookup.get(`${row.place_id}::${o.item_id}`) ?? { name: o.item_id, category: 'main' };
+          const qty = Number(o.qty);
+          const unitPrice = Number(o.unit_price_yen);
+          return {
+            id: o.item_id,
+            name: info.name,
+            category: info.category,
+            qty,
+            unit_price_yen: unitPrice,
+            subtotal_yen: unitPrice * qty,
+            label: `${info.name}×${qty}`,
+          };
+        });
+        const orderSum = menuItems.reduce((s, it) => s + it.subtotal_yen, 0);
+        nextMode = 'menu';
+        nextCourse = null;
+        nextCoursePrice = null;
+        nextMenuJson = JSON.stringify(menuItems);
+        nextTotalYen = orderSum;
+        nextPerHeadYen = Math.round(orderSum / 2);
+      } else {
+        // 零点菜且未结算（已作废/取消/爽约）的 at_table 行折写为 v11 占位行，不触发任何扣款且满足 v11 对账约束
+        nextMode = 'course';
+        nextCourse = 'at_table';
+        nextCoursePrice = 1;
+        nextMenuJson = null;
+        nextTotalYen = 2;
+        nextPerHeadYen = 1;
+      }
+    }
+
+    insertV11.run(
+      row.reservation_id,
+      row.request_id,
+      row.payload_hash,
+      row.place_id,
+      row.room_number,
+      row.room_place_id,
+      nextMode,
+      nextCourse,
+      nextCoursePrice,
+      nextMenuJson,
+      nextTotalYen,
+      nextPerHeadYen,
+      row.duration_minutes,
+      row.start_at,
+      row.end_at,
+      row.owner_id,
+      row.resident_id,
+      row.caller_resident_id,
+      row.owner_date_id,
+      row.status,
+      row.hold_until,
+      row.cancel_by,
+      row.cancel_reason,
+      row.absent,
+      row.owner_arrived_at,
+      row.resident_arrived_at,
+      row.kept_at,
+      row.settled_at,
+      row.settled_total_yen,
+      row.created_at,
+      row.updated_at,
+    );
+  }
+
+  db.exec(`
+    DROP TABLE reservations;
+    ALTER TABLE reservations_v11 RENAME TO reservations;
+    CREATE INDEX IF NOT EXISTS reservations_place_time ON reservations(place_id, start_at, end_at);
+    CREATE INDEX IF NOT EXISTS reservations_status_hold ON reservations(status, hold_until);
+    CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
+    CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
+  `);
+
+  db.prepare("DELETE FROM meta WHERE key = 'owner_dates_at_table_enabled'").run();
+  db.exec('PRAGMA user_version = 11');
+
+  return {
+    ...gate,
+    voided_at_table_reservations: voidedAtTableReservations,
+    cancelled_jobs: cancelledJobs,
+    evicted_owners: evictedOwners,
+    evacuated_residents: evacuatedResidents,
+    inbox_voids_written: inboxVoidsWritten,
+  };
 }
 
 /**
@@ -893,15 +1263,17 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 10
-        ? inspectV11ToV10Gates(db)
-        : args.to === 9
-          ? inspectV10ToV9Gates(db)
-          : args.to === 8
-            ? inspectV9ToV8Gates(db)
-            : args.to === 7
-              ? inspectV8ToV7Gates(db, args)
-              : null;
+      args.to === 11
+        ? inspectV12ToV11Gates(db)
+        : args.to === 10
+          ? inspectV11ToV10Gates(db)
+          : args.to === 9
+            ? inspectV10ToV9Gates(db)
+            : args.to === 8
+              ? inspectV9ToV8Gates(db)
+              : args.to === 7
+                ? inspectV8ToV7Gates(db, args)
+                : null;
     if (args.dryRun) {
       process.stdout.write(
         JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
@@ -917,7 +1289,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 10) {
+      if (args.to === 11) {
+        extraOut = executeV12ToV11Downgrade(db);
+      } else if (args.to === 10) {
         extraOut = executeV11ToV10Downgrade(db);
       } else if (args.to === 9) {
         extraOut = executeV10ToV9Downgrade(db, args);

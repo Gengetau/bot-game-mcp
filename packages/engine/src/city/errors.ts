@@ -161,12 +161,22 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '所选餐厅没有该套餐编号，请先查询 GET /city/bridge/v1/owner/venues 确认可用的 course。' };
     case 'menu_disabled':
       return { fix: '邀约点菜模式当前未开启，请在配置中开启 city.ownerDates.menu.enabled（且保持 city.ownerDates.enabled 开启）后再试，或改用套餐模式（mode="course"）。' };
+    case 'at_table_disabled':
+      return { fix: '到店点菜功能当前未开启，请在配置中开启 city.ownerDates.atTable.enabled（且保持 city.ownerDates.enabled 开启）后再试。' };
     case 'bad_mode':
-      return { fix: 'mode 只能是 course 或 menu（缺省为 course），且点菜模式不能同时传 course。' };
+      return { fix: 'mode 只能是 course、menu 或 at_table（缺省为 course），点菜与到店点菜模式不能同时传 course。' };
     case 'bad_menu_items':
-      return { fix: '点菜模式（mode="menu"）需传入至少 1 道菜品的 items 数组（含 id 与 qty）；套餐模式不能传 items。' };
+      return { fix: '点菜模式（mode="menu"）或到店点菜接口需传入至少 1 道菜品的 items 数组（含 id 与 qty）；套餐与到店订座发起时不能传 items。' };
     case 'bad_menu_item':
       return { fix: '所选菜品不属于目标餐厅菜单，请先查询 GET /city/bridge/v1/owner/venues 或 GET /city/bridge/v1/catalog 核对菜品 id。' };
+    case 'bad_ordered_by':
+      return { fix: 'ordered_by 只能是 owner 或 resident。' };
+    case 'not_seated':
+      return { fix: '双方都到达包间入席（kept）后才能到店点菜，请等待主人与受邀居民均到场后再试。' };
+    case 'already_settled':
+      return { fix: '这场邀约已经结账散场，不能再继续加点。' };
+    case 'over_limit':
+      return { fix: '累计点菜合计超过了单笔邀约金额上限，请减少本次菜品或份数后重试。' };
     case 'exceeds_max_total':
       return { fix: '点菜合计超过了单笔邀约金额上限，请减少菜品或份数后重试。' };
     case 'too_late':
