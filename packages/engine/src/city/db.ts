@@ -1046,8 +1046,36 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (reservation_id, seq)
   ) STRICT, WITHOUT ROWID;
 
-  -- 若该库曾降级回 v11 并无损归档过 ¥0 已结算的 at_table 邀约，重升 v12 时自动还原其预约记录与账本凭证类型。
-  INSERT OR IGNORE INTO reservations(
+  -- 若该库曾降级回 v11 并无损归档过 ¥0 已结算的 at_table 邀约，重升 v12 时严格还原并逐条校验预约与零元凭证均恢复成功后再删归档与占位；
+  -- 任何碰撞（如 request_id / reservation_id 冲突）、凭证缺失或孤儿凭证均触发约束异常，整笔迁移事务回滚并保留归档。
+  DROP TABLE IF EXISTS temp._v12_restore_guard;
+  CREATE TEMP TABLE _v12_restore_guard (
+    check_name TEXT NOT NULL,
+    ok INTEGER NOT NULL CHECK (ok = 1)
+  );
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_is_json_array',
+         CASE WHEN json_valid(value) = 1 AND json_type(value) = 'array' THEN 1 ELSE 0 END
+  FROM meta
+  WHERE key = 'owner_dates_v12_zero_settled_archive';
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_item_valid',
+         CASE WHEN json_type(j.value) = 'object'
+               AND json_type(j.value, '$.reservation_id') = 'text'
+               AND length(json_extract(j.value, '$.reservation_id')) > 0
+               AND json_type(j.value, '$.request_id') = 'text'
+               AND length(json_extract(j.value, '$.request_id')) > 0
+               AND json_extract(j.value, '$.mode') = 'at_table'
+               AND json_extract(j.value, '$.status') = 'settled'
+               AND json_extract(j.value, '$.total_yen') = 0
+               AND json_extract(j.value, '$.per_head_yen') = 0
+               AND json_extract(j.value, '$.settled_total_yen') = 0
+              THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  INSERT INTO reservations(
     reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
     mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
     duration_minutes, start_at, end_at,
@@ -1090,16 +1118,61 @@ const MIGRATIONS: readonly string[] = [
     json_extract(j.value, '$.updated_at')
   FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
 
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_row_and_voucher_present',
+         CASE WHEN EXISTS (
+           SELECT 1 FROM reservations r
+           WHERE r.reservation_id = json_extract(j.value, '$.reservation_id')
+             AND r.request_id = json_extract(j.value, '$.request_id')
+             AND r.mode = 'at_table'
+             AND r.status = 'settled'
+             AND r.total_yen = 0
+             AND r.per_head_yen = 0
+             AND r.settled_total_yen = 0
+         ) AND EXISTS (
+           SELECT 1 FROM ledger_transactions t
+           WHERE t.cause_key = 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+             AND t.kind = 'owner_date_settle_zero_v12'
+             AND COALESCE((SELECT SUM(ABS(e.delta)) FROM ledger_entries e WHERE e.transaction_id = t.transaction_id), 0) = 0
+         ) THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
   UPDATE ledger_transactions
   SET kind = 'owner_date_settle'
   WHERE kind = 'owner_date_settle_zero_v12'
     AND cause_key IN (
-      SELECT 'owner_date:' || reservation_id || ':settle'
-      FROM reservations
-      WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0
+      SELECT 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+      FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j
     );
 
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'voucher_restored',
+         CASE WHEN EXISTS (
+           SELECT 1 FROM ledger_transactions t
+           WHERE t.cause_key = 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+             AND t.kind = 'owner_date_settle'
+         ) THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'no_orphan_zero_voucher',
+         CASE WHEN (SELECT COUNT(*) FROM ledger_transactions WHERE kind = 'owner_date_settle_zero_v12') = 0
+              THEN 1 ELSE 0 END;
+
+  DELETE FROM owner_requests
+  WHERE op = 'owner_reservation_zero_v12'
+    AND request_id IN (
+      SELECT json_extract(j.value, '$.request_id')
+      FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j
+    );
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'no_orphan_zero_placeholder',
+         CASE WHEN (SELECT COUNT(*) FROM owner_requests WHERE op = 'owner_reservation_zero_v12') = 0
+              THEN 1 ELSE 0 END;
+
   DELETE FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive';
+  DROP TABLE temp._v12_restore_guard;
   `,
 ];
 

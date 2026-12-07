@@ -252,12 +252,13 @@ function atomicWriteFsync(targetPath, buf) {
 
 const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
 const ZERO_SETTLED_V12_LEDGER_KIND = 'owner_date_settle_zero_v12';
+const ZERO_SETTLED_V12_REQUEST_OP = 'owner_reservation_zero_v12';
 
 /**
  * v12 -> v11 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
  *  1) 校验 PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在；
  *  2) 核对所有已结算 at_table 邀约（含 ¥0 与非零）的 settled_total_yen、per_head_yen、total_yen 与 reservation_orders 实点合计一致；
- *  3) 核对所有 ¥0 已结算 at_table 邀约均具备完整且无非零分录的 owner_date_settle 零元账本凭证（供无损归档与重升还原）。
+ *  3) 核对所有 ¥0 已结算 at_table 邀约均具备完整且无非零分录的 owner_date_settle 零元账本凭证，且其 request_id 未在 owner_requests 被他用。
  */
 function inspectV12ToV11Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
@@ -294,7 +295,7 @@ function inspectV12ToV11Gates(db) {
   }
 
   const zeroSettledRows = db
-    .prepare("SELECT reservation_id FROM reservations WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0")
+    .prepare("SELECT reservation_id, request_id FROM reservations WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0")
     .all();
   for (const zr of zeroSettledRows) {
     const orderCnt = Number(
@@ -309,6 +310,12 @@ function inspectV12ToV11Gates(db) {
     if (orderCnt !== 0 || !tx || absDelta !== 0) {
       throw new Error(
         `数据不一致：¥0 已结算到店点菜邀约 ${zr.reservation_id} 缺少有效的零元账本凭证或存在异常分录，拒绝降级`,
+      );
+    }
+    const existingReq = db.prepare('SELECT op FROM owner_requests WHERE request_id = ?').get(zr.request_id);
+    if (existingReq && String(existingReq.op) !== ZERO_SETTLED_V12_REQUEST_OP) {
+      throw new Error(
+        `数据不一致：¥0 已结算到店点菜邀约 ${zr.reservation_id} 的 request_id 已在 owner_requests 被 ${existingReq.op} 占用，拒绝降级`,
       );
     }
   }
@@ -520,6 +527,16 @@ function executeV12ToV11Downgrade(db) {
   const retagZeroLedgerStmt = db.prepare(
     `UPDATE ledger_transactions SET kind = ? WHERE cause_key = ? AND kind = 'owner_date_settle'`,
   );
+  // 在 owner_requests 写入旧版 v11 也会核对的请求占位，阻断未改动 v11 复用已归档的 request_id 写入新预约/补额/送礼
+  const upsertZeroRequestPlaceholderStmt = db.prepare(
+    `INSERT INTO owner_requests(request_id, op, payload_hash, response_json, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(request_id) DO UPDATE SET
+       op = excluded.op,
+       payload_hash = excluded.payload_hash,
+       response_json = excluded.response_json
+     WHERE owner_requests.op = excluded.op`,
+  );
   const zeroSettledArchive = [];
 
   for (const row of allResvRows) {
@@ -533,7 +550,7 @@ function executeV12ToV11Downgrade(db) {
     if (row.mode === 'at_table') {
       const orders = ordersByResv.get(row.reservation_id) ?? [];
       if (row.status === 'settled' && orders.length === 0 && Number(row.total_yen) === 0) {
-        // ¥0 已结算邀约不伪造非零金额：完整归档至 meta，保留原零元账本凭证（改标兼容 kind）与 house_inbox 回执，重升 v12 时自动还原
+        // ¥0 已结算邀约不伪造非零金额：完整归档至 meta，保留原零元账本凭证（改标兼容 kind）、owner_requests 请求占位与 house_inbox 回执，重升 v12 时自动还原
         zeroSettledArchive.push({
           reservation_id: String(row.reservation_id),
           request_id: String(row.request_id),
@@ -569,6 +586,21 @@ function executeV12ToV11Downgrade(db) {
           updated_at: Number(row.updated_at),
         });
         retagZeroLedgerStmt.run(ZERO_SETTLED_V12_LEDGER_KIND, `owner_date:${row.reservation_id}:settle`);
+        upsertZeroRequestPlaceholderStmt.run(
+          String(row.request_id),
+          ZERO_SETTLED_V12_REQUEST_OP,
+          String(row.payload_hash),
+          JSON.stringify({
+            reservation_id: String(row.reservation_id),
+            owner_date_id: String(row.owner_date_id),
+            mode: 'at_table',
+            status: 'settled',
+            total_yen: 0,
+            per_head_yen: 0,
+            settled_total_yen: 0,
+          }),
+          Number(row.created_at),
+        );
         continue;
       }
       if (orders.length > 0) {
