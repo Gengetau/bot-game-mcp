@@ -6106,6 +6106,11 @@
         "at_ms": {
           "$ref": "#/$defs/TimeMs"
         },
+        "max_order_yen": {
+          "description": "点菜模式单笔合计上限（日元，对应引擎 city.params.ownerDateMaxTotalYen）；仅在 city.ownerDates.menu.enabled（及其父开关）开启时下发。",
+          "type": "integer",
+          "minimum": 1
+        },
         "venues": {
           "type": "array",
           "items": {

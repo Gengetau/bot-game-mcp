@@ -1160,6 +1160,20 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('OwnerVenueMenuItem', { ...menuItem, price_yen: 0 });
     expectInvalid('OwnerVenueMenuItem', { ...menuItem, extra: 1 });
 
+    // OwnerVenuesResponse.max_order_yen（仅点菜有效时下发）正反例
+    const baseVenuesResp = {
+      enabled: true,
+      date: '2026-11-18',
+      at_ms: 1_796_374_800_000,
+      venues: [],
+    };
+    expectValid('OwnerVenuesResponse', baseVenuesResp);
+    expectValid('OwnerVenuesResponse', { ...baseVenuesResp, max_order_yen: 100 });
+    expectValid('OwnerVenuesResponse', { ...baseVenuesResp, max_order_yen: 200_000 });
+    expectInvalid('OwnerVenuesResponse', { ...baseVenuesResp, max_order_yen: 0 });
+    expectInvalid('OwnerVenuesResponse', { ...baseVenuesResp, max_order_yen: -10 });
+    expectInvalid('OwnerVenuesResponse', { ...baseVenuesResp, max_order_yen: '100' });
+
     const menuCreateReq = {
       request_id: 'owner-menu-create-01',
       owner_id: 'res_owner_1',

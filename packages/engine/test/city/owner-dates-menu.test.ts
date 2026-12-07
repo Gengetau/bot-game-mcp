@@ -191,6 +191,7 @@ describe('V2.0e 2：开关 city.ownerDates.menu.enabled（默认关与父开关�
 
     const venues = listOwnerVenues(t.c, '2026-11-18');
     expectSchemaValid('OwnerVenuesResponse', venues);
+    expect('max_order_yen' in venues).toBe(false);
     for (const v of venues.venues) {
       expect('menu' in v).toBe(false);
     }
@@ -587,10 +588,11 @@ describe('V2.0e 4：HTTP 桥接全链路与隐私隔离', () => {
     expect(cat.body.mappings.version).toBe(8);
     expect(Object.keys(cat.body.mappings.restaurant_menus).sort()).toEqual([MIZUNE, KUMOKAIDAN, SEIRYO].sort());
 
-    // 2. GET /owner/venues 含三家餐厅 menu
+    // 2. GET /owner/venues 含顶层 max_order_yen 与三家餐厅 menu
     const venuesRes = await call('GET', '/owner/venues?date=2026-11-18');
     expect(venuesRes.status).toBe(200);
     expectSchemaValid('OwnerVenuesResponse', venuesRes.body);
+    expect(venuesRes.body.max_order_yen).toBe(200_000);
     const seiryoVenue = venuesRes.body.venues.find((v: any) => v.place_id === SEIRYO);
     expect(seiryoVenue.menu.length).toBeGreaterThanOrEqual(8);
 
@@ -694,6 +696,72 @@ describe('V2.0e 4：HTTP 桥接全链路与隐私隔离', () => {
       settled_yen: expectedTotal,
       owner_balance_yen: 80_000 - expectedTotal,
     });
+  });
+
+  it('非默认单笔上限（ownerDateMaxTotalYen=100）：点菜有效时 /owner/venues 顶层返回 max_order_yen 且与拦截口径一致，关开关不下发', async () => {
+    // 1. 关点菜开关时即使配了非默认上限，listOwnerVenues 也不下发 max_order_yen
+    const tOff = makeCity({
+      at: jst('2026-11-18', 15, 0),
+      params: { ownerDateMaxTotalYen: 100 },
+      ownerDates: { enabled: true, menu: { enabled: false } },
+    });
+    const venuesOff = listOwnerVenues(tOff.c, '2026-11-18');
+    expectSchemaValid('OwnerVenuesResponse', venuesOff);
+    expect('max_order_yen' in venuesOff).toBe(false);
+
+    // 2. 隔离 HTTP 实例开启点菜并设非默认上限 ¥100：GET /owner/venues 返回 max_order_yen: 100，点 ¥1,800 菜被拒
+    const workDir = makeTmpDir('owner-menu-custom-cap-');
+    const h = await createIsolatedCityHarness({
+      workDir,
+      at: jst('2026-11-18', 17, 30),
+      cityParams: { ownerDateMaxTotalYen: 100 },
+      cityOverrides: { ownerDates: { enabled: true, menu: { enabled: true } } },
+    });
+    harnesses.push(h);
+
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${h.bridgeUrl}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${h.bridgeKey}`,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: JSON.parse(await res.text()) };
+    };
+
+    const venuesRes = await call('GET', '/owner/venues?date=2026-11-18');
+    expect(venuesRes.status).toBe(200);
+    expectSchemaValid('OwnerVenuesResponse', venuesRes.body, 'HTTP GET /owner/venues (custom cap)');
+    expect(venuesRes.body.max_order_yen).toBe(100);
+
+    const prin = await call('POST', '/owner/principal', {
+      request_id: 'custom-cap-prin-01',
+      display_name: '限额校验人',
+      resident_ids: ['nia'],
+    });
+    expect(prin.status).toBe(200);
+    expect(
+      (await call('POST', '/owner/wallet/topup', { request_id: 'custom-cap-top-01', owner_id: prin.body.owner_id, amount: 50_000 })).status,
+    ).toBe(200);
+
+    const dish = place(MIZUNE)!.reservation!.menu[0]!; // ¥1,800
+    const rejected = await call('POST', '/owner/reservations', {
+      request_id: 'custom-cap-resv-01',
+      owner_id: prin.body.owner_id,
+      resident_id: 'nia',
+      place_id: MIZUNE,
+      mode: 'menu',
+      items: [{ id: dish.id, qty: 1 }],
+      start_at: jst('2026-11-18', 18, 0),
+      hold_until: jst('2026-11-18', 17, 50),
+    });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.code).toBe('BAD_REQUEST');
+    expect(rejected.body.reason).toBe('exceeds_max_total');
+    expect(rejected.body.max_total_yen).toBe(100);
+    expect(rejected.body.total_yen).toBe(dish.priceYen);
   });
 });
 
@@ -915,6 +983,7 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     const venues = await call('GET', '/owner/venues?date=2026-11-18');
     expect(venues.status).toBe(200);
     expectSchemaValid('OwnerVenuesResponse', venues.body);
+    expect('max_order_yen' in venues.body).toBe(false);
     expect(venues.body.venues.every((v: Record<string, unknown>) => !('menu' in v))).toBe(true);
 
     const prin = await call('POST', '/owner/principal', {
@@ -938,9 +1007,13 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     expect(bad.body.code).toBe('BAD_REQUEST');
     expect(bad.body.reason).toBe('menu_disabled');
 
-    // 动态开关切换：开启后发起一笔点菜，随后关掉点菜子开关 -> 新点菜被拒，旧点菜照常结账
+    // 动态开关切换：开启后 GET /owner/venues 下发 max_order_yen 并可发起点菜，随后切关则不再下发且新点菜被拒、旧点菜照常结账
     setOwnerDatesMenuEnabled(h.city, true);
     expect(isOwnerDatesMenuEnabled(h.city)).toBe(true);
+    const venuesOn = await call('GET', '/owner/venues?date=2026-11-18');
+    expect(venuesOn.status).toBe(200);
+    expectSchemaValid('OwnerVenuesResponse', venuesOn.body);
+    expect(venuesOn.body.max_order_yen).toBe(200_000);
     expect((await call('POST', '/owner/wallet/topup', { request_id: 'http-off-top-01', owner_id: prin.body.owner_id, amount: 50_000 })).status).toBe(200);
     const dish = place(MIZUNE)!.reservation!.menu[0]!;
     const created = await call('POST', '/owner/reservations', {
@@ -956,6 +1029,9 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     expect(created.status).toBe(200);
     setOwnerDatesMenuEnabled(h.city, false);
     expect(isOwnerDatesMenuEnabled(h.city)).toBe(false);
+    const venuesOffAgain = await call('GET', '/owner/venues?date=2026-11-18');
+    expect(venuesOffAgain.status).toBe(200);
+    expect('max_order_yen' in venuesOffAgain.body).toBe(false);
 
     const blocked = await call('POST', '/owner/reservations', {
       request_id: 'http-toggle-menu-02',

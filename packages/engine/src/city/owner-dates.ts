@@ -153,6 +153,8 @@ export interface OwnerVenuesResponse {
   enabled: true;
   date: string;
   at_ms: number;
+  /** 单笔点菜合计上限（日元，等于 city.params.ownerDateMaxTotalYen）；仅在点菜模式生效时下发，供调用方提前校验与禁交 */
+  max_order_yen?: number;
   venues: OwnerVenue[];
 }
 
@@ -1056,6 +1058,7 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
   const tz = c.params.timezone;
   const weekday = localParts(tz, localToUtc(tz, date, 12, 0)).weekday;
   const hasTables = hasOwnerDatesTables(c);
+  const includeMenu = isOwnerDatesMenuEnabled(c);
 
   const venues: OwnerVenue[] = reservationPlaces().map((p: Place) => {
     const spec = p.reservation!;
@@ -1107,8 +1110,6 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
       };
     });
 
-    const includeMenu = isOwnerDatesMenuEnabled(c);
-
     return {
       place_id: p.id,
       name: p.name,
@@ -1139,7 +1140,14 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
     };
   });
 
-  return { enabled: true, date, at_ms: now, venues };
+  // 仅在点菜有效时下发实际生效的单笔上限，关开关时省略以保持 V2.0d 响应逐字节一致
+  return {
+    enabled: true,
+    date,
+    at_ms: now,
+    ...(includeMenu ? { max_order_yen: c.params.ownerDateMaxTotalYen } : {}),
+    venues,
+  };
 }
 
 function parseTimestampAlias(
