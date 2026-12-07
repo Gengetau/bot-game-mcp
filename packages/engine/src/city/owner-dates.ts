@@ -37,8 +37,10 @@ import {
   accountBalance,
   addPlain,
   ensurePurse,
+  hold,
   ledger,
   purseOf,
+  unhold,
   wallet,
 } from './ledger.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -50,6 +52,11 @@ import { BRIDGE_REQUEST_ID_RE, afterMove, bridgePayloadHash, openVisitOf } from 
 export const ARRIVE_EARLY_MS = 15 * 60_000;
 /** 开餐后最晚到场宽限（30 分钟）；超过此时限未双方同在包间即按爽约（missed）处理。 */
 export const ARRIVE_LATE_MS = 30 * 60_000;
+
+/** v12→v11 降级时无损归档 ¥0 已结算 at_table 邀约的 meta 键名，重升 v12 时自动还原并清理。 */
+const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
+/** v12→v11 降级时保留零元结账账本凭证的兼容 kind（无分录、不破坏未改动 v11 对账，重升 v12 时恢复为 owner_date_settle）。 */
+const ZERO_SETTLED_V12_LEDGER_KIND = 'owner_date_settle_zero_v12';
 
 const MAX_TOPUP_YEN = 100_000_000;
 const MAX_GIFT_NOTE_CHARS = 200;
@@ -684,6 +691,41 @@ function reservationById(c: CityService, reservationId: string): ReservationRow 
   return c.db.get<ReservationRow & Row>('SELECT * FROM reservations WHERE reservation_id = ?', reservationId);
 }
 
+/** 读取 v12→v11 降级归档的 ¥0 已结算 at_table 邀约记录（未归档返回空数组，JSON 损坏时标记 corrupt 供对账拦截）。 */
+function readZeroSettledV12Archive(c: CityService): { rows: ReservationRow[]; corrupt: boolean } {
+  const raw = c.db.getMeta(ZERO_SETTLED_V12_ARCHIVE_KEY);
+  if (raw === undefined) return { rows: [], corrupt: false };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return { rows: [], corrupt: true };
+    const rows: ReservationRow[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { rows: [], corrupt: true };
+      }
+      rows.push(item as ReservationRow);
+    }
+    return { rows, corrupt: false };
+  } catch {
+    return { rows: [], corrupt: true };
+  }
+}
+
+function findZeroSettledV12ArchivedById(c: CityService, reservationId: string): ReservationRow | undefined {
+  return readZeroSettledV12Archive(c).rows.find((r) => r.reservation_id === reservationId);
+}
+
+function findZeroSettledV12ArchivedByRequestId(c: CityService, requestId: string): ReservationRow | undefined {
+  return readZeroSettledV12Archive(c).rows.find((r) => r.request_id === requestId);
+}
+
+function hasReservationRequestId(c: CityService, requestId: string): boolean {
+  return Boolean(
+    c.db.get('SELECT 1 AS x FROM reservations WHERE request_id = ?', requestId) ||
+      findZeroSettledV12ArchivedByRequestId(c, requestId),
+  );
+}
+
 function parseReservationMenuItems(raw: string | null | undefined): OwnerReservationMenuItem[] {
   if (!raw) return [];
   const parsed = parseJson<unknown>(raw, []);
@@ -953,7 +995,7 @@ export function createOwnerPrincipal(c: CityService, body: Record<string, unknow
       const saved = parseJson<OwnerPrincipalResponse>(existingReq.response_json, {} as OwnerPrincipalResponse);
       return { ...saved, replayed: true as const };
     }
-    if (c.db.get('SELECT 1 AS x FROM reservations WHERE request_id = ?', requestId)) {
+    if (hasReservationRequestId(c, requestId)) {
       throw cityConflict('这个请求号已经用于另一条订位请求。', 'request_conflict');
     }
 
@@ -1137,7 +1179,7 @@ export function topupOwnerWallet(c: CityService, body: Record<string, unknown>):
       const saved = parseJson<OwnerWalletTopupResponse>(existingReq.response_json, {} as OwnerWalletTopupResponse);
       return { ...saved, replayed: true as const };
     }
-    if (c.db.get('SELECT 1 AS x FROM reservations WHERE request_id = ?', requestId)) {
+    if (hasReservationRequestId(c, requestId)) {
       throw cityConflict('这个请求号已经用于另一条订位请求。', 'request_conflict');
     }
 
@@ -1340,7 +1382,9 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
   c.metrics.bridgeRequests++;
 
   return c.commit(() => {
-    const existing = c.db.get<ReservationRow & Row>('SELECT * FROM reservations WHERE request_id = ?', requestId);
+    const existing =
+      c.db.get<ReservationRow & Row>('SELECT * FROM reservations WHERE request_id = ?', requestId) ??
+      findZeroSettledV12ArchivedByRequestId(c, requestId);
     if (existing) {
       if (existing.payload_hash !== hash) {
         throw cityConflict('这个请求号已经用于另一条不同的订位请求。', 'request_conflict');
@@ -1627,10 +1671,10 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
   });
 }
 
-/** GET /city/bridge/v1/owner/reservations/:id：查询单条订位详情。 */
+/** GET /city/bridge/v1/owner/reservations/:id：查询单条订位详情（含 v11 降级期间归档的 ¥0 已结算记录）。 */
 export function getOwnerReservation(c: CityService, reservationId: string): OwnerReservationDetail {
   assertOwnerDatesEnabled(c);
-  const row = reservationById(c, reservationId);
+  const row = reservationById(c, reservationId) ?? findZeroSettledV12ArchivedById(c, reservationId);
   if (!row) {
     throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
   }
@@ -1867,7 +1911,7 @@ export function addOwnerReservationOrder(
       c.metrics.replays++;
       return { ...saved, replayed: true as const };
     }
-    if (c.db.get('SELECT 1 AS x FROM reservations WHERE request_id = ?', requestId)) {
+    if (hasReservationRequestId(c, requestId)) {
       throw cityConflict('这个请求号已经用于另一条订位请求。', 'request_conflict');
     }
 
@@ -1986,19 +2030,26 @@ export function addOwnerReservationOrder(
       );
     }
 
+    // 之前轮次的已点餐费已在 accounts.held 中保留，因此可用余额已扣除所有未结餐费，本轮只校验新增金额 addedYen
     const ownerWallet = wallet(c, row.owner_id);
-    if (ownerWallet.available < nextTotalYen) {
+    if (ownerWallet.available < addedYen) {
       throw new CityError(
         'PRECONDITION_FAILED',
-        `主人钱包可用余额不足（累计点菜 ¥${nextTotalYen}，当前可用 ¥${ownerWallet.available}）。`,
+        `主人钱包可用余额不足（本轮加点 ¥${addedYen}，累计点菜 ¥${nextTotalYen}，当前可用 ¥${ownerWallet.available}）。`,
         'insufficient_funds',
         {
           current_total_yen: currentTotalYen,
           added_yen: addedYen,
-          required_yen: nextTotalYen,
+          required_yen: addedYen,
+          total_yen: nextTotalYen,
           available_yen: ownerWallet.available,
         },
       );
+    }
+
+    // 同事务按本轮新增金额保留餐费，防止散场前送礼或其他消费挪用已承诺餐费导致散场扣款失败
+    if (addedYen > 0) {
+      hold(c, row.owner_id, addedYen);
     }
 
     const now = c.now();
@@ -2132,7 +2183,7 @@ export function finishOwnerReservation(
     c.assertRunning();
     assertOwnerDatesEnabled(c);
     const now = c.now();
-    const row = reservationById(c, reservationId);
+    const row = reservationById(c, reservationId) ?? findZeroSettledV12ArchivedById(c, reservationId);
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
@@ -2273,11 +2324,17 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
         ? `约会结账·${placeName}（${mode}）`
         : `约会结账·${placeName}`;
 
-  // 先记账再改态（同一事务）：余额不足抛 insufficient_funds 时整笔回滚，订位保持 kept 待补额后重结；
-  // totalYen === 0 时 ledger() 仍写一条 ledger_transactions 交易头但不扣钱包分录。
+  const settleCause = `owner_date:${row.reservation_id}:settle`;
+  const alreadyPosted = Boolean(c.db.get('SELECT 1 AS x FROM ledger_transactions WHERE cause_key = ?', settleCause));
+
+  // at_table 散场与加点保留同事务原子衔接：先按本单实点合计释放 accounts.held 再执行 ledger 扣款；
+  // 若扣款抛错整笔事务回滚，保留额度与 kept 状态一并保持原状；totalYen === 0 时无保留额度且只写交易头。
+  if (mode === 'at_table' && totalYen > 0 && !alreadyPosted) {
+    unhold(c, row.owner_id, totalYen);
+  }
   ledger(
     c,
-    `owner_date:${row.reservation_id}:settle`,
+    settleCause,
     'owner_date_settle',
     settleLabel,
     [
@@ -2372,7 +2429,7 @@ export function createOwnerGift(c: CityService, body: Record<string, unknown>): 
     }
     if (
       c.db.get('SELECT 1 AS x FROM owner_requests WHERE request_id = ?', requestId) ||
-      c.db.get('SELECT 1 AS x FROM reservations WHERE request_id = ?', requestId)
+      hasReservationRequestId(c, requestId)
     ) {
       throw cityConflict('这个请求号已经用于另一个不同的请求。', 'request_conflict');
     }
@@ -2686,6 +2743,18 @@ export function voidUnfinishedReservationsOnDisable(c: CityService, now: number)
       row.reservation_id,
     );
     if (upd.changes === 0) continue;
+    // 未结算的到店点菜作废时按本单解锁已保留的餐费额度，避免其他单据或钱包余额被永久冻结
+    if (row.mode === 'at_table') {
+      const heldYen = hasReservationOrdersTable(c)
+        ? c.db.scalar(
+            'SELECT COALESCE(SUM(qty * unit_price_yen), 0) FROM reservation_orders WHERE reservation_id = ?',
+            row.reservation_id,
+          )
+        : Number(row.total_yen ?? 0);
+      if (heldYen > 0) {
+        unhold(c, row.owner_id, heldYen);
+      }
+    }
     c.cancelJob(`owner_resv_expire:${row.reservation_id}`);
     c.cancelJob(`owner_date_check:${row.reservation_id}`);
     c.cancelJob(`owner_date_settle:${row.reservation_id}`);
@@ -2935,10 +3004,11 @@ export function ownerDatesReconcileSummary(c: CityService): OwnerDatesReconcileS
      WHERE p.provider = ?`,
     OWNER_PROVIDER,
   );
+  const archivedZeroCount = hasOwnerDatesAtTableSchema(c) ? 0 : readZeroSettledV12Archive(c).rows.length;
   return {
     topup_count: Number(topupRow?.cnt ?? 0),
     topup_yen: Number(topupRow?.yen ?? 0),
-    settled_dates: Number(resvRow?.cnt ?? 0),
+    settled_dates: Number(resvRow?.cnt ?? 0) + archivedZeroCount,
     settled_yen: Number(resvRow?.yen ?? 0),
     gift_orders: Number(giftRow?.cnt ?? 0),
     gift_yen: Number(giftRow?.yen ?? 0),
@@ -2949,7 +3019,8 @@ export function ownerDatesReconcileSummary(c: CityService): OwnerDatesReconcileS
 /**
  * 核对主人邀约所有账目与业务表的一致性：
  *  1. sys:owner_topup 余额 = -Σ(owner_topup)，且每笔补额借 sys:owner_topup、贷有效主人钱包；
- *  2. 每条 settled 订位有且仅有精确金额（course_price_yen * 2）的 owner_date_settle 分录，非 settled 无结账分录，无孤儿分录；
+ *  2. 每条 settled 订位有且仅有精确金额（course_price_yen * 2 / 实点合计）的 owner_date_settle 分录，非 settled 无结账分录，无孤儿分录；
+ *     v11 降级库中无损归档的 ¥0 已结算 at_table 记录与 owner_date_settle_zero_v12 零元凭证亦须一一对应；
  *  3. 每条 owner_gift_orders 有精确金额（price_yen）的 owner_gift 分录，无孤儿分录。
  */
 export function checkOwnerDatesReconcile(
@@ -2967,7 +3038,7 @@ export function checkOwnerDatesReconcile(
   };
   if (!hasOwnerDatesTables(c)) {
     for (const tx of c.db.all<{ cause_key: string; kind: string }>(
-      "SELECT cause_key, kind FROM ledger_transactions WHERE kind IN ('owner_topup', 'owner_date_settle', 'owner_gift')",
+      `SELECT cause_key, kind FROM ledger_transactions WHERE kind IN ('owner_topup', 'owner_date_settle', '${ZERO_SETTLED_V12_LEDGER_KIND}', 'owner_gift')`,
     )) {
       err('owner_dates_orphan_ledger', { cause_key: tx.cause_key, kind: tx.kind });
     }
@@ -3172,11 +3243,72 @@ export function checkOwnerDatesReconcile(
       }
     }
   }
+  const seenResvIds = new Set<string>(resvRows.map((r) => r.reservation_id));
   for (const tx of c.db.all<{ cause_key: string }>(
     "SELECT cause_key FROM ledger_transactions WHERE kind = 'owner_date_settle'",
   )) {
     if (!expectedSettleCauses.has(tx.cause_key)) {
       err('owner_date_orphan_ledger', { cause_key: tx.cause_key, kind: 'owner_date_settle' });
+    }
+  }
+
+  // 2b. 核对 v12→v11 降级无损归档的 ¥0 已结算 at_table 邀约与零元账本凭证（重升 v12 后不应再残留）
+  const zeroArchive = readZeroSettledV12Archive(c);
+  const expectedZeroCauses = new Set<string>();
+  if (zeroArchive.corrupt) {
+    err('owner_date_zero_archive_corrupt', { key: ZERO_SETTLED_V12_ARCHIVE_KEY });
+  } else if (hasOrdersTbl && zeroArchive.rows.length > 0) {
+    err('owner_date_zero_archive_unrestored', { count: zeroArchive.rows.length });
+  } else {
+    const seenArchivedIds = new Set<string>();
+    for (const row of zeroArchive.rows) {
+      const id = typeof row.reservation_id === 'string' ? row.reservation_id : '';
+      const cause = `owner_date:${id}:settle`;
+      const validZero =
+        Boolean(id) &&
+        !seenResvIds.has(id) &&
+        !seenArchivedIds.has(id) &&
+        row.mode === 'at_table' &&
+        row.status === 'settled' &&
+        Number(row.total_yen) === 0 &&
+        Number(row.per_head_yen) === 0 &&
+        Number(row.settled_total_yen) === 0;
+      if (!validZero) {
+        err('owner_date_zero_archive_mismatch', {
+          reservation_id: id || null,
+          mode: row.mode ?? null,
+          status: row.status ?? null,
+          total_yen: row.total_yen ?? null,
+          settled_total_yen: row.settled_total_yen ?? null,
+        });
+        continue;
+      }
+      seenArchivedIds.add(id);
+      settledDates++;
+      expectedZeroCauses.add(cause);
+      const tx = c.db.get<{ transaction_id: number; kind: string }>(
+        'SELECT transaction_id, kind FROM ledger_transactions WHERE cause_key = ?',
+        cause,
+      );
+      const absSum = tx
+        ? c.db.scalar('SELECT COALESCE(SUM(ABS(delta)), 0) FROM ledger_entries WHERE transaction_id = ?', tx.transaction_id)
+        : null;
+      if (!tx || tx.kind !== ZERO_SETTLED_V12_LEDGER_KIND || absSum !== 0) {
+        err('owner_date_settle_mismatch', {
+          reservation_id: id,
+          expected_yen: 0,
+          expected_kind: ZERO_SETTLED_V12_LEDGER_KIND,
+          found_kind: tx?.kind ?? null,
+          found_abs_entry_sum: absSum,
+        });
+      }
+    }
+  }
+  for (const tx of c.db.all<{ cause_key: string }>(
+    `SELECT cause_key FROM ledger_transactions WHERE kind = '${ZERO_SETTLED_V12_LEDGER_KIND}'`,
+  )) {
+    if (!expectedZeroCauses.has(tx.cause_key)) {
+      err('owner_date_orphan_ledger', { cause_key: tx.cause_key, kind: ZERO_SETTLED_V12_LEDGER_KIND });
     }
   }
 

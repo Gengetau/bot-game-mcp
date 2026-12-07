@@ -785,7 +785,8 @@ describe('V2.0f 3：双方多轮加点、校验、锁价、零点菜结算与桥
       expect(pubText).not.toContain(resv.reservation_id);
       expect(pubText).not.toContain('到店同行人');
 
-      // 结算：扣款 = 实点合计，账本备注带 mode=at_table，人均 = Math.round(total / 2)
+      // 结算：扣款 = 实点合计，账本备注带 mode=at_table，人均 = Math.round(total / 2)，并释放全部餐费保留
+      expect(getOwnerWallet(t.c, owner.owner_id).held_yen).toBe(r2Total);
       const balBefore = getOwnerWallet(t.c, owner.owner_id).balance_yen;
       const shopsBefore = accountBalance(t.c, SHOPS);
       const settled = finishOwnerReservation(t.c, resv.reservation_id);
@@ -793,7 +794,11 @@ describe('V2.0f 3：双方多轮加点、校验、锁价、零点菜结算与桥
       expect(settled.status).toBe('settled');
       expect(settled.settled_total_yen).toBe(r2Total);
       expect(settled.per_head_yen).toBe(Math.round(r2Total / 2));
-      expect(getOwnerWallet(t.c, owner.owner_id).balance_yen).toBe(balBefore - r2Total);
+      expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+        balance_yen: balBefore - r2Total,
+        held_yen: 0,
+        available_yen: balBefore - r2Total,
+      });
       expect(accountBalance(t.c, SHOPS)).toBe(shopsBefore + r2Total);
 
       const tx = t.c.db.get<{ kind: string; label: string }>(
@@ -1116,5 +1121,218 @@ describe('V2.0f 4：HTTP 桥接全链路、重启恢复补结算与动态切关'
       resvVoid.body.reservation_id,
     );
     expect(voidedRow).toEqual({ status: 'cancelled', cancel_reason: 'disabled' });
+  });
+});
+
+describe('V2.0f 7：加点餐费预留保护、先点餐后送礼、自动散场与作废按本单解锁', () => {
+  it('钱包 ¥5,000 订座不预扣，加点 ¥3,600 同步保留餐费，拦 ¥2,500 花束，补足后送礼并到点自动散场原子释放', () => {
+    const t = makeCity({
+      at: jst('2026-11-18', 17, 30),
+      ownerDates: { enabled: true, menu: { enabled: true }, atTable: { enabled: true } } as any,
+    });
+    const owner = setupOwner(t, { topupYen: 5_000, tag: 'hold-guard' });
+    const startAt = jst('2026-11-18', 18, 0);
+    const holdUntil = jst('2026-11-18', 17, 50);
+
+    // 1. 订座不预扣
+    const resv = createOwnerReservation(t.c, {
+      request_id: 'hold-guard-resv-01',
+      owner_id: owner.owner_id,
+      resident_id: 'nia',
+      place_id: MIZUNE,
+      mode: 'at_table',
+      start_at: startAt,
+      hold_until: holdUntil,
+      owner_date_id: 'od-hold-guard-01',
+    });
+    confirmOwnerReservation(t.c, resv.reservation_id);
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 5_000,
+      held_yen: 0,
+      available_yen: 5_000,
+    });
+
+    // 室友开 visit 并入包间，主人入席 → kept
+    const kNia = t.kernel('nia');
+    prepareVisit(t.c, {
+      ...kNia.prepareBody({ yen: 2_000, to: MIZUNE, returnIn: 4 * HOUR }),
+      owner_date_id: 'od-hold-guard-01',
+    });
+    kNia.commit();
+    t.run(35 * MIN); // 18:05，室友已落座
+    const kept = arriveOwnerReservation(t.c, resv.reservation_id);
+    expect(kept.status).toBe('kept');
+
+    // 2. 两轮加点合计 ¥3,600（¥1,800 × 1 + ¥1,800 × 1），每轮同事务保留餐费
+    addOwnerReservationOrder(t.c, resv.reservation_id, {
+      request_id: 'hold-guard-ord-01',
+      ordered_by: 'owner',
+      items: [{ id: 'mizune_app_chawanmushi', qty: 1 }],
+    });
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 5_000,
+      held_yen: 1_800,
+      available_yen: 3_200,
+    });
+
+    addOwnerReservationOrder(t.c, resv.reservation_id, {
+      request_id: 'hold-guard-ord-02',
+      ordered_by: 'resident',
+      items: [{ id: 'mizune_app_chawanmushi', qty: 1 }],
+    });
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 5_000,
+      held_yen: 3_600,
+      available_yen: 1_400,
+    });
+    // 进行中对账：accounts.held 与未结算 at_table 餐费一致
+    const recDuring = runReconcile(t.c, 'at-table-held-during');
+    expect(recDuring.ok).toBe(true);
+    expect(recDuring.findings).toEqual([]);
+
+    // 3. 随后尝试送 ¥2,500 小花束（当面与下整点均须因可用余额 ¥1,400 < ¥2,500 被拒，保护已承诺餐费）
+    rejects(
+      () =>
+        createOwnerGift(t.c, {
+          request_id: 'hold-guard-gift-inperson-fail',
+          owner_id: owner.owner_id,
+          resident_id: 'nia',
+          item: 'gift_bouquet_small',
+          note: '超可用余额送花',
+          deliver: 'in_person',
+        }),
+      'PRECONDITION_FAILED',
+      'insufficient_funds',
+    );
+    rejects(
+      () =>
+        createOwnerGift(t.c, {
+          request_id: 'hold-guard-gift-nexthour-fail',
+          owner_id: owner.owner_id,
+          resident_id: 'nia',
+          item: 'gift_bouquet_small',
+          note: '超可用余额送花',
+          deliver: 'next_hour',
+        }),
+      'PRECONDITION_FAILED',
+      'insufficient_funds',
+    );
+    // 可用余额 ¥1,400 也不足以新订 ¥1,800 的点菜预约或再加点 ¥1,800 茶碗蒸
+    rejects(
+      () =>
+        createOwnerReservation(t.c, {
+          request_id: 'hold-guard-new-resv-fail',
+          owner_id: owner.owner_id,
+          resident_id: 'claire',
+          place_id: MIZUNE,
+          mode: 'menu',
+          items: [{ id: 'mizune_app_chawanmushi', qty: 1 }],
+          start_at: jst('2026-11-19', 18, 0),
+          hold_until: jst('2026-11-19', 17, 0),
+        }),
+      'PRECONDITION_FAILED',
+      'insufficient_funds',
+    );
+    rejects(
+      () =>
+        addOwnerReservationOrder(t.c, resv.reservation_id, {
+          request_id: 'hold-guard-ord-03-fail',
+          ordered_by: 'owner',
+          items: [{ id: 'mizune_app_chawanmushi', qty: 1 }],
+        }),
+      'PRECONDITION_FAILED',
+      'insufficient_funds',
+    );
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 5_000,
+      held_yen: 3_600,
+      available_yen: 1_400,
+    });
+
+    // 4. 补额 ¥1,100 使可用余额恰好 ¥2,500 → 送 ¥2,500 花束成功，余额降至 ¥3,600 且餐费保留仍为 ¥3,600
+    topupOwnerWallet(t.c, { request_id: 'hold-guard-top-1100', owner_id: owner.owner_id, amount: 1_100 });
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 6_100,
+      held_yen: 3_600,
+      available_yen: 2_500,
+    });
+    const giftOk = createOwnerGift(t.c, {
+      request_id: 'hold-guard-gift-ok',
+      owner_id: owner.owner_id,
+      resident_id: 'nia',
+      item: 'gift_bouquet_small',
+      note: '预算内小花束',
+      deliver: 'in_person',
+    });
+    expect(giftOk.status).toBe('delivered');
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 3_600,
+      held_yen: 3_600,
+      available_yen: 0,
+    });
+
+    // 5. 到 end_at 自动散场：原子释放 ¥3,600 保留并扣 ¥3,600 实际餐费，不会报 insufficient_funds 或卡死在 kept
+    t.run(2 * HOUR); // 18:05 + 2h = 20:05，越过 20:00 end_at 触发 owner_date_settle
+    const settled = getOwnerReservation(t.c, resv.reservation_id);
+    expect(settled.status).toBe('settled');
+    expect(settled.settled_total_yen).toBe(3_600);
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 0,
+      held_yen: 0,
+      available_yen: 0,
+    });
+    const recAfter = runReconcile(t.c, 'at-table-auto-settle-after-gift');
+    expect(recAfter.ok).toBe(true);
+    expect(recAfter.findings).toEqual([]);
+    expect(ledgerImbalance(t.c)).toBe(0);
+  });
+
+  it('关父开关作废未结算 at_table 邀约时按本单解锁已保留餐费且对账全绿', () => {
+    const t = makeCity({
+      at: jst('2026-11-18', 17, 30),
+      ownerDates: { enabled: true, atTable: { enabled: true } } as any,
+    });
+    const owner = setupOwner(t, { topupYen: 10_000, tag: 'void-unhold' });
+    const startAt = jst('2026-11-18', 18, 0);
+    const holdUntil = jst('2026-11-18', 17, 50);
+
+    const resv = createOwnerReservation(t.c, {
+      request_id: 'void-unhold-resv-01',
+      owner_id: owner.owner_id,
+      resident_id: 'nia',
+      place_id: MIZUNE,
+      mode: 'at_table',
+      start_at: startAt,
+      hold_until: holdUntil,
+      owner_date_id: 'od-void-unhold-01',
+    });
+    confirmOwnerReservation(t.c, resv.reservation_id);
+    t.c.commit(() => {
+      t.c.db.run('UPDATE residents SET in_city = 1, place_id = ? WHERE resident_id = ?', resv.room_place_id, t.residentOf('nia'));
+    });
+    t.run(20 * MIN);
+    arriveOwnerReservation(t.c, resv.reservation_id);
+
+    addOwnerReservationOrder(t.c, resv.reservation_id, {
+      request_id: 'void-unhold-ord-01',
+      ordered_by: 'owner',
+      items: [{ id: 'mizune_app_sashimi', qty: 1 }],
+    });
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 10_000,
+      held_yen: 3_600,
+      available_yen: 6_400,
+    });
+
+    // 关闭父开关作废本单：按本单解锁 ¥3,600，余额完整回到可用余额
+    setOwnerDatesEnabled(t.c, false);
+    expect(getOwnerWallet(t.c, owner.owner_id)).toMatchObject({
+      balance_yen: 10_000,
+      held_yen: 0,
+      available_yen: 10_000,
+    });
+    const rec = runReconcile(t.c, 'at-table-void-unhold');
+    expect(rec.ok).toBe(true);
+    expect(rec.findings).toEqual([]);
   });
 });

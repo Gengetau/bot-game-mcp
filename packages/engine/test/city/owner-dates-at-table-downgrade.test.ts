@@ -1,14 +1,23 @@
 /**
- * V2.0f Schema v11 ↔ v12 升级、--to 11 降级与真实 v11 引擎回放验收测试：
- *  1. 建立真实 v11 库并产生一笔已结算 course 与一笔已结算 menu 邀约；
- *  2. 升级至 v12 并产生：已结算多轮 at_table 邀约、未结算 kept at_table 邀约（含已点菜、双方在包间）、未结算 held at_table 邀约（零点菜）；
- *  3. 执行 scripts/city-schema-downgrade.mjs --to 11：作废未结算 at_table 邀约、清出主人与室友、写 house_inbox owner_date_void、
- *     删除 reservation_orders、将已结算 at_table 折写为 v11 兼容 menu 行、回拨 PRAGMA user_version = 11；
- *  4. 以真实 v11 引擎（截取前 11 版迁移的 CityService）打开降级后的库：
- *     - 启动恢复与 runReconcile() 零报错全绿，复式记账净和为 0；
+ * V2.0f Schema v11 ↔ v12 升级、--to 11 无损降级（含零元与非零混合结账、未结餐费解锁）与旧版对账/重升闭环测试：
+ *  1. 建立真实 v11 库并产生 1 笔已结算 course 与 1 笔已结算 menu 邀约；
+ *  2. 升级至 v12 并产生混合场景：
+ *     - 1 笔已结算多轮非零 at_table 邀约；
+ *     - 1 笔已结算 ¥0 at_table 邀约（零点菜，零元账本凭证 + house_inbox 零元回执）；
+ *     - 1 笔未结算 kept at_table 邀约（含已点菜并已保留餐费在 accounts.held，双方在包间）；
+ *     - 1 笔未结算 held at_table 邀约（零点菜）；
+ *  3. 执行 scripts/city-schema-downgrade.mjs --to 11：
+ *     - 作废未结算 at_table 邀约、按本单解锁 accounts.held、清出主人与室友、写 house_inbox owner_date_void；
+ *     - 非零已结算 at_table 投影为 v11 兼容 menu 行；
+ *     - ¥0 已结算 at_table 不伪造非零金额，无损归档至 meta['owner_dates_v12_zero_settled_archive']，
+ *       零元账本凭证保留原 transaction_id/cause_key/label 并标记 kind='owner_date_settle_zero_v12'，house_inbox 回执原样保留；
+ *  4. 校验未改动 v11 不变量 + 以真实 v11 引擎（截取前 11 版迁移的 CityService）打开降级库：
+ *     - 启动恢复与 runReconcile() 零报错全绿，复式记账净和为 0，accounts.held 归零；
+ *     - getOwnerReservation 可无损查回 ¥0 已结算邀约，createOwnerReservation 保持 request_id 幂等与冲突拦截；
  *     - 即使打开 atTable 开关也因 schema 门控自动降级为 false（拒绝 mode='at_table'），course / menu 正常可用；
- *  5. 再次升级回 v12 无损衔接并对账全绿；
- *  6. 门禁校验：存在 ¥0 已结算 at_table 邀约时拒绝降回 v11（v11 约束 total_yen > 0 无法对账）。
+ *  5. 再次升级回 v12：¥0 已结算邀约自动无损还原至 reservations、账本凭证恢复 kind='owner_date_settle'、
+ *     归档键清理干净、对账全绿，并再跑一次 --to 11 → v12 验证多次升降级幂等；
+ *  6. 篡改/损坏防护：零元凭证缺失或含非零分录时 --to 11 门禁拦截；v11 侧孤儿零元凭证被 runReconcile() 检出。
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -24,6 +33,7 @@ import {
   createOwnerPrincipal,
   createOwnerReservation,
   finishOwnerReservation,
+  getOwnerReservation,
   getOwnerWallet,
   isOwnerDatesAtTableEnabled,
   ledgerImbalance,
@@ -69,8 +79,8 @@ afterEach(() => {
   }
 });
 
-describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环', () => {
-  it('v11 升 v12 → 三模式并行 → --to 11 作废未结算 at_table 并保留已结算 → 真实 v11 对账全绿 → 重升 v12 无损', () => {
+describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退（含零元与非零混合结账）与旧版对账/重升闭环', () => {
+  it('v11 升 v12 → 混合零元与非零结账及未结算持仓 → --to 11 无损兼容降级与解锁 → 旧版对账全绿 → 重升 v12 无损还原', () => {
     const dir = makeTmpDir('owner-at-table-dg11-');
     const file = join(dir, 'city.db');
 
@@ -133,7 +143,7 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     expect(runReconcile(t11.c, 'baseline-v11').ok).toBe(true);
     t11.c.close();
 
-    // 2. 升级到 v12 并产生：已结算多轮 at_table、未结算 kept at_table（含已点菜）、未结算 held at_table（零点菜）
+    // 2. 升级到 v12 并产生混合数据：非零已结算 at_table、¥0 已结算 at_table、未结算 kept at_table（含餐费保留）、未结算 held at_table
     activeSchemaVersion = 12;
     const t12 = makeCity({
       dbPath: file,
@@ -144,7 +154,7 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     expect(t12.c.db.userVersion()).toBe(12);
     expect(isOwnerDatesAtTableEnabled(t12.c)).toBe(true);
 
-    // 2a. 已结算 at_table（2 轮加点，含主人与室友各一轮）
+    // 2a. 已结算非零 at_table（2 轮加点，含主人与室友各一轮）
     const atSettled = createOwnerReservation(t12.c, {
       request_id: 'dg11-at-settled-01',
       owner_id: owner.owner_id,
@@ -174,7 +184,30 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     const atSettledTotal = settledAtDetail.settled_total_yen!;
     expect(atSettledTotal).toBe(dish0.priceYen + dish1.priceYen * 2);
 
-    // 2b. 未结算 kept at_table（含 1 笔已点菜，双方在包间内）
+    // 2b. 已结算 ¥0 at_table（零点菜，不扣款但留零元结账凭证与 house_inbox 回执）
+    const zeroCreatePayload = {
+      request_id: 'dg11-at-zero-01',
+      owner_id: owner.owner_id,
+      resident_id: 'claire',
+      place_id: MIZUNE,
+      mode: 'at_table' as const,
+      start_at: jst('2026-11-18', 18, 0),
+      hold_until: jst('2026-11-18', 17, 55),
+      owner_date_id: 'od-dg11-at-zero',
+    };
+    const atZero = createOwnerReservation(t12.c, zeroCreatePayload);
+    confirmOwnerReservation(t12.c, atZero.reservation_id);
+    t12.c.commit(() => {
+      t12.c.db.run('UPDATE residents SET in_city = 1, place_id = ? WHERE resident_id = ?', atZero.room_place_id, t12.residentOf('claire'));
+    });
+    arriveOwnerReservation(t12.c, atZero.reservation_id);
+    const settledZeroBefore = finishOwnerReservation(t12.c, atZero.reservation_id);
+    expect(settledZeroBefore.status).toBe('settled');
+    expect(settledZeroBefore.total_yen).toBe(0);
+    expect(settledZeroBefore.per_head_yen).toBe(0);
+    expect(settledZeroBefore.settled_total_yen).toBe(0);
+
+    // 2c. 未结算 kept at_table（含 1 笔已点菜，餐费保留在 accounts.held，双方在包间内）
     const atKept = createOwnerReservation(t12.c, {
       request_id: 'dg11-at-kept-01',
       owner_id: owner.owner_id,
@@ -195,8 +228,9 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
       ordered_by: 'owner',
       items: [{ id: dish0.id, qty: 1 }],
     });
+    expect(getOwnerWallet(t12.c, owner.owner_id).held_yen).toBe(dish0.priceYen);
 
-    // 2c. 未结算 held at_table（零点菜）
+    // 2d. 未结算 held at_table（零点菜）
     const atHeld = createOwnerReservation(t12.c, {
       request_id: 'dg11-at-held-01',
       owner_id: owner.owner_id,
@@ -212,7 +246,7 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     expect(runReconcile(t12.c, 'v12-before-dg11').ok).toBe(true);
     t12.c.close();
 
-    // 3. --dry-run 预检与正式 --to 11 回退
+    // 3. --dry-run 预检与正式 --to 11 回退（含零元与非零混合结账，不得拒退，也不得伪造非零金额）
     const dryRaw = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11', '--dry-run'], {
       encoding: 'utf8',
     });
@@ -221,9 +255,10 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
       dry_run: true,
       from_version: 12,
       to_version: 11,
-      at_table_reservations_total: 3,
+      at_table_reservations_total: 4,
       at_table_reservations_unfinished: 2,
-      at_table_reservations_settled: 1,
+      at_table_reservations_settled: 2,
+      at_table_reservations_zero_settled: 1,
     });
 
     const outRaw = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11'], {
@@ -236,18 +271,27 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
       from_version: 12,
       to_version: 11,
       voided_at_table_reservations: 2,
+      released_held_yen: dish0.priceYen,
+      archived_zero_settled_reservations: 1,
       evicted_owners: 1,
       evacuated_residents: 1,
       inbox_voids_written: 2,
     });
     expect(existsSync(out.backup)).toBe(true);
 
-    // 校验降级后库结构：reservation_orders 已删，未结算均已作废，人员已撤出包间，house_inbox 收到 2 条 owner_date_void
+    // 校验降级后 SQLite 库结构与未改动 v11 不变量：
     const checkDb = new DatabaseSync(file, { readOnly: true });
     expect(checkDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
+    expect(checkDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(checkDb.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
     expect(
       checkDb.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'reservation_orders'").get(),
     ).toEqual({ n: 0 });
+    // 主人未结算餐费保留已按本单解锁归零
+    expect(
+      checkDb.prepare('SELECT held FROM accounts WHERE account_id = ?').get(`acct:${owner.owner_id}`),
+    ).toEqual({ held: 0 });
+    // 未结算 at_table 已按现行作废流程置 cancelled 并撤出人员
     for (const id of [atKept.reservation_id, atHeld.reservation_id]) {
       expect(
         checkDb.prepare('SELECT status, cancel_by, cancel_reason FROM reservations WHERE reservation_id = ?').get(id),
@@ -266,9 +310,58 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
       .map((r: any) => JSON.parse(String(r.payload)).owner_date_id)
       .sort();
     expect(voidPayloads).toEqual(['od-dg11-at-held', 'od-dg11-at-kept']);
+
+    // ¥0 已结算邀约不伪造非零行进 reservations，而是无损归档至 meta + 保留零元账本凭证与 house_inbox 回执
+    expect(checkDb.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get(atZero.reservation_id)).toBeUndefined();
+    const archiveRaw = checkDb
+      .prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'")
+      .get() as { value: string } | undefined;
+    expect(archiveRaw).toBeTruthy();
+    const archivedRows = JSON.parse(archiveRaw!.value);
+    expect(archivedRows).toHaveLength(1);
+    expect(archivedRows[0]).toMatchObject({
+      reservation_id: atZero.reservation_id,
+      owner_date_id: 'od-dg11-at-zero',
+      mode: 'at_table',
+      status: 'settled',
+      total_yen: 0,
+      per_head_yen: 0,
+      settled_total_yen: 0,
+    });
+    const zeroTxV11 = checkDb
+      .prepare('SELECT transaction_id, kind, label FROM ledger_transactions WHERE cause_key = ?')
+      .get(`owner_date:${atZero.reservation_id}:settle`) as { transaction_id: number; kind: string; label: string } | undefined;
+    expect(zeroTxV11?.kind).toBe('owner_date_settle_zero_v12');
+    expect(zeroTxV11?.label).toContain('mode=at_table');
+    expect(
+      checkDb.prepare('SELECT count(*) AS n FROM ledger_entries WHERE transaction_id = ?').get(zeroTxV11!.transaction_id),
+    ).toEqual({ n: 0 });
+    const zeroInboxV11 = checkDb
+      .prepare("SELECT payload FROM house_inbox WHERE kind = 'owner_date_settled'")
+      .all()
+      .map((r: any) => JSON.parse(String(r.payload)))
+      .find((p: any) => p.reservation_id === atZero.reservation_id);
+    expect(zeroInboxV11).toMatchObject({
+      reservation_id: atZero.reservation_id,
+      owner_date_id: 'od-dg11-at-zero',
+      mode: 'at_table',
+      total_yen: 0,
+      per_head_yen: 0,
+      dish_list: [],
+    });
+    // 未改动 v11 核对语义：reservations 全满足 total_yen > 0 且所有 kind='owner_date_settle' 与 reservations.settled 一一对应
+    const v11SettleCauses = checkDb
+      .prepare("SELECT cause_key FROM ledger_transactions WHERE kind = 'owner_date_settle' ORDER BY cause_key")
+      .all()
+      .map((r: any) => String(r.cause_key));
+    const v11SettledResvCauses = checkDb
+      .prepare("SELECT 'owner_date:' || reservation_id || ':settle' AS cause_key FROM reservations WHERE status = 'settled' ORDER BY cause_key")
+      .all()
+      .map((r: any) => String(r.cause_key));
+    expect(v11SettleCauses).toEqual(v11SettledResvCauses);
     checkDb.close();
 
-    // 4. 真实 v11 引擎打开降级后的库：对账全绿，schema 门控禁用 atTable，course/menu 可继续订位
+    // 4. 真实 v11 引擎打开降级后的库：对账全绿（含零元凭证校验）、可查询零元预约与 request_id 幂等、schema 门控禁用 atTable
     activeSchemaVersion = 11;
     const t11After = makeCity({
       dbPath: file,
@@ -282,8 +375,45 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     const recV11 = runReconcile(t11After.c, 'v11-after-dg11');
     expect(recV11.ok).toBe(true);
     expect(recV11.findings).toEqual([]);
-    expect(getOwnerWallet(t11After.c, owner.owner_id).balance_yen).toBe(200_000 - 18_000 - menuTotal - atSettledTotal);
+    const expectedSettledTotal = 18_000 + menuTotal + atSettledTotal;
+    expect(recV11.owner_dates).toMatchObject({
+      settled_dates: 4, // course + menu + 非零 at_table + ¥0 at_table
+      settled_yen: expectedSettledTotal,
+      owner_balance_yen: 200_000 - expectedSettledTotal,
+    });
+    expect(getOwnerWallet(t11After.c, owner.owner_id)).toMatchObject({
+      balance_yen: 200_000 - expectedSettledTotal,
+      held_yen: 0,
+      available_yen: 200_000 - expectedSettledTotal,
+    });
 
+    // v11 回退构建可无损查询 ¥0 已结算预约详情，并保持 request_id 幂等与冲突校验
+    const zeroDetailInV11 = getOwnerReservation(t11After.c, atZero.reservation_id);
+    expect(zeroDetailInV11).toMatchObject({
+      reservation_id: atZero.reservation_id,
+      owner_date_id: 'od-dg11-at-zero',
+      mode: 'at_table',
+      status: 'settled',
+      total_yen: 0,
+      per_head_yen: 0,
+      settled_total_yen: 0,
+      orders: [],
+      dish_list: [],
+    });
+    const zeroReplayInV11 = createOwnerReservation(t11After.c, zeroCreatePayload);
+    expect(zeroReplayInV11.replayed).toBe(true);
+    expect(zeroReplayInV11.reservation_id).toBe(atZero.reservation_id);
+    rejects(
+      () =>
+        createOwnerReservation(t11After.c, {
+          ...zeroCreatePayload,
+          place_id: SEIRYO,
+        }),
+      'CONFLICT',
+      'request_conflict',
+    );
+
+    // schema v11 门控拒绝新发起 at_table，course/menu 正常可用
     rejects(
       () =>
         createOwnerReservation(t11After.c, {
@@ -311,22 +441,77 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     expect(menuAfterV11.mode).toBe('menu');
     t11After.c.close();
 
-    // 5. 重升回 v12 并对账全绿
+    // 5. 重升回 v12：¥0 已结算邀约自动还原到 reservations、账本凭证恢复 kind='owner_date_settle'、归档键清理、对账全绿
     activeSchemaVersion = 12;
-    const t12Re = makeCity({ dbPath: file, seed: 'v12-re', at: jst('2026-11-18', 18, 10), ownerDates: { enabled: true } });
+    const t12Re = makeCity({
+      dbPath: file,
+      seed: 'v12-re',
+      at: jst('2026-11-18', 18, 10),
+      ownerDates: { enabled: true, menu: { enabled: true }, atTable: { enabled: true } } as any,
+    });
     expect(t12Re.c.db.userVersion()).toBe(12);
+    expect(t12Re.c.db.getMeta('owner_dates_v12_zero_settled_archive')).toBeUndefined();
+    const restoredRow = t12Re.c.db.get<{ mode: string; status: string; total_yen: number; per_head_yen: number; settled_total_yen: number }>(
+      'SELECT mode, status, total_yen, per_head_yen, settled_total_yen FROM reservations WHERE reservation_id = ?',
+      atZero.reservation_id,
+    );
+    expect(restoredRow).toEqual({
+      mode: 'at_table',
+      status: 'settled',
+      total_yen: 0,
+      per_head_yen: 0,
+      settled_total_yen: 0,
+    });
+    const restoredTx = t12Re.c.db.get<{ kind: string; label: string }>(
+      'SELECT kind, label FROM ledger_transactions WHERE cause_key = ?',
+      `owner_date:${atZero.reservation_id}:settle`,
+    );
+    expect(restoredTx?.kind).toBe('owner_date_settle');
+    expect(restoredTx?.label).toContain('mode=at_table');
+
+    const zeroDetailRestored = getOwnerReservation(t12Re.c, atZero.reservation_id);
+    expect(zeroDetailRestored).toMatchObject({
+      reservation_id: atZero.reservation_id,
+      owner_date_id: 'od-dg11-at-zero',
+      mode: 'at_table',
+      status: 'settled',
+      total_yen: 0,
+      per_head_yen: 0,
+      settled_total_yen: 0,
+      orders: [],
+      dish_list: [],
+    });
     const recV12 = runReconcile(t12Re.c, 'v12-reupgrade');
     expect(recV12.ok).toBe(true);
     expect(recV12.findings).toEqual([]);
+    expect(recV12.owner_dates).toMatchObject({
+      settled_dates: 4,
+      settled_yen: expectedSettledTotal,
+    });
     t12Re.c.close();
+
+    // 6. 二次降级与重升幂等验证
+    const out2 = JSON.parse(
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim(),
+    );
+    expect(out2).toMatchObject({ ok: true, from_version: 12, to_version: 11, archived_zero_settled_reservations: 1 });
+
+    activeSchemaVersion = 12;
+    const t12Re2 = makeCity({ dbPath: file, seed: 'v12-re-2', at: jst('2026-11-18', 18, 12), ownerDates: { enabled: true } });
+    expect(runReconcile(t12Re2.c, 'v12-reupgrade-2').ok).toBe(true);
+    t12Re2.c.close();
 
     const ro = new DatabaseSync(file, { readOnly: true });
     expect(ro.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+    expect(ro.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     ro.close();
   });
 
-  it('--to 11 门禁拒绝存在 ¥0 已结算 at_table 邀约的库降级', () => {
-    const dir = makeTmpDir('owner-at-table-dg11-zero-');
+  it('零元凭证损坏拦截：--to 11 门禁拒绝缺失零元账本凭证的库，v11 对账检出孤儿零元凭证', () => {
+    const dir = makeTmpDir('owner-at-table-dg11-zero-guard-');
     const file = join(dir, 'city.db');
     activeSchemaVersion = 12;
     const t = makeCity({
@@ -335,13 +520,13 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
       ownerDates: { enabled: true, atTable: { enabled: true } } as any,
     });
     const owner = createOwnerPrincipal(t.c, {
-      request_id: 'dg11-zero-prin',
-      display_name: '零点测试人',
+      request_id: 'dg11-zg-prin',
+      display_name: '凭证校验人',
       resident_ids: ['nia'],
     });
-    topupOwnerWallet(t.c, { request_id: 'dg11-zero-top', owner_id: owner.owner_id, amount: 10_000 });
+    topupOwnerWallet(t.c, { request_id: 'dg11-zg-top', owner_id: owner.owner_id, amount: 10_000 });
     const resv = createOwnerReservation(t.c, {
-      request_id: 'dg11-zero-resv',
+      request_id: 'dg11-zg-resv',
       owner_id: owner.owner_id,
       resident_id: 'nia',
       place_id: MIZUNE,
@@ -358,8 +543,33 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退与 v11 对账闭环',
     finishOwnerReservation(t.c, resv.reservation_id);
     t.c.close();
 
+    // 1. 正常降级成功，然后人工在 v11 库删掉归档键制造孤儿零元凭证，v11 对账必须报 owner_date_orphan_ledger
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11'], { stdio: 'pipe' });
+    const tamperDb = new DatabaseSync(file);
+    const savedArchive = (tamperDb.prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'").get() as any).value;
+    tamperDb.prepare("DELETE FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'").run();
+    tamperDb.close();
+
+    activeSchemaVersion = 11;
+    const tV11Bad = makeCity({ dbPath: file, at: jst('2026-11-18', 18, 5), ownerDates: { enabled: true } });
+    const badRec = runReconcile(tV11Bad.c, 'v11-orphan-zero-voucher');
+    expect(badRec.ok).toBe(false);
+    expect(badRec.findings.some((f) => f.code === 'owner_date_orphan_ledger')).toBe(true);
+    // 恢复归档后重升 v12，再删除零元账本头验证 --to 11 门禁拦截损坏库
+    tV11Bad.c.commit(() => {
+      tV11Bad.c.db.setMeta('owner_dates_v12_zero_settled_archive', savedArchive);
+    });
+    tV11Bad.c.close();
+
+    activeSchemaVersion = 12;
+    const tV12 = makeCity({ dbPath: file, at: jst('2026-11-18', 18, 6), ownerDates: { enabled: true } });
+    tV12.c.commit(() => {
+      tV12.c.db.run('DELETE FROM ledger_transactions WHERE cause_key = ?', `owner_date:${resv.reservation_id}:settle`);
+    });
+    tV12.c.close();
+
     expect(() =>
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11', '--dry-run'], { stdio: 'pipe' }),
-    ).toThrow(/零元|¥0/);
+    ).toThrow(/凭证|不一致/);
   });
 });
