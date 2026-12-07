@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。时间遵循 JST（UTC+9），天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v10、mappings v7、目录版本 `toto-p3.5`（含 V2.0 接入修缮、V2.0b–d、V2.1 能力注册表与视图双层预检、V2.2 住宅区 1/2，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v10、mappings v7、目录版本 `toto-p3.5`（含 V2.0 接入修缮、V2.0b–d、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现，新功能默认开关关）。**
 
 ## 这是什么
 
@@ -48,8 +48,8 @@
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
 | `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
 | `city.ownerDates.enabled` | `false` | V2.0d 主人邀约开关（默认关；关着时除 `GET /owner/wallet` 外其余 `/owner/*` 接口返回 `409 disabled`，已支付的 `next_hour` 礼物照常按整点投递，切换为关时未完成预约自动作废为 `cancelled` 并写 `house_inbox` `owner_date_void`）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES` |
-| `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 26 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
-| `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [] }` | V2.2 住宅区与住处开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home` 与 30 天空置封存）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS` |
+| `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 32 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
+| `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [], houseDoor: { enabled: false } }` | V2.2 住宅区、家里与门前开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home`、家里储物箱 `scope='home'`、陈设位 `place_item`/`remove_item`、门牌 `set_doorplate`、街口门前 `look`/`knock`/`leave_note`、门牌一览、邻里板留痕与 30 天空置封存；子开关 `houseDoor.enabled` 默认 `false`，控制栖光馆门前 `hiyorizaka:seikokan-door`、`/city/bridge/v1/house/presence` 与 `house_inbox` 门前收件）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -100,13 +100,17 @@
 | `feedbackMinChars` / `feedbackMaxChars` | `4` / `800` | 反馈正文的字数范围 |
 | `feedbackMergeMs` | `604800000` | 7 天内正文相同（去掉空白标点、统一宽度大小写）的未关闭反馈合并计数 |
 | `backupKeep` | `14` | 每天一次的数据库备份保留几份（`city.db` 同目录的 `backups/`）；`0` 不备份 |
-| `housingEnabled` | `false` | V2.2 住宅区开关（也可在 `city.housing.enabled` 配置；须同时打开 `capabilityRegistryEnabled` 才生效） |
+| `housingEnabled` / `housingHouseDoorEnabled` | `false` / `false` | V2.2 住宅区开关与栖光馆门前子开关（也可在 `city.housing.enabled` / `city.housing.houseDoor.enabled` 配置；须同时打开 `capabilityRegistryEnabled` 才生效） |
 | `housingMoveFeeYen` / `housingMoveCooldownMs` | `3000` / `604800000` | 搬家费（¥3,000，进 `sys:housing`）与搬家冷却（7 天） |
 | `housingSealAfterMs` / `housingSealCheckIntervalMs` | `2592000000` / `3600000` | 连续未进城封存阈值（30 天）与 `home_seal_check` 巡检最大间隔（1 小时；同时精确按最早到期时刻排程） |
+| `maxHomeBoxEntries` / `maxHomeBoxQty` | `100` / `1000` | 家里储物箱最大格数与总件数（免费不过期，`state = 'space'`，排除竞拍与陈设位） |
+| `doorKnockVisitorHourly` / `doorKnockVisitorDaily` | `3` / `10` | 每位访客对同一户敲门的每小时 / 每日上限（23:00–08:00 JST 仅记来过） |
+| `doorKnockHomeDaily` / `doorKnockHouseDaily` | `20` / `40` | 普通住户 / 栖光馆每日最多收到的敲门次数 |
+| `doorNoteVisitorDaily` / `doorNoteHomeDaily` / `doorNoteHouseDaily` / `doorNoteMaxBoard` | `3` / `10` / `20` / `50` | 门前便签频控上限与每户便签板最大保留张数 |
 
 ### 环境变量
 
-`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`。室友名单、天气开关、参数只能写在配置文件里。
+`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR`。室友名单、天气开关、参数只能写在配置文件里。
 
 ### 本机试一下
 
@@ -155,8 +159,9 @@ packages/engine/src/city/
   visits.ts         桥接协议：prepare / commit / abort / return-request / release、回执、outbox、结算
   residents.ts      身份、首次进城发钱、默认 client_id 派生、在场租约、小屋室友的身份映射
   actions.ts        动作入口、既有 switch 处理器、限流、宽容入参、结果未知的订单
-  action-registry.ts V2.1/V2.2 能力注册表：26 个动作的 ActionDef、候选枚举、视图双层预检（options/blocked）、四步执行管线与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
-  housing.ts        V2.2 住宅区与住处：分批开放与七成自动扩层、看房查询、入住/搬家/外来居民回家、30 天空置封存巡检与对账校验（受 city.housing.enabled && city.capabilityRegistry.enabled 门控）
+  action-registry.ts V2.1/V2.2 能力注册表：32 个动作的 ActionDef、候选枚举、视图双层预检（options/blocked）、四步执行管线与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
+  housing.ts        V2.2 住宅区与住处（1/2）：分批开放与七成自动扩层、看房查询、入住/搬家/外来居民回家、30 天空置封存巡检与对账校验（受 city.housing.enabled && city.capabilityRegistry.enabled 门控）
+  housing-door.ts   V2.2 家里与门前（2/2）：家里储物箱（scope='home'）、5 格陈设位、门牌留言与隐私设置、街口/栖光馆共用门前互动（look/knock/leave_note）、门牌一览、出入提醒与 house_presence/house_inbox 桥接
   traces.ts         S2 场所异步留痕、城市脉搏与降级归档恢复
   venue-games.ts    桌游茶屋同店牌桌与旧物密封竞拍会（open_table 等 7 个动作、每日拍品与托管结算）
   views.ts          公开视图、现场视图、本人视图（含 options/blocked、missed_wakes、首进欢迎与 4 KB 裁剪阶梯）
@@ -781,7 +786,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 | 每个居民被锁住的钱 = 她名下 `pending` 订单的合计 | 错误 | `held_mismatch` |
 | 室友在访问外不得存在 `state = 'held'` 且数量大于 0 的物品 | 错误 | `carried_item_outside_visit` |
 | 活跃公共代取储物柜（`locker_deposits.status = 'active'`）与 `items` 状态/数量/归属唯一一致 | 错误 | `locker_deposit_mismatch` |
-| V2.2 住处与陈设一致性（活跃住处房号无冲突、陈设物品存在且归属住户、`sealed` 住处不得保留 `home_id` 或陈设） | 错误 | `residence_home_conflict` / `home_display_orphan` / `home_display_owner_mismatch` / `sealed_residence_has_home` / `sealed_residence_has_display` |
+| V2.2 住处、陈设与家里储物箱一致性（活跃住处房号无冲突、陈设物品 `state='space'`/`quantity=1`/`origin_ref=NULL` 且归属住户、`sealed` 住处不得保留 `home_id` 或陈设、无住户归属或室友名下不得滞留非竞拍 `space` 物品） | 错误 | `residence_home_conflict` / `home_display_orphan` / `home_display_owner_mismatch` / `sealed_residence_has_home` / `sealed_residence_has_display` / `home_space_item_orphan` |
 | 有搁置的失败作业 | 错误 | `failed_jobs` |
 | 有连续失败 5 次以上、还在退避重试的作业（到站、到点回家这两类不会被搁置） | 错误 | `stuck_jobs` |
 | 到家一小时还没被内核确认的访问 | 提示 | `awaiting_release` |

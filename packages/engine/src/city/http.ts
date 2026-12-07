@@ -50,6 +50,7 @@ import {
 } from './catalog.js';
 import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
+import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
 import { MAPPINGS } from './mappings.js';
 import {
@@ -962,7 +963,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         carry_home: isCarryHome(i.type),
         storable: isStorable(i.type),
       })),
-      places: publicPlaces({ includeHousing: c.housingEffective }).map((p) => ({
+      places: publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective }).map((p) => ({
         id: p.id,
         name: p.name,
         area: p.area,
@@ -1024,6 +1025,9 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/owner/reservations/:id/finish', sync((req) => finishOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
   bridge.post('/owner/gifts', sync((req) => createOwnerGift(c, body(req))));
   bridge.get('/owner/gifts/by-request/:request_id', sync((req) => getOwnerGiftByRequest(c, String(req.params.request_id ?? ''))));
+  // V2.2 栖光馆门前（独立子开关 city.housing.houseDoor.enabled，默认关）
+  bridge.get('/house/presence', sync(() => getHousePresence(c)));
+  bridge.post('/house/presence', sync((req) => updateHousePresence(c, body(req))));
   bridge.get(
     '/house-inbox',
     sync((req) => {

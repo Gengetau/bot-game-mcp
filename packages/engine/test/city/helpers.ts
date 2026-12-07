@@ -133,6 +133,8 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     (opts.params !== undefined && 'capabilityRegistryEnabled' in opts.params);
   const envHousing =
     process.env.BOTGAME_CITY_HOUSING === '1' || process.env.BOTGAME_CITY_HOUSING === 'true';
+  const envHouseDoor =
+    process.env.BOTGAME_CITY_HOUSE_DOOR === '1' || process.env.BOTGAME_CITY_HOUSE_DOOR === 'true';
   const hasExplicitHousing =
     opts.housing !== undefined ||
     (opts.params !== undefined && 'housingEnabled' in opts.params);
@@ -152,8 +154,8 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         : {}),
     ...(opts.housing
       ? { housing: opts.housing }
-      : !hasExplicitHousing && envHousing
-        ? { housing: { enabled: true } }
+      : !hasExplicitHousing && (envHousing || envHouseDoor)
+        ? { housing: { enabled: envHousing, ...(envHouseDoor ? { houseDoor: { enabled: true } } : {}) } }
         : {}),
   });
   if (opts.start !== false) c.startSync();

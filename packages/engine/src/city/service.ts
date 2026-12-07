@@ -48,6 +48,7 @@ export interface CityHousingConfig {
   openDistricts?: readonly ResidentialDistrictId[];
   autoExpandThreshold?: number;
   openHighTierDistricts?: readonly ResidentialDistrictId[];
+  houseDoor?: { enabled?: boolean };
 }
 
 export interface CityOptions {
@@ -163,6 +164,7 @@ export class CityService {
   ownerDatesEnabled: boolean;
   readonly capabilityRegistryEnabled: boolean;
   readonly housingEnabled: boolean;
+  readonly housingHouseDoorEnabled: boolean;
   readonly housingSchemaReady: boolean;
   readonly housingOpenDistricts: readonly ResidentialDistrictId[];
   readonly housingAutoExpandThreshold: number;
@@ -172,6 +174,11 @@ export class CityService {
   /** V2.2 住宅区总生效态：须同时打开 city.housing.enabled 与 city.capabilityRegistry.enabled，且库已迁移到 schema v10 才生效。 */
   get housingEffective(): boolean {
     return this.housingEnabled && this.capabilityRegistryEnabled && this.housingSchemaReady;
+  }
+
+  /** V2.2 栖光馆门前生效态：须同时开启住宅区总开关与 city.housing.houseDoor.enabled 子开关。 */
+  get houseDoorEffective(): boolean {
+    return this.housingEffective && this.housingHouseDoorEnabled;
   }
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
@@ -215,6 +222,7 @@ export class CityService {
     this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
     this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
+    this.housingHouseDoorEnabled = Boolean(opts.housing?.houseDoor?.enabled ?? this.params.housingHouseDoorEnabled);
     this.housingOpenDistricts = opts.housing?.openDistricts
       ? [...new Set(opts.housing.openDistricts)]
       : ['south-alley', 'terrace-south'];

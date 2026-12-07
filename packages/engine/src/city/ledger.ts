@@ -197,7 +197,7 @@ export type ItemFate =
   | 'crafted'
   | 'placed';
 
-function logItem(c: CityService, item: Pick<ItemRow, 'item_id' | 'owner_id' | 'type' | 'origin_ref'>, visitId: string | null, qty: number, fate: ItemFate, extra: { effectId?: string; counterparty?: string } = {}): void {
+export function logItem(c: CityService, item: Pick<ItemRow, 'item_id' | 'owner_id' | 'type' | 'origin_ref'>, visitId: string | null, qty: number, fate: ItemFate, extra: { effectId?: string; counterparty?: string } = {}): void {
   c.db.run(
     'INSERT INTO item_events(visit_id, resident_id, item_id, type, origin_ref, quantity, fate, effect_id, counterparty, at) VALUES (?,?,?,?,?,?,?,?,?,?)',
     visitId,

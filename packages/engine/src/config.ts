@@ -153,12 +153,19 @@ export const configSchema = z.object({
           openHighTierDistricts: z
             .array(z.enum(['south-alley', 'terrace-south', 'sakaue', 'kawabe']))
             .default([]),
+          /** 栖光馆门前独立子开关（默认关；须同时开启 capabilityRegistry 与 housing.enabled 才生效） */
+          houseDoor: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
         })
         .default({
           enabled: false,
           openDistricts: ['south-alley', 'terrace-south'],
           autoExpandThreshold: 0.7,
           openHighTierDistricts: [],
+          houseDoor: { enabled: false },
         }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
@@ -190,6 +197,7 @@ export const configSchema = z.object({
         openDistricts: ['south-alley', 'terrace-south'],
         autoExpandThreshold: 0.7,
         openHighTierDistricts: [],
+        houseDoor: { enabled: false },
       },
       house: [],
     }),
@@ -244,7 +252,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_DATES !== undefined ||
     env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
-    env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined
+    env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
+    env.BOTGAME_CITY_HOUSE_DOOR !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -276,7 +285,11 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         enabled: env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true',
       };
     }
-    if (env.BOTGAME_CITY_HOUSING !== undefined || env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined) {
+    if (
+      env.BOTGAME_CITY_HOUSING !== undefined ||
+      env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
+      env.BOTGAME_CITY_HOUSE_DOOR !== undefined
+    ) {
       raw.city.housing = { ...(raw.city.housing ?? {}) };
       if (env.BOTGAME_CITY_HOUSING !== undefined) {
         raw.city.housing.enabled = env.BOTGAME_CITY_HOUSING === '1' || env.BOTGAME_CITY_HOUSING === 'true';
@@ -285,6 +298,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         raw.city.housing.openDistricts = env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS.split(',')
           .map((s) => s.trim())
           .filter(Boolean);
+      }
+      if (env.BOTGAME_CITY_HOUSE_DOOR !== undefined) {
+        raw.city.housing.houseDoor = {
+          ...(raw.city.housing.houseDoor ?? {}),
+          enabled: env.BOTGAME_CITY_HOUSE_DOOR === '1' || env.BOTGAME_CITY_HOUSE_DOOR === 'true',
+        };
       }
     }
   }

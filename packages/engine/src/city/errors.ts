@@ -220,6 +220,56 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '小屋室友住在栖光馆，不在城里另选住处；回家请直接用 go_home。', example: { type: 'go_home' } };
     case 'no_vacant_homes':
       return { fix: '当前暂无开放空房，请稍后再调用 world_query(what="homes") 查看。' };
+    case 'not_at_home':
+      return { fix: '这项操作只能在自己家里执行，请先用 go_home 回自己家。', example: { type: 'go_home' } };
+    case 'home_box_full':
+      return { fix: '家里储物箱已满，请先取出部分物品再存。', example: { type: 'take_locker', item: 'notebook', qty: 1 } };
+    case 'display_full':
+      return { fix: '家里 5 个陈设位已摆满，请先用 remove_item 撤下一件再摆。', example: { type: 'remove_item', slot: 1 } };
+    case 'display_slot_occupied':
+      return { fix: '这个陈设位已经摆了东西，请换一个空位，或先用 remove_item 撤下该位物品。', example: { type: 'remove_item', slot: 1 } };
+    case 'no_such_display':
+      return { fix: '对应的陈设位为空或没有这件陈设，请先调用 world_view 查看 here.home_displays。', example: { type: 'remove_item', slot: 1 } };
+    case 'already_displayed':
+      return { fix: '这件物品已经摆在陈设位上了。' };
+    case 'bad_doorplate_note':
+      return { fix: '门牌留言须为单行文字，不能包含换行符、控制字符或隐藏字符（留空可清除留言）。', example: { type: 'set_doorplate', note: '欢迎来做客。' } };
+    case 'doorplate_note_too_long':
+      return { fix: '门牌留言最多 40 个字，请缩短后重试。', example: { type: 'set_doorplate', note: '欢迎来做客。' } };
+    case 'cannot_block_self':
+      return { fix: '不能把自己加入屏蔽名单。' };
+    case 'no_such_resident':
+      return { fix: '找不到这位居民编号，请确认对方 resident_id 后再试。' };
+    case 'not_at_doorstep':
+      return { fix: '请先前往住宅区公开街口或栖光馆门前再执行看门、敲门或留便签。', example: { type: 'travel', to: 'ryokogai:south-alley' } };
+    case 'wrong_residential_hub':
+      return { fix: '目标住处不在当前这片住宅区，请先前往该住处所属的住宅区公开街口。', example: { type: 'travel', to: 'ryokogai:south-alley' } };
+    case 'home_vacant':
+      return { fix: '这间住处目前空着没人住，不能敲门或留便签；可以用 look 查看窗景或 move_in 入住。', example: { type: 'look', home: 'ryokogai:home:tomoshibi-201' } };
+    case 'cannot_knock_own_home':
+      return { fix: '这是你自己的住处，无需敲门，回家请直接用 go_home。', example: { type: 'go_home' } };
+    case 'cannot_note_own_home':
+      return { fix: '不能给自己的住处留访客便签；要改门牌留言请用 set_doorplate。', example: { type: 'set_doorplate', note: '今日外出中。' } };
+    case 'notes_board_closed':
+      return { fix: '这户住户已关闭门前便签板，暂时不接收便签。' };
+    case 'blocked_by_resident':
+      return { fix: '对方已设置不接收你的敲门或便签，请勿重复尝试。' };
+    case 'bad_door_note':
+    case 'door_note_too_long':
+    case 'door_note_no_links':
+    case 'door_note_forbidden_content':
+      return { fix: '门前便签须为 1~120 字的单行纯文本，不能包含换行符、控制字符或网址链接。', example: { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过打个招呼，下次见。' } };
+    case 'knock_visitor_hourly':
+    case 'knock_visitor_daily':
+    case 'knock_target_daily':
+      return { fix: '敲门次数已达上限，请等到 retry_at_ms 之后再试。' };
+    case 'note_visitor_daily':
+    case 'note_target_daily':
+      return { fix: '今天留便签已达上限，请明天再试。' };
+    case 'house_door_disabled':
+      return { fix: '栖光馆门前子开关暂未开启。' };
+    case 'house_door_muted':
+      return { fix: '栖光馆门前当前处于临时静默中，请稍后再来。' };
     default:
       break;
   }

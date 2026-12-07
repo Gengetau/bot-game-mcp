@@ -52,6 +52,30 @@ import {
   preflightMoveIn,
 } from './housing.js';
 import {
+  executeDoorKnock,
+  executeDoorLook,
+  executeDoorNote,
+  executeHomeBoxStore,
+  executeHomeBoxTake,
+  executePlaceItem,
+  executeRemoveItem,
+  executeSetDoorplate,
+  homeBoxItems,
+  homeDisplaysOf,
+  preflightDoorKnock,
+  preflightDoorLook,
+  preflightDoorNote,
+  preflightHomeBoxStore,
+  preflightHomeBoxTake,
+  preflightPlaceItem,
+  preflightRemoveItem,
+  preflightSetDoorplate,
+  projectHubDoorplates,
+  type PlaceItemInput,
+  type RemoveItemInput,
+  type SetDoorplateInput,
+} from './housing-door.js';
+import {
   SHOPS,
   activeLockerDepositsForRecipient,
   addPlain,
@@ -205,6 +229,12 @@ const REGISTERED_CITY_ACTION_LIST = [
   'go_home',
   'move_in',
   'move_home',
+  'place_item',
+  'remove_item',
+  'set_doorplate',
+  'look',
+  'knock',
+  'leave_note',
   ...VENUE_ACTIONS,
 ] as const;
 
@@ -245,10 +275,32 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
-    if (house && (x === 'update_profile' || x === 'move_in' || x === 'move_home')) return false;
+    if (
+      house &&
+      (x === 'update_profile' ||
+        x === 'move_in' ||
+        x === 'move_home' ||
+        x === 'place_item' ||
+        x === 'remove_item' ||
+        x === 'set_doorplate')
+    ) {
+      return false;
+    }
     if (!house && x === 'go_home' && !c.housingEffective) return false;
-    if ((x === 'move_in' || x === 'move_home') && !c.housingEffective) return false;
-    if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
+    if (
+      (x === 'move_in' ||
+        x === 'move_home' ||
+        x === 'place_item' ||
+        x === 'remove_item' ||
+        x === 'set_doorplate' ||
+        x === 'look' ||
+        x === 'knock' ||
+        x === 'leave_note') &&
+      !c.housingEffective
+    ) {
+      return false;
+    }
+    if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -398,7 +450,12 @@ function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: s
   if (!row) {
     return { ok: false, blocker: blocker('no_such_item', '找不到这件物品，或你无权查看详情。', { code: 'NOT_FOUND' }) };
   }
-  const isMine = row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker');
+  const isOwnHomeSpace =
+    c.housingEffective &&
+    row.owner_id === r.resident_id &&
+    row.state === 'space' &&
+    !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE item_id = ?', row.item_id);
+  const isMine = (row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker')) || isOwnHomeSpace;
   const atHereCorner =
     Boolean(r.place_id && !r.trip_id) &&
     (row.state === 'shelf' || row.state === 'drift') &&
@@ -652,19 +709,21 @@ function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: str
   return { status: 'completed', stored: { ...stored, name: itemName(stored.type) } };
 }
 
-/** 家里储物箱（scope='home'，state='space'）：独立分支，不支持代取凭条/委托，V2.1 尚未开放住处。 */
-function preflightHomeStoreLocker(input?: Partial<StoreLockerInput>): Blocker[] {
-  if (
-    input &&
-    ((typeof input.rawRecipientId === 'string' && input.rawRecipientId.trim().length > 0) || input.rawVoucher === true)
-  ) {
-    return [blocker('home_locker_no_voucher', '家里储物箱仅限本人存放，不支持代取凭条或指定他人领取。', { code: 'BAD_REQUEST' })];
-  }
-  return [blocker('home_locker_unavailable', '家里储物箱暂未开放。')];
+/** 家里储物箱（scope='home'，state='space'）：独立分支，免费不过期，不支持代取凭条/委托。 */
+function preflightHomeStoreLocker(c: ReadCtx, who: CityResident, placeId: string, input?: Partial<StoreLockerInput>): Blocker[] {
+  const issue = preflightHomeBoxStore(c.city, who, placeId, input);
+  if (!issue) return [];
+  return [
+    blocker(issue.reason, issue.say, {
+      code: issue.code,
+      ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+      ...(issue.data ? { data: issue.data } : {}),
+    }),
+  ];
 }
 
-function executeHomeStoreLocker(): never {
-  throw blockerToCityError(blocker('home_locker_unavailable', '家里储物箱暂未开放。'));
+function executeHomeStoreLocker(c: CommitCtx, who: CityResident, placeId: string, input: StoreLockerInput): Record<string, unknown> {
+  return executeHomeBoxStore(c.city, who, placeId, input, c.at);
 }
 
 function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: string, input?: Partial<TakeLockerInput>): Blocker[] {
@@ -767,15 +826,20 @@ function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: stri
   return { status: 'completed', retrieved: { ...retrieved, name: itemName(retrieved.type) } };
 }
 
-function preflightHomeTakeLocker(input?: Partial<TakeLockerInput>): Blocker[] {
-  if (input && (input.voucher || input.deposit_id)) {
-    return [blocker('home_locker_no_voucher', '家里储物箱仅限本人存取，不支持凭条或代取编号。', { code: 'BAD_REQUEST' })];
-  }
-  return [blocker('home_locker_unavailable', '家里储物箱暂未开放。')];
+function preflightHomeTakeLocker(c: ReadCtx, who: CityResident, placeId: string, input?: Partial<TakeLockerInput>): Blocker[] {
+  const issue = preflightHomeBoxTake(c.city, who, placeId, input);
+  if (!issue) return [];
+  return [
+    blocker(issue.reason, issue.say, {
+      code: issue.code,
+      ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+      ...(issue.data ? { data: issue.data } : {}),
+    }),
+  ];
 }
 
-function executeHomeTakeLocker(): never {
-  throw blockerToCityError(blocker('home_locker_unavailable', '家里储物箱暂未开放。'));
+function executeHomeTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
+  return executeHomeBoxTake(c.city, who, placeId, input, c.at);
 }
 
 /** 按储物能力 scope 分流 preflight，保证车站柜（state='locker'）与家里储物箱（state='space'）互不串线。 */
@@ -789,8 +853,8 @@ export function preflightLockerByScope(
 ): Blocker[] {
   if (scope === 'home') {
     return op === 'store'
-      ? preflightHomeStoreLocker(input as Partial<StoreLockerInput> | undefined)
-      : preflightHomeTakeLocker(input as Partial<TakeLockerInput> | undefined);
+      ? preflightHomeStoreLocker(c, who, placeId, input as Partial<StoreLockerInput> | undefined)
+      : preflightHomeTakeLocker(c, who, placeId, input as Partial<TakeLockerInput> | undefined);
   }
   return op === 'store'
     ? preflightStationStoreLocker(c, who, input as Partial<StoreLockerInput> | undefined)
@@ -807,7 +871,9 @@ export function executeLockerByScope(
   input: StoreLockerInput | TakeLockerInput,
 ): Record<string, unknown> {
   if (scope === 'home') {
-    return op === 'store' ? executeHomeStoreLocker() : executeHomeTakeLocker();
+    return op === 'store'
+      ? executeHomeStoreLocker(c, who, placeId, input as StoreLockerInput)
+      : executeHomeTakeLocker(c, who, placeId, input as TakeLockerInput);
   }
   return op === 'store'
     ? executeStationStoreLocker(c, who, placeId, input as StoreLockerInput)
@@ -833,7 +899,10 @@ const travelDef: ActionDef<TravelInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
-    const resolved = resolvePublicPlaceInput(input.to, { includeHousing: c.city.housingEffective });
+    const resolved = resolvePublicPlaceInput(input.to, {
+      includeHousing: c.city.housingEffective,
+      includeHouseDoor: c.city.houseDoorEffective,
+    });
     if (!resolved) {
       return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
     }
@@ -868,7 +937,7 @@ const travelDef: ActionDef<TravelInput> = {
   },
   candidates(c, _who, p) {
     // 与 sceneView 出口口径一致：当前街区公开地点 + 其他开放街区代表车站（同片区优先、按耗时升序，最多 24 处）
-    return publicPlaces({ includeHousing: c.city.housingEffective })
+    return publicPlaces({ includeHousing: c.city.housingEffective, includeHouseDoor: c.city.houseDoorEffective })
       .filter((x) => x.id !== p.id && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
       .map((x) => {
         const route = planRoute(p.id, x.id);
@@ -880,7 +949,10 @@ const travelDef: ActionDef<TravelInput> = {
       .map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
-    const resolved = resolvePublicPlaceInput(input.to, { includeHousing: c.city.housingEffective });
+    const resolved = resolvePublicPlaceInput(input.to, {
+      includeHousing: c.city.housingEffective,
+      includeHouseDoor: c.city.houseDoorEffective,
+    });
     if (!resolved || 'ambiguous' in resolved) {
       throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
     }
@@ -1408,7 +1480,7 @@ const readItemDef: ActionDef<ReadItemInput> = {
 
 // 7. inspect_item（全局动作，不设 needs）
 type InspectItemInput =
-  | { mode: 'page'; scope: 'held' | 'locker'; offset: number; limit: number }
+  | { mode: 'page'; scope: 'held' | 'locker' | 'home'; offset: number; limit: number }
   | { mode: 'single'; raw: string };
 
 const inspectItemDef: ActionDef<InspectItemInput> = {
@@ -1416,10 +1488,13 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
   audience: 'both',
   doc: docFor('inspect_item', { summary: '查看物品详情或分页清单。', example: { type: 'inspect_item', scope: 'held', offset: 0, limit: 10 } }),
   input: {
-    parse(raw) {
+    parse(raw, ctx) {
       if (raw.item_id === undefined && raw.item === undefined && (raw.offset !== undefined || raw.limit !== undefined || raw.scope !== undefined)) {
         const scope = raw.scope === undefined ? 'held' : raw.scope;
-        if (scope !== 'held' && scope !== 'locker') throw cityBadRequest('scope 只能是 held 或 locker。', 'bad_scope');
+        const allowHome = ctx.city.housingEffective;
+        if (scope !== 'held' && scope !== 'locker' && (!allowHome || scope !== 'home')) {
+          throw cityBadRequest(allowHome ? 'scope 只能是 held、locker 或 home。' : 'scope 只能是 held 或 locker。', 'bad_scope');
+        }
         const offset = raw.offset === undefined ? 0 : Number(raw.offset);
         if (!Number.isInteger(offset) || offset < 0) throw cityBadRequest('offset 要是非负整数。', 'bad_offset');
         const limit = raw.limit === undefined ? 10 : Number(raw.limit);
@@ -1437,6 +1512,7 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
     if (itemType(raw)) {
       const held = heldItems(c.city, who.resident_id).filter((i) => i.type === raw);
       const locker = lockerItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const homeBox = c.city.housingEffective ? homeBoxItems(c.city, who.resident_id).filter((i) => i.type === raw) : [];
       const p = who.place_id && !who.trip_id ? place(who.place_id) : undefined;
       const cornerMode = bookCornerMode(p);
       const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
@@ -1445,6 +1521,8 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
         held[0] ??
         locker.find((i) => i.instance === 1) ??
         locker[0] ??
+        homeBox.find((i) => i.instance === 1) ??
+        homeBox[0] ??
         corner[0];
       if (!pick) {
         return [blocker('no_such_item', '找不到这件物品，或你无权查看详情。', { code: 'NOT_FOUND' })];
@@ -1466,6 +1544,7 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
     if (itemType(raw)) {
       const held = heldItems(c.city, who.resident_id).filter((i) => i.type === raw);
       const locker = lockerItems(c.city, who.resident_id).filter((i) => i.type === raw);
+      const homeBox = c.city.housingEffective ? homeBoxItems(c.city, who.resident_id).filter((i) => i.type === raw) : [];
       const p = who.place_id && !who.trip_id ? place(who.place_id) : undefined;
       const cornerMode = bookCornerMode(p);
       const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
@@ -1474,6 +1553,8 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
         held[0] ??
         locker.find((i) => i.instance === 1) ??
         locker[0] ??
+        homeBox.find((i) => i.instance === 1) ??
+        homeBox[0] ??
         corner[0];
       if (!pick) throw new CityError('NOT_FOUND', '找不到这件物品，或你无权查看详情。', 'no_such_item');
       const res = inspectSingleItemReadonly(c.city, who, pick.item_id);
@@ -1781,12 +1862,14 @@ const storeLockerDef: ActionDef<StoreLockerInput> = {
     return preflightLockerByScope(cap.scope, 'store', c, who, placeId, input);
   },
   candidates(c, who, p) {
-    if (!findCapability(p, 'locker')) return [];
+    const cap = findCapability(p, 'locker');
+    if (!cap) return [];
+    if (cap.scope === 'home' && !c.city.housingEffective) return [];
     const held = heldItems(c.city, who.resident_id);
-    // 可存入车站柜的物品排前，现点饮品或家域随身物排后以便进 blocked
+    // 可存入的物品排前，现点饮品或不可存物品排后以便进 blocked
     const sorted = [...held].sort((a, b) => {
-      const aOk = isStorable(a.type) && a.origin_ref === null ? 0 : 1;
-      const bOk = isStorable(b.type) && b.origin_ref === null ? 0 : 1;
+      const aOk = isStorable(a.type) && a.origin_ref === null && (cap.scope !== 'home' || a.borrowed_from === null) ? 0 : 1;
+      const bOk = isStorable(b.type) && b.origin_ref === null && (cap.scope !== 'home' || b.borrowed_from === null) ? 0 : 1;
       return aOk - bOk;
     });
     return sorted.map((i) => itemRefCand(i, held));
@@ -1824,7 +1907,13 @@ const takeLockerDef: ActionDef<TakeLockerInput> = {
     return preflightLockerByScope(cap.scope, 'take', c, who, placeId, input);
   },
   candidates(c, who, p) {
-    if (!findCapability(p, 'locker')) return [];
+    const cap = findCapability(p, 'locker');
+    if (!cap) return [];
+    if (cap.scope === 'home') {
+      if (!c.city.housingEffective) return [];
+      const box = homeBoxItems(c.city, who.resident_id);
+      return box.map((i) => itemRefCand(i, box));
+    }
     const out: Record<string, unknown>[] = [];
     const personal = lockerItems(c.city, who.resident_id);
     for (const i of personal) {
@@ -2642,9 +2731,312 @@ const moveHomeDef: ActionDef<HomeSelectInput> = {
   },
 };
 
+// 27. place_item（V2.2 家里陈设位：5 个槽位，堆叠物自动拆单件，可设不公开）
+const placeItemDef: ActionDef<PlaceItemInput> = {
+  type: 'place_item',
+  audience: 'external',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('place_item', {
+    summary: '在自己家里的陈设位（1~5）摆上一件物品，堆叠物自动拆单件，可设不公开。',
+    example: { type: 'place_item', item: 'notebook', slot: 1, is_public: true },
+  }),
+  input: {
+    parse(raw) {
+      const item_id = trimmedStr(raw.item_id);
+      const item = trimmedStr(raw.item);
+      let source: 'held' | 'home' | undefined;
+      if (raw.source !== undefined) {
+        if (raw.source !== 'held' && raw.source !== 'home') {
+          throw cityBadRequest('source 只能是 held 或 home。', 'bad_source');
+        }
+        source = raw.source;
+      }
+      let slot: number | undefined;
+      if (raw.slot !== undefined) {
+        const n = Number(raw.slot);
+        if (!Number.isInteger(n) || n < 1 || n > 5) {
+          throw cityBadRequest('slot 必须是 1 到 5 的整数。', 'bad_slot');
+        }
+        slot = n;
+      }
+      if (raw.is_public !== undefined && typeof raw.is_public !== 'boolean') {
+        throw cityBadRequest('is_public 必须是布尔值。', 'bad_doorplate_setting');
+      }
+      const is_public = raw.is_public === undefined ? true : raw.is_public;
+      return {
+        item_id,
+        item,
+        ...(source !== undefined ? { source } : {}),
+        ...(slot !== undefined ? { slot } : {}),
+        is_public,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightPlaceItem(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    if (!p.homeSpec || activeResidenceOf(c.city, who.resident_id)?.home_id !== p.id) return [];
+    const pool = [...heldItems(c.city, who.resident_id), ...homeBoxItems(c.city, who.resident_id)];
+    const sorted = [...pool]
+      .sort((a, b) => {
+        const aOk = isStorable(a.type) && a.origin_ref === null && a.borrowed_from === null ? 0 : 1;
+        const bOk = isStorable(b.type) && b.origin_ref === null && b.borrowed_from === null ? 0 : 1;
+        return aOk - bOk;
+      })
+      .slice(0, 6);
+    return sorted.map((i) => itemRefCand(i, pool));
+  },
+  execute(c, who, input) {
+    return executePlaceItem(c.city, who, input, c.at);
+  },
+};
+
+// 28. remove_item（V2.2 家里撤下陈设位，默认回随身，可选 to='box' 归储物箱）
+const removeItemDef: ActionDef<RemoveItemInput> = {
+  type: 'remove_item',
+  audience: 'external',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('remove_item', {
+    summary: '撤下家里陈设位上的物品（默认回随身，可选 to="box" 放回储物箱）。',
+    example: { type: 'remove_item', slot: 1 },
+  }),
+  input: {
+    parse(raw) {
+      let slot: number | undefined;
+      if (raw.slot !== undefined) {
+        const n = Number(raw.slot);
+        if (!Number.isInteger(n) || n < 1 || n > 5) {
+          throw cityBadRequest('slot 必须是 1 到 5 的整数。', 'bad_slot');
+        }
+        slot = n;
+      }
+      const item_id = trimmedStr(raw.item_id) || undefined;
+      let to: 'held' | 'box' = 'held';
+      if (raw.to !== undefined) {
+        if (raw.to === 'held' || raw.to === 'box') to = raw.to;
+        else if (raw.to === 'home') to = 'box';
+        else throw cityBadRequest('to 只能是 held 或 box。', 'bad_scope');
+      }
+      return {
+        ...(slot !== undefined ? { slot } : {}),
+        ...(item_id !== undefined ? { item_id } : {}),
+        to,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightRemoveItem(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    if (!p.homeSpec || activeResidenceOf(c.city, who.resident_id)?.home_id !== p.id) return [];
+    return homeDisplaysOf(c.city, who.resident_id).map((d) => ({ slot: d.slot }));
+  },
+  execute(c, who, input) {
+    return executeRemoveItem(c.city, who, input, c.at);
+  },
+};
+
+// 29. set_doorplate（V2.2 门牌留言 <=40 字 + 匿名/关便签板/屏蔽某人）
+const setDoorplateDef: ActionDef<SetDoorplateInput> = {
+  type: 'set_doorplate',
+  audience: 'external',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('set_doorplate', {
+    summary: '设置门牌留言（单行 40 字以内）、匿名门牌、便签板开关或屏蔽/解除屏蔽某人。',
+    example: { type: 'set_doorplate', note: '外出散步中，有事请留便签。' },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        ...(raw.note !== undefined ? { note: raw.note } : {}),
+        ...(raw.anonymous !== undefined ? { anonymous: raw.anonymous } : {}),
+        ...(raw.notes_open !== undefined ? { notes_open: raw.notes_open } : {}),
+        ...(raw.block !== undefined ? { block: raw.block } : {}),
+        ...(raw.unblock !== undefined ? { unblock: raw.unblock } : {}),
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightSetDoorplate(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return executeSetDoorplate(c.city, who, input, c.at);
+  },
+};
+
+// 30. look（V2.2 门前看门牌、留言、公开陈设、在不在家；住宅区街口与栖光馆门前共用）
+interface DoorTargetInput {
+  home?: string;
+}
+const lookDef: ActionDef<DoorTargetInput> = {
+  type: 'look',
+  needs: 'doorstep',
+  audience: 'both',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('look', {
+    summary: '在住宅区街口或栖光馆门前查看指定住处的门牌、留言、公开陈设与是否在家。',
+    example: { type: 'look', home: 'ryokogai:home:tomoshibi-201' },
+  }),
+  input: {
+    parse(raw) {
+      const home = trimmedStr(raw.home) || trimmedStr(raw.home_id);
+      return home ? { home } : {};
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightDoorLook(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, _who, p) {
+    const cap = findCapability(p, 'doorstep');
+    if (!cap) return [];
+    if (cap.target === 'house') return c.city.houseDoorEffective ? [{}] : [];
+    const dist = residentialDistrictByHub(p.id);
+    if (!dist) return [];
+    const occupied = projectHubDoorplates(c.city, dist.id, 3).entries.map((e) => ({ home: e.home_id }));
+    if (occupied.length > 0) return occupied;
+    const firstUnit = dist.units[0];
+    return firstUnit ? [{ home: firstUnit.id }] : [];
+  },
+  execute(c, who, input) {
+    return executeDoorLook(c.city, who, input, c.at);
+  },
+};
+
+// 31. knock（V2.2 门前敲门；住户在线在家收实时事件否则记来过，限频 + 23:00–08:00 静音）
+const knockDef: ActionDef<DoorTargetInput> = {
+  type: 'knock',
+  needs: 'doorstep',
+  audience: 'both',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('knock', {
+    summary: '在住宅区街口或栖光馆门前敲门（夜间 23:00–08:00 只记来访，不做进门与隔门回话）。',
+    example: { type: 'knock', home: 'ryokogai:home:tomoshibi-201' },
+  }),
+  input: {
+    parse(raw) {
+      const home = trimmedStr(raw.home) || trimmedStr(raw.home_id);
+      return home ? { home } : {};
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightDoorKnock(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    const cap = findCapability(p, 'doorstep');
+    if (!cap) return [];
+    if (cap.target === 'house') {
+      return c.city.houseDoorEffective && who.origin !== 'house' ? [{}] : [];
+    }
+    const dist = residentialDistrictByHub(p.id);
+    if (!dist) return [];
+    const myHomeId = activeResidenceOf(c.city, who.resident_id)?.home_id;
+    return projectHubDoorplates(c.city, dist.id, 6)
+      .entries.filter((e) => e.home_id !== myHomeId)
+      .slice(0, 3)
+      .map((e) => ({ home: e.home_id }));
+  },
+  execute(c, who, input) {
+    return executeDoorKnock(c.city, who, input, c.at);
+  },
+};
+
+// 32. leave_note（V2.2 门前留便签：单行 <=120 字无链接无换行，限频 + 50 张上限）
+interface LeaveNoteInput {
+  home?: string;
+  text: unknown;
+}
+const leaveNoteDef: ActionDef<LeaveNoteInput> = {
+  type: 'leave_note',
+  needs: 'doorstep',
+  audience: 'both',
+  enabled: (c) => c.housingEffective,
+  doc: docFor('leave_note', {
+    summary: '在住宅区街口或栖光馆门前留一张便签（单行 120 字以内，禁换行与链接）。',
+    example: { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过问个好。' },
+  }),
+  input: {
+    parse(raw) {
+      const home = trimmedStr(raw.home) || trimmedStr(raw.home_id);
+      return {
+        ...(home ? { home } : {}),
+        text: raw.text,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightDoorNote(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    const cap = findCapability(p, 'doorstep');
+    if (!cap) return [];
+    if (cap.target === 'house') {
+      return c.city.houseDoorEffective && who.origin !== 'house' ? [{ text: '路过栖光馆，留张问候便签。' }] : [];
+    }
+    const dist = residentialDistrictByHub(p.id);
+    if (!dist) return [];
+    const myHomeId = activeResidenceOf(c.city, who.resident_id)?.home_id;
+    return projectHubDoorplates(c.city, dist.id, 6)
+      .entries.filter((e) => e.home_id !== myHomeId)
+      .slice(0, 3)
+      .map((e) => ({ home: e.home_id, text: '路过打个招呼。' }));
+  },
+  execute(c, who, input) {
+    return executeDoorNote(c.city, who, input, c.at);
+  },
+};
+
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 26 个动作定义清单。 */
+/** 全量 32 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -2672,6 +3064,12 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   auctionViewDef,
   moveInDef,
   moveHomeDef,
+  placeItemDef,
+  removeItemDef,
+  setDoorplateDef,
+  lookDef,
+  knockDef,
+  leaveNoteDef,
 ];
 
 /** 按动作 type 索引的能力注册表。 */
@@ -2780,6 +3178,12 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   go_home: '回家',
   move_in: '选房入住',
   move_home: '当面搬家',
+  place_item: '摆上陈设',
+  remove_item: '撤下陈设',
+  set_doorplate: '设门牌',
+  look: '看门牌',
+  knock: '敲门',
+  leave_note: '留门前便签',
   open_table: '开牌桌',
   join_table: '加入牌桌',
   start_table: '开局',
@@ -2811,6 +3215,9 @@ function defaultExampleForAction(c: CityService, def: ActionDef<any>): Record<st
   if (def.type === 'update_profile') {
     return { type: 'update_profile', bio: '路过晴空都的旅人。' };
   }
+  if (def.type === 'set_doorplate') {
+    return { type: 'set_doorplate', note: '欢迎路过打招呼。' };
+  }
   return { ...def.doc.example, type: def.type };
 }
 
@@ -2827,10 +3234,17 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
     case 'consume':
     case 'read_item':
     case 'store_locker':
+    case 'place_item':
       return typeof cand.item_id === 'string' && cand.item_id
         ? cand.item_id
         : typeof cand.item === 'string' && cand.item
           ? cand.item
+          : undefined;
+    case 'remove_item':
+      return typeof cand.slot === 'number'
+        ? String(cand.slot)
+        : typeof cand.item_id === 'string' && cand.item_id
+          ? cand.item_id
           : undefined;
     case 'take_locker':
       return typeof cand.deposit_id === 'string' && cand.deposit_id
@@ -2855,6 +3269,9 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
       return typeof cand.auction_id === 'string' && cand.auction_id ? cand.auction_id : undefined;
     case 'move_in':
     case 'move_home':
+    case 'look':
+    case 'knock':
+    case 'leave_note':
       return typeof cand.home === 'string' && cand.home ? cand.home : undefined;
     default:
       return undefined;
@@ -2870,7 +3287,7 @@ function formatCandidateBlockerSay(
   at: number,
 ): string {
   if (type === 'travel' && typeof cand.to === 'string') {
-    const dest = publicPlace(cand.to, { includeHousing: c.housingEffective });
+    const dest = publicPlace(cand.to, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective });
     if (dest && !b.say.includes(dest.name)) {
       return `去${dest.name}：${b.say}`;
     }
@@ -3034,12 +3451,17 @@ export function evaluateViewCapabilities(
     const probeExample =
       visit?.state === 'returning'
         ? defaultExampleForAction(c, sayDef)
-        : { type: 'travel', to: publicPlaces({ includeHousing: c.housingEffective })[0]?.id ?? 'ryokogai:station' };
+        : {
+            type: 'travel',
+            to:
+              publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })[0]?.id ??
+              'ryokogai:station',
+          };
     const bList = probeDef.preflight(ctx, who);
     const blocked: ViewBlocked[] = [];
     if (bList.length > 0) {
       const destName =
-        publicPlace(trip.to_place, { includeHousing: c.housingEffective })?.name ??
+        publicPlace(trip.to_place, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })?.name ??
         homePlace(trip.to_place)?.homeSpec?.doorplate ??
         '目的地';
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
@@ -3060,13 +3482,32 @@ export function evaluateViewCapabilities(
     actionNames.push('say', 'travel');
     if (visit) actionNames.push('go_home');
   } else if (herePlace.homeSpec) {
-    // 私有住处屋内：本人可出门、吃喝、读书、看物品、改名片（后续 2/2 接入储物箱/陈设/门牌）
-    actionNames.push('travel', 'consume', 'read_item', 'inspect_item', 'update_profile');
+    // 私有住处屋内：住户本人可存取储物箱、摆/撤陈设位、设门牌、出门、吃喝、读书、看物品、改名片
+    actionNames.push(
+      'travel',
+      'store_locker',
+      'take_locker',
+      'place_item',
+      'remove_item',
+      'set_doorplate',
+      'consume',
+      'read_item',
+      'inspect_item',
+      'update_profile',
+    );
   } else {
     actionNames.push('say', 'travel');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0) {
       actionNames.push('do');
+    }
+    const doorCap = findCapability(herePlace, 'doorstep');
+    if (
+      doorCap &&
+      ((doorCap.target === 'residential_hub' && c.housingEffective) ||
+        (doorCap.target === 'house' && c.houseDoorEffective))
+    ) {
+      actionNames.push('look', 'knock', 'leave_note');
     }
     actionNames.push('consume', 'give', 'read_item', 'inspect_item');
     if (placeHasCapability(herePlace, 'book_corner')) actionNames.push('drift_book', 'take_book');
@@ -3107,7 +3548,9 @@ export function evaluateViewCapabilities(
   for (const name of actionNames) {
     const def = ACTION_REGISTRY.get(name);
     if (!def) continue;
+    if (def.enabled && !def.enabled(c)) continue;
     if (def.audience === 'house' && !visit) continue;
+    if (def.audience === 'external' && visit) continue;
 
     // 第一层：无参动作级 preflight
     const l1 = def.preflight(ctx, who);
