@@ -54,6 +54,7 @@ import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
 import { mappingsForBridge } from './mappings.js';
 import {
+  addOwnerReservationOrder,
   arriveOwnerReservation,
   cancelOwnerReservation,
   confirmOwnerReservation,
@@ -954,7 +955,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       city_catalog_version: CITY_CATALOG_VERSION,
       city_text_version: CITY_TEXT_VERSION,
       fare_rule_version: FARE_RULE_VERSION,
-      mappings: mappingsForBridge(c.ownerDatesMenuEffective),
+      mappings: mappingsForBridge(c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective),
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
         type: i.type,
@@ -1022,6 +1023,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/owner/reservations/:id/confirm', sync((req) => confirmOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
   bridge.post('/owner/reservations/:id/cancel', sync((req) => cancelOwnerReservation(c, String(req.params.id ?? ''), body(req))));
   bridge.post('/owner/reservations/:id/arrive', sync((req) => arriveOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
+  bridge.post('/owner/reservations/:id/orders', sync((req) => addOwnerReservationOrder(c, String(req.params.id ?? ''), body(req))));
   bridge.post('/owner/reservations/:id/finish', sync((req) => finishOwnerReservation(c, String(req.params.id ?? ''), optBody(req))));
   bridge.post('/owner/gifts', sync((req) => createOwnerGift(c, body(req))));
   bridge.get('/owner/gifts/by-request/:request_id', sync((req) => getOwnerGiftByRequest(c, String(req.params.request_id ?? ''))));

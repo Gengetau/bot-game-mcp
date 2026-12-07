@@ -35,7 +35,7 @@ describe('city 配置', () => {
       mcpPublicUrl: null,
       weather: true,
       takeout: { enabled: false },
-      ownerDates: { enabled: false, menu: { enabled: false } },
+      ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
       capabilityRegistry: { enabled: false },
       housing: {
         enabled: false,
@@ -57,22 +57,26 @@ describe('city 配置', () => {
     expect(load({ city: { takeout: { enabled: true } } }, { BOTGAME_CITY_TAKEOUT: '0' }).city.takeout).toEqual({ enabled: false });
   });
 
-  it('主人邀约开关 city.ownerDates.enabled 与点菜子开关 city.ownerDates.menu.enabled 支持配置文件与环境变量', () => {
+  it('主人邀约开关 city.ownerDates.enabled 与点菜/到店点菜子开关支持配置文件与环境变量', () => {
     expect(load({ city: { ownerDates: { enabled: true } } }).city.ownerDates).toEqual({
       enabled: true,
       menu: { enabled: false },
+      atTable: { enabled: false },
     });
     expect(load({}, { BOTGAME_CITY_OWNER_DATES: '1' }).city.ownerDates).toEqual({
       enabled: true,
       menu: { enabled: false },
+      atTable: { enabled: false },
     });
     expect(load({ city: { ownerDates: { enabled: true } } }, { BOTGAME_CITY_OWNER_DATES: '0' }).city.ownerDates).toEqual({
       enabled: false,
       menu: { enabled: false },
+      atTable: { enabled: false },
     });
     expect(load({}, { BOTGAME_CITY_OWNER_DATES: '1', BOTGAME_CITY_OWNER_DATES_MENU: '1' }).city.ownerDates).toEqual({
       enabled: true,
       menu: { enabled: true },
+      atTable: { enabled: false },
     });
     expect(
       load({ city: { ownerDates: { enabled: true, menu: { enabled: true } } } }, { BOTGAME_CITY_OWNER_DATES_MENU: '0' }).city
@@ -80,6 +84,20 @@ describe('city 配置', () => {
     ).toEqual({
       enabled: true,
       menu: { enabled: false },
+      atTable: { enabled: false },
+    });
+    expect(load({}, { BOTGAME_CITY_OWNER_DATES: '1', BOTGAME_CITY_OWNER_DATES_AT_TABLE: '1' }).city.ownerDates).toEqual({
+      enabled: true,
+      menu: { enabled: false },
+      atTable: { enabled: true },
+    });
+    expect(
+      load({ city: { ownerDates: { enabled: true, atTable: { enabled: true } } } }, { BOTGAME_CITY_OWNER_DATES_AT_TABLE: '0' }).city
+        .ownerDates,
+    ).toEqual({
+      enabled: true,
+      menu: { enabled: false },
+      atTable: { enabled: false },
     });
   });
 
