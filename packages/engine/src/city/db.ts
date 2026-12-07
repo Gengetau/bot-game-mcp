@@ -966,6 +966,214 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
   CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
   `,
+  // v12：V2.0f 邀约到店点菜（reservations 扩展 mode='at_table' 并允许到店点菜 total_yen/per_head_yen 为 0，新增 reservation_orders 逐笔下单明细表）。
+  `
+  -- 重建 reservations：在既有 course / menu 约束保持不变的前提下，新增 mode='at_table'（发起时不选菜、total_yen/per_head_yen 起步为 0，随入席加点累计并在结算时按实点扣费）。
+  CREATE TABLE reservations_v12 (
+    reservation_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    payload_hash TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    room_number INTEGER NOT NULL CHECK (room_number >= 1),
+    room_place_id TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'course' CHECK (mode IN ('course','menu','at_table')),
+    course TEXT,
+    course_price_yen INTEGER CHECK (course_price_yen IS NULL OR course_price_yen > 0),
+    menu_items_json TEXT,
+    total_yen INTEGER NOT NULL CHECK (total_yen >= 0),
+    per_head_yen INTEGER NOT NULL CHECK (per_head_yen >= 0),
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    caller_resident_id TEXT NOT NULL,
+    owner_date_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','kept','missed','settled')),
+    hold_until INTEGER NOT NULL,
+    cancel_by TEXT,
+    cancel_reason TEXT,
+    absent TEXT CHECK (absent IS NULL OR absent IN ('owner','resident','both')),
+    owner_arrived_at INTEGER,
+    resident_arrived_at INTEGER,
+    kept_at INTEGER,
+    settled_at INTEGER,
+    settled_total_yen INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (
+      (mode = 'course' AND course IS NOT NULL AND course_price_yen IS NOT NULL AND menu_items_json IS NULL AND total_yen > 0 AND per_head_yen > 0)
+      OR
+      (mode = 'menu' AND course IS NULL AND course_price_yen IS NULL AND menu_items_json IS NOT NULL AND total_yen > 0 AND per_head_yen > 0)
+      OR
+      (mode = 'at_table' AND course IS NULL AND course_price_yen IS NULL AND menu_items_json IS NULL AND total_yen >= 0 AND per_head_yen >= 0)
+    )
+  ) STRICT;
+  INSERT INTO reservations_v12(
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  )
+  SELECT
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  FROM reservations;
+  DROP TABLE reservations;
+  ALTER TABLE reservations_v12 RENAME TO reservations;
+  CREATE INDEX IF NOT EXISTS reservations_place_time ON reservations(place_id, start_at, end_at);
+  CREATE INDEX IF NOT EXISTS reservations_status_hold ON reservations(status, hold_until);
+  CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
+  CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
+
+  -- 到店点菜明细表：每笔加点只追加不删除，下单时将单价锁在 unit_price_yen，供详情展示与散场实点结算。
+  CREATE TABLE IF NOT EXISTS reservation_orders (
+    reservation_id TEXT NOT NULL REFERENCES reservations(reservation_id),
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    ordered_by TEXT NOT NULL CHECK (ordered_by IN ('owner','resident')),
+    item_id TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK (qty >= 1 AND qty <= 9),
+    unit_price_yen INTEGER NOT NULL CHECK (unit_price_yen > 0),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (reservation_id, seq)
+  ) STRICT, WITHOUT ROWID;
+
+  -- 若该库曾降级回 v11 并无损归档过 ¥0 已结算的 at_table 邀约，重升 v12 时严格还原并逐条校验预约与零元凭证均恢复成功后再删归档与占位；
+  -- 任何碰撞（如 request_id / reservation_id 冲突）、凭证缺失或孤儿凭证均触发约束异常，整笔迁移事务回滚并保留归档。
+  DROP TABLE IF EXISTS temp._v12_restore_guard;
+  CREATE TEMP TABLE _v12_restore_guard (
+    check_name TEXT NOT NULL,
+    ok INTEGER NOT NULL CHECK (ok = 1)
+  );
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_is_json_array',
+         CASE WHEN json_valid(value) = 1 AND json_type(value) = 'array' THEN 1 ELSE 0 END
+  FROM meta
+  WHERE key = 'owner_dates_v12_zero_settled_archive';
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_item_valid',
+         CASE WHEN json_type(j.value) = 'object'
+               AND json_type(j.value, '$.reservation_id') = 'text'
+               AND length(json_extract(j.value, '$.reservation_id')) > 0
+               AND json_type(j.value, '$.request_id') = 'text'
+               AND length(json_extract(j.value, '$.request_id')) > 0
+               AND json_extract(j.value, '$.mode') = 'at_table'
+               AND json_extract(j.value, '$.status') = 'settled'
+               AND json_extract(j.value, '$.total_yen') = 0
+               AND json_extract(j.value, '$.per_head_yen') = 0
+               AND json_extract(j.value, '$.settled_total_yen') = 0
+              THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  INSERT INTO reservations(
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  )
+  SELECT
+    json_extract(j.value, '$.reservation_id'),
+    json_extract(j.value, '$.request_id'),
+    json_extract(j.value, '$.payload_hash'),
+    json_extract(j.value, '$.place_id'),
+    json_extract(j.value, '$.room_number'),
+    json_extract(j.value, '$.room_place_id'),
+    'at_table',
+    NULL,
+    NULL,
+    NULL,
+    0,
+    0,
+    json_extract(j.value, '$.duration_minutes'),
+    json_extract(j.value, '$.start_at'),
+    json_extract(j.value, '$.end_at'),
+    json_extract(j.value, '$.owner_id'),
+    json_extract(j.value, '$.resident_id'),
+    json_extract(j.value, '$.caller_resident_id'),
+    json_extract(j.value, '$.owner_date_id'),
+    'settled',
+    json_extract(j.value, '$.hold_until'),
+    json_extract(j.value, '$.cancel_by'),
+    json_extract(j.value, '$.cancel_reason'),
+    json_extract(j.value, '$.absent'),
+    json_extract(j.value, '$.owner_arrived_at'),
+    json_extract(j.value, '$.resident_arrived_at'),
+    json_extract(j.value, '$.kept_at'),
+    json_extract(j.value, '$.settled_at'),
+    0,
+    json_extract(j.value, '$.created_at'),
+    json_extract(j.value, '$.updated_at')
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'archive_row_and_voucher_present',
+         CASE WHEN EXISTS (
+           SELECT 1 FROM reservations r
+           WHERE r.reservation_id = json_extract(j.value, '$.reservation_id')
+             AND r.request_id = json_extract(j.value, '$.request_id')
+             AND r.mode = 'at_table'
+             AND r.status = 'settled'
+             AND r.total_yen = 0
+             AND r.per_head_yen = 0
+             AND r.settled_total_yen = 0
+         ) AND EXISTS (
+           SELECT 1 FROM ledger_transactions t
+           WHERE t.cause_key = 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+             AND t.kind = 'owner_date_settle_zero_v12'
+             AND COALESCE((SELECT SUM(ABS(e.delta)) FROM ledger_entries e WHERE e.transaction_id = t.transaction_id), 0) = 0
+         ) THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  UPDATE ledger_transactions
+  SET kind = 'owner_date_settle'
+  WHERE kind = 'owner_date_settle_zero_v12'
+    AND cause_key IN (
+      SELECT 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+      FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j
+    );
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'voucher_restored',
+         CASE WHEN EXISTS (
+           SELECT 1 FROM ledger_transactions t
+           WHERE t.cause_key = 'owner_date:' || json_extract(j.value, '$.reservation_id') || ':settle'
+             AND t.kind = 'owner_date_settle'
+         ) THEN 1 ELSE 0 END
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'no_orphan_zero_voucher',
+         CASE WHEN (SELECT COUNT(*) FROM ledger_transactions WHERE kind = 'owner_date_settle_zero_v12') = 0
+              THEN 1 ELSE 0 END;
+
+  DELETE FROM owner_requests
+  WHERE op = 'owner_reservation_zero_v12'
+    AND request_id IN (
+      SELECT json_extract(j.value, '$.request_id')
+      FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j
+    );
+
+  INSERT INTO _v12_restore_guard(check_name, ok)
+  SELECT 'no_orphan_zero_placeholder',
+         CASE WHEN (SELECT COUNT(*) FROM owner_requests WHERE op = 'owner_reservation_zero_v12') = 0
+              THEN 1 ELSE 0 END;
+
+  DELETE FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive';
+  DROP TABLE temp._v12_restore_guard;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
