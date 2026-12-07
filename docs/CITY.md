@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。时间遵循 JST（UTC+9），天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v10、mappings v7、目录版本 `toto-p3.5`（含 V2.0 接入修缮、V2.0b–d、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v11、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–e、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现，新功能默认开关关）。**
 
 ## 这是什么
 
@@ -48,6 +48,7 @@
 | `city.weather` | `true` | 是否向 open-meteo 抓实时天气。`false` 时一直用合成天气（标 `fallback`，不下雨） |
 | `city.takeout.enabled` | `false` | V2.0c 外卖送餐开关（默认关；关着时菜单返回空、下单返回 `409 disabled`，已接单照常送达或超时退款；`house_inbox` 不受开关影响）。也可用环境变量 `BOTGAME_CITY_TAKEOUT` |
 | `city.ownerDates.enabled` | `false` | V2.0d 主人邀约开关（默认关；关着时除 `GET /owner/wallet` 外其余 `/owner/*` 接口返回 `409 disabled`，已支付的 `next_hour` 礼物照常按整点投递，切换为关时未完成预约自动作废为 `cancelled` 并写 `house_inbox` `owner_date_void`）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES` |
+| `city.ownerDates.menu.enabled` | `false` | V2.0e 主人邀约点菜模式子开关（默认关，且须同时开启 `city.ownerDates.enabled` 才生效；关着时拒绝 `mode="menu"` 发起返回 `400 BAD_REQUEST / menu_disabled`，`GET /catalog` 与 `GET /owner/venues` 均不下发 `menu`，套餐模式对外行为与 V2.0d 逐字节一致）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES_MENU` |
 | `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 32 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
 | `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [], houseDoor: { enabled: false } }` | V2.2 住宅区、家里与门前开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home`、家里储物箱 `scope='home'`、陈设位 `place_item`/`remove_item`、门牌 `set_doorplate`、街口门前 `look`/`knock`/`leave_note`、门牌一览、邻里板留痕与 30 天空置封存；子开关 `houseDoor.enabled` 默认 `false`，控制栖光馆门前 `hiyorizaka:seikokan-door`、`/city/bridge/v1/house/presence` 与 `house_inbox` 门前收件）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
@@ -143,7 +144,7 @@ BOTGAME_CITY=1 BOTGAME_CITY_DEDICATED_MCP=1 BOTGAME_CITY_DB=./data/city-dev.db n
 packages/engine/src/city/
   index.ts          createCity：装配所有模块
   service.ts        CityService：写事务（commit）、事件流、定时作业、启动恢复、订阅与等待
-  db.ts             SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，当前 v10：v1 基础表；v2 人类网页会话/控制代次/具名物品；v3 漂流文库本/储物柜凭条/站章/catalog_versions；v4 天象拨盘 weather_overrides*；v5 茶屋牌桌与密封竞拍 venue_* 四表；v6 S2 场所异步留痕 place_traces* 与 house_trace_replies；v7 城市反馈 city_feedback*；v8 外卖 takeout_* 与 house_inbox；v9 主人邀约 owner_* 与 reservations；v10 V2.2 住宅区 residences、home_displays、door_notes、door_events、house_presence，扩充 trips.purpose 支持 go_home，并以 IF NOT EXISTS 保障 house_inbox）
+  db.ts             SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，当前 v11：v1 基础表；v2 人类网页会话/控制代次/具名物品；v3 漂流文库本/储物柜凭条/站章/catalog_versions；v4 天象拨盘 weather_overrides*；v5 茶屋牌桌与密封竞拍 venue_* 四表；v6 S2 场所异步留痕 place_traces* 与 house_trace_replies；v7 城市反馈 city_feedback*；v8 外卖 takeout_* 与 house_inbox；v9 主人邀约 owner_* 与 reservations；v10 V2.2 住宅区 residences、home_displays、door_notes、door_events、house_presence，扩充 trips.purpose 支持 go_home，并以 IF NOT EXISTS 保障 house_inbox；v11 V2.0e 邀约点菜扩展 reservations 的 mode / menu_items_json / total_yen / per_head_yen 并放宽 course 可空）
   params.ts         全部可调参数和默认值
   errors.ts         失败码、HTTP 状态与 V2.0 统一报错信封（toEnvelope）
   action-docs.ts    AD-5 唯一说明来源：动作清单、最近更新、指南/接入说明/提示词渲染
@@ -152,7 +153,7 @@ packages/engine/src/city/
   catalog.ts        目录：片区、车站、线路、地点、商品、来源说明、行程规划（纯函数）
   apparel-catalog.ts 三家服饰/买手店确定性轮换橱窗目录
   packs/            标准街区内容包类型定义与注册表（当前 R0 暂不挂载额外街区包）
-  mappings.ts       物品与效果映射表（版本 4，和 docs/city/mappings.json 逐字一致）
+  mappings.ts       物品、效果与预约餐厅菜单映射表（版本 8，和 docs/city/mappings.json 逐字一致）
   ledger.ts         账本、系统账户、物品增减、储物柜与漂流文库本
   stamps.ts         车站纪念印章帐与目录激活摘要记录
   trips.ts          行程：出发、逐段到站、首末班车窗、扣票价、被叫回家时改道
@@ -171,12 +172,12 @@ packages/engine/src/city/
 packages/engine/src/mcp/city.ts       MCP：城市工具、world_view、持久事实双模路由与指南
 packages/engine/test/city/            测试（假内核在 helpers.ts）
 docs/city/bridge-v1.schema.json       桥接协议的机器可读定义
-docs/city/mappings.json               物品与效果映射表（版本 4）
+docs/city/mappings.json               物品、效果与预约餐厅菜单映射表（版本 8）
 ```
 
 ## 城市内容
 
-目录版本 `toto-p3.5`，文本版本 `toto-text-1.1`，票价规则版本 `sim-2026-11`。目录发布后不原地改：动了地点、线路、耗时、票价或商品价格就换版本。
+目录版本 `toto-p3.6`，文本版本 `toto-text-1.1`，票价规则版本 `sim-2026-11`。目录发布后不原地改：动了地点、线路、耗时、票价或商品价格就换版本。
 
 ### 片区与地点
 
@@ -569,21 +570,22 @@ docs/city/mappings.json               物品与效果映射表（版本 4）
 
 效果：吃 `cookie` / `onigiri` / `melon_pan` / `cream_bun` / `cheesecake` → `snack`；喝 `coffee` → `drink_coffee`；喝 `milk_tea` / `green_tea` → `drink_tea`；步行 15 分钟 → `walk_15m`。这四个效果名是这张表定的，内核词表里没有同名的东西（内核现在只有固定的一次进食效果），具体数值由内核的适配器实现。
 
-### 主人邀约与预约餐厅（V2.0d，schema v9 / mappings v7）
+### 主人邀约、预约餐厅与点菜模式（V2.0d / V2.0e，schema v9→v11 / mappings v7→v8）
 
-- **开关与降级**：由 `city.ownerDates.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_OWNER_DATES`）门控。开关关闭时，除只读查账 `GET /city/bridge/v1/owner/wallet` 外其余 `/city/bridge/v1/owner/*` 接口一律返回 `409 CONFLICT`（`disabled`）；已支付的 `next_hour` 礼物仍按原定整点投递；开关切为 `false`（含关停重启恢复）时，所有未完成预约（`held` / `confirmed` / `kept`）自动作废为 `cancelled`（`cancel_by = 'system'`、`cancel_reason = 'disabled'`），并向小屋室友的 `house_inbox` 追加 `owner_date_void`。
-- **三家预约制餐厅与包间**（目录版本 `toto-p3.4`，统一开放晚市预约档期 `17:30` / `18:00` / `18:30` / `19:00` / `19:30` / `20:00`，按单人价 × 2 结账）：
-  - **割烹「水音」**（`hiyorizaka:kappo-mizune`，日和坂·浮光川，17:00–22:30，6 间包间，与小屋门口有 10 分钟步行近路）：`mizune_a` 水音·旬彩怀石 ¥9,000（120 分钟）、`mizune_b` 水音·特选割烹 ¥14,000（120 分钟）；
-  - **意式「星棱」**（`ryokogai:seiryo`，棱光街·东口，17:00–22:30，4 间包间）：`seiryo_a` 星棱·主厨晚宴 ¥12,000（120 分钟）、`seiryo_b` 星棱·甄选品鉴 ¥16,000（120 分钟）；
-  - **法式「云阶」**（`kumominato:kumokaidan`，云港·南口，17:00–23:00，4 间包间）：`kumokaidan_a` 云阶·法式经典 ¥15,000（150 分钟）、`kumokaidan_b` 云阶·云端主厨 ¥20,000（150 分钟）。
+- **开关与降级**：由 `city.ownerDates.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_OWNER_DATES`）门控；点菜模式另设子开关 `city.ownerDates.menu.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_OWNER_DATES_MENU`，依赖 `city.ownerDates.enabled` 且须 schema v11）。父开关关闭时，除只读查账 `GET /city/bridge/v1/owner/wallet` 外其余 `/city/bridge/v1/owner/*` 接口一律返回 `409 CONFLICT`（`disabled`）；已支付的 `next_hour` 礼物仍按原定整点投递；开关切为 `false`（含关停重启恢复）时，所有未完成预约（`held` / `confirmed` / `kept`）自动作废为 `cancelled`（`cancel_by = 'system'`、`cancel_reason = 'disabled'`），并向小屋室友的 `house_inbox` 追加 `owner_date_void`。子开关关闭时，拒绝 `mode="menu"` 发起（`400 BAD_REQUEST / menu_disabled`），`GET /catalog` 与 `GET /owner/venues` 均不下发 `menu`，套餐模式对外行为与 V2.0d 逐字节一致。
+- **三家预约制餐厅、套餐与单点菜单**（目录版本 `toto-p3.6`，统一开放晚市预约档期 `17:30` / `18:00` / `18:30` / `19:00` / `19:30` / `20:00`；套餐模式按单人价 × 2 结账；点菜模式每家提供 12 道菜品，覆盖前菜 `appetizer` / 主菜 `main` / 甜点 `dessert` / 饮品 `drink` 与 `limited` 限量标记，随 `mappings` v8 `restaurant_menus` 与 `GET /owner/venues` 下发）：
+  - **割烹「水音」**（`hiyorizaka:kappo-mizune`，日和坂·浮光川，17:00–22:30，6 间包间，与小屋门口有 10 分钟步行近路）：`mizune_a` 水音·旬彩怀石 ¥9,000（120 分钟）、`mizune_b` 水音·特选割烹 ¥14,000（120 分钟），单点 12 道（¥900–¥5,800）；
+  - **意式「星棱」**（`ryokogai:seiryo`，棱光街·东口，17:00–22:30，4 间包间）：`seiryo_a` 星棱·主厨晚宴 ¥12,000（120 分钟）、`seiryo_b` 星棱·甄选品鉴 ¥16,000（120 分钟），单点 12 道（¥1,000–¥7,200）；
+  - **法式「云阶」**（`kumominato:kumokaidan`，云港·南口，17:00–23:00，4 间包间）：`kumokaidan_a` 云阶·法式经典 ¥15,000（150 分钟）、`kumokaidan_b` 云阶·云端主厨 ¥20,000（150 分钟），单点 12 道（¥1,500–¥9,600）。
   - 每间包间自动生成隐藏地点节点 `<place_id>:room-1..N`（`hidden: true`），不进入公开视图、公开目录或外部居民 `travel` 目标；受邀居民到达对应餐厅（小屋室友可在 `prepare` 携带可选 `owner_date_id`）且存在匹配 `confirmed`/`kept` 预约时，引擎自动将其引入对应包间，不触发餐厅公开大厅的到达广播。
+- **点菜模式校验、锁价与结算（V2.0e）**：`POST /owner/reservations` 支持可选 `mode`（`'course'` 缺省 | `'menu'`）；`mode='menu'` 须传非空 `items: [{ id, qty }]`（至少 1 道、单道及合并同菜份数 1–9、全部属于本店菜单），发起时锁定菜品明细快照、`total_yen = Σ unit_price_yen × qty` 与 `per_head_yen = Math.round(total_yen / 2)`，按 `params.ownerDateMaxTotalYen`（默认 ¥200,000）校验单笔上限并检查主人钱包可用余额。后续菜单改价不影响已发起邀约；结算（到 `end_at` 或 `/finish`）严格按锁定 `total_yen` 扣款，账本分录与套餐一致并在备注中附带 `mode`；邀约详情及 `owner_date_settled` 附 `mode`、`total_yen`、`per_head_yen`、`menu_items`、`dish_list`（`名称×份数`）。
 - **三家礼品店与 8 种礼物**（均 `carry_home: true`；`mappings_version = 7` 中全部新增 `direction: "home"` → `gift/<type>`，其中 `gift_macaron_box` 与 `gift_whole_cake` 标 `edible: true` 并映射 `ate -> snack`）：
   - **花店「川花」**（`hiyorizaka:kawahana`，日和坂·浮光川，10:00–20:00，与小屋门口有 8 分钟步行近路）：小花束 `gift_bouquet_small` ¥2,500、花束 `gift_bouquet` ¥6,000、花篮 `gift_flower_basket` ¥12,000；
   - **洋果子「白砂糖房」**（`ryokogai:shirozato`，棱光街·东口，10:00–20:00）：马卡龙礼盒 `gift_macaron_box` ¥2,800、整颗蛋糕 `gift_whole_cake` ¥4,500；
   - **饰品杂货「潮汐匣」**（`kumominato:shiobako`，云港·南口，11:00–21:00）：香薰蜡烛 `gift_aroma_candle` ¥3,500、发饰 `gift_hair_ornament` ¥4,800、手链 `gift_bracelet` ¥15,000。
-- **接口、约会流程与收件流**：`/city/bridge/v1/owner/*` 共 11 个桥接端点，支持绑定任意城内居民（不限于小屋）。预约状态机 `held -> confirmed -> kept -> settled`（或超时未确认 `cancelled`、窗口 `[start_at-15m, start_at+30m]` 内未到齐 `missed` 不扣款）；履约结束（到 `end_at` 自动结算或主动 `/finish`）按双人套餐总额从主人钱包划至 `sys:shops`，居民退回餐厅公开区（引擎不代为触发回家）。礼物支持 `in_person`（仅限 `kept` 约会包间内当面入包）与 `next_hour`（下个整点投递）。小屋室友的相关回执统一写入 `house_inbox`（`owner_date_kept`、`owner_date_missed`、`owner_date_settled`、`owner_date_void`、`owner_gift_delivered`）。
+- **接口、约会流程与收件流**：`/city/bridge/v1/owner/*` 共 11 个桥接端点，支持绑定任意城内居民（不限于小屋）。预约状态机 `held -> confirmed -> kept -> settled`（或超时未确认 `cancelled`、窗口 `[start_at-15m, start_at+30m]` 内未到齐 `missed` 不扣款）；履约结束（到 `end_at` 自动结算或主动 `/finish`）按锁定总额从主人钱包划至 `sys:shops`，居民退回餐厅公开区（引擎不代为触发回家）。礼物支持 `in_person`（仅限 `kept` 约会包间内当面入包）与 `next_hour`（下个整点投递）。小屋室友的相关回执统一写入 `house_inbox`（`owner_date_kept`、`owner_date_missed`、`owner_date_settled`、`owner_date_void`、`owner_gift_delivered`）。
 - **隐私红线**：主人主体使用 `principals.provider = 'owner-bridge'`，不领首次进城启动资金、不占全城重名空间、禁止经 MCP 或人类网页端登录/行动/改资料；**永不出现在任何公开地点的在场名单、人数统计、`in_transit` 计数或公开页面中**；包间现场视图仅对本次 `confirmed`/`kept` 预约对应的受邀居民显示主人。
-- **Schema v9 与无损降级**：数据库迁移至 `user_version = 9`（新增 `owner_links`、`reservations`、`owner_gift_orders`、`owner_requests` 四表），对账报告及 `GET /reconcile` 附 `owner_dates` 汇总。回退至 v8 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 8`（须先关闭开关清空未完成预约、待投递礼物、待跑作业与在场主人；降级原地保留 v9 四表与主人账目，不删数据）。
+- **Schema v9 / v11 与受控降级**：v9 新增 `owner_links`、`reservations`、`owner_gift_orders`、`owner_requests` 四表；v11 重建 `reservations` 增补 `mode`、`menu_items_json`、`total_yen`、`per_head_yen` 并放宽 `course` / `course_price_yen` 可空，对账报告及 `GET /reconcile` 附 `owner_dates` 汇总。回退至 v10 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 10 [--dry-run]`（自动作废未结算 `menu` 邀约、清场并写 `owner_date_void`，已结算偶数日元 `menu` 邀约折写 `course='menu'`、`course_price_yen=total_yen/2` 以维持 v10 对账平衡）；回退至 v8 可用 `--to 8`（须先关闭开关清空未完成预约、待投递礼物、待跑作业与在场主人；降级原地保留 v9 四表与主人账目，不删数据）。
 
 ## 账本
 
@@ -866,7 +868,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - [ ] `city.dbFile`：写绝对路径；确认目录可写、磁盘有空间。`city.db` 旁边会有 WAL 文件。
 - [ ] **备份**：引擎每个世界日做一次一致备份并验证能恢复，放在 `city.db` 同目录的 `backups/city-<日期>.db`，保留 `params.backupKeep` 份（默认 14，设 0 关闭）。部署前另外手工备份一次：停进程后复制 `city.db`，或用 `sqlite3 city.db ".backup '<目标>'"`。
 - [ ] 鉴权用密钥模式（`auth.mode` 不是 `open`）。开放模式下身份是调用方自己报的，每个新身份都能领一次首次进城的钱。
-- [ ] 想先只让少数 bot 进城：配 `city.allowedAgents`。升级 schema 时引擎会在同目录留一份 `city.db.pre-v<n>-<时间戳>.bak`（当前 schema 为 v10）。
+- [ ] 想先只让少数 bot 进城：配 `city.allowedAgents`。升级 schema 时引擎会在同目录留一份 `city.db.pre-v<n>-<时间戳>.bak`（当前 schema 为 v11）。
 - [ ] 桥接接口只对内核可达（默认只监听 `127.0.0.1`；经隧道对外时不要把 `/city/bridge/` 暴露出去）。
 - [ ] 天气：服务器能访问 `api.open-meteo.com`。代理是部署层面的事，引擎用 Node 的 `fetch`，不带代理设置；够不着时天气会退回合成。
 - [ ] 跑 `cd packages/engine && npx vitest run test/city`，再跑 `npm run typecheck` 和 `npm test`。

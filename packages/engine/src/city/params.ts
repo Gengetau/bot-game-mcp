@@ -75,6 +75,10 @@ export const cityParamsSchema = z.object({
   takeoutEnabled: z.boolean().default(false),
   /** 主人邀约开关（供测试/参数覆盖；生产配置以 city.ownerDates.enabled 为准，默认关） */
   ownerDatesEnabled: z.boolean().default(false),
+  /** 主人邀约点菜模式子开关（供测试/参数覆盖；生产配置以 city.ownerDates.menu.enabled 为准，须同时开启 ownerDatesEnabled，默认关） */
+  ownerDatesMenuEnabled: z.boolean().default(false),
+  /** 主人邀约单笔点菜合计上限（日元，默认 ¥200,000） */
+  ownerDateMaxTotalYen: z.number().int().min(1).default(200_000),
   /** 地点能力注册表开关（供测试/参数覆盖；生产配置以 city.capabilityRegistry.enabled 为准，默认关） */
   capabilityRegistryEnabled: z.boolean().default(false),
   /** 住宅区与住处开关（供测试/参数覆盖；生产配置以 city.housing.enabled 为准，须同时开启 capabilityRegistryEnabled 才生效，默认关） */

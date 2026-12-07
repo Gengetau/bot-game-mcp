@@ -21,6 +21,7 @@ import {
   commitVisit,
   describeVisit,
   latestReconcile,
+  mappingsForBridge,
   prepareVisit,
   readOutbox,
   readTraceReplies,
@@ -371,7 +372,8 @@ describe('协议产物和 schema 对得上', () => {
     expect(cat.status).toBe(200);
     expectValid('Catalog', cat.body);
     expect(cat.body.city_text_version).toBe('toto-text-1.1');
-    expect(cat.body.mappings).toEqual(JSON.parse(readFileSync(new URL('../../../../docs/city/mappings.json', import.meta.url), 'utf8')));
+    expect(cat.body.mappings).toEqual(mappingsForBridge(c.ownerDatesMenuEffective));
+    expectValid('MappingsTable', JSON.parse(readFileSync(new URL('../../../../docs/city/mappings.json', import.meta.url), 'utf8')));
     expectValid('WeatherResponse', (await call('GET', '/weather')).body, 'http weather');
     expectValid('ReconcileResponse', (await call('GET', '/reconcile')).body, 'http reconcile');
     const ob = await call('GET', '/outbox?after=0&limit=200');
@@ -1144,5 +1146,89 @@ describe('反例：schema 不是什么都放过', () => {
     expectValid('Action', { type: 'knock', home: 'ryokogai:home:tomoshibi-201' });
     expectValid('Action', { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过问好' });
     expectInvalid('Action', { type: 'leave_note', text: '' });
+
+    // V2.0e 邀约点菜：OwnerVenueMenuItem / OwnerReservationCreateRequest(mode=menu) / OwnerReservationDetail(mode=menu) 正反例
+    const menuItem = {
+      id: 'mizune_app_chawanmushi',
+      name: '海胆松叶蟹茶碗蒸',
+      category: 'appetizer',
+      price_yen: 1800,
+      limited: false,
+    };
+    expectValid('OwnerVenueMenuItem', menuItem);
+    expectInvalid('OwnerVenueMenuItem', { ...menuItem, category: 'soup' });
+    expectInvalid('OwnerVenueMenuItem', { ...menuItem, price_yen: 0 });
+    expectInvalid('OwnerVenueMenuItem', { ...menuItem, extra: 1 });
+
+    const menuCreateReq = {
+      request_id: 'owner-menu-create-01',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      mode: 'menu',
+      items: [{ id: 'mizune_app_chawanmushi', qty: 2 }],
+      start_at: 1_796_374_800_000,
+      hold_until: 1_796_371_200_000,
+    };
+    expectValid('OwnerReservationCreateRequest', menuCreateReq);
+    expectInvalid('OwnerReservationCreateRequest', { ...menuCreateReq, items: [] });
+    expectInvalid('OwnerReservationCreateRequest', { ...menuCreateReq, items: [{ id: 'mizune_app_chawanmushi', qty: 10 }] });
+    expectInvalid('OwnerReservationCreateRequest', {
+      request_id: 'owner-menu-create-02',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      mode: 'menu',
+      start_at: 1_796_374_800_000,
+      hold_until: 1_796_371_200_000,
+    });
+
+    const menuDetail = {
+      reservation_id: 'resv_menu_01',
+      request_id: 'owner-menu-create-01',
+      owner_date_id: 'od_menu_01',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      engine_resident_id: 'res_nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      room_number: 1,
+      room_place_id: 'hiyorizaka:kappo-mizune:room-1',
+      course: null,
+      course_name: null,
+      course_price_yen: null,
+      mode: 'menu',
+      total_yen: 3600,
+      per_head_yen: 1800,
+      menu_items: [
+        {
+          id: 'mizune_app_chawanmushi',
+          name: '海胆松叶蟹茶碗蒸',
+          category: 'appetizer',
+          qty: 2,
+          unit_price_yen: 1800,
+          subtotal_yen: 3600,
+          label: '海胆松叶蟹茶碗蒸×2',
+        },
+      ],
+      dish_list: ['海胆松叶蟹茶碗蒸×2'],
+      duration_minutes: 120,
+      start_at: 1_796_374_800_000,
+      end_at: 1_796_382_000_000,
+      hold_until: 1_796_371_200_000,
+      status: 'held',
+      cancel_by: null,
+      cancel_reason: null,
+      absent: null,
+      owner_arrived_at: null,
+      resident_arrived_at: null,
+      kept_at: null,
+      settled_at: null,
+      settled_total_yen: null,
+      created_at: 1_796_370_000_000,
+      updated_at: 1_796_370_000_000,
+    };
+    expectValid('OwnerReservationDetail', menuDetail);
+    expectInvalid('OwnerReservationDetail', { ...menuDetail, mode: 'buffet' });
+    expectInvalid('OwnerReservationDetail', { ...menuDetail, total_yen: 0 });
   });
 });

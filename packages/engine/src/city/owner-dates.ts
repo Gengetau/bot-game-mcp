@@ -1,15 +1,18 @@
 /**
- * 晴空都 V2.0d 主人邀约（桥接订位、包间赴约、结账、送礼与虚拟钱包）。
+ * 晴空都 V2.0d / V2.0e 主人邀约（桥接订位、点菜按人均计费、包间赴约、结账、送礼与虚拟钱包）。
  *
  * 契约要点：
  *  - 开关 city.ownerDates.enabled 默认关：关着时除 GET /owner/wallet 外所有 /owner/* 接口返回 409 disabled；
  *    从开切关时立刻作废所有未结束订位（held / confirmed / kept -> cancelled, reason = 'disabled'），
  *    撤出包间里的主人并将仍在包间的居民送回餐厅大厅，绝不替居民发起回家；已付款的待送达礼物（next_hour）照常履约。
+ *  - 子开关 city.ownerDates.menu.enabled（V2.0e）默认关且依赖 city.ownerDates.enabled：
+ *    关着时拒绝 mode='menu' 订位（400 BAD_REQUEST / menu_disabled），目录与场馆不下发 menu，套餐模式对外逐字节不变；
+ *    开启后支持 mode='menu' 按下单时菜品单价锁定 total_yen 与 per_head_yen = Math.round(total_yen / 2)，后续菜单改价不影响已发起邀约。
  *  - 隐私边界：主人主体（provider = 'owner-bridge'）不占公开名额、不发启动资金、不可通过公开入口登录/进城，
  *    绝不出现在公开视图、名录、在途人数或非本人包间现场视图里；仅与本人有 confirmed / kept 订位的居民在包间内可见。
  *  - 记账边界：主人补额经 sys:owner_topup -> acct:<owner_id>（与 sys:mint 及 bridge:ai-house 独立分列）；
- *    赴约结账按双人套餐费（course_price_yen * 2）记 acct:<owner_id> -> sys:shops；爽约（missed）与取消不扣费；
- *    礼物下单即扣 acct:<owner_id> -> sys:shops；以上全部纳入每日对账。
+ *    赴约结账按锁定的 total_yen（套餐为 course_price_yen * 2，点菜为下单锁定 Σ 单价×份数）记 acct:<owner_id> -> sys:shops；
+ *    爽约（missed）与取消不扣费；礼物下单即扣 acct:<owner_id> -> sys:shops；以上全部纳入每日对账。
  *  - 通用居民支持：owner_links、订位与送礼支持任意合法居民（小屋室友及外部居民），不写死室友集合；
  *    仅室友写 house_inbox，外部居民写私有事件流 resident_events。
  */
@@ -22,6 +25,7 @@ import {
   privateRoomPlaceId,
   reservationPlaces,
   type Place,
+  type ReservationMenuCategory,
 } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
 import {
@@ -46,10 +50,14 @@ export const ARRIVE_LATE_MS = 30 * 60_000;
 
 const MAX_TOPUP_YEN = 100_000_000;
 const MAX_GIFT_NOTE_CHARS = 200;
+const MENU_ITEM_MIN_QTY = 1;
+const MENU_ITEM_MAX_QTY = 9;
+const MENU_MAX_LINES = 50;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TZ_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|([+-])(\d{2}):(\d{2}))$/i;
 
+export type OwnerReservationMode = 'course' | 'menu';
 export type OwnerReservationStatus = 'held' | 'confirmed' | 'cancelled' | 'kept' | 'missed' | 'settled';
 export type OwnerAbsentSide = 'owner' | 'resident' | 'both';
 export type OwnerGiftDeliverMode = 'in_person' | 'next_hour';
@@ -108,6 +116,25 @@ export interface OwnerVenueSlot {
   bookable: boolean;
 }
 
+export interface OwnerVenueMenuItem {
+  id: string;
+  name: string;
+  category: ReservationMenuCategory;
+  price_yen: number;
+  limited: boolean;
+}
+
+export interface OwnerReservationMenuItem {
+  id: string;
+  name: string;
+  category: ReservationMenuCategory;
+  qty: number;
+  unit_price_yen: number;
+  subtotal_yen: number;
+  /** 展示用「菜品名称×份数」 */
+  label: string;
+}
+
 export interface OwnerVenue {
   place_id: string;
   name: string;
@@ -117,6 +144,8 @@ export interface OwnerVenue {
   open: boolean;
   private_rooms: number;
   courses: OwnerVenueCourse[];
+  /** 仅在 city.ownerDates.menu.enabled（及其父开关）开启时下发 */
+  menu?: OwnerVenueMenuItem[];
   slots: OwnerVenueSlot[];
 }
 
@@ -137,9 +166,14 @@ export interface OwnerReservationDetail {
   place_id: string;
   room_number: number;
   room_place_id: string;
-  course: string;
-  course_name: string;
-  course_price_yen: number;
+  course: string | null;
+  course_name: string | null;
+  course_price_yen: number | null;
+  mode?: OwnerReservationMode;
+  total_yen?: number;
+  per_head_yen?: number;
+  menu_items?: OwnerReservationMenuItem[];
+  dish_list?: string[];
   duration_minutes: number;
   start_at: number;
   end_at: number;
@@ -203,8 +237,12 @@ interface ReservationRow {
   place_id: string;
   room_number: number;
   room_place_id: string;
-  course: string;
-  course_price_yen: number;
+  mode?: OwnerReservationMode;
+  course: string | null;
+  course_price_yen: number | null;
+  menu_items_json?: string | null;
+  total_yen?: number;
+  per_head_yen?: number;
   duration_minutes: number;
   start_at: number;
   end_at: number;
@@ -260,9 +298,28 @@ export function hasOwnerDatesSchema(c: CityService): boolean {
   return c.db.userVersion() >= 9;
 }
 
+/** 当前数据库是否已迁移到支持点菜模式的 schema v11（reservations 含 mode / total_yen 等列）。 */
+export function hasOwnerDatesMenuSchema(c: CityService): boolean {
+  return Boolean(c.ownerDatesMenuSchemaReady);
+}
+
 /** 主人邀约功能开关（默认关；来自 city.ownerDates.enabled）。 */
 export function isOwnerDatesEnabled(c: CityService): boolean {
   return Boolean(c.ownerDatesEnabled);
+}
+
+/** 主人邀约点菜模式子开关生效态（默认关；依赖 city.ownerDates.enabled 且须 schema v11）。 */
+export function isOwnerDatesMenuEnabled(c: CityService): boolean {
+  return Boolean(c.ownerDatesMenuEffective);
+}
+
+/** 动态切换主人邀约点菜模式子开关（不作废已有订位，仅控制新发起 mode=menu 与目录 menu 下发）。 */
+export function setOwnerDatesMenuEnabled(c: CityService, enabled: boolean): void {
+  const next = Boolean(enabled);
+  c.commit(() => {
+    c.db.setMeta('owner_dates_menu_enabled', next ? '1' : '0');
+    c.ownerDatesMenuEnabled = next;
+  });
 }
 
 /** 开关关闭时统一返回 409 CONFLICT / disabled。 */
@@ -544,9 +601,35 @@ function reservationById(c: CityService, reservationId: string): ReservationRow 
   return c.db.get<ReservationRow & Row>('SELECT * FROM reservations WHERE reservation_id = ?', reservationId);
 }
 
-function rowToReservationDetail(row: ReservationRow): OwnerReservationDetail {
+function parseReservationMenuItems(raw: string | null | undefined): OwnerReservationMenuItem[] {
+  if (!raw) return [];
+  const parsed = parseJson<unknown>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((x): x is OwnerReservationMenuItem => Boolean(x && typeof x === 'object'));
+}
+
+function rowToReservationDetail(c: CityService, row: ReservationRow): OwnerReservationDetail {
+  const mode: OwnerReservationMode = row.mode === 'menu' ? 'menu' : 'course';
+  // 点菜子开关关闭且记录为套餐模式时省略新增字段，保持 V2.0d 对外回包逐字节一致
+  const includeMenuFields = isOwnerDatesMenuEnabled(c) || mode === 'menu';
+  const menuItems = mode === 'menu' ? parseReservationMenuItems(row.menu_items_json) : [];
+  const course = mode === 'menu' ? null : (row.course ?? null);
   const courseName =
-    place(row.place_id)?.reservation?.courses.find((co) => co.id === row.course)?.name ?? row.course;
+    mode === 'menu' || course === null
+      ? null
+      : (place(row.place_id)?.reservation?.courses.find((co) => co.id === course)?.name ?? course);
+  const coursePriceYen = mode === 'menu' || row.course_price_yen === null ? null : Number(row.course_price_yen);
+  const totalYen =
+    row.total_yen !== undefined && row.total_yen !== null
+      ? Number(row.total_yen)
+      : mode === 'menu'
+        ? menuItems.reduce((sum, it) => sum + Number(it.subtotal_yen), 0)
+        : Number(row.course_price_yen) * 2;
+  const perHeadYen =
+    row.per_head_yen !== undefined && row.per_head_yen !== null
+      ? Number(row.per_head_yen)
+      : Math.round(totalYen / 2);
+
   return {
     reservation_id: row.reservation_id,
     request_id: row.request_id,
@@ -557,9 +640,18 @@ function rowToReservationDetail(row: ReservationRow): OwnerReservationDetail {
     place_id: row.place_id,
     room_number: Number(row.room_number),
     room_place_id: row.room_place_id,
-    course: row.course,
+    course,
     course_name: courseName,
-    course_price_yen: Number(row.course_price_yen),
+    course_price_yen: coursePriceYen,
+    ...(includeMenuFields
+      ? {
+          mode,
+          total_yen: totalYen,
+          per_head_yen: perHeadYen,
+          menu_items: menuItems,
+          dish_list: menuItems.map((it) => it.label),
+        }
+      : {}),
     duration_minutes: Number(row.duration_minutes),
     start_at: Number(row.start_at),
     end_at: Number(row.end_at),
@@ -1015,6 +1107,8 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
       };
     });
 
+    const includeMenu = isOwnerDatesMenuEnabled(c);
+
     return {
       place_id: p.id,
       name: p.name,
@@ -1030,6 +1124,17 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
         total_two_yen: co.priceYen * 2,
         duration_minutes: co.durationMinutes,
       })),
+      ...(includeMenu
+        ? {
+            menu: spec.menu.map((dish) => ({
+              id: dish.id,
+              name: dish.name,
+              category: dish.category,
+              price_yen: dish.priceYen,
+              limited: dish.limited,
+            })),
+          }
+        : {}),
       slots,
     };
   });
@@ -1057,6 +1162,34 @@ function parseTimestampAlias(
   throw cityBadRequest(`缺少有效的 ${primaryKey}。`, `bad_${primaryKey}`);
 }
 
+/** 解析并合并点菜模式下的 items 数组（至少 1 道，单道及合并后均须 1~9 份）。 */
+function parseMenuOrderItems(rawItems: unknown): { id: string; qty: number }[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MENU_MAX_LINES) {
+    throw cityBadRequest('点菜模式至少需要选择 1 道菜品。', 'bad_menu_items');
+  }
+  const merged = new Map<string, number>();
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw cityBadRequest('items[] 元素必须是包含 id 和 qty 的对象。', 'bad_menu_items');
+    }
+    const obj = entry as Record<string, unknown>;
+    const dishId = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!dishId || dishId.length > 80) {
+      throw cityBadRequest('items[].id 必须是非空字符串。', 'bad_menu_items');
+    }
+    const qty = obj.qty;
+    if (typeof qty !== 'number' || !Number.isSafeInteger(qty) || qty < MENU_ITEM_MIN_QTY || qty > MENU_ITEM_MAX_QTY) {
+      throw cityBadRequest(`每道菜品的份数必须是 ${MENU_ITEM_MIN_QTY} 到 ${MENU_ITEM_MAX_QTY} 之间的整数。`, 'bad_quantity');
+    }
+    const nextQty = (merged.get(dishId) ?? 0) + qty;
+    if (nextQty > MENU_ITEM_MAX_QTY) {
+      throw cityBadRequest(`同道菜品累计份数不能超过 ${MENU_ITEM_MAX_QTY} 份。`, 'bad_quantity');
+    }
+    merged.set(dishId, nextQty);
+  }
+  return [...merged.entries()].map(([id, qty]) => ({ id, qty }));
+}
+
 /** POST /city/bridge/v1/owner/reservations：锁位（held）并分配最小编号空闲包间。 */
 export function createOwnerReservation(c: CityService, body: Record<string, unknown>): OwnerReservationDetail {
   const { requestId, hash } = requireRequestEnvelope(body);
@@ -1069,7 +1202,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
         throw cityConflict('这个请求号已经用于另一条不同的订位请求。', 'request_conflict');
       }
       c.metrics.replays++;
-      return { ...rowToReservationDetail(existing), replayed: true as const };
+      return { ...rowToReservationDetail(c, existing), replayed: true as const };
     }
     if (c.db.get('SELECT 1 AS x FROM owner_requests WHERE request_id = ?', requestId)) {
       throw cityConflict('这个请求号已经用于另一个不同的请求。', 'request_conflict');
@@ -1077,6 +1210,20 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
 
     c.assertRunning();
     assertOwnerDatesEnabled(c);
+
+    const rawMode = body.mode;
+    let mode: OwnerReservationMode;
+    if (rawMode === undefined || rawMode === null || rawMode === '') {
+      mode = 'course';
+    } else if (rawMode === 'course' || rawMode === 'menu') {
+      mode = rawMode;
+    } else {
+      throw cityBadRequest('mode 只能是 course 或 menu。', 'bad_mode');
+    }
+
+    if (mode === 'menu' && !isOwnerDatesMenuEnabled(c)) {
+      throw cityBadRequest('邀约点菜功能当前未开启。', 'menu_disabled');
+    }
 
     const ownerId = typeof body.owner_id === 'string' ? body.owner_id.trim() : '';
     if (!ownerId || ownerId.length > 80) {
@@ -1090,10 +1237,24 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
     if (!placeId || placeId.length > 80) {
       throw cityBadRequest('缺少有效的 place_id。', 'bad_place_id');
     }
-    const courseId = typeof body.course === 'string' ? body.course.trim() : '';
-    if (!courseId || courseId.length > 80) {
-      throw cityBadRequest('缺少有效的 course。', 'bad_course');
+
+    let courseId = '';
+    let requestedMenuItems: { id: string; qty: number }[] = [];
+    if (mode === 'course') {
+      if (body.items !== undefined && body.items !== null) {
+        throw cityBadRequest('套餐模式（mode=course）不能传入 items。', 'bad_menu_items');
+      }
+      courseId = typeof body.course === 'string' ? body.course.trim() : '';
+      if (!courseId || courseId.length > 80) {
+        throw cityBadRequest('缺少有效的 course。', 'bad_course');
+      }
+    } else {
+      if (body.course !== undefined && body.course !== null && body.course !== '') {
+        throw cityBadRequest('点菜模式（mode=menu）不能同时指定 course。', 'bad_mode');
+      }
+      requestedMenuItems = parseMenuOrderItems(body.items);
     }
+
     const startAtMs = parseTimestampAlias(body, 'start_at', 'start_at_ms');
     const holdUntilMs = parseTimestampAlias(body, 'hold_until', 'hold_until_ms');
     const customOwnerDateId = parseOptionalOwnerDateId(body.owner_date_id);
@@ -1108,9 +1269,67 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
     if (!p || p.hidden || !p.reservation) {
       throw cityConflict('该地点不接受订位。', 'closed', { place_id: placeId });
     }
-    const courseSpec = p.reservation.courses.find((co) => co.id === courseId);
-    if (!courseSpec) {
-      throw cityConflict('该餐厅没有这个套餐。', 'bad_course', { place_id: p.id, course: courseId });
+
+    let lockedCourse: string | null = null;
+    let lockedCoursePriceYen: number | null = null;
+    let lockedMenuItemsJson: string | null = null;
+    let lockedTotalYen: number;
+    let lockedPerHeadYen: number;
+    let durationMinutes: number;
+
+    if (mode === 'course') {
+      const courseSpec = p.reservation.courses.find((co) => co.id === courseId);
+      if (!courseSpec) {
+        throw cityConflict('该餐厅没有这个套餐。', 'bad_course', { place_id: p.id, course: courseId });
+      }
+      lockedCourse = courseSpec.id;
+      lockedCoursePriceYen = courseSpec.priceYen;
+      lockedTotalYen = courseSpec.priceYen * 2;
+      lockedPerHeadYen = courseSpec.priceYen;
+      durationMinutes = courseSpec.durationMinutes;
+    } else {
+      const menuById = new Map(p.reservation.menu.map((dish) => [dish.id, dish]));
+      const lockedItems: OwnerReservationMenuItem[] = [];
+      for (const reqItem of requestedMenuItems) {
+        const dish = menuById.get(reqItem.id);
+        if (!dish) {
+          throw cityConflict('所选菜品不属于该餐厅菜单。', 'bad_menu_item', {
+            place_id: p.id,
+            item_id: reqItem.id,
+          });
+        }
+        lockedItems.push({
+          id: dish.id,
+          name: dish.name,
+          category: dish.category,
+          qty: reqItem.qty,
+          unit_price_yen: dish.priceYen,
+          subtotal_yen: dish.priceYen * reqItem.qty,
+          label: `${dish.name}×${reqItem.qty}`,
+        });
+      }
+      lockedTotalYen = lockedItems.reduce((sum, it) => sum + it.subtotal_yen, 0);
+      lockedPerHeadYen = Math.round(lockedTotalYen / 2);
+      durationMinutes = Math.min(...p.reservation.courses.map((co) => co.durationMinutes));
+
+      if (lockedTotalYen > c.params.ownerDateMaxTotalYen) {
+        throw cityBadRequest(
+          `点菜合计 ¥${lockedTotalYen} 超过单笔上限 ¥${c.params.ownerDateMaxTotalYen}，请减少菜品或份数。`,
+          'exceeds_max_total',
+          { total_yen: lockedTotalYen, max_total_yen: c.params.ownerDateMaxTotalYen },
+        );
+      }
+      // 点菜发起即按主人钱包可用余额校验，避免开席后才因点菜超支结账失败
+      const ownerWallet = wallet(c, owner.resident_id);
+      if (ownerWallet.available < lockedTotalYen) {
+        throw new CityError(
+          'PRECONDITION_FAILED',
+          `主人钱包可用余额不足（点菜合计 ¥${lockedTotalYen}，当前可用 ¥${ownerWallet.available}）。`,
+          'insufficient_funds',
+          { required_yen: lockedTotalYen, available_yen: ownerWallet.available },
+        );
+      }
+      lockedMenuItemsJson = JSON.stringify(lockedItems);
     }
 
     const tz = c.params.timezone;
@@ -1134,7 +1353,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
     // 分配包间前先惰性清理同店已过期的 held 占位，避免过期占位误堵空闲包间
     expireHeldReservationsAtPlace(c, p.id, now);
 
-    const endAtMs = startAtMs + courseSpec.durationMinutes * 60_000;
+    const endAtMs = startAtMs + durationMinutes * 60_000;
     const overlapping = c.db.all<{ room_number: number }>(
       `SELECT DISTINCT room_number
        FROM reservations
@@ -1164,39 +1383,75 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
     const ownerDateId = customOwnerDateId ?? reservationId;
     const roomPlaceId = privateRoomPlaceId(p.id, roomNumber);
 
-    c.db.run(
-      `INSERT INTO reservations(
-        reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
-        course, course_price_yen, duration_minutes, start_at, end_at,
-        owner_id, resident_id, caller_resident_id, owner_date_id,
-        status, hold_until, cancel_by, cancel_reason, absent,
-        owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
-        created_at, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?)`,
-      reservationId,
-      requestId,
-      hash,
-      p.id,
-      roomNumber,
-      roomPlaceId,
-      courseSpec.id,
-      courseSpec.priceYen,
-      courseSpec.durationMinutes,
-      startAtMs,
-      endAtMs,
-      owner.resident_id,
-      resident.resident_id,
-      resident.caller_resident_id,
-      ownerDateId,
-      holdUntilMs,
-      now,
-      now,
-    );
+    if (hasOwnerDatesMenuSchema(c)) {
+      c.db.run(
+        `INSERT INTO reservations(
+          reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+          mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+          duration_minutes, start_at, end_at,
+          owner_id, resident_id, caller_resident_id, owner_date_id,
+          status, hold_until, cancel_by, cancel_reason, absent,
+          owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+          created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?)`,
+        reservationId,
+        requestId,
+        hash,
+        p.id,
+        roomNumber,
+        roomPlaceId,
+        mode,
+        lockedCourse,
+        lockedCoursePriceYen,
+        lockedMenuItemsJson,
+        lockedTotalYen,
+        lockedPerHeadYen,
+        durationMinutes,
+        startAtMs,
+        endAtMs,
+        owner.resident_id,
+        resident.resident_id,
+        resident.caller_resident_id,
+        ownerDateId,
+        holdUntilMs,
+        now,
+        now,
+      );
+    } else {
+      c.db.run(
+        `INSERT INTO reservations(
+          reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+          course, course_price_yen, duration_minutes, start_at, end_at,
+          owner_id, resident_id, caller_resident_id, owner_date_id,
+          status, hold_until, cancel_by, cancel_reason, absent,
+          owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+          created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?)`,
+        reservationId,
+        requestId,
+        hash,
+        p.id,
+        roomNumber,
+        roomPlaceId,
+        lockedCourse!,
+        lockedCoursePriceYen!,
+        durationMinutes,
+        startAtMs,
+        endAtMs,
+        owner.resident_id,
+        resident.resident_id,
+        resident.caller_resident_id,
+        ownerDateId,
+        holdUntilMs,
+        now,
+        now,
+      );
+    }
     c.schedule('owner_resv_expire', `owner_resv_expire:${reservationId}`, Math.min(holdUntilMs, startAtMs), {
       reservationId,
     });
 
-    return rowToReservationDetail(reservationById(c, reservationId)!);
+    return rowToReservationDetail(c, reservationById(c, reservationId)!);
   });
 }
 
@@ -1207,7 +1462,7 @@ export function getOwnerReservation(c: CityService, reservationId: string): Owne
   if (!row) {
     throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
   }
-  return rowToReservationDetail(row);
+  return rowToReservationDetail(c, row);
 }
 
 /** POST /city/bridge/v1/owner/reservations/:id/confirm：将锁位（held）确认为 confirmed。 */
@@ -1234,7 +1489,7 @@ export function confirmOwnerReservation(
       return { err: cityConflict('锁位已过期，无法确认订位。', 'too_late') };
     }
     if (row.status === 'confirmed') {
-      return { detail: rowToReservationDetail(row) };
+      return { detail: rowToReservationDetail(c, row) };
     }
     if (row.status !== 'held') {
       if (row.status === 'cancelled' && row.cancel_reason === 'hold_expired') {
@@ -1264,7 +1519,7 @@ export function confirmOwnerReservation(
       Number(row.start_at) + ARRIVE_LATE_MS,
       { reservationId: row.reservation_id },
     );
-    return { detail: rowToReservationDetail(reservationById(c, row.reservation_id)!) };
+    return { detail: rowToReservationDetail(c, reservationById(c, row.reservation_id)!) };
   });
 
   if ('err' in outcome) throw outcome.err;
@@ -1301,7 +1556,7 @@ export function cancelOwnerReservation(
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
     if (row.status === 'cancelled') {
-      return rowToReservationDetail(row);
+      return rowToReservationDetail(c, row);
     }
     if (row.status === 'kept') {
       throw cityConflict('双方已赴约，不能取消正在进行中的约会。', 'already_kept');
@@ -1322,7 +1577,7 @@ export function cancelOwnerReservation(
     evictOwnerForReservation(c, row, now);
     moveResidentOutOfRoom(c, row.resident_id, row.room_place_id, row.place_id, now, row.reservation_id);
 
-    return rowToReservationDetail(reservationById(c, row.reservation_id)!);
+    return rowToReservationDetail(c, reservationById(c, row.reservation_id)!);
   });
 }
 
@@ -1351,7 +1606,7 @@ export function arriveOwnerReservation(
         owner.in_city === 1 &&
         owner.place_id === row.room_place_id)
     ) {
-      return { detail: rowToReservationDetail(row) };
+      return { detail: rowToReservationDetail(c, row) };
     }
     if (row.status !== 'confirmed') {
       throw cityConflict('当前订位状态不能签到入席。', 'invalid_state', { status: row.status });
@@ -1404,7 +1659,7 @@ export function arriveOwnerReservation(
     if (res && res.in_city === 1 && res.place_id === row.room_place_id && res.trip_id === null) {
       markReservationKept(c, freshRow, now);
     }
-    return { detail: rowToReservationDetail(reservationById(c, row.reservation_id)!) };
+    return { detail: rowToReservationDetail(c, reservationById(c, row.reservation_id)!) };
   });
 
   if ('err' in outcome) throw outcome.err;
@@ -1429,13 +1684,13 @@ export function finishOwnerReservation(
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
     if (row.status === 'settled') {
-      return rowToReservationDetail(row);
+      return rowToReservationDetail(c, row);
     }
     if (row.status !== 'kept') {
       throw cityConflict('只有进行中（kept）的约会才能提前结账结束。', 'invalid_state', { status: row.status });
     }
     settleReservation(c, row, now);
-    return rowToReservationDetail(reservationById(c, row.reservation_id)!);
+    return rowToReservationDetail(c, reservationById(c, row.reservation_id)!);
   });
 }
 
@@ -1535,16 +1790,29 @@ export function processOwnerDateCheck(c: CityService, reservationId: string, now
   }
 }
 
-/** 约会结账（提前 finish 或 end_at 到点结算）：按双人套餐费扣主人虚拟钱包并撤出包间。 */
+/** 约会结账（提前 finish 或 end_at 到点结算）：按发起时锁定的 total_yen 扣主人虚拟钱包并撤出包间，绝不重算。 */
 export function settleReservation(c: CityService, row: ReservationRow, at: number): void {
   if (row.status !== 'kept') return;
-  const totalYen = Number(row.course_price_yen) * 2;
+  const mode: OwnerReservationMode = row.mode === 'menu' ? 'menu' : 'course';
+  const totalYen =
+    row.total_yen !== undefined && row.total_yen !== null
+      ? Number(row.total_yen)
+      : Number(row.course_price_yen) * 2;
+  const perHeadYen =
+    row.per_head_yen !== undefined && row.per_head_yen !== null
+      ? Number(row.per_head_yen)
+      : Math.round(totalYen / 2);
+  const placeName = place(row.place_id)?.name ?? row.place_id;
+  // 点菜模式启用（或本单为点菜）时在账本备注与收件流中带上 mode，关闭且套餐模式保持 V2.0d 逐字节一致
+  const includeModeInfo = isOwnerDatesMenuEnabled(c) || mode === 'menu';
+  const settleLabel = includeModeInfo ? `约会结账·${placeName}（${mode}）` : `约会结账·${placeName}`;
+
   // 先记账再改态（同一事务）：余额不足抛 insufficient_funds 时整笔回滚，订位保持 kept 待补额后重结
   ledger(
     c,
     `owner_date:${row.reservation_id}:settle`,
     'owner_date_settle',
-    `约会结账·${place(row.place_id)?.name ?? row.place_id}`,
+    settleLabel,
     [
       [purseOf(row.owner_id), -totalYen],
       [SHOPS, totalYen],
@@ -1564,6 +1832,7 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
   moveResidentOutOfRoom(c, row.resident_id, row.room_place_id, row.place_id, at, row.reservation_id);
 
   if (isHouseResident(c, row.resident_id)) {
+    const menuItems = mode === 'menu' ? parseReservationMenuItems(row.menu_items_json) : [];
     appendHouseInbox(
       c,
       'owner_date_settled',
@@ -1573,6 +1842,13 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
         resident_id: row.caller_resident_id,
         place_id: row.place_id,
         total_yen: totalYen,
+        ...(includeModeInfo
+          ? {
+              mode,
+              per_head_yen: perHeadYen,
+              ...(mode === 'menu' ? { dish_list: menuItems.map((it) => it.label) } : {}),
+            }
+          : {}),
       },
       at,
     );
@@ -1993,6 +2269,9 @@ export function installOwnerDates(c: CityService): void {
         }
       }
     }
+    if (hasOwnerDatesMenuSchema(c)) {
+      c.db.setMeta('owner_dates_menu_enabled', isOwnerDatesMenuEnabled(c) ? '1' : '0');
+    }
     // 已付款的待送达礼物即使关开关也继续补排履约
     for (const gift of c.db.all<{ gift_id: string; deliver_at: number }>(
       "SELECT gift_id, deliver_at FROM owner_gift_orders WHERE status = 'pending'",
@@ -2089,7 +2368,11 @@ export function canViewOwnerInRoom(c: CityService, roomPlaceId: string, viewerRe
 
 // ───────────────────────── 每日对账主人邀约一节 ─────────────────────────
 
-/** 汇总主人邀约补额、约会结账、礼物消费与主人钱包总余额（降回 v8 后若保留历史表仍可读出）。 */
+function hasReservationsMenuColumns(c: CityService): boolean {
+  return c.db.all<{ name: string }>('PRAGMA table_info(reservations)').some((col) => col.name === 'total_yen');
+}
+
+/** 汇总主人邀约补额、约会结账、礼物消费与主人钱包总余额（降回 v8/v10 后若保留历史表仍可读出）。 */
 export function ownerDatesReconcileSummary(c: CityService): OwnerDatesReconcileSummary {
   if (!hasOwnerDatesTables(c)) {
     return {
@@ -2109,9 +2392,13 @@ export function ownerDatesReconcileSummary(c: CityService): OwnerDatesReconcileS
      WHERE t.kind = 'owner_topup' AND e.account_id = ?`,
     OWNER_TOPUP,
   );
-  const resvRow = c.db.get<{ cnt: number; yen: number } & Row>(
-    "SELECT COUNT(*) AS cnt, COALESCE(SUM(course_price_yen * 2), 0) AS yen FROM reservations WHERE status = 'settled'",
-  );
+  const resvRow = hasReservationsMenuColumns(c)
+    ? c.db.get<{ cnt: number; yen: number } & Row>(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_yen), 0) AS yen FROM reservations WHERE status = 'settled'",
+      )
+    : c.db.get<{ cnt: number; yen: number } & Row>(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(course_price_yen * 2), 0) AS yen FROM reservations WHERE status = 'settled'",
+      );
   const giftRow = c.db.get<{ cnt: number; yen: number } & Row>(
     'SELECT COUNT(*) AS cnt, COALESCE(SUM(price_yen), 0) AS yen FROM owner_gift_orders',
   );
@@ -2228,18 +2515,70 @@ export function checkOwnerDatesReconcile(
     err('owner_topup_unexpected_ledger', { cause_key: bad.cause_key, kind: bad.kind });
   }
 
-  // 2. 核对订位结账分录（settled 必有双人套餐费，非 settled 必无）
-  const resvRows = c.db.all<
-    Pick<ReservationRow, 'reservation_id' | 'owner_id' | 'course_price_yen' | 'settled_total_yen' | 'status'> & Row
-  >('SELECT reservation_id, owner_id, course_price_yen, settled_total_yen, status FROM reservations ORDER BY created_at, reservation_id');
+  // 2. 核对订位锁定金额与结账分录（settled 必有精确锁定 total_yen 的结账分录，非 settled 必无）
+  const hasMenuCols = hasReservationsMenuColumns(c);
+  const resvRows = hasMenuCols
+    ? c.db.all<
+        Pick<
+          ReservationRow,
+          | 'reservation_id'
+          | 'owner_id'
+          | 'mode'
+          | 'course_price_yen'
+          | 'menu_items_json'
+          | 'total_yen'
+          | 'per_head_yen'
+          | 'settled_total_yen'
+          | 'status'
+        > &
+          Row
+      >(
+        'SELECT reservation_id, owner_id, mode, course_price_yen, menu_items_json, total_yen, per_head_yen, settled_total_yen, status FROM reservations ORDER BY created_at, reservation_id',
+      )
+    : c.db.all<
+        Pick<ReservationRow, 'reservation_id' | 'owner_id' | 'course_price_yen' | 'settled_total_yen' | 'status'> & Row
+      >('SELECT reservation_id, owner_id, course_price_yen, settled_total_yen, status FROM reservations ORDER BY created_at, reservation_id');
   const expectedSettleCauses = new Set<string>();
   let settledDates = 0;
   let settledYen = 0;
   for (const row of resvRows) {
+    const mode: OwnerReservationMode = hasMenuCols && row.mode === 'menu' ? 'menu' : 'course';
+    const lockedTotalYen = hasMenuCols ? Number(row.total_yen) : Number(row.course_price_yen) * 2;
+    if (hasMenuCols) {
+      const expectedPerHead = Math.round(lockedTotalYen / 2);
+      if (Number(row.per_head_yen) !== expectedPerHead) {
+        err('owner_date_menu_mismatch', {
+          reservation_id: row.reservation_id,
+          mode,
+          total_yen: lockedTotalYen,
+          expected_per_head_yen: expectedPerHead,
+          found_per_head_yen: row.per_head_yen,
+        });
+      }
+      if (mode === 'menu') {
+        const items = parseReservationMenuItems(row.menu_items_json);
+        const sum = items.reduce((s, it) => s + Number(it.unit_price_yen) * Number(it.qty), 0);
+        if (items.length === 0 || sum !== lockedTotalYen) {
+          err('owner_date_menu_mismatch', {
+            reservation_id: row.reservation_id,
+            mode,
+            expected_total_yen: sum,
+            found_total_yen: lockedTotalYen,
+          });
+        }
+      } else if (Number(row.course_price_yen) * 2 !== lockedTotalYen) {
+        err('owner_date_menu_mismatch', {
+          reservation_id: row.reservation_id,
+          mode,
+          expected_total_yen: Number(row.course_price_yen) * 2,
+          found_total_yen: lockedTotalYen,
+        });
+      }
+    }
     const cause = `owner_date:${row.reservation_id}:settle`;
     if (row.status === 'settled') {
       settledDates++;
-      const expectedYen = Number(row.course_price_yen) * 2;
+      const expectedYen = lockedTotalYen;
       settledYen += expectedYen;
       expectedSettleCauses.add(cause);
       const foundOwner = entryDelta(cause, purseOf(row.owner_id));

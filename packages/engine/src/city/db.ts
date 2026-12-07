@@ -899,6 +899,73 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS house_inbox_kind ON house_inbox(kind, seq);
   `,
+  // v11：V2.0e 邀约点菜（reservations 扩展 mode / menu_items_json / total_yen / per_head_yen，并放宽 course / course_price_yen 可为空以支持 mode='menu'）。
+  `
+  -- 重建 reservations：既有套餐记录回填为 mode='course'、total_yen=course_price_yen*2、per_head_yen=course_price_yen；
+  -- 点菜记录（mode='menu'）锁定下单时菜品明细快照（menu_items_json）、合计 total_yen 与人均 per_head_yen = round(total_yen / 2)。
+  CREATE TABLE reservations_v11 (
+    reservation_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    payload_hash TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    room_number INTEGER NOT NULL CHECK (room_number >= 1),
+    room_place_id TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'course' CHECK (mode IN ('course','menu')),
+    course TEXT,
+    course_price_yen INTEGER CHECK (course_price_yen IS NULL OR course_price_yen > 0),
+    menu_items_json TEXT,
+    total_yen INTEGER NOT NULL CHECK (total_yen > 0),
+    per_head_yen INTEGER NOT NULL CHECK (per_head_yen > 0),
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    caller_resident_id TEXT NOT NULL,
+    owner_date_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','kept','missed','settled')),
+    hold_until INTEGER NOT NULL,
+    cancel_by TEXT,
+    cancel_reason TEXT,
+    absent TEXT CHECK (absent IS NULL OR absent IN ('owner','resident','both')),
+    owner_arrived_at INTEGER,
+    resident_arrived_at INTEGER,
+    kept_at INTEGER,
+    settled_at INTEGER,
+    settled_total_yen INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (
+      (mode = 'course' AND course IS NOT NULL AND course_price_yen IS NOT NULL AND menu_items_json IS NULL)
+      OR
+      (mode = 'menu' AND course IS NULL AND course_price_yen IS NULL AND menu_items_json IS NOT NULL)
+    )
+  ) STRICT;
+  INSERT INTO reservations_v11(
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  )
+  SELECT
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    'course', course, course_price_yen, NULL, course_price_yen * 2, course_price_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  FROM reservations;
+  DROP TABLE reservations;
+  ALTER TABLE reservations_v11 RENAME TO reservations;
+  CREATE INDEX IF NOT EXISTS reservations_place_time ON reservations(place_id, start_at, end_at);
+  CREATE INDEX IF NOT EXISTS reservations_status_hold ON reservations(status, hold_until);
+  CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
+  CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
