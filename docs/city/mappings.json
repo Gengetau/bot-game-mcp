@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "items": [
     {
       "kernel": {
@@ -650,5 +650,265 @@
       "engine_type": "gift_whole_cake",
       "kernel_effect": "snack"
     }
-  ]
+  ],
+  "restaurant_menus": {
+    "hiyorizaka:kappo-mizune": [
+      {
+        "id": "mizune_app_chawanmushi",
+        "name": "海胆松叶蟹茶碗蒸",
+        "category": "appetizer",
+        "price_yen": 1800,
+        "limited": false
+      },
+      {
+        "id": "mizune_app_sashimi",
+        "name": "旬鱼刺身五点盛",
+        "category": "appetizer",
+        "price_yen": 3600,
+        "limited": false
+      },
+      {
+        "id": "mizune_app_ankimo",
+        "name": "柚子醋蒸鮟鱇鱼肝",
+        "category": "appetizer",
+        "price_yen": 2200,
+        "limited": true
+      },
+      {
+        "id": "mizune_main_nodoguro",
+        "name": "炭火盐烤喉黑鱼",
+        "category": "main",
+        "price_yen": 4800,
+        "limited": true
+      },
+      {
+        "id": "mizune_main_wagyu",
+        "name": "黑毛和牛西京烧",
+        "category": "main",
+        "price_yen": 5800,
+        "limited": false
+      },
+      {
+        "id": "mizune_main_tempura",
+        "name": "当季野菜与车虾天妇罗",
+        "category": "main",
+        "price_yen": 3400,
+        "limited": false
+      },
+      {
+        "id": "mizune_main_taimeshi",
+        "name": "土锅鲷鱼炊饭",
+        "category": "main",
+        "price_yen": 3800,
+        "limited": false
+      },
+      {
+        "id": "mizune_des_warabi",
+        "name": "本蕨饼配黑蜜焙茶冰淇淋",
+        "category": "dessert",
+        "price_yen": 1200,
+        "limited": false
+      },
+      {
+        "id": "mizune_des_yuzu_monaka",
+        "name": "柚子白豆沙最中",
+        "category": "dessert",
+        "price_yen": 1400,
+        "limited": true
+      },
+      {
+        "id": "mizune_drk_junmai",
+        "name": "纯米大吟酿（一合）",
+        "category": "drink",
+        "price_yen": 1800,
+        "limited": false
+      },
+      {
+        "id": "mizune_drk_yuzu_soda",
+        "name": "鲜榨柚子气泡饮",
+        "category": "drink",
+        "price_yen": 900,
+        "limited": false
+      },
+      {
+        "id": "mizune_drk_gyokuro",
+        "name": "冰滴宇治玉露茶",
+        "category": "drink",
+        "price_yen": 1200,
+        "limited": true
+      }
+    ],
+    "ryokogai:seiryo": [
+      {
+        "id": "seiryo_app_burrata",
+        "name": "水牛布拉塔奶酪配无花果火腿",
+        "category": "appetizer",
+        "price_yen": 2400,
+        "limited": false
+      },
+      {
+        "id": "seiryo_app_carpaccio",
+        "name": "真鲷薄切配柑橘橄榄油",
+        "category": "appetizer",
+        "price_yen": 2800,
+        "limited": false
+      },
+      {
+        "id": "seiryo_app_uni_bruschetta",
+        "name": "海胆黑松露意式烤面包",
+        "category": "appetizer",
+        "price_yen": 3200,
+        "limited": true
+      },
+      {
+        "id": "seiryo_main_truffle_tagliolini",
+        "name": "手工细面配黑松露黄油酱",
+        "category": "main",
+        "price_yen": 4600,
+        "limited": true
+      },
+      {
+        "id": "seiryo_main_lobster_risotto",
+        "name": "龙虾高汤藏红花烩饭",
+        "category": "main",
+        "price_yen": 5400,
+        "limited": false
+      },
+      {
+        "id": "seiryo_main_bistecca",
+        "name": "炭烤熟成和牛里脊配迷迭香",
+        "category": "main",
+        "price_yen": 7200,
+        "limited": false
+      },
+      {
+        "id": "seiryo_main_acqua_pazza",
+        "name": "意式海鲜白葡萄酒煮金目鲷",
+        "category": "main",
+        "price_yen": 5600,
+        "limited": false
+      },
+      {
+        "id": "seiryo_des_tiramisu",
+        "name": "星棱手打马斯卡彭提拉米苏",
+        "category": "dessert",
+        "price_yen": 1600,
+        "limited": false
+      },
+      {
+        "id": "seiryo_des_pistachio_gelato",
+        "name": "西西里开心果意式冰淇淋",
+        "category": "dessert",
+        "price_yen": 1500,
+        "limited": true
+      },
+      {
+        "id": "seiryo_drk_barolo",
+        "name": "皮埃蒙特红葡萄酒（杯）",
+        "category": "drink",
+        "price_yen": 2200,
+        "limited": false
+      },
+      {
+        "id": "seiryo_drk_blood_orange",
+        "name": "西西里血橙苏打",
+        "category": "drink",
+        "price_yen": 1000,
+        "limited": false
+      },
+      {
+        "id": "seiryo_drk_espresso_tonic",
+        "name": "冷萃浓缩汤力特调",
+        "category": "drink",
+        "price_yen": 1100,
+        "limited": false
+      }
+    ],
+    "kumominato:kumokaidan": [
+      {
+        "id": "kumokaidan_app_consomme",
+        "name": "法式澄清牛尾清汤冻配鱼子酱",
+        "category": "appetizer",
+        "price_yen": 4200,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_app_foie_gras",
+        "name": "香煎鹅肝配焦糖苹果酱",
+        "category": "appetizer",
+        "price_yen": 4600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_app_scallop",
+        "name": "北海道帆立贝塔塔配香槟冻",
+        "category": "appetizer",
+        "price_yen": 3600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_lobster",
+        "name": "布列塔尼蓝龙虾配白兰地奶油汁",
+        "category": "main",
+        "price_yen": 8800,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_main_rossini",
+        "name": "罗西尼风格菲力牛排",
+        "category": "main",
+        "price_yen": 9600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_duck",
+        "name": "低温慢烤油封鸭腿配黑樱桃汁",
+        "category": "main",
+        "price_yen": 6400,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_turbot",
+        "name": "香草黄油煎多宝鱼配白葡萄酒汁",
+        "category": "main",
+        "price_yen": 7400,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_des_millefeuille",
+        "name": "焦糖香草千层酥",
+        "category": "dessert",
+        "price_yen": 2200,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_des_souffle",
+        "name": "现烤大溪地香草舒芙蕾",
+        "category": "dessert",
+        "price_yen": 2600,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_drk_champagne",
+        "name": "年份香槟（杯）",
+        "category": "drink",
+        "price_yen": 3200,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_drk_burgundy",
+        "name": "勃艮第黑皮诺（杯）",
+        "category": "drink",
+        "price_yen": 2800,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_drk_white_grape",
+        "name": "霞多丽无酒精起泡葡萄汁",
+        "category": "drink",
+        "price_yen": 1500,
+        "limited": false
+      }
+    ]
+  }
 }

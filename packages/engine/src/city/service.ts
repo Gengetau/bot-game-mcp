@@ -68,8 +68,8 @@ export interface CityOptions {
   devLogin?: boolean;
   /** 外卖功能开关（V2.0c，来自配置 city.takeout.enabled；未设时回退 params.takeoutEnabled，默认关） */
   takeout?: { enabled?: boolean };
-  /** 主人邀约功能开关（V2.0d，来自配置 city.ownerDates.enabled；未设时回退 params.ownerDatesEnabled，默认关） */
-  ownerDates?: { enabled?: boolean };
+  /** 主人邀约功能开关（V2.0d / V2.0e，来自配置 city.ownerDates；未设时回退 params.ownerDatesEnabled / ownerDatesMenuEnabled，默认关） */
+  ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean } };
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
@@ -162,6 +162,8 @@ export class CityService {
   readonly devLogin: boolean;
   readonly takeoutEnabled: boolean;
   ownerDatesEnabled: boolean;
+  ownerDatesMenuEnabled: boolean;
+  readonly ownerDatesMenuSchemaReady: boolean;
   readonly capabilityRegistryEnabled: boolean;
   readonly housingEnabled: boolean;
   readonly housingHouseDoorEnabled: boolean;
@@ -170,6 +172,11 @@ export class CityService {
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
+
+  /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
+  get ownerDatesMenuEffective(): boolean {
+    return this.ownerDatesEnabled && this.ownerDatesMenuEnabled && this.ownerDatesMenuSchemaReady;
+  }
 
   /** V2.2 住宅区总生效态：须同时打开 city.housing.enabled 与 city.capabilityRegistry.enabled，且库已迁移到 schema v10 才生效。 */
   get housingEffective(): boolean {
@@ -220,6 +227,7 @@ export class CityService {
     this.devLogin = Boolean(opts.devLogin);
     this.takeoutEnabled = Boolean(opts.takeout?.enabled ?? this.params.takeoutEnabled);
     this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
+    this.ownerDatesMenuEnabled = Boolean(opts.ownerDates?.menu?.enabled ?? this.params.ownerDatesMenuEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
     this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
     this.housingHouseDoorEnabled = Boolean(opts.housing?.houseDoor?.enabled ?? this.params.housingHouseDoorEnabled);
@@ -242,10 +250,13 @@ export class CityService {
     }
     this.emitter.setMaxListeners(0);
     this.db = openCityDb(opts.dbPath);
-    // 兼容旧版本降级回放测试：库表未迁移到 v10 时即使环境变量开了 housing 也不激活住宅表查询
+    // 兼容旧版本降级回放测试：库表未迁移到 v10/v11 时即使环境变量开了开关也不查询新表/新列
     this.housingSchemaReady =
       this.db.userVersion() >= 10 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays')") === 2;
+    this.ownerDatesMenuSchemaReady =
+      this.db.userVersion() >= 11 &&
+      this.db.all<{ name: string }>('PRAGMA table_info(reservations)').some((col) => col.name === 'mode');
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');

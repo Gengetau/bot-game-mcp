@@ -5,7 +5,7 @@
   "description": "小屋内核与晴空都城市引擎之间的桥接接口（服务器到服务器，前缀 /city/bridge/v1，Bearer 密钥）。本文件描述引擎当前实现的请求、回执、outbox 记录、结算清单和失败码。通用约定：1）request_id 必须匹配 ^[\\w.:-]{8,160}$，重试用同一个；2）payload_hash 可选，是「请求体去掉 request_id 和 payload_hash 之后」的规范化 JSON（键按字典序、无空白）的 SHA-256 十六进制，对不上返回 400 BAD_REQUEST / payload_hash_mismatch；3）桥接回执永久保存：同一个 request_id + 同样的内容返回原回执并带 replayed: true，同一个 request_id + 不同内容返回 409 CONFLICT / request_conflict；4）执行失败不留回执，修正后可以用同一个 request_id 再试；5）所有时间是 UTC 毫秒整数；6）outbox 按 seq 递增，内核按 record_id 去重。",
   "type": "object",
   "x-protocol": "city-bridge/1",
-  "x-mappings-version": 7,
+  "x-mappings-version": 8,
   "x-endpoints": [
     {
       "method": "GET",
@@ -795,9 +795,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（当前锁定为 7），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（当前锁定为 8），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "const": 7
+          "const": 8
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -1942,7 +1942,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "const": 7
+          "const": 8
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -4298,12 +4298,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品与效果映射表（当前锁定 version = 7），和 docs/city/mappings.json 同内容。",
+      "description": "物品、效果与预约餐厅菜单映射表（当前锁定 version = 8），和 docs/city/mappings.json 同内容；city.ownerDates.menu.enabled 关闭时 GET /catalog 省略 restaurant_menus。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "const": 7
+          "const": 8
         },
         "items": {
           "type": "array",
@@ -4366,6 +4366,19 @@
               "engine_kind",
               "kernel_effect"
             ]
+          }
+        },
+        "restaurant_menus": {
+          "description": "V2.0e（v8）：按预约餐厅 place_id 索引的单点菜单目录；仅在 city.ownerDates.menu.enabled（及其父开关）开启时随 GET /catalog 下发。",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/PlaceId"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/OwnerVenueMenuItem"
+            }
           }
         }
       },
@@ -5280,7 +5293,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
       "type": "object",
       "properties": {
         "seq": {
@@ -5870,6 +5883,115 @@
       ],
       "additionalProperties": false
     },
+    "OwnerVenueMenuItem": {
+      "description": "预约制餐厅单点菜单条目（V2.0e）：前菜/主菜/甜点/饮品分类、正整数日元单价、是否限量。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "appetizer",
+            "main",
+            "dessert",
+            "drink"
+          ]
+        },
+        "price_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "limited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "price_yen",
+        "limited"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerReservationMenuItemInput": {
+      "description": "发起点菜邀约（mode=menu）时的单条点菜入参（单道与合并后份数均须 1~9）。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9
+        }
+      },
+      "required": [
+        "id",
+        "qty"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerReservationMenuItem": {
+      "description": "邀约详情中已锁定的单道点菜明细（下单时锁定单价，不受后续菜单改价影响）。",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "appetizer",
+            "main",
+            "dessert",
+            "drink"
+          ]
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9
+        },
+        "unit_price_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "subtotal_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "qty",
+        "unit_price_yen",
+        "subtotal_yen",
+        "label"
+      ],
+      "additionalProperties": false
+    },
     "OwnerVenue": {
       "type": "object",
       "properties": {
@@ -5943,6 +6065,13 @@
             "$ref": "#/$defs/OwnerVenueCourse"
           }
         },
+        "menu": {
+          "description": "单点菜单（V2.0e）；仅在 city.ownerDates.menu.enabled（及其父开关）开启时下发。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerVenueMenuItem"
+          }
+        },
         "slots": {
           "type": "array",
           "items": {
@@ -5993,7 +6122,7 @@
       "additionalProperties": false
     },
     "OwnerReservationCreateRequest": {
-      "description": "POST /owner/reservations：创建占座预约（held），分配空闲包间并排程 owner_resv_expire。",
+      "description": "POST /owner/reservations：创建占座预约（held），支持套餐模式（mode=course，缺省）与点菜模式（mode=menu，受 city.ownerDates.menu.enabled 门控），分配空闲包间并排程 owner_resv_expire。",
       "type": "object",
       "properties": {
         "request_id": {
@@ -6014,9 +6143,26 @@
         "place_id": {
           "$ref": "#/$defs/PlaceId"
         },
+        "mode": {
+          "description": "预约模式：course（默认，双人套餐）或 menu（V2.0e 点菜，需开启 city.ownerDates.menu.enabled）。",
+          "type": "string",
+          "enum": [
+            "course",
+            "menu"
+          ]
+        },
         "course": {
           "type": "string",
           "minLength": 1
+        },
+        "items": {
+          "description": "点菜模式（mode=menu）下的菜品清单：至少 1 道，单道与合并后份数 1~9，且全部属于目标餐厅。",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/OwnerReservationMenuItemInput"
+          }
         },
         "start_at": {
           "description": "预约开始时刻（UTC 毫秒整数或带时区的 ISO 8601 字符串，须精确对齐餐厅可用档期 HH:MM）。",
@@ -6056,10 +6202,29 @@
         "owner_id",
         "resident_id",
         "place_id",
-        "course",
         "start_at",
         "hold_until"
-      ]
+      ],
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "menu"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "items"
+        ]
+      },
+      "else": {
+        "required": [
+          "course"
+        ]
+      }
     },
     "OwnerReservationConfirmRequest": {
       "description": "POST /owner/reservations/{id}/confirm：确认占座（held -> confirmed）。",
@@ -6153,14 +6318,64 @@
           "$ref": "#/$defs/PlaceId"
         },
         "course": {
-          "type": "string",
-          "minLength": 1
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "course_name": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "course_price_yen": {
-          "$ref": "#/$defs/Yen"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Yen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "description": "预约模式（course / menu）；city.ownerDates.menu.enabled 关闭且为套餐模式时省略，保持 V2.0d 逐字节一致。",
+          "type": "string",
+          "enum": [
+            "course",
+            "menu"
+          ]
+        },
+        "total_yen": {
+          "description": "下单时锁定的合计金额（日元）。",
+          "type": "integer",
+          "minimum": 1
+        },
+        "per_head_yen": {
+          "description": "按双人折算的人均金额（Math.round(total_yen / 2)，日元）。",
+          "type": "integer",
+          "minimum": 1
+        },
+        "menu_items": {
+          "description": "点菜明细快照（套餐模式为空数组）。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerReservationMenuItem"
+          }
+        },
+        "dish_list": {
+          "description": "展示用菜品清单（格式为「菜品名称×份数」；套餐模式为空数组）。",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "duration_minutes": {
           "type": "integer",

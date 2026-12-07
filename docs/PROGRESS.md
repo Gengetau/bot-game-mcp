@@ -1,5 +1,25 @@
 # 开发进度与测试记录
 
+## 2026-12-07：晴空都 V2.0e·引擎 邀约点菜：餐厅菜单目录 + 按人均计费（#813）
+
+- **背景与范围**：承接 V2.0d 主人邀约，为三家预约制餐厅补齐单点菜单目录与 `mode='menu'` 点菜按人均计费模式，原套餐模式（`mode='course'`）保持不变；新增子开关 `city.ownerDates.menu.enabled`（环境变量 `BOTGAME_CITY_OWNER_DATES_MENU`，默认 `false`，依赖 `city.ownerDates.enabled` 与 schema v11），与内核/控制台单成对合并后上线。
+- **餐厅菜单目录与 mappings v8（`catalog.ts` / `mappings.ts` / `docs/city/mappings.json` / `http.ts`）**：
+  - 目录升至 `toto-p3.6`：割烹「水音」、意式「星棱」、法式「云阶」各新增 12 道单点菜品（涵盖前菜 `appetizer`、主菜 `main`、甜点 `dessert`、饮品 `drink`，整数日元单价与 `limited` 限量标记），并在 `validateCatalog()` 中校验菜品数（8–16 道）、分类、正整数单价、布尔限量及跨店唯一 ID。
+  - `MAPPINGS` 升至 `version = 8`，新增 `restaurant_menus` 并同步 `docs/city/mappings.json`；`GET /city/bridge/v1/catalog` 经 `mappingsForBridge(c.ownerDatesMenuEffective)` 按子开关决定是否下发 `restaurant_menus`，`GET /city/bridge/v1/owner/venues` 同步按子开关决定是否下发各餐厅 `menu`。
+- **Schema v11、锁价不变量、结算与 `--to 10` 回退（`db.ts` / `owner-dates.ts` / `params.ts` / `errors.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - 迁移至 `CITY_SCHEMA_VERSION = 11`：重建 `reservations` 表新增 `mode`（默认 `'course'`）、`menu_items_json`、`total_yen`、`per_head_yen` 并放宽 `course` / `course_price_yen` 可为空（附表级互斥 CHECK），自动回填存量套餐记录。
+  - `POST /owner/reservations` 支持 `mode='menu'`：校验至少 1 道菜、单道及同菜合并份数 1–9、菜品属于目标餐厅、单笔上限（`params.ownerDateMaxTotalYen`，默认 ¥200,000）及主人钱包可用余额；发起时锁定明细快照、`total_yen = Σ 单价×份数` 与 `per_head_yen = Math.round(total_yen / 2)`，后续改价不影响已发起邀约。子开关关闭时拒绝 `mode='menu'`（`400 BAD_REQUEST / menu_disabled`），套餐模式对外逐字节不变。
+  - 结算（自动到点与 `/finish`）按锁定 `total_yen` 扣款，账本分录与套餐一致且在备注附带 `mode`；`OwnerReservationDetail` 与 `house_inbox` `owner_date_settled` 扩展 `mode`、`total_yen`、`per_head_yen`、`menu_items`、`dish_list`（`名称×份数`）；每日对账核验锁定金额与明细一致性。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 10`（含 `--dry-run`）：先 `VACUUM INTO` 备份，按现行作废流程处理未结算 `menu` 邀约（置 `cancelled`/`system`/`disabled`、取消作业、清场并写 `owner_date_void`）、已结算偶数日元 `menu` 邀约折算 `course='menu'`/`course_price_yen=total_yen/2` 维持 v10 对账平衡（奇数日元已结算单门禁拦截），重建 v10 表并回拨 `user_version = 10`。
+  - 同步更新 `docs/city/bridge-v1.schema.json`、`docs/CITY.md`、`docs/city/IDENTITY-AND-FACTS.md` 与 `docs/city/ITEM-AND-LOCKER-SPEC.md`。
+- **验证结果**（分支 `collab/813`）：
+  - `npm run docs`：5 份生成文档连续两次执行 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：37 个测试文件、375 个测试全部通过（48.51s），含新增 `owner-dates-menu.test.ts`（9 个测试）与 `owner-dates-menu-downgrade.test.ts`（真实 v10 ↔ v11 升降级与 v10 对账闭环）。
+  - `BOTGAME_CITY_OWNER_DATES_MENU=1 npx vitest run packages/engine/test/city --maxWorkers=2`（点菜子开关开）：37 个测试文件、375 个测试全部通过（49.32s）。
+  - `npx vitest run packages/agent-kit/test packages/referee-onebot/test --maxWorkers=2`：12 个测试文件、114 个测试全部通过（132.36s）。
+  - `npm run build`：3 个 workspace 全部构建成功。
+
 ## 2026-12-07：晴空都 V2.2·引擎 2/2 家里与门前（#787）
 
 - **背景与范围**：承接 V2.2 1/2（#786 已建齐 schema v10 表结构），依据 `docs/city/V2-PLAN.md` §4.2「家里有什么」「门前和邻里」、§7.3 与 §8 不变量 4、6，落地屋内储物箱、陈设位、门牌留言与隐私设置、住宅区街口门前看门/敲门/便签、门牌一览与邻里板，以及独立子开关控制的栖光馆门前与桥接同步；`city.housing.enabled` 与子开关 `city.housing.houseDoor.enabled` 均默认 `false`，关闭时现状逐字节不变。

@@ -112,7 +112,7 @@ function setRain(c: ReturnType<typeof createCity>, at: number, raining: boolean)
 
 describe('V2.0c 1：目录外卖配置、6 样菜与 mappings v6', () => {
   it('两家店带 delivery 字段，6 样菜 carry_home=false，不污染堂食 goods，validateCatalog 通过', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.5');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.6');
     expect(validateCatalog()).toEqual([]);
 
     const ramen = place(RAMEN_SHOP)!;
@@ -166,7 +166,7 @@ describe('V2.0c 1：目录外卖配置、6 样菜与 mappings v6', () => {
       expect(isCarryHome(id)).toBe(false);
     }
 
-    expect(MAPPINGS.version).toBe(7);
+    expect(MAPPINGS.version).toBe(8);
     for (const id of dishIds) {
       expect(kernelItemOf(id)).toEqual({ kind: 'dish', item: id });
       expect(engineTypeOf({ kind: 'dish', item: id })).toBeNull();
@@ -891,10 +891,10 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     expect(oldDb.get("SELECT name FROM sqlite_schema WHERE name = 'house_inbox'")).toBeUndefined();
     oldDb.close();
 
-    // 2. 用新版（v10）打开自动升级
+    // 2. 用新版（v11）打开自动升级
     const t = makeCity({ dbPath: file, at: jst('2026-11-17', 12, 0), params: { takeoutEnabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(10);
-    expect(t.c.db.userVersion()).toBe(10);
+    expect(CITY_SCHEMA_VERSION).toBe(11);
+    expect(t.c.db.userVersion()).toBe(11);
 
     // 下一单（pending 状态）
     const order = createTakeoutOrder(t.c, {
@@ -906,7 +906,10 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     });
     t.c.close();
 
-    // 先由 v10 栈顶降级至 v9 再降至 v8，再验证存在 pending 外卖单时 --to 7 门禁拒绝
+    // 先由 v11 栈顶降级至 v10、v9 再降至 v8，再验证存在 pending 外卖单时 --to 7 门禁拒绝
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '10'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 11, to_version: 10 });
     expect(
       JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '9'], { encoding: 'utf8' }).trim()),
     ).toMatchObject({ ok: true, from_version: 10, to_version: 9, house_inbox_preserved: true });
@@ -924,7 +927,10 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     // 旧 v7 引擎拒绝直接打开新版库
     expect(() => new SqliteDb(file, v7Schema)).toThrow(/比这个程序认识的（7）新/);
 
-    // 先由 v10 -> v9 -> v8 栈顶降级，再校验 v8 → v7 的全部回退闸门
+    // 先由 v11 -> v10 -> v9 -> v8 栈顶降级，再校验 v8 → v7 的全部回退闸门
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '10'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 11, to_version: 10 });
     expect(
       JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '9'], { encoding: 'utf8' }).trim()),
     ).toMatchObject({ ok: true, from_version: 10, to_version: 9, house_inbox_preserved: true });
@@ -974,9 +980,9 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     expect(v7Reopen.all('PRAGMA foreign_key_check')).toEqual([]);
     v7Reopen.close();
 
-    // 再升回新版（v10）：保留旧订单，house_inbox.seq 从 2 继续单调增长
+    // 再升回新版（v11）：保留旧订单，house_inbox.seq 从 2 继续单调增长
     const t3 = makeCity({ dbPath: file, at: order.eta_ms + 2 * MIN, params: { takeoutEnabled: true } });
-    expect(t3.c.db.userVersion()).toBe(10);
+    expect(t3.c.db.userVersion()).toBe(11);
     expect(getTakeoutOrder(t3.c, order.takeout_id).status).toBe('delivered');
     t3.c.commit(() => appendHouseInbox(t3.c, 'takeout_delivered', { takeout_id: 'tko_next' }, t3.clock.t));
     expect(readHouseInbox(t3.c, 0, 50).items.map((i) => i.seq)).toEqual([1, 2]);
