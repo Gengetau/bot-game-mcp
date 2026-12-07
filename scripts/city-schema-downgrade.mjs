@@ -3,6 +3,13 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 10：仅 v11 -> v10（V2.0e 邀约点菜回退）。
+ *    1) 门禁：PRAGMA user_version === 11、reservations 含 v11 新增列（mode/menu_items_json/total_yen/per_head_yen）、
+ *       且不存在总价为奇数日元的已结算 menu 邀约（否则无法在 v10 表达为 course_price_yen * 2，v10 对账会报差额）；
+ *    2) 处理未结算 menu 邀约（held/confirmed/kept）：按现行作废流程置 cancelled（cancel_by='system', cancel_reason='disabled'），
+ *       取消关联定时作业、清出包间内主人并将仍在包间内的居民迁回餐厅大厅、向室友 house_inbox 追加 owner_date_void（邀约结账前未扣款，无需退款分录）；
+ *    3) 重建 reservations_v10 恢复 v10 约束与索引（既有 course 邀约原样保留；已结算 menu 邀约折写 course='menu'、course_price_yen=total_yen/2
+ *       以维持 v10 对账平衡），清理 meta['owner_dates_menu_enabled']，并回拨 PRAGMA user_version = 10。
  *  - --to 9：仅 v10 -> v9（V2.2 住宅区退物降级）。删表前严格按规格先把屋内储物箱与陈设位物品（state='space' 且非茶屋竞拍）退回：
  *    1) 门禁：PRAGMA user_version === 10、v10 五表与 house_inbox 存在、无进行中 go_home 或以住处/住宅区街口为目的地的行程；
  *    2) 退物：在城居民退回随身（普通堆叠自动合并防撞 items_plain_stack），不在城居民退回个人储物柜，柜满留对应片区车站待领
@@ -45,6 +52,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [10, 11],
   [9, 10],
   [8, 9],
   [7, 8],
@@ -121,7 +129,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -204,6 +212,228 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v11 -> v10 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 11 且 reservations 表具备 v11 新增列（mode、menu_items_json、total_yen、per_head_yen）；
+ *  2) 拒绝存在已结算且总价为奇数日元的点菜邀约（v10 对账按 course_price_yen * 2 核对，无法无损表达奇数日元）。
+ */
+function inspectV11ToV10Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 11) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const cols = new Set(db.prepare('PRAGMA table_info(reservations)').all().map((c) => String(c.name)));
+  for (const col of ['mode', 'menu_items_json', 'total_yen', 'per_head_yen']) {
+    if (!cols.has(col)) {
+      throw new Error(`reservations 缺少 v11 列 ${col}，拒绝降级`);
+    }
+  }
+
+  const oddSettled = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'menu' AND status = 'settled' AND (total_yen % 2) <> 0").get()?.n ?? 0,
+  );
+  if (oddSettled > 0) {
+    throw new Error(
+      `存在 ${oddSettled} 笔已结算且总价为奇数日元的点菜邀约（无法在 v10 表达为 course_price_yen * 2，v10 对账会报差额），拒绝降级到 v10`,
+    );
+  }
+
+  const mismatchedSettled = Number(
+    db
+      .prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'menu' AND status = 'settled' AND COALESCE(settled_total_yen, -1) <> total_yen")
+      .get()?.n ?? 0,
+  );
+  if (mismatchedSettled > 0) {
+    throw new Error(`数据不一致：存在 ${mismatchedSettled} 笔已结算点菜邀约的 settled_total_yen 与 total_yen 不符，拒绝降级`);
+  }
+
+  const menuTotal = Number(db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'menu'").get()?.n ?? 0);
+  const menuUnfinished = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'menu' AND status IN ('held', 'confirmed', 'kept')").get()?.n ?? 0,
+  );
+  const menuSettled = Number(
+    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'menu' AND status = 'settled'").get()?.n ?? 0,
+  );
+
+  return {
+    menu_reservations_total: menuTotal,
+    menu_reservations_unfinished: menuUnfinished,
+    menu_reservations_settled: menuSettled,
+  };
+}
+
+/**
+ * 执行 v11 -> v10 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  1) 按现行作废流程作废所有未结算的 menu 邀约（held/confirmed/kept -> cancelled, cancel_by='system', cancel_reason='disabled'），
+ *     取消待跑定时作业、撤出包间主人、迁出包间居民至餐厅大厅、给室友追加 house_inbox owner_date_void（邀约结账前未扣款，无需退款分录）；
+ *  2) 重建 reservations_v10 恢复 v10 约束与索引（既有 course 原样保留；已结算 menu 折写 course='menu' 与 course_price_yen=total_yen/2）；
+ *  3) 清理 meta['owner_dates_menu_enabled'] 并回拨 PRAGMA user_version = 10。
+ */
+function executeV11ToV10Downgrade(db) {
+  const gate = inspectV11ToV10Gates(db);
+  const maxResvTs = Number(db.prepare('SELECT COALESCE(MAX(updated_at), 0) AS m FROM reservations').get()?.m ?? 0);
+  const refNow = Math.max(Date.now(), maxResvTs + 1);
+
+  const unfinishedMenus = db
+    .prepare(
+      `SELECT reservation_id, owner_id, resident_id, caller_resident_id, owner_date_id, place_id, room_place_id, status, owner_arrived_at
+       FROM reservations
+       WHERE mode = 'menu' AND status IN ('held', 'confirmed', 'kept')
+       ORDER BY created_at ASC, reservation_id ASC`,
+    )
+    .all();
+
+  const cancelJobStmt = db.prepare(
+    "UPDATE scheduled_jobs SET status = 'cancelled', processed_at = ? WHERE dedupe_key = ? AND status = 'pending'",
+  );
+  const isHouseStmt = db.prepare('SELECT 1 AS x FROM house_members WHERE resident_id = ?');
+  const appendInboxStmt = db.prepare('INSERT INTO house_inbox(kind, payload, created_at) VALUES (?, ?, ?)');
+
+  let voidedMenuReservations = 0;
+  let cancelledJobs = 0;
+  let evictedOwners = 0;
+  let evacuatedResidents = 0;
+  let inboxVoidsWritten = 0;
+
+  for (const row of unfinishedMenus) {
+    const upd = db
+      .prepare(
+        "UPDATE reservations SET status = 'cancelled', cancel_by = 'system', cancel_reason = 'disabled', updated_at = ? WHERE reservation_id = ? AND status IN ('held', 'confirmed', 'kept')",
+      )
+      .run(refNow, row.reservation_id);
+    if (Number(upd.changes ?? 0) === 0) continue;
+    voidedMenuReservations += 1;
+
+    for (const key of [
+      `owner_resv_expire:${row.reservation_id}`,
+      `owner_date_check:${row.reservation_id}`,
+      `owner_date_settle:${row.reservation_id}`,
+    ]) {
+      cancelledJobs += Number(cancelJobStmt.run(refNow, key).changes ?? 0);
+    }
+
+    // 撤出仍在该包间内的主人（仅当无其他未结束场次占用同一包间时）
+    const owner = db.prepare('SELECT in_city, place_id FROM residents WHERE resident_id = ?').get(row.owner_id);
+    if (owner && owner.place_id === row.room_place_id) {
+      const otherOwnerInRoom = db
+        .prepare(
+          "SELECT 1 AS x FROM reservations WHERE room_place_id = ? AND owner_id = ? AND reservation_id <> ? AND (status = 'kept' OR (status = 'confirmed' AND owner_arrived_at IS NOT NULL))",
+        )
+        .get(row.room_place_id, row.owner_id, row.reservation_id);
+      if (!otherOwnerInRoom) {
+        db.prepare(
+          'UPDATE residents SET in_city = 0, place_id = NULL, trip_id = NULL, present_until = 0, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?',
+        ).run(refNow, row.owner_id);
+        evictedOwners += 1;
+      }
+    }
+
+    // 仍在包间内的居民静默迁回餐厅大厅（绝不替居民发起回家）
+    const res = db.prepare('SELECT place_id, trip_id FROM residents WHERE resident_id = ?').get(row.resident_id);
+    if (res && res.place_id === row.room_place_id && res.trip_id === null) {
+      const otherResInRoom = db
+        .prepare(
+          "SELECT 1 AS x FROM reservations WHERE room_place_id = ? AND resident_id = ? AND reservation_id <> ? AND (status = 'kept' OR (status = 'confirmed' AND resident_arrived_at IS NOT NULL))",
+        )
+        .get(row.room_place_id, row.resident_id, row.reservation_id);
+      if (!otherResInRoom) {
+        db.prepare('UPDATE residents SET place_id = ?, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?').run(
+          row.place_id,
+          refNow,
+          row.resident_id,
+        );
+        evacuatedResidents += 1;
+      }
+    }
+
+    if (isHouseStmt.get(row.resident_id)) {
+      appendInboxStmt.run(
+        'owner_date_void',
+        JSON.stringify({
+          reservation_id: row.reservation_id,
+          owner_date_id: row.owner_date_id,
+          resident_id: row.caller_resident_id,
+          place_id: row.place_id,
+          reason: 'disabled',
+        }),
+        refNow,
+      );
+      inboxVoidsWritten += 1;
+    }
+  }
+
+  // 重建 v10 reservations 表并恢复原 CHECK 约束与全部索引
+  db.exec(`
+    CREATE TABLE reservations_v10 (
+      reservation_id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL UNIQUE,
+      payload_hash TEXT NOT NULL,
+      place_id TEXT NOT NULL,
+      room_number INTEGER NOT NULL CHECK (room_number >= 1),
+      room_place_id TEXT NOT NULL,
+      course TEXT NOT NULL,
+      course_price_yen INTEGER NOT NULL CHECK (course_price_yen > 0),
+      duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+      start_at INTEGER NOT NULL,
+      end_at INTEGER NOT NULL,
+      owner_id TEXT NOT NULL REFERENCES residents(resident_id),
+      resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+      caller_resident_id TEXT NOT NULL,
+      owner_date_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('held','confirmed','cancelled','kept','missed','settled')),
+      hold_until INTEGER NOT NULL,
+      cancel_by TEXT,
+      cancel_reason TEXT,
+      absent TEXT CHECK (absent IS NULL OR absent IN ('owner','resident','both')),
+      owner_arrived_at INTEGER,
+      resident_arrived_at INTEGER,
+      kept_at INTEGER,
+      settled_at INTEGER,
+      settled_total_yen INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO reservations_v10(
+      reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+      course, course_price_yen, duration_minutes, start_at, end_at,
+      owner_id, resident_id, caller_resident_id, owner_date_id,
+      status, hold_until, cancel_by, cancel_reason, absent,
+      owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+      created_at, updated_at
+    )
+    SELECT
+      reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+      CASE WHEN mode = 'menu' THEN 'menu' ELSE course END,
+      CASE
+        WHEN mode = 'menu' AND status = 'settled' THEN total_yen / 2
+        WHEN mode = 'menu' THEN per_head_yen
+        ELSE course_price_yen
+      END,
+      duration_minutes, start_at, end_at,
+      owner_id, resident_id, caller_resident_id, owner_date_id,
+      status, hold_until, cancel_by, cancel_reason, absent,
+      owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+      created_at, updated_at
+    FROM reservations;
+    DROP TABLE reservations;
+    ALTER TABLE reservations_v10 RENAME TO reservations;
+    CREATE INDEX IF NOT EXISTS reservations_place_time ON reservations(place_id, start_at, end_at);
+    CREATE INDEX IF NOT EXISTS reservations_status_hold ON reservations(status, hold_until);
+    CREATE INDEX IF NOT EXISTS reservations_owner_date ON reservations(owner_date_id);
+    CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
+  `);
+
+  db.prepare("DELETE FROM meta WHERE key = 'owner_dates_menu_enabled'").run();
+  db.exec('PRAGMA user_version = 10');
+
+  return {
+    ...gate,
+    voided_menu_reservations: voidedMenuReservations,
+    cancelled_jobs: cancelledJobs,
+    evicted_owners: evictedOwners,
+    evacuated_residents: evacuatedResidents,
+    inbox_voids_written: inboxVoidsWritten,
+  };
 }
 
 /**
@@ -663,13 +893,15 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 9
-        ? inspectV10ToV9Gates(db)
-        : args.to === 8
-          ? inspectV9ToV8Gates(db)
-          : args.to === 7
-            ? inspectV8ToV7Gates(db, args)
-            : null;
+      args.to === 10
+        ? inspectV11ToV10Gates(db)
+        : args.to === 9
+          ? inspectV10ToV9Gates(db)
+          : args.to === 8
+            ? inspectV9ToV8Gates(db)
+            : args.to === 7
+              ? inspectV8ToV7Gates(db, args)
+              : null;
     if (args.dryRun) {
       process.stdout.write(
         JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
@@ -685,7 +917,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 9) {
+      if (args.to === 10) {
+        extraOut = executeV11ToV10Downgrade(db);
+      } else if (args.to === 9) {
         extraOut = executeV10ToV9Downgrade(db, args);
       } else if (args.to === 8) {
         const v8Gate = inspectV9ToV8Gates(db);

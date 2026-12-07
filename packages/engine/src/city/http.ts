@@ -52,7 +52,7 @@ import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
-import { MAPPINGS } from './mappings.js';
+import { mappingsForBridge } from './mappings.js';
 import {
   arriveOwnerReservation,
   cancelOwnerReservation,
@@ -954,7 +954,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       city_catalog_version: CITY_CATALOG_VERSION,
       city_text_version: CITY_TEXT_VERSION,
       fare_rule_version: FARE_RULE_VERSION,
-      mappings: MAPPINGS,
+      mappings: mappingsForBridge(c.ownerDatesMenuEffective),
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
         type: i.type,

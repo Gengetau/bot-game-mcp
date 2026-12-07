@@ -1,9 +1,11 @@
 /**
- * 物品与效果映射表（规格 3.5.1，依赖点 D1）。
+ * 物品、效果与预约餐厅菜单映射表（规格 3.5.1，依赖点 D1；v8 新增 restaurant_menus 随 mappings 下发给内核）。
  *
  * 权威文本是仓库里的 docs/city/mappings.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
  * 所以这里放一份逐字相同的常量，test/city/mappings.test.ts 保证两边一致。改映射时两处一起改，并且 version 加一。
  */
+import { reservationPlaces, type ReservationMenuCategory } from './catalog.js';
+
 export interface ItemMapping {
   /** 内核侧的资源种类 */
   kernel: { kind: string; item: string };
@@ -26,14 +28,38 @@ export interface EffectMapping {
   kernel_effect: string;
 }
 
+export interface RestaurantMenuItemMapping {
+  id: string;
+  name: string;
+  category: ReservationMenuCategory;
+  price_yen: number;
+  limited: boolean;
+}
+
 export interface Mappings {
   version: number;
   items: ItemMapping[];
   effects: EffectMapping[];
+  /** V2.0e（v8）：按预约餐厅 place_id 索引的单点菜单目录；city.ownerDates.menu.enabled 关闭时桥接 GET /catalog 不下发此键。 */
+  restaurant_menus?: Record<string, RestaurantMenuItemMapping[]>;
+}
+
+function buildRestaurantMenus(): Record<string, RestaurantMenuItemMapping[]> {
+  const out: Record<string, RestaurantMenuItemMapping[]> = {};
+  for (const p of reservationPlaces()) {
+    out[p.id] = p.reservation!.menu.map((dish) => ({
+      id: dish.id,
+      name: dish.name,
+      category: dish.category,
+      price_yen: dish.priceYen,
+      limited: dish.limited,
+    }));
+  }
+  return out;
 }
 
 export const MAPPINGS: Mappings = {
-  version: 7,
+  version: 8,
   items: [
     // 双向：内核词表里有同名或同义的资源
     { kernel: { kind: 'food', item: 'cookie' }, engine_type: 'cookie', stack: true, edible: true },
@@ -121,7 +147,22 @@ export const MAPPINGS: Mappings = {
     { engine_kind: 'ate', engine_type: 'gift_macaron_box', kernel_effect: 'snack' },
     { engine_kind: 'ate', engine_type: 'gift_whole_cake', kernel_effect: 'snack' },
   ],
+  restaurant_menus: buildRestaurantMenus(),
 };
+
+/**
+ * 构造桥接 GET /catalog 下发的 mappings 对象：
+ * 当 city.ownerDates.menu.enabled（及其父开关）开启时附带 restaurant_menus；
+ * 关闭时省略 restaurant_menus，保证关开关时目录里不下发 menu。
+ */
+export function mappingsForBridge(includeRestaurantMenus: boolean): Mappings {
+  if (includeRestaurantMenus) return MAPPINGS;
+  return {
+    version: MAPPINGS.version,
+    items: MAPPINGS.items,
+    effects: MAPPINGS.effects,
+  };
+}
 
 const FOOD_INGREDIENT_ITEMS = new Set(['cookie', 'onigiri', 'coffee', 'bread']);
 

@@ -212,7 +212,18 @@ export async function createIsolatedCityHarness(opts: IsolatedCityHarnessOptions
       publicUrl: config.city.publicUrl,
       devLogin: config.city.devLogin,
       takeout: { enabled: config.city.takeout.enabled || Boolean(opts.cityParams?.takeoutEnabled) },
-      ownerDates: { enabled: config.city.ownerDates.enabled || Boolean(opts.cityParams?.ownerDatesEnabled) },
+      ownerDates: {
+        enabled: config.city.ownerDates.enabled || Boolean(opts.cityParams?.ownerDatesEnabled),
+        menu: {
+          enabled:
+            (opts.cityOverrides?.ownerDates as { menu?: { enabled?: boolean } } | undefined)?.menu?.enabled ??
+            (opts.cityParams && 'ownerDatesMenuEnabled' in opts.cityParams
+              ? Boolean(opts.cityParams.ownerDatesMenuEnabled)
+              : config.city.ownerDates.menu.enabled ||
+                process.env.BOTGAME_CITY_OWNER_DATES_MENU === '1' ||
+                process.env.BOTGAME_CITY_OWNER_DATES_MENU === 'true'),
+        },
+      },
       capabilityRegistry: {
         enabled:
           (opts.cityOverrides?.capabilityRegistry as { enabled?: boolean } | undefined)?.enabled ??

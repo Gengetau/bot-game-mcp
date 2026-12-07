@@ -25,7 +25,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.5';
+export const CITY_CATALOG_VERSION = 'toto-p3.6';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -561,7 +561,22 @@ export interface ReservationCourseSpec {
   durationMinutes: number;
 }
 
-/** 预约制餐厅配置（V2.0d；预留给 V2.1 能力注册表 { kind: 'reservation' }） */
+/** 预约制餐厅单点菜品分类（V2.0e：前菜/主菜/甜点/饮品）。 */
+export const RESERVATION_MENU_CATEGORIES = ['appetizer', 'main', 'dessert', 'drink'] as const;
+export type ReservationMenuCategory = (typeof RESERVATION_MENU_CATEGORIES)[number];
+
+/** 预约制餐厅单点菜单条目（V2.0e）。 */
+export interface ReservationMenuItemSpec {
+  id: string;
+  name: string;
+  category: ReservationMenuCategory;
+  /** 单份价格（正整数日元） */
+  priceYen: number;
+  /** 是否限量供应 */
+  limited: boolean;
+}
+
+/** 预约制餐厅配置（V2.0d / V2.0e；预留给 V2.1 能力注册表 { kind: 'reservation' }） */
 export interface ReservationSpec {
   reservationOnly: true;
   /** 每日可预约的入座时刻（世界时区 HH:MM） */
@@ -570,6 +585,8 @@ export interface ReservationSpec {
   privateRooms: number;
   /** 可选套餐列表 */
   courses: readonly ReservationCourseSpec[];
+  /** 单点菜单列表（V2.0e，每家 8~16 道，随 mappings v8 下发给内核） */
+  menu: readonly ReservationMenuItemSpec[];
   /** 可选每周公休日（0 = 周日 … 6 = 周六；未设时继承地点的 closedWeekdays） */
   closedWeekdays?: readonly number[];
 }
@@ -1075,6 +1092,20 @@ const BASE_PLACES: readonly Place[] = [
         { id: 'mizune_a', name: '水音·旬彩怀石', priceYen: 9000, durationMinutes: 120 },
         { id: 'mizune_b', name: '水音·特选割烹', priceYen: 14000, durationMinutes: 120 },
       ],
+      menu: [
+        { id: 'mizune_app_chawanmushi', name: '海胆松叶蟹茶碗蒸', category: 'appetizer', priceYen: 1800, limited: false },
+        { id: 'mizune_app_sashimi', name: '旬鱼刺身五点盛', category: 'appetizer', priceYen: 3600, limited: false },
+        { id: 'mizune_app_ankimo', name: '柚子醋蒸鮟鱇鱼肝', category: 'appetizer', priceYen: 2200, limited: true },
+        { id: 'mizune_main_nodoguro', name: '炭火盐烤喉黑鱼', category: 'main', priceYen: 4800, limited: true },
+        { id: 'mizune_main_wagyu', name: '黑毛和牛西京烧', category: 'main', priceYen: 5800, limited: false },
+        { id: 'mizune_main_tempura', name: '当季野菜与车虾天妇罗', category: 'main', priceYen: 3400, limited: false },
+        { id: 'mizune_main_taimeshi', name: '土锅鲷鱼炊饭', category: 'main', priceYen: 3800, limited: false },
+        { id: 'mizune_des_warabi', name: '本蕨饼配黑蜜焙茶冰淇淋', category: 'dessert', priceYen: 1200, limited: false },
+        { id: 'mizune_des_yuzu_monaka', name: '柚子白豆沙最中', category: 'dessert', priceYen: 1400, limited: true },
+        { id: 'mizune_drk_junmai', name: '纯米大吟酿（一合）', category: 'drink', priceYen: 1800, limited: false },
+        { id: 'mizune_drk_yuzu_soda', name: '鲜榨柚子气泡饮', category: 'drink', priceYen: 900, limited: false },
+        { id: 'mizune_drk_gyokuro', name: '冰滴宇治玉露茶', category: 'drink', priceYen: 1200, limited: true },
+      ],
     },
     capabilities: [],
     actions: BASE_ACTIONS,
@@ -1302,6 +1333,20 @@ const BASE_PLACES: readonly Place[] = [
         { id: 'seiryo_a', name: '星棱·主厨晚宴', priceYen: 12000, durationMinutes: 120 },
         { id: 'seiryo_b', name: '星棱·甄选品鉴', priceYen: 16000, durationMinutes: 120 },
       ],
+      menu: [
+        { id: 'seiryo_app_burrata', name: '水牛布拉塔奶酪配无花果火腿', category: 'appetizer', priceYen: 2400, limited: false },
+        { id: 'seiryo_app_carpaccio', name: '真鲷薄切配柑橘橄榄油', category: 'appetizer', priceYen: 2800, limited: false },
+        { id: 'seiryo_app_uni_bruschetta', name: '海胆黑松露意式烤面包', category: 'appetizer', priceYen: 3200, limited: true },
+        { id: 'seiryo_main_truffle_tagliolini', name: '手工细面配黑松露黄油酱', category: 'main', priceYen: 4600, limited: true },
+        { id: 'seiryo_main_lobster_risotto', name: '龙虾高汤藏红花烩饭', category: 'main', priceYen: 5400, limited: false },
+        { id: 'seiryo_main_bistecca', name: '炭烤熟成和牛里脊配迷迭香', category: 'main', priceYen: 7200, limited: false },
+        { id: 'seiryo_main_acqua_pazza', name: '意式海鲜白葡萄酒煮金目鲷', category: 'main', priceYen: 5600, limited: false },
+        { id: 'seiryo_des_tiramisu', name: '星棱手打马斯卡彭提拉米苏', category: 'dessert', priceYen: 1600, limited: false },
+        { id: 'seiryo_des_pistachio_gelato', name: '西西里开心果意式冰淇淋', category: 'dessert', priceYen: 1500, limited: true },
+        { id: 'seiryo_drk_barolo', name: '皮埃蒙特红葡萄酒（杯）', category: 'drink', priceYen: 2200, limited: false },
+        { id: 'seiryo_drk_blood_orange', name: '西西里血橙苏打', category: 'drink', priceYen: 1000, limited: false },
+        { id: 'seiryo_drk_espresso_tonic', name: '冷萃浓缩汤力特调', category: 'drink', priceYen: 1100, limited: false },
+      ],
     },
     capabilities: [],
     actions: BASE_ACTIONS,
@@ -1506,6 +1551,20 @@ const BASE_PLACES: readonly Place[] = [
       courses: [
         { id: 'kumokaidan_a', name: '云阶·法式经典', priceYen: 15000, durationMinutes: 150 },
         { id: 'kumokaidan_b', name: '云阶·云端主厨', priceYen: 20000, durationMinutes: 150 },
+      ],
+      menu: [
+        { id: 'kumokaidan_app_consomme', name: '法式澄清牛尾清汤冻配鱼子酱', category: 'appetizer', priceYen: 4200, limited: true },
+        { id: 'kumokaidan_app_foie_gras', name: '香煎鹅肝配焦糖苹果酱', category: 'appetizer', priceYen: 4600, limited: false },
+        { id: 'kumokaidan_app_scallop', name: '北海道帆立贝塔塔配香槟冻', category: 'appetizer', priceYen: 3600, limited: false },
+        { id: 'kumokaidan_main_lobster', name: '布列塔尼蓝龙虾配白兰地奶油汁', category: 'main', priceYen: 8800, limited: true },
+        { id: 'kumokaidan_main_rossini', name: '罗西尼风格菲力牛排', category: 'main', priceYen: 9600, limited: false },
+        { id: 'kumokaidan_main_duck', name: '低温慢烤油封鸭腿配黑樱桃汁', category: 'main', priceYen: 6400, limited: false },
+        { id: 'kumokaidan_main_turbot', name: '香草黄油煎多宝鱼配白葡萄酒汁', category: 'main', priceYen: 7400, limited: false },
+        { id: 'kumokaidan_des_millefeuille', name: '焦糖香草千层酥', category: 'dessert', priceYen: 2200, limited: false },
+        { id: 'kumokaidan_des_souffle', name: '现烤大溪地香草舒芙蕾', category: 'dessert', priceYen: 2600, limited: true },
+        { id: 'kumokaidan_drk_champagne', name: '年份香槟（杯）', category: 'drink', priceYen: 3200, limited: true },
+        { id: 'kumokaidan_drk_burgundy', name: '勃艮第黑皮诺（杯）', category: 'drink', priceYen: 2800, limited: false },
+        { id: 'kumokaidan_drk_white_grape', name: '霞多丽无酒精起泡葡萄汁', category: 'drink', priceYen: 1500, limited: false },
       ],
     },
     capabilities: [],
@@ -2463,6 +2522,22 @@ export function validateCatalog(): string[] {
           problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 时长不是正整数分钟`);
         }
       }
+      if (!Array.isArray(r.menu) || r.menu.length < 8 || r.menu.length > 16) {
+        problems.push(`地点 ${p.id} 的单点菜单数量须为 8~16 道`);
+      } else {
+        dup(r.menu.map((m) => m.id), `地点 ${p.id} 的单点菜单`);
+        const validCats = new Set<string>(RESERVATION_MENU_CATEGORIES);
+        for (const m of r.menu) {
+          if (!m.id || !m.name) problems.push(`地点 ${p.id} 的单点菜品缺少编号或名称`);
+          if (!validCats.has(m.category)) problems.push(`地点 ${p.id} 的单点菜品 ${m.id} 分类不合法：${String(m.category)}`);
+          if (!Number.isInteger(m.priceYen) || m.priceYen <= 0) {
+            problems.push(`地点 ${p.id} 的单点菜品 ${m.id} 单价不是正整数日元`);
+          }
+          if (typeof m.limited !== 'boolean') {
+            problems.push(`地点 ${p.id} 的单点菜品 ${m.id} limited 必须是布尔值`);
+          }
+        }
+      }
       if (r.closedWeekdays !== undefined) {
         for (const day of r.closedWeekdays) {
           if (!Number.isInteger(day) || day < 0 || day > 6) {
@@ -2541,6 +2616,10 @@ export function validateCatalog(): string[] {
     }
     if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
   }
+  dup(
+    reservationPlaces().flatMap((p) => p.reservation!.menu.map((m) => m.id)),
+    '全城餐厅单点菜品',
+  );
   for (const gt of GIFT_ITEM_TYPES) {
     const it = ITEM_BY_TYPE.get(gt);
     if (!it) problems.push(`礼物物品类型 ${gt} 不存在`);
