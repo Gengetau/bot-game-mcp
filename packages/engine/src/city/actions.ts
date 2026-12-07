@@ -1196,7 +1196,8 @@ export function installActions(c: CityService): void {
     c.db.run('DELETE FROM chat_audience WHERE message_id IN (SELECT message_id FROM chat_messages WHERE sent_at <= ?)', cut);
     c.db.run('DELETE FROM chat_messages WHERE sent_at <= ?', cut);
     pruneTraces(c, now);
-    pruneHousingDoorData(c, now);
+    // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
+    if (c.housingEffective) pruneHousingDoorData(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

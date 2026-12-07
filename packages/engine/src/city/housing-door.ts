@@ -2091,13 +2091,22 @@ export function notifyHouseDoorPassage(
 
 // ───────────────────────── 定期清理 ─────────────────────────
 
-/** 清理超过 14 天的门前敲门流水与栖光馆门前 house_inbox 旧行（保留门牌便签板最新 50 张）。 */
+/**
+ * 清理超过 14 天的门前敲门流水与栖光馆门前 house_inbox 旧行（保留门牌便签板最新 50 张）。
+ *
+ * 按开关分层门控，确保关闭期间不改动历史数据、重开后再按保留期清理：
+ *  - 普通住处门前流水（target_kind = 'residence'）受 c.housingEffective 控制；
+ *  - 栖光馆门前流水（target_kind = 'house'）及 house_inbox 门前条目另受 c.houseDoorEffective 控制。
+ */
 export function pruneHousingDoorData(c: CityService, now: number): void {
-  if (!hasHousingTables(c)) return;
+  if (!c.housingEffective || !hasHousingTables(c)) return;
   const cut = now - DOOR_DATA_RETENTION_MS;
-  c.db.run('DELETE FROM door_events WHERE created_at <= ?', cut);
-  c.db.run(
-    "DELETE FROM house_inbox WHERE kind IN ('house_door_knock', 'house_door_note') AND created_at <= ?",
-    cut,
-  );
+  c.db.run("DELETE FROM door_events WHERE target_kind = 'residence' AND created_at <= ?", cut);
+  if (c.houseDoorEffective) {
+    c.db.run("DELETE FROM door_events WHERE target_kind = 'house' AND created_at <= ?", cut);
+    c.db.run(
+      "DELETE FROM house_inbox WHERE kind IN ('house_door_knock', 'house_door_note') AND created_at <= ?",
+      cut,
+    );
+  }
 }

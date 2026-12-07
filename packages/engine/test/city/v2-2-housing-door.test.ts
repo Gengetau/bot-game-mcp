@@ -51,6 +51,7 @@ import {
   homeBoxItems,
   leaveCity,
   place,
+  pruneHousingDoorData,
   publicCityView,
   publicPlace,
   publicPlaces,
@@ -974,5 +975,150 @@ describe('V2.2 安全隔离、4 KB 预算阶梯与重启持久（2/2）', () => 
       await new Promise<void>((r) => server.close(() => r()));
       t.c.close();
     }
+  });
+
+  it('按时清理门控回归：开启产生历史数据→关闭重启超 14 天保留数据→仅开住宅清住处流水→双开重开再清栖光馆流水与 inbox', () => {
+    const dir = makeTmpDir('housing-door-prune-gate-');
+    const dbPath = join(dir, 'city.db');
+    const DAY = 24 * HOUR;
+    const t0 = jst('2026-11-17', 11, 0);
+
+    // 1) 双开状态：制造住处门前与栖光馆门前历史流水、便签与 house_inbox，并附一条非门前 inbox 行
+    const t1 = makeCity({
+      dbPath,
+      seed: 'prune-t1',
+      at: t0,
+      capabilityRegistry: { enabled: true },
+      housing: { enabled: true, openDistricts: ['south-alley', 'sakaue'], houseDoor: { enabled: true } },
+    });
+    const owner = t1.bot('保留房主', { entry: 'ryokogai:station', stay: true });
+    expect(owner.act({ type: 'move_in', home: 'ryokogai:home:tomoshibi-201' }).status).toBe('completed');
+    const guest = t1.bot('保留访客', { entry: 'ryokogai:station', stay: true });
+    guest.go('ryokogai:south-alley');
+    expect(guest.act({ type: 'knock', home: 'ryokogai:home:tomoshibi-201' }).status).toBe('completed');
+    expect(
+      guest.act({ type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '留给住处的历史便签' }).status,
+    ).toBe('completed');
+
+    const guestHouse = t1.bot('馆门访客', { entry: 'ryokogai:station', stay: true });
+    guestHouse.go(HOUSE_DOOR);
+    expect(guestHouse.act({ type: 'knock' }).status).toBe('completed');
+    expect(guestHouse.act({ type: 'leave_note', text: '留给栖光馆的历史便签' }).status).toBe('completed');
+
+    // 插入一条非门前业务（外卖）的 house_inbox 行，确保门前清理绝不误伤
+    t1.c.db.run(
+      'INSERT INTO house_inbox(kind, payload, created_at) VALUES (?, ?, ?)',
+      'takeout_delivered',
+      JSON.stringify({ order_id: 'ord_keep_1' }),
+      t0,
+    );
+
+    const counts = (db: CityTest['c']['db']) => ({
+      resEvents: db.scalar("SELECT COUNT(*) FROM door_events WHERE target_kind = 'residence'"),
+      houseEvents: db.scalar("SELECT COUNT(*) FROM door_events WHERE target_kind = 'house'"),
+      doorInbox: db.scalar("SELECT COUNT(*) FROM house_inbox WHERE kind IN ('house_door_knock', 'house_door_note')"),
+      otherInbox: db.scalar("SELECT COUNT(*) FROM house_inbox WHERE kind = 'takeout_delivered'"),
+      doorNotes: db.scalar('SELECT COUNT(*) FROM door_notes'),
+    });
+
+    expect(counts(t1.c.db)).toEqual({
+      resEvents: 2,
+      houseEvents: 2,
+      doorInbox: 2,
+      otherInbox: 1,
+      doorNotes: 2,
+    });
+    t1.c.close();
+
+    // 2) 双关重启并推进至 20 天后（> 14 天保留期），触发通用 prune 作业与直接调用：历史数据全部保留
+    const t2At = t0 + 20 * DAY;
+    const t2 = makeCity({
+      dbPath,
+      seed: 'prune-t2',
+      at: t2At,
+      capabilityRegistry: { enabled: true },
+      housing: { enabled: false, houseDoor: { enabled: false } },
+    });
+    expect(t2.c.housingEffective).toBe(false);
+    expect(t2.c.houseDoorEffective).toBe(false);
+    t2.run(2 * HOUR);
+    pruneHousingDoorData(t2.c, t2.clock.t);
+    expect(counts(t2.c.db)).toEqual({
+      resEvents: 2,
+      houseEvents: 2,
+      doorInbox: 2,
+      otherInbox: 1,
+      doorNotes: 2,
+    });
+    t2.c.close();
+
+    // 2b) 仅开配置但关 capabilityRegistry（housingEffective 仍为 false）：同样保留全部历史数据
+    const t2b = makeCity({
+      dbPath,
+      seed: 'prune-t2b',
+      at: t2At + 3 * HOUR,
+      capabilityRegistry: { enabled: false },
+      housing: { enabled: true, openDistricts: ['south-alley', 'sakaue'], houseDoor: { enabled: true } },
+    });
+    expect(t2b.c.housingEffective).toBe(false);
+    expect(t2b.c.houseDoorEffective).toBe(false);
+    t2b.run(2 * HOUR);
+    pruneHousingDoorData(t2b.c, t2b.clock.t);
+    expect(counts(t2b.c.db)).toEqual({
+      resEvents: 2,
+      houseEvents: 2,
+      doorInbox: 2,
+      otherInbox: 1,
+      doorNotes: 2,
+    });
+    t2b.c.close();
+
+    // 3) 仅重开住宅（关栖光馆门前）重启：到期后只清普通住处 door_events，栖光馆门前流水与 inbox 仍保留
+    const t3 = makeCity({
+      dbPath,
+      seed: 'prune-t3',
+      at: t2At + 6 * HOUR,
+      capabilityRegistry: { enabled: true },
+      housing: { enabled: true, openDistricts: ['south-alley', 'sakaue'], houseDoor: { enabled: false } },
+    });
+    expect(t3.c.housingEffective).toBe(true);
+    expect(t3.c.houseDoorEffective).toBe(false);
+    t3.run(2 * HOUR);
+    expect(counts(t3.c.db)).toEqual({
+      resEvents: 0,
+      houseEvents: 2,
+      doorInbox: 2,
+      otherInbox: 1,
+      doorNotes: 2,
+    });
+
+    // 在保留期内新产生一条普通住处门前流水，验证后续重开全量清理不会误删未到期记录
+    const freshGuest = t3.bot('新访客', { id: '9991', entry: 'ryokogai:station', stay: true });
+    freshGuest.go('ryokogai:south-alley');
+    expect(freshGuest.act({ type: 'knock', home: 'ryokogai:home:tomoshibi-201' }).status).toBe('completed');
+    expect(counts(t3.c.db).resEvents).toBe(1);
+    t3.c.close();
+
+    // 4) 重开栖光馆门前子开关重启：超过 14 天的栖光馆门前流水与 house_inbox 门前条目按保留期清理，
+    //    保留期内的住处流水、非门前 house_inbox 与便签板均保留
+    const t4 = makeCity({
+      dbPath,
+      seed: 'prune-t4',
+      at: t2At + 9 * HOUR,
+      capabilityRegistry: { enabled: true },
+      housing: { enabled: true, openDistricts: ['south-alley', 'sakaue'], houseDoor: { enabled: true } },
+    });
+    expect(t4.c.housingEffective).toBe(true);
+    expect(t4.c.houseDoorEffective).toBe(true);
+    t4.run(2 * HOUR);
+    expect(counts(t4.c.db)).toEqual({
+      resEvents: 1,
+      houseEvents: 0,
+      doorInbox: 0,
+      otherInbox: 1,
+      doorNotes: 2,
+    });
+    expect(runReconcile(t4.c, 'prune_gate_reopen').ok).toBe(true);
+    t4.c.close();
   });
 });
