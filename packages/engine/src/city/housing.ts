@@ -165,7 +165,7 @@ const SEAL_CHECK_DEDUPE_KEY = 'housing:seal_check';
 // ───────────────────────── 基础读写 ─────────────────────────
 
 /** 仅在 schema >= v10 且住宅表存在时访问 v10 表（兼容旧版本降级回放测试）。 */
-function hasHousingTables(c: CityService): boolean {
+export function hasHousingTables(c: CityService): boolean {
   return (
     c.db.userVersion() >= 10 &&
     c.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays')") === 2
@@ -183,12 +183,14 @@ export function activeResidenceOf(c: CityService, residentId: string): (Residenc
   return row as ResidenceRow & { home_id: string };
 }
 
-/** 统计这位居民住处储物箱中（含封存冻结中）的物品行数；显式排除茶屋竞拍占用的 space 物品。 */
+/** 统计这位居民住处储物箱中（含封存冻结中）的物品行数；显式排除茶屋竞拍与陈设位引用行（严格互斥盘点）。 */
 export function countHomeBoxItems(c: CityService, residentId: string): number {
+  if (!hasHousingTables(c)) return 0;
   return c.db.scalar(
     `SELECT COUNT(*) FROM items i
      WHERE i.owner_id = ? AND i.state = 'space' AND i.quantity > 0
-       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)`,
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = i.item_id)`,
     residentId,
   );
 }
@@ -998,7 +1000,7 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
     err('sealed_residence_has_home', { resident_id: r.resident_id, home_id: r.home_id });
   }
 
-  // 陈设位必须对应活跃住处、归属同一居民、处于 space 且不与茶屋竞拍冲突
+  // 陈设位必须对应活跃住处、归属同一居民、处于 space、严格单件（quantity=1）、无内核来源且不与茶屋竞拍冲突
   const displays = c.db.all<
     {
       resident_id: string;
@@ -1008,6 +1010,7 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
       item_owner: string | null;
       item_state: string | null;
       item_qty: number | null;
+      item_origin_ref: string | null;
       in_auction: number;
     } & Row
   >(
@@ -1016,6 +1019,7 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
             i.owner_id AS item_owner,
             i.state AS item_state,
             i.quantity AS item_qty,
+            i.origin_ref AS item_origin_ref,
             EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = d.item_id) AS in_auction
      FROM home_displays d
      LEFT JOIN residences r ON r.resident_id = d.resident_id
@@ -1026,8 +1030,8 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
       d.res_status !== 'active' ||
       d.item_owner !== d.resident_id ||
       d.item_state !== 'space' ||
-      !d.item_qty ||
-      d.item_qty <= 0 ||
+      d.item_qty !== 1 ||
+      d.item_origin_ref !== null ||
       d.in_auction
     ) {
       err('home_display_orphan', {
@@ -1036,9 +1040,40 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
         item_id: d.item_id,
         res_status: d.res_status,
         item_state: d.item_state,
+        item_qty: d.item_qty,
         in_auction: Boolean(d.in_auction),
       });
     }
+  }
+
+  // 非竞拍的 space 物品必须归属持有住处记录（active 或 sealed）的非室友居民，避免与茶屋拍品或孤儿行混淆
+  const orphanSpaceItems = c.db.all<
+    {
+      item_id: string;
+      owner_id: string;
+      type: string;
+      quantity: number;
+      origin: string | null;
+      res_status: string | null;
+    } & Row
+  >(
+    `SELECT i.item_id, i.owner_id, i.type, i.quantity, res.origin AS origin, r.status AS res_status
+     FROM items i
+     LEFT JOIN residents res ON res.resident_id = i.owner_id
+     LEFT JOIN residences r ON r.resident_id = i.owner_id
+     WHERE i.state = 'space' AND i.quantity > 0
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       AND (r.resident_id IS NULL OR res.origin = 'house' OR i.origin_ref IS NOT NULL)`,
+  );
+  for (const it of orphanSpaceItems) {
+    err('home_space_item_orphan', {
+      item_id: it.item_id,
+      owner_id: it.owner_id,
+      type: it.type,
+      quantity: it.quantity,
+      origin: it.origin,
+      res_status: it.res_status,
+    });
   }
 
   // 任何人不得停留在非本人活跃持有的私有住处内

@@ -232,6 +232,15 @@ export async function createIsolatedCityHarness(opts: IsolatedCityHarnessOptions
             : config.city.housing.enabled ||
               process.env.BOTGAME_CITY_HOUSING === '1' ||
               process.env.BOTGAME_CITY_HOUSING === 'true'),
+        houseDoor: {
+          enabled:
+            (opts.cityOverrides?.housing as { houseDoor?: { enabled?: boolean } } | undefined)?.houseDoor?.enabled ??
+            (opts.cityParams && 'housingHouseDoorEnabled' in opts.cityParams
+              ? Boolean(opts.cityParams.housingHouseDoorEnabled)
+              : config.city.housing.houseDoor.enabled ||
+                process.env.BOTGAME_CITY_HOUSE_DOOR === '1' ||
+                process.env.BOTGAME_CITY_HOUSE_DOOR === 'true'),
+        },
       },
       now: clock.now,
       rng: new SeededRng(`${config.seed ?? 'test'}:city:${bootSeq}`),

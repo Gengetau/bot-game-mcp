@@ -72,12 +72,15 @@ describe('bridge-v1.schema.json 本身', () => {
       'OwnerVenueCourse', 'OwnerVenueSlot', 'OwnerVenue', 'OwnerVenuesResponse',
       'OwnerReservationCreateRequest', 'OwnerReservationConfirmRequest', 'OwnerReservationCancelRequest', 'OwnerReservationActionRequest', 'OwnerReservationDetail',
       'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
+      'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
+      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload',
+      'ActionLook', 'ActionKnock', 'ActionLeaveNote',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    // 30 个原有接口 + 两个按请求号只读查单（外卖、送礼；回包丢失时内核对账用）
-    expect(endpoints.length).toBe(32);
+    // 32 个原有接口 + 2 个栖光馆门前 house/presence 接口（GET / POST）
+    expect(endpoints.length).toBe(34);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);
@@ -1084,5 +1087,62 @@ describe('反例：schema 不是什么都放过', () => {
     const missingBal = clone(ownerDatesSummary) as any;
     delete missingBal.owner_balance_yen;
     expectInvalid('OwnerDatesReconcileSummary', missingBal);
+
+    // V2.2 栖光馆门前：HousePresenceUpdateRequest / HousePresenceResponse / HouseInboxDoorKnockPayload / HouseInboxDoorNotePayload 正反例
+    const presReq = {
+      members: [{ actor_id: 'nia', at_home: true }],
+      quiet_until_ms: 1_796_374_800_000,
+      doorplate_note: '今天在家烤饼干',
+    };
+    expectValid('HousePresenceUpdateRequest', presReq);
+    expectValid('HousePresenceUpdateRequest', { members: [{ actor_id: 'nia', at_home: false }], quiet_until_ms: null });
+    expectInvalid('HousePresenceUpdateRequest', { members: [{ actor_id: 'nia', at_home: 'yes' }] });
+    expectInvalid('HousePresenceUpdateRequest', { members: [], doorplate_note: '字'.repeat(41) });
+    expectInvalid('HousePresenceUpdateRequest', { members: [], extra: true });
+
+    const presResp = {
+      enabled: true,
+      at_ms: 1_796_374_800_000,
+      members: [{ actor_id: 'nia', name: '妮娅', at_home: true, updated_at_ms: 1_796_374_800_000 }],
+      quiet_until_ms: null,
+      doorplate_note: '',
+    };
+    expectValid('HousePresenceResponse', presResp);
+    expectInvalid('HousePresenceResponse', { ...presResp, extra: 1 });
+
+    const knockPayload = {
+      event_id: 'dk_001',
+      handle: 'dk_001',
+      visitor_name: '访客甲',
+      place_id: 'hiyorizaka:seikokan-door',
+      place_name: '栖光馆门前',
+      quiet_hours: false,
+      untrusted: true,
+    };
+    expectValid('HouseInboxDoorKnockPayload', knockPayload);
+    // 外人载荷严禁带内部 resident_id / principal_id
+    expectInvalid('HouseInboxDoorKnockPayload', { ...knockPayload, resident_id: 'res_secret' });
+    expectInvalid('HouseInboxDoorKnockPayload', { ...knockPayload, principal_id: 'pr_secret' });
+
+    const notePayload = {
+      note_id: 'dn_001',
+      handle: 'dn_001',
+      visitor_name: '访客甲',
+      place_id: 'hiyorizaka:seikokan-door',
+      place_name: '栖光馆门前',
+      excerpt: '路过打个招呼',
+      body: '路过打个招呼',
+      untrusted: true,
+    };
+    expectValid('HouseInboxDoorNotePayload', notePayload);
+    expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, resident_id: 'res_secret' });
+    expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, principal_id: 'pr_secret' });
+    expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, body: '字'.repeat(121) });
+
+    // ActionLook / ActionKnock / ActionLeaveNote 正反例
+    expectValid('Action', { type: 'look', home: 'ryokogai:home:tomoshibi-201' });
+    expectValid('Action', { type: 'knock', home: 'ryokogai:home:tomoshibi-201' });
+    expectValid('Action', { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过问好' });
+    expectInvalid('Action', { type: 'leave_note', text: '' });
   });
 });
