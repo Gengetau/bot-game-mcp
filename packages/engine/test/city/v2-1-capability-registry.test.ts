@@ -134,7 +134,6 @@ const RESERVED_V2_CAPABILITIES: readonly CapabilityKind[] = [
   'commission_board',
   'consignment',
   'postbox',
-  'doorstep',
 ];
 
 // ───────────────────────── 新旧双实例对拍器 ─────────────────────────
@@ -439,13 +438,23 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 26 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all26 = [...ALL_24_ACTIONS, 'move_in', 'move_home'];
-    expect(ACTION_DEFS).toHaveLength(26);
-    expect(ACTION_REGISTRY.size).toBe(26);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all26].sort());
+  it('ACTION_REGISTRY 精确注册全部 32 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all32 = [
+      ...ALL_24_ACTIONS,
+      'move_in',
+      'move_home',
+      'place_item',
+      'remove_item',
+      'set_doorplate',
+      'look',
+      'knock',
+      'leave_note',
+    ];
+    expect(ACTION_DEFS).toHaveLength(32);
+    expect(ACTION_REGISTRY.size).toBe(32);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all32].sort());
 
-    for (const type of all26) {
+    for (const type of all32) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -472,6 +481,9 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     expect(getActionDef('start_table')!.needs).toBe('game_tables');
     expect(getActionDef('game_act')!.needs).toBe('game_tables');
     expect(getActionDef('auction_bid')!.needs).toBe('auction_house');
+    expect(getActionDef('look')!.needs).toBe('doorstep');
+    expect(getActionDef('knock')!.needs).toBe('doorstep');
+    expect(getActionDef('leave_note')!.needs).toBe('doorstep');
   });
 
   it('preflight 严格纯只读：不写库、不生成竞拍场次/订单/行程、不消耗随机源', () => {
@@ -529,7 +541,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
   });
 
   it('储物按 locker.scope 完全隔离：home 储物箱与 station 车站柜互不串线', () => {
-    const t = makeCity({ capabilityRegistry: { enabled: true } });
+    // 该用例专门验证住处开关关闭时 home 作用域走 V2.1 隔离分支（住处开启后的储物箱测试见 v2-2-housing-door.test.ts）
+    const t = makeCity({ capabilityRegistry: { enabled: true }, housing: { enabled: false } });
     const bot = t.bot('储物客', { entry: 'ryokogai:station', stay: true });
     const who = t.c.mustResident(bot.id);
     const ctx = { city: t.c, at: t.clock.t, visit: null, subject: who.resident_id };

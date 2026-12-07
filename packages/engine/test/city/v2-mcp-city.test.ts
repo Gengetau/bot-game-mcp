@@ -62,9 +62,10 @@ function makeInMemoryEnv(opts: {
   allowedAgents?: string[];
   dedicatedMcp?: boolean;
   cityParams?: Record<string, unknown>;
+  housing?: { enabled?: boolean; houseDoor?: { enabled?: boolean } };
   nowRef?: { current: number };
 } = {}) {
-  const t: CityTest = makeCity({ params: opts.cityParams });
+  const t: CityTest = makeCity({ params: opts.cityParams, ...(opts.housing ? { housing: opts.housing } : {}) });
   cleanups.push(() => t.c.close());
   const nowRef = opts.nowRef ?? { current: Date.UTC(2026, 10, 28, 10, 0, 0) };
   const manager = new GameManager({
@@ -160,7 +161,12 @@ async function waitCityReady(rt: Runtime): Promise<void> {
 
 describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、动态说明）', () => {
   it('/mcp/city 只注册 11 个城市工具、1 个资源和 1 个提示词，绝不暴露桌游/票据/管理工具', async () => {
-    const env = makeInMemoryEnv({ dedicatedMcp: true, cityParams: { tracesEnabled: false } });
+    // 明确关住处开关：V2.2 住宅区开启后邻里板会复用 leave_trace
+    const env = makeInMemoryEnv({
+      dedicatedMcp: true,
+      cityParams: { tracesEnabled: false },
+      housing: { enabled: false },
+    });
     const { client } = await env.connect(B, 'city');
 
     const { tools } = await client.listTools();

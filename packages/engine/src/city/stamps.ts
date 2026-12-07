@@ -54,7 +54,7 @@ export function recordCatalogActivation(c: CityService, at: number): void {
   const summary = {
     packs: MOUNTED_CONTENT_PACKS.map((p) => ({ pack_id: p.packId, version: p.version, district_id: p.district.id })),
     stations: STATIONS.length,
-    places: publicPlaces({ includeHousing: c.housingEffective }).length,
+    places: publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective }).length,
     stamps: STATION_STAMPS.length,
   };
   c.db.run(

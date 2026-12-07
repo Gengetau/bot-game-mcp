@@ -63,7 +63,9 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
   it('CITY_ACTION_DOCS 完整覆盖全部 CITY_ACTIONS 与 V2.2 住处动作且 go_home / leave_trace 归属与开关正确', () => {
     const docTypes = CITY_ACTION_DOCS.map((d) => d.type);
     expect(new Set(docTypes).size).toBe(docTypes.length);
-    expect([...docTypes].sort()).toEqual([...CITY_ACTIONS, 'move_in', 'move_home'].sort());
+    expect([...docTypes].sort()).toEqual(
+      [...CITY_ACTIONS, 'move_in', 'move_home', 'place_item', 'remove_item', 'set_doorplate', 'look', 'knock', 'leave_note'].sort(),
+    );
 
     const goHome = actionDocOf('go_home');
     expect(goHome).toBeDefined();

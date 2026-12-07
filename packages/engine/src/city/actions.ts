@@ -13,6 +13,7 @@ import { performViaRegistry } from './action-registry.js';
 import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, findGoodAtPlace, isCarryHome, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
+import { pruneHousingDoorData } from './housing-door.js';
 import {
   BRIDGE,
   SHOPS,
@@ -495,7 +496,12 @@ export function inspectSingleItem(c: CityService, r: CityResident, rawItemId: st
   const row = c.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ? AND quantity > 0', itemId);
   if (!row) throw new CityError('NOT_FOUND', '找不到这件物品，或你无权查看详情。', 'no_such_item');
 
-  const isMine = row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker');
+  const isOwnHomeSpace =
+    c.housingEffective &&
+    row.owner_id === r.resident_id &&
+    row.state === 'space' &&
+    !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE item_id = ?', row.item_id);
+  const isMine = (row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker')) || isOwnHomeSpace;
   const atHereCorner =
     Boolean(r.place_id && !r.trip_id) &&
     (row.state === 'shelf' || row.state === 'drift') &&
@@ -1190,6 +1196,8 @@ export function installActions(c: CityService): void {
     c.db.run('DELETE FROM chat_audience WHERE message_id IN (SELECT message_id FROM chat_messages WHERE sent_at <= ?)', cut);
     c.db.run('DELETE FROM chat_messages WHERE sent_at <= ?', cut);
     pruneTraces(c, now);
+    // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
+    if (c.housingEffective) pruneHousingDoorData(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));
