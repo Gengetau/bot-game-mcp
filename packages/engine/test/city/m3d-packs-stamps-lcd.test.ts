@@ -165,7 +165,7 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
     expect(verRow).toBeDefined();
     expect(JSON.parse(verRow!.summary_json)).toMatchObject({
       stations: 3,
-      places: t.c.housingEffective ? 39 : 35,
+      places: 35 + (t.c.housingEffective ? 4 : 0) + (t.c.houseDoorEffective ? 1 : 0),
       stamps: 3,
     });
   });

@@ -36,6 +36,8 @@ export const MAX_FLYLEAF_NOTE_CHARS = 50;
 
 /** 小屋门口：交接点（规格 3.1）。不公开。 */
 export const HOUSE_ENTRANCE = 'hiyorizaka:ai-house:entrance';
+/** 栖光馆门前：日和坂坂上与小屋相邻的门前节点，受子开关 city.housing.houseDoor.enabled 控制（默认关）。 */
+export const HOUSE_DOOR = 'hiyorizaka:seikokan-door';
 /** 日和坂站：一日游与过夜进出城的车站交接点。 */
 export const HOUSE_STATION = 'hiyorizaka:station';
 
@@ -622,6 +624,8 @@ export interface Place {
   roomNumber?: number;
   /** 若为住宅区公开街口（residentialHub），标识所属住宅区编号（开关关闭时对公开列表与寻路隐身） */
   residentialDistrict?: ResidentialDistrictId;
+  /** 若为栖光馆门前节点，受独立子开关 city.housing.houseDoor.enabled 控制（默认关） */
+  houseDoor?: boolean;
   /** 若为私有住处（hidden: true），绑定所属住宅区公开街口地点编号 */
   residentialHub?: string;
   /** 若为私有住处，附带门牌、楼层、窗景与上下楼分钟元数据 */
@@ -1779,8 +1783,11 @@ function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
       rain: 'notice',
       goods: [],
       residentialDistrict: d.id,
-      capabilities: [],
-      actions: BASE_ACTIONS,
+      capabilities: [
+        { kind: 'doorstep', target: 'residential_hub' },
+        { kind: 'trace_spot', label: '邻里板' },
+      ],
+      actions: [...BASE_ACTIONS, 'look', 'knock', 'leave_note'],
       blurb: d.hubBlurb,
       source: 'fictional',
       fictional: true,
@@ -1801,8 +1808,8 @@ function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
         goods: [],
         residentialHub: d.hubPlaceId,
         homeSpec: u,
-        capabilities: [],
-        actions: ['say', 'travel', 'consume', 'read_item', 'inspect_item'],
+        capabilities: [{ kind: 'locker', scope: 'home' }],
+        actions: ['travel', 'store_locker', 'take_locker', 'place_item', 'remove_item', 'set_doorplate', 'consume', 'read_item', 'inspect_item'],
         blurb: `${u.doorplate}（${u.floor} 楼），窗外可见${u.windowView}。`,
         source: 'fictional',
         fictional: true,
@@ -1812,6 +1819,28 @@ function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
   }
   return { hubs, homes };
 }
+
+/** 栖光馆门前（V2.2 2/2）：与坂上街口相邻，屋内归小屋内核，门前归城市并受 city.housing.houseDoor.enabled 子开关门控。 */
+export const HOUSE_DOOR_PLACE: Place = {
+  id: HOUSE_DOOR,
+  area: 'hiyorizaka',
+  neighborhood: 'hiyorizaka:residential',
+  name: '栖光馆门前',
+  type: 'plaza',
+  indoor: false,
+  hours: null,
+  capacity: 20,
+  station: 'st:hiyorizaka',
+  walkMinutes: 12,
+  rain: 'notice',
+  goods: [],
+  houseDoor: true,
+  capabilities: [{ kind: 'doorstep', target: 'house' }],
+  actions: [...BASE_ACTIONS, 'look', 'knock', 'leave_note'],
+  blurb: '坂上老洋房「栖光馆」的木栅门前，和坂上街口相邻；门旁挂着门牌与便签板，访客可以在此看门牌、敲门或留一张便签。',
+  source: 'fictional',
+  fictional: true,
+};
 
 const RESIDENTIAL_BUILT = buildResidentialPlaces();
 /** 四片住宅区的公开街口节点（开关关闭时对公开视图与常规寻路隐身）。 */
@@ -1829,6 +1858,7 @@ export const PLACES: readonly Place[] = [
   ...RAW_PLACES,
   ...buildPrivateRoomPlaces(RAW_PLACES),
   ...RESIDENTIAL_HUB_PLACES,
+  HOUSE_DOOR_PLACE,
   ...HOME_PLACES,
 ];
 
@@ -1911,6 +1941,15 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:library', minutes: 7 },
   { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:cafe', minutes: 8 },
   { a: 'hiyorizaka:sakaue', b: 'hiyorizaka:kawabe', minutes: 8 },
+  // ── 栖光馆门前步行近路（与坂上街口相邻） ──
+  { a: HOUSE_DOOR, b: 'hiyorizaka:sakaue', minutes: 1 },
+  { a: HOUSE_DOOR, b: HOUSE_ENTRANCE, minutes: 1 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:konbini', minutes: 4 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:sento', minutes: 4 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:supermarket', minutes: 6 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:park', minutes: 7 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:library', minutes: 6 },
+  { a: HOUSE_DOOR, b: 'hiyorizaka:cafe', minutes: 8 },
   // ── 河畔（柳巷长屋）街口步行近路 ──
   { a: 'hiyorizaka:kawabe', b: HOUSE_ENTRANCE, minutes: 8 },
   { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:fukogawa-riverbank', minutes: 3 },
@@ -2001,16 +2040,23 @@ export const residentialDistrictByHub = (hubPlaceId: string): ResidentialDistric
 export const homePlace = (id: string): Place | undefined => HOME_PLACE_BY_ID.get(id);
 export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpec);
 export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
+export const isHouseDoor = (p: Place | undefined): boolean => Boolean(p?.houseDoor);
 
-/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口以保证关开关时现状逐字节不变；includeHousing=true 时纳入四片住宅区街口。 */
-export const publicPlace = (id: string, opts?: { includeHousing?: boolean }): Place | undefined => {
+/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口与栖光馆门前以保证关开关时现状逐字节不变。 */
+export const publicPlace = (id: string, opts?: { includeHousing?: boolean; includeHouseDoor?: boolean }): Place | undefined => {
   const p = PLACE_BY_ID.get(id);
   if (!p || p.hidden) return undefined;
   if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
+  if (p.houseDoor && opts?.includeHouseDoor !== true) return undefined;
   return p;
 };
-export const publicPlaces = (opts?: { includeHousing?: boolean }): Place[] =>
-  PLACES.filter((p) => !p.hidden && (opts?.includeHousing === true || !p.residentialDistrict));
+export const publicPlaces = (opts?: { includeHousing?: boolean; includeHouseDoor?: boolean }): Place[] =>
+  PLACES.filter(
+    (p) =>
+      !p.hidden &&
+      (opts?.includeHousing === true || !p.residentialDistrict) &&
+      (opts?.includeHouseDoor === true || !p.houseDoor),
+  );
 
 /** 地点声明的能力列表（纯函数；未定义地点返回空数组）。 */
 export const placeCapabilities = (p: Place | undefined): readonly Capability[] => (p ? p.capabilities : []);
@@ -2035,12 +2081,15 @@ export function placeHasAnyCapability(p: Place | undefined, kinds: CapabilityKin
   return typeof kinds === 'string' ? placeHasCapability(p, kinds) : kinds.some((k) => placeHasCapability(p, k));
 }
 
-/** 查找目录中全部声明了指定能力的地点（含对应能力载荷）。 */
+/** 查找目录中全部声明了指定能力的地点（默认不含住宅区/私有住处/栖光馆门前，避免关开关时污染既有留痕与能力枚举）。 */
 export function placesWithCapability<K extends CapabilityKind>(
   kind: K,
+  opts?: { includeHousing?: boolean; includeHouseDoor?: boolean },
 ): Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> {
   const out: Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> = [];
   for (const p of PLACES) {
+    if ((p.residentialDistrict || p.homeSpec) && opts?.includeHousing !== true) continue;
+    if (p.houseDoor && opts?.includeHouseDoor !== true) continue;
     const cap = findCapability(p, kind);
     if (cap) out.push({ place: p, capability: cap });
   }
@@ -2480,6 +2529,11 @@ export function validateCatalog(): string[] {
               problems.push(`地点 ${p.id} 的 game_tables.games 必须是非空游戏列表`);
             }
             break;
+          case 'doorstep':
+            if (cap.target !== 'house' && cap.target !== 'residential_hub') {
+              problems.push(`地点 ${p.id} 的 doorstep.target 不合法：${String(cap.target)}`);
+            }
+            break;
           default:
             break;
         }
@@ -2519,6 +2573,14 @@ export function validateCatalog(): string[] {
     problems.push('日和坂站交接点必须存在且为车站');
   }
   if (!PLACE_BY_ID.get(HOUSE_ENTRANCE)?.hidden) problems.push('小屋门口必须是不公开的节点');
+  const hd = PLACE_BY_ID.get(HOUSE_DOOR);
+  if (!hd || hd.hidden || !hd.houseDoor || findCapability(hd, 'doorstep')?.target !== 'house') {
+    problems.push('栖光馆门前节点缺失或未正确声明 houseDoor 与 doorstep(house) 能力');
+  }
+  const rDoorSakaue = planRoute(HOUSE_DOOR, 'hiyorizaka:sakaue');
+  if (!rDoorSakaue || rDoorSakaue.minutes !== 1 || rDoorSakaue.fareYen !== 0) {
+    problems.push('栖光馆门前与坂上街口之间必须 1 分钟步行直连');
+  }
   // 住宅区与私有住处目录自检：四片区、唯一门牌、楼层与上下楼耗时、街口寻路可达
   dup(RESIDENTIAL_DISTRICTS.map((d) => d.id), '住宅区');
   dup(RESIDENTIAL_DISTRICTS.map((d) => d.buildingId), '住宅楼');

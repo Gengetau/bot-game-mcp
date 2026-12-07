@@ -30,6 +30,7 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
+import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door.js';
 import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
@@ -568,6 +569,14 @@ export function startTrip(
     const others = c.presentAt(fromId).filter((x) => x.resident_id !== r.resident_id);
     c.emitTo(others.map((x) => x.resident_id), 'left', { who: card(r), place: fromId }, at);
   }
+  // 室友从栖光馆交接点出发：仅向此刻在栖光馆门前与坂上街口的人投一行，不进全城公开事件
+  if (r.origin === 'house' && fromId === HOUSE_ENTRANCE) {
+    notifyHouseDoorPassage(c, r, 'out', at);
+  }
+  // 非匿名住户从所属住宅区街口直接上楼回家：向此刻在街口的人投「回来了」（匿名住户静默）
+  if (purpose === 'go_home' && place(toId)?.homeSpec?.hubPlaceId === fromId) {
+    notifyNeighborHubPassage(c, r, fromId, 'home', at);
+  }
   const trip = c.db.get<TripRow & Row>('SELECT * FROM trips WHERE trip_id = ?', tripId)!;
   if (visit) {
     progress(c, visit, fromId === HOUSE_ENTRANCE ? 'departed' : 'left_place', at, { place: fromId, to: toId, eta_ms: t, purpose });
@@ -673,7 +682,14 @@ export function installTrips(c: CityService): void {
 
     if (!last) {
       if (visit) progress(c, visit, 'arrived_station', at, { place: leg.to });
-      c.emitTo([trip.resident_id], 'trip_progress', { trip_id: trip.trip_id, at_place: leg.to, next: legs[n + 1] }, at);
+      const nextLeg = legs[n + 1];
+      // 非匿名住户途经所属住宅区街口（回自己家或刚下楼出门）：仅向此刻在街口的人投一行，不进全城公开事件
+      if (nextLeg && place(nextLeg.to)?.homeSpec?.hubPlaceId === leg.to) {
+        notifyNeighborHubPassage(c, c.mustResident(trip.resident_id), leg.to, 'home', at);
+      } else if (place(leg.from)?.homeSpec?.hubPlaceId === leg.to) {
+        notifyNeighborHubPassage(c, c.mustResident(trip.resident_id), leg.to, 'out', at);
+      }
+      c.emitTo([trip.resident_id], 'trip_progress', { trip_id: trip.trip_id, at_place: leg.to, next: nextLeg }, at);
       beginLeg(c, trip, legs, n + 1, visit);
       return;
     }
@@ -712,11 +728,17 @@ export function installTrips(c: CityService): void {
     }
     for (const fn of c.hooks.arrivePlace) fn(r.resident_id, arriveAt, at);
     announceArrival(c, r, arriveAt, at);
+    if (place(trip.from_place)?.homeSpec?.hubPlaceId === arriveAt) {
+      notifyNeighborHubPassage(c, r, arriveAt, 'out', at);
+    }
     c.emitTo([r.resident_id], 'you_arrived', { trip_id: trip.trip_id, place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) }, at);
     if (!visit) return;
     progress(c, visit, 'arrived_place', at, { place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) });
     if (trip.purpose === 'return') {
-      if (arriveAt === HOUSE_ENTRANCE) settle(c, visit, at);
+      if (arriveAt === HOUSE_ENTRANCE) {
+        notifyHouseDoorPassage(c, r, 'home', at);
+        settle(c, visit, at);
+      }
       return;
     }
     const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
@@ -789,6 +811,7 @@ function completeMissedLastTrainReturn(
     place: HOUSE_ENTRANCE,
     reason: 'missed_last_train',
   });
+  notifyHouseDoorPassage(c, r, 'home', at);
   settle(c, freshVisit, at, {
     extraNotes: [MISSED_LAST_TRAIN_NOTE],
   });

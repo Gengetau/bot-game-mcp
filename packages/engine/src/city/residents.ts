@@ -647,7 +647,7 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
   );
   c.cancelJob(`pres:${r.resident_id}`);
   for (const fn of c.hooks.departPlace) fn(r.resident_id, r.place_id, bumpEpoch ? 'left_city' : 'presence_expire', at);
-  if (r.place_id && publicPlace(r.place_id, { includeHousing: c.housingEffective })) {
+  if (r.place_id && publicPlace(r.place_id, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })) {
     c.emitTo(c.presentAt(r.place_id).filter((x) => x.resident_id !== r.resident_id).map((x) => x.resident_id), 'left', { who: card(r), place: r.place_id }, at);
   }
   // 居民离城后刷新 30 天空置封存检查计划（无活跃住处且关开关时为空操作）

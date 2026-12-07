@@ -79,6 +79,8 @@ export const cityParamsSchema = z.object({
   capabilityRegistryEnabled: z.boolean().default(false),
   /** 住宅区与住处开关（供测试/参数覆盖；生产配置以 city.housing.enabled 为准，须同时开启 capabilityRegistryEnabled 才生效，默认关） */
   housingEnabled: z.boolean().default(false),
+  /** 栖光馆门前独立子开关（供测试/参数覆盖；生产配置以 city.housing.houseDoor.enabled 为准，须同时开启 housingEnabled 与 capabilityRegistryEnabled 才生效，默认关） */
+  housingHouseDoorEnabled: z.boolean().default(false),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */
@@ -87,6 +89,21 @@ export const cityParamsSchema = z.object({
   housingSealAfterMs: z.number().int().min(60_000).default(30 * 24 * 3600_000),
   /** 空置封存巡检作业周期（毫秒），默认每 6 小时检查一次 */
   housingSealCheckIntervalMs: z.number().int().min(60_000).default(6 * 3600_000),
+  /** 家里储物箱最多存放条目数（比车站柜大、免费且不过期） */
+  maxHomeBoxEntries: z.number().int().min(1).default(100),
+  /** 家里储物箱累计物品总件数上限 */
+  maxHomeBoxQty: z.number().int().min(1).default(1000),
+  /** 门前敲门：每位访客对同一户每小时 / 每天上限 */
+  doorKnockVisitorHourly: z.number().int().min(1).default(3),
+  doorKnockVisitorDaily: z.number().int().min(1).default(10),
+  /** 门前敲门：普通住户每户每天接收上限 / 栖光馆每天接收上限 */
+  doorKnockHomeDaily: z.number().int().min(1).default(20),
+  doorKnockHouseDaily: z.number().int().min(1).default(40),
+  /** 门前便签：每位访客每天上限 / 普通住户每户每天上限 / 栖光馆每天上限 / 便签板最大存量 */
+  doorNoteVisitorDaily: z.number().int().min(1).default(3),
+  doorNoteHomeDaily: z.number().int().min(1).default(10),
+  doorNoteHouseDaily: z.number().int().min(1).default(20),
+  doorNoteMaxBoard: z.number().int().min(1).default(50),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

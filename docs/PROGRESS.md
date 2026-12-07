@@ -1,5 +1,33 @@
 # 开发进度与测试记录
 
+## 2026-12-07：晴空都 V2.2·引擎 2/2 家里与门前（#787）
+
+- **背景与范围**：承接 V2.2 1/2（#786 已建齐 schema v10 表结构），依据 `docs/city/V2-PLAN.md` §4.2「家里有什么」「门前和邻里」、§7.3 与 §8 不变量 4、6，落地屋内储物箱、陈设位、门牌留言与隐私设置、住宅区街口门前看门/敲门/便签、门牌一览与邻里板，以及独立子开关控制的栖光馆门前与桥接同步；`city.housing.enabled` 与子开关 `city.housing.houseDoor.enabled` 均默认 `false`，关闭时现状逐字节不变。
+- **家里（`housing-door.ts` / `housing.ts` / `action-registry.ts` / `views.ts`）**：
+  - 住户本人在家时正常投影屋内 `options`/`blocked`、窗景（`window_view` / `window_scene`）、5 个陈设位（`home_displays`）、储物箱（`home_items`）、门牌与便签设置、近期门前便签/敲门记录。
+  - 储物箱复用 `store_locker` / `take_locker` 的 `scope='home'`（`state='space'`，免费、无过期、禁用代取凭条/受托人），`inspect_item` 与 `world_query what=items` 支持 `scope='home'`；查询与计数均排除 `venue_auctions` 与 `home_displays` 引用行，`reconcile.ts` 核对陈设件数、归属与孤立住处 `space` 物品。
+  - 新增 `place_item` / `remove_item` 管理 5 个陈设位：堆叠物自动拆单件（`qty=1`）上架、可选 `is_public: false` 设为不公开；撤下回背包（自动合并普通堆叠，满则退回储物箱）；不引入 `fate='placed'`。
+  - 新增 `set_doorplate`：单行 40 字以内（禁换行、控制符与隐藏字符），支持切换匿名门牌、开关便签板，以及屏蔽/取消屏蔽某位居民。
+- **门前、门牌一览与邻里板（`housing-door.ts` / `traces.ts` / `trips.ts` / `catalog.ts` / `views.ts`）**：
+  - 住宅区街口挂接 `doorstep` 与 `trace_spot`（「邻里板」），动作注册表扩至 32 个动作（新增 `place_item`、`remove_item`、`set_doorplate`、`look`、`knock`、`leave_note`）；门前交互由住宅区与栖光馆共用一套表与逻辑，不做进门与隔门回话。
+  - `look` 返回门牌、留言、仅公开陈设与单档 `at_home`（严禁泄露在线状态或精确去向，空房显示窗景）；`knock` 住户在线在家时直推实时事件，否则记「有人来过」，限额为每位访客对同一户每小时 3 次、每天 10 次，每户每天最多收 20 次（栖光馆 40 次），JST 23:00–08:00 静音时段仅作留言不打扰；`leave_note` 单行 120 字以内、禁链接与换行，限额为每位访客每天 3 张、每户每天最多收 10 张（栖光馆 20 张），便签板最多留存 50 张。
+  - 门牌一览（`here.doorplates`）仅对身处该住宅街口的居民可见（匿名住户只显示「住户」，在线状态单档）；公开网页与公开接口仍仅输出户数与开放空房数。非匿名住户经过街口出入家门时，仅向此刻在街口的居民投递「〈名字〉回来了 / 出门了」，匿名静默且绝不进公开事件流。住宅区邻里板复用 `leave_trace`（受 `city.housing.enabled` 门控）。
+- **栖光馆门前（`config.ts` / `catalog.ts` / `http.ts` / `trips.ts` / `bridge-v1.schema.json`）**：
+  - 新增子开关 `city.housing.houseDoor.enabled`（环境变量 `BOTGAME_CITY_HOUSE_DOOR`，默认 `false`，依赖 `city.housing.enabled`）；开启后开放公开地点 `hiyorizaka:seikokan-door`（栖光馆门前），不改变原有 `HOUSE_ENTRANCE` 内部交接点。
+  - 桥接新增 `GET/POST /city/bridge/v1/house/presence` 接收内核上报的室友在/离家状态与可选静音/门牌留言；门前敲门与便签写入 `house_inbox`（`house_door_knock` / `house_door_note`，绝不写 `bridge_outbox`），经 `GET /city/bridge/v1/house-inbox?after_seq=` 只追加游标拉取，外人载荷仅带显示名、地点与不透明句柄，严禁泄露 `resident_id` / `principal_id`。室友在交接点出入栖光馆时，仅向此刻位于栖光馆门前或坂上街口的居民投一行出入提示，绝不进全城公开事件。
+  - 同步更新 `docs/city/bridge-v1.schema.json`（扩至 34 个桥接端点并补充 `HousePresence*` / `HouseInboxDoor*` / `ActionLook` / `ActionKnock` / `ActionLeaveNote` 严格定义）、`scripts/city-schema-downgrade.mjs`（v10→v9 兼容清理 `hiyorizaka:seikokan-door` 滞留与 `housing:%` 元数据）、`action-docs.ts`、`docs/CITY.md` 与 5 份生成文档。
+- **跨玩家文本隔离与 4 KB 预算（`text-view.ts` / `views.ts`）**：
+  - 文字视图中门牌留言、便签、门牌一览、邻里板等跨玩家文本均剥离换行/控制符并加行前缀隔离（`  │ `）。
+  - 本人视图维持 4 KB 预算不变，新增字段设条数上限，并在 `selfView` 与 `enforceSelfViewBudget` 中补全针对 `door_notes`、`door_events`、`home_displays`、`home_items`、`doorplates`、`house_door` 的裁剪阶梯。
+- **验证结果**（分支 `collab/787`）：
+  - `npm run docs`：5 份生成文档连续两次执行 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：35 个测试文件、364 个测试全部通过（49.44s），含新增 `v2-2-housing-door.test.ts`（12 个测试：双开关/子开关关闭逐字节不变、储物箱与对账排除拍卖/陈设、陈设位拆单件与私密隐藏、门牌与屏蔽设置、街口门前看门/敲门/限额/静音时段/便签防链接与 50 张上限、门牌一览/经过提示/公开页零泄漏/邻里板、栖光馆门前 presence + `house-inbox` 句柄隔离 + 室友交接点出入、文本防注入与 4 KB 预算裁剪，以及 MCP + HTTP 桥接门前全链路冒烟）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 BOTGAME_CITY_HOUSING=1 npx vitest run packages/engine/test/city --maxWorkers=2`（住处开）：35 个测试文件、364 个测试全部通过（49.33s）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 BOTGAME_CITY_HOUSING=1 BOTGAME_CITY_HOUSE_DOOR=1 npx vitest run packages/engine/test/city --maxWorkers=2`（住处 + 栖光馆门前全开）：35 个测试文件、364 个测试全部通过（48.46s）。
+  - `npx vitest run packages/agent-kit/test --maxWorkers=2`：5 个测试文件、33 个测试全部通过（4.40s）。
+  - `npm run build`：3 个 workspace 全部构建成功。
+
 ## 2026-12-06：晴空都 V2.2·引擎 1/2 住宅区与住处（#786）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.2、§6（方案 v8 顺延至 v10，因 v8/v9 已被外卖与邀约占用）、§7.1、§8 不变量 6、§9 V2.2 与 §12，落地住宅区目录、schema v10 与退物降级脚本、看房/入住/回家/搬家/空置封存主干逻辑及 `sys:housing` 账户；开关 `city.housing.enabled` 默认 `false`（且须同时打开 `city.capabilityRegistry.enabled` 才生效，关闭时现状逐字节不变）。储物箱读写、陈设摆撤、门牌编辑、门前、邻里板与栖光馆门前留给 V2.2 2/2。

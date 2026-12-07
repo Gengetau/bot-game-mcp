@@ -59,6 +59,7 @@ const RESIDENTIAL_HUB_PLACE_IDS = [
   'kumominato:terrace-south',
   'hiyorizaka:sakaue',
   'hiyorizaka:kawabe',
+  'hiyorizaka:seikokan-door',
 ];
 
 function stationForPlace(placeId) {
@@ -454,7 +455,8 @@ function executeV10ToV9Downgrade(db, args) {
     );
   }
 
-  // 7) 删除 v10 新增五表（house_inbox 为 v8 既有表，严禁删除）并回拨版本号至 9
+  // 7) 清理住宅相关 meta 键、删除 v10 新增五表（house_inbox 为 v8 既有表，严禁删除）并回拨版本号至 9
+  db.prepare("DELETE FROM meta WHERE key LIKE 'housing:%'").run();
   db.exec(`
     DROP TABLE IF EXISTS home_displays;
     DROP TABLE IF EXISTS door_notes;

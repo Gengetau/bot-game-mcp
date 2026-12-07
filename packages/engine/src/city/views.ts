@@ -46,12 +46,17 @@ import {
 import { CityError, cityBadRequest } from './errors.js';
 import {
   activeResidenceOf,
-  countHomeBoxItems,
-  countHomeDisplayItems,
   publicResidentialSummary,
   residenceViewFor,
   welcomeHousingSummary,
 } from './housing.js';
+import {
+  formatHomeBoxItemSummary,
+  homeBoxItems,
+  projectHomeSceneExtras,
+  projectHouseDoorBoard,
+  projectHubDoorplates,
+} from './housing-door.js';
 import {
   activeLockerDepositsBySender,
   activeLockerDepositsForRecipient,
@@ -117,7 +122,7 @@ const normPlaceName = (raw: string): string =>
  */
 export function resolvePublicPlaceInput(
   raw: string,
-  opts?: { includeHousing?: boolean },
+  opts?: { includeHousing?: boolean; includeHouseDoor?: boolean },
 ): { place: Place; matchedByName: boolean } | { ambiguous: Place[] } | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
@@ -161,7 +166,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   if (!r.in_city) return [];
   if (trip) {
     const destName =
-      publicPlace(trip.to_place, { includeHousing: c.housingEffective })?.name ??
+      publicPlace(trip.to_place, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })?.name ??
       homePlace(trip.to_place)?.homeSpec?.doorplate ??
       '目的地';
     return [
@@ -208,7 +213,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   let closedTransitUntil: number | undefined;
   const closedExits: CityBlocker[] = [];
 
-  for (const x of publicPlaces({ includeHousing: c.housingEffective })) {
+  for (const x of publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })) {
     if (x.id === here.id) continue;
     if (x.area !== here.area && !(x.type === 'station' && area(x.area)?.openness !== 'cataloged')) continue;
     const route = planRoute(here.id, x.id);
@@ -367,20 +372,31 @@ export function utf8Bytes(val: unknown): number {
   return Buffer.byteLength(JSON.stringify(val), 'utf8');
 }
 
-/** 按需分页查询本人随身背包（held）或个人储物柜（locker）的摘要列表，保证单次响应 <= maxBytes。 */
+/** 按需分页查询本人随身背包（held）、车站储物柜（locker）或家里储物箱（home）的摘要列表，保证单次响应 <= maxBytes。 */
 export function cityItemsPage(
   c: CityService,
   r: CityResident,
-  scope: 'held' | 'locker',
+  scope: 'held' | 'locker' | 'home',
   offset: number,
   limit: number,
   maxBytes = MAX_SELF_VIEW_BYTES,
 ): Record<string, unknown> {
-  const rows = scope === 'locker' ? lockerItems(c, r.resident_id) : heldItems(c, r.resident_id);
+  const rows =
+    scope === 'locker'
+      ? lockerItems(c, r.resident_id)
+      : scope === 'home'
+        ? homeBoxItems(c, r.resident_id)
+        : heldItems(c, r.resident_id);
   const clampedOffset = Math.min(Math.max(0, offset), rows.length);
   const page = rows
     .slice(clampedOffset, clampedOffset + limit)
-    .map((i) => (scope === 'locker' ? formatLockerItemSummary(i) : formatHeldItemSummary(i, r)));
+    .map((i) =>
+      scope === 'locker'
+        ? formatLockerItemSummary(i)
+        : scope === 'home'
+          ? formatHomeBoxItemSummary(i)
+          : formatHeldItemSummary(i, r),
+    );
   const makeOut = () => {
     const end = clampedOffset + page.length;
     const hasMore = end < rows.length;
@@ -415,7 +431,7 @@ export interface SelfViewOptions {
 export function publicCityView(c: CityService): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now);
-  const places = publicPlaces({ includeHousing: c.housingEffective });
+  const places = publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective });
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   return {
     world_id: c.worldId,
@@ -500,7 +516,9 @@ export function publicCityView(c: CityService): Record<string, unknown> {
 /** 城里此刻在公开地点的居民名录。 */
 export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; place: string }[] {
   const out: { id: string; name: string; bio?: string; place: string }[] = [];
-  for (const p of publicPlaces({ includeHousing: c.housingEffective })) for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
+  for (const p of publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })) {
+    for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
+  }
   return out;
 }
 
@@ -555,12 +573,18 @@ export function sceneView(
     includeTraces?: boolean;
     tracesCap?: number;
     dropActions?: boolean;
+    homeItemsCap?: number;
+    homeDisplaysCap?: number;
+    doorNotesCap?: number;
+    doorKnocksCap?: number;
+    blockedIdsCap?: number;
+    doorplatesCap?: number;
   } = {},
 ): Record<string, unknown> {
   const p = place(placeId)!;
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
   // CONTENT-PACK-SPEC §3.2：exits 只含当前街区公开地点 + 其他开放街区的代表车站（上限 <= 24），跨街区内部店铺仍可直接 travel 或 route 预览
-  const allExits = publicPlaces({ includeHousing: c.housingEffective })
+  const allExits = publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })
     .filter((x) => x.id !== placeId && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
     .map((x) => {
       const route = planRoute(placeId, x.id);
@@ -631,11 +655,18 @@ export function sceneView(
       };
     }
     if (p.homeSpec) {
-      // 不变量 6：私有住处仅对当前活跃住户本人投影门牌、楼层、窗景与出口，绝不对外公开或返空壳
+      // 不变量 6：私有住处仅对当前活跃住户本人投影门牌、楼层、窗景、陈设位、储物箱与门前便签/敲门，绝不对外公开或返空壳
       const owned = activeResidenceOf(c, viewer.resident_id);
       if (owned && owned.home_id === p.id) {
         const spec = p.homeSpec;
         const d = residentialDistrict(spec.districtId);
+        const homeExtras = projectHomeSceneExtras(c, viewer, owned, spec, at, {
+          ...(opts.homeItemsCap !== undefined ? { homeItemsCap: opts.homeItemsCap } : {}),
+          ...(opts.homeDisplaysCap !== undefined ? { homeDisplaysCap: opts.homeDisplaysCap } : {}),
+          ...(opts.doorNotesCap !== undefined ? { doorNotesCap: opts.doorNotesCap } : {}),
+          ...(opts.doorKnocksCap !== undefined ? { doorKnocksCap: opts.doorKnocksCap } : {}),
+          ...(opts.blockedIdsCap !== undefined ? { blockedIdsCap: opts.blockedIdsCap } : {}),
+        });
         return {
           place: {
             id: p.id,
@@ -653,8 +684,7 @@ export function sceneView(
           },
           people: [],
           goods: [],
-          home_box_count: countHomeBoxItems(c, viewer.resident_id),
-          home_displays_count: countHomeDisplayItems(c, viewer.resident_id),
+          ...homeExtras,
           exits,
           ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
           recent_chat: [],
@@ -695,11 +725,19 @@ export function sceneView(
   const events = opts.eventCap !== undefined ? allEvents.slice(0, Math.max(0, opts.eventCap)) : allEvents;
   const actions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
   const traces = projectPlaceTraces(c, viewer, placeId, at, opts.tracesCap ?? 3, opts.includeTraces);
+  // 门牌一览只给走到该住宅区街口的居民看（不进 publicCityView）；栖光馆门前仅子开关开启时投影现场门牌
+  const hubDoorplates =
+    p.residentialDistrict && c.housingEffective
+      ? projectHubDoorplates(c, p.residentialDistrict, opts.doorplatesCap ?? 8)
+      : null;
+  const houseDoorBoard = p.houseDoor && c.houseDoorEffective ? projectHouseDoorBoard(c, at) : null;
   return {
     place: {
       ...placeCard(c, p, at),
       ...(opts.compactPlace ? {} : { blurb: p.blurb }),
       ...(p.rain === 'notice' ? { rain_notice: '露天，下雨会淋到。' } : {}),
+      ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
+      ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     people,
     ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
@@ -707,6 +745,14 @@ export function sceneView(
     ...(goods.length < allGoods.length ? { goods_truncated: allGoods.length - goods.length } : {}),
     ...(books.length > 0 ? { books } : {}),
     ...(opts.dropActions ? {} : { actions }),
+    ...(hubDoorplates
+      ? {
+          doorplates: hubDoorplates.entries,
+          doorplates_total: hubDoorplates.total,
+          ...(hubDoorplates.truncated > 0 ? { doorplates_truncated: hubDoorplates.truncated } : {}),
+        }
+      : {}),
+    ...(houseDoorBoard ? { house_door: houseDoorBoard } : {}),
     exits,
     ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
     recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
@@ -737,7 +783,10 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
 /** 公开地点之间的路线、耗时与模拟票价试算（支持地点名；隐藏节点一律返回 404 no_such_place）。 */
 export function routePreview(c: CityService, fromRaw: string, toRaw: string): Record<string, unknown> {
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
-    const res = resolvePublicPlaceInput(raw, { includeHousing: c.housingEffective });
+    const res = resolvePublicPlaceInput(raw, {
+      includeHousing: c.housingEffective,
+      includeHouseDoor: c.houseDoorEffective,
+    });
     if (!res) throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
     if ('ambiguous' in res) {
       const candidates = res.ambiguous.map((p) => ({ id: p.id, name: p.name }));
@@ -1052,6 +1101,14 @@ export function selfView(
   let compactMeBio = false;
   let pendingCap: number | undefined;
   let compactNote = false;
+  const atPrivateHome = Boolean(herePlaceObj?.homeSpec);
+  const atResHub = Boolean(herePlaceObj?.residentialDistrict && c.housingEffective);
+  let doorKnocksCap = 3;
+  let doorNotesCap = 5;
+  let doorplatesCap = 8;
+  let homeItemsCap = 8;
+  let homeDisplaysCap = 5;
+  let blockedIdsCap = 10;
 
   const build = (): Record<string, unknown> => {
     const rawItems = allItems.slice(itemOffset, itemOffset + itemCap);
@@ -1140,6 +1197,10 @@ export function selfView(
               ...(opts.includeTraces !== undefined ? { includeTraces: opts.includeTraces } : {}),
               tracesCap,
               ...(dropHereActions ? { dropActions: true } : {}),
+              ...(atPrivateHome
+                ? { homeItemsCap, homeDisplaysCap, doorNotesCap, doorKnocksCap, blockedIdsCap }
+                : {}),
+              ...(atResHub ? { doorplatesCap } : {}),
             })
           : null,
       ...(visit ? { visit: visitBrief(c, visit, r) } : {}),
@@ -1187,6 +1248,16 @@ export function selfView(
       compactNote = true;
     } else if (useCapRegistry && tracesCap > 1) {
       tracesCap = 1;
+    } else if (atPrivateHome && doorKnocksCap > 1) {
+      doorKnocksCap = 1;
+    } else if (atPrivateHome && doorNotesCap > 2) {
+      doorNotesCap = Math.max(2, doorNotesCap - 1);
+    } else if (atResHub && doorplatesCap > 4) {
+      doorplatesCap = Math.max(4, doorplatesCap - 2);
+    } else if (atPrivateHome && blockedIdsCap > 3) {
+      blockedIdsCap = 3;
+    } else if (atPrivateHome && homeItemsCap > 4) {
+      homeItemsCap = Math.max(4, homeItemsCap - 2);
     } else if (useCapRegistry && exitCap > (inVenueTable ? 2 : indent > 0 ? 7 : 4)) {
       const targetExitCap = inVenueTable ? 2 : indent > 0 ? 7 : 4;
       exitCap = Math.max(targetExitCap, exitCap - 2);
@@ -1198,6 +1269,18 @@ export function selfView(
     } else if (useCapRegistry && blockedCap > 2) {
       // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
       blockedCap = Math.max(2, blockedCap - 2);
+    } else if (atPrivateHome && doorKnocksCap > 0) {
+      doorKnocksCap = 0;
+    } else if (atPrivateHome && doorNotesCap > 0) {
+      doorNotesCap--;
+    } else if (atResHub && doorplatesCap > 0) {
+      doorplatesCap--;
+    } else if (atPrivateHome && blockedIdsCap > 0) {
+      blockedIdsCap = 0;
+    } else if (atPrivateHome && homeItemsCap > 0) {
+      homeItemsCap = Math.max(0, homeItemsCap - 2);
+    } else if (atPrivateHome && homeDisplaysCap > 0) {
+      homeDisplaysCap = Math.max(0, homeDisplaysCap - 2);
     } else if (useCapRegistry && !dropOptionExamples && allOptions && allOptions.length > 0) {
       dropOptionExamples = true;
     } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {
@@ -1373,6 +1456,85 @@ export function enforceSelfViewBudget(
       here.traces = [];
       if (bytes(out) <= maxBytes) return out;
     }
+    // V2.2 家里与门前字段裁剪阶梯：先敲门流水 → 门前便签（先截短再逐条弹）→ 街口门牌一览（先去留言再逐条弹）→ 门牌屏蔽名单/留言 → 窗景句 → 储物箱与陈设列表（保留总数）
+    if (Array.isArray(here.recent_knocks) && here.recent_knocks.length > 0) {
+      while ((here.recent_knocks as unknown[]).length > 0 && bytes(out) > maxBytes) {
+        (here.recent_knocks as unknown[]).pop();
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.door_notes) && here.door_notes.length > 0) {
+      here.door_notes = (here.door_notes as Array<Record<string, unknown>>).map((n) => {
+        if (!n || typeof n !== 'object') return n;
+        const copy: Record<string, unknown> = { ...n };
+        if (typeof copy.body === 'string') copy.body = truncateBudgetChars(copy.body, 36);
+        return copy;
+      });
+      if (bytes(out) <= maxBytes) return out;
+      const totalNotes = typeof here.door_notes_total === 'number' ? here.door_notes_total : (here.door_notes as unknown[]).length;
+      while ((here.door_notes as unknown[]).length > 0 && bytes(out) > maxBytes) {
+        (here.door_notes as unknown[]).pop();
+        here.door_notes_truncated = Math.max(0, totalNotes - (here.door_notes as unknown[]).length);
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.doorplates) && here.doorplates.length > 0) {
+      here.doorplates = (here.doorplates as Array<Record<string, unknown>>).map((dp) => {
+        if (!dp || typeof dp !== 'object') return dp;
+        const copy: Record<string, unknown> = { ...dp };
+        delete copy.note;
+        delete copy.untrusted;
+        return copy;
+      });
+      if (bytes(out) <= maxBytes) return out;
+      const totalDp = typeof here.doorplates_total === 'number' ? here.doorplates_total : (here.doorplates as unknown[]).length;
+      while ((here.doorplates as unknown[]).length > 0 && bytes(out) > maxBytes) {
+        (here.doorplates as unknown[]).pop();
+        here.doorplates_truncated = Math.max(0, totalDp - (here.doorplates as unknown[]).length);
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (here.doorplate && typeof here.doorplate === 'object') {
+      const dpObj = here.doorplate as Record<string, unknown>;
+      if ('blocked_ids' in dpObj) {
+        delete dpObj.blocked_ids;
+        if (bytes(out) <= maxBytes) return out;
+      }
+      if (typeof dpObj.note === 'string' && dpObj.note.length > 16) {
+        dpObj.note = truncateBudgetChars(dpObj.note, 16);
+        if (bytes(out) <= maxBytes) return out;
+      }
+    }
+    if ('window_scene' in here) {
+      delete here.window_scene;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.home_items) && here.home_items.length > 0) {
+      const totalBox = typeof here.home_box_count === 'number' ? here.home_box_count : (here.home_items as unknown[]).length;
+      while ((here.home_items as unknown[]).length > 0 && bytes(out) > maxBytes) {
+        (here.home_items as unknown[]).pop();
+        here.home_items_truncated = Math.max(0, totalBox - (here.home_items as unknown[]).length);
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.home_displays) && here.home_displays.length > 0) {
+      while ((here.home_displays as unknown[]).length > 0 && bytes(out) > maxBytes) {
+        (here.home_displays as unknown[]).pop();
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (here.house_door && typeof here.house_door === 'object') {
+      const hd = here.house_door as Record<string, unknown>;
+      if ('doorplate_note' in hd) {
+        delete hd.doorplate_note;
+        delete hd.untrusted;
+        if (bytes(out) <= maxBytes) return out;
+      }
+      if (Array.isArray(hd.at_home_names) && hd.at_home_names.length > 0) {
+        hd.at_home_names = [];
+        if (bytes(out) <= maxBytes) return out;
+      }
+    }
     if (Array.isArray(here.exits) && here.exits.length > 0) {
       here.exits = [];
       if (bytes(out) <= maxBytes) return out;
@@ -1427,7 +1589,21 @@ export function enforceSelfViewBudget(
   }
 
   if (here) {
-    for (const k of ['events', 'recent_chat', 'traces', 'exits', 'people', 'goods', 'tables', 'auctions'] as const) {
+    for (const k of [
+      'events',
+      'recent_chat',
+      'traces',
+      'recent_knocks',
+      'door_notes',
+      'doorplates',
+      'home_items',
+      'home_displays',
+      'exits',
+      'people',
+      'goods',
+      'tables',
+      'auctions',
+    ] as const) {
       if (Array.isArray(here[k]) && (here[k] as unknown[]).length === 0) {
         delete here[k];
         if (bytes(out) <= maxBytes) return out;

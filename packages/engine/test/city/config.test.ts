@@ -42,6 +42,7 @@ describe('city 配置', () => {
         openDistricts: ['south-alley', 'terrace-south'],
         autoExpandThreshold: 0.7,
         openHighTierDistricts: [],
+        houseDoor: { enabled: false },
       },
       house: [],
       params: {},
@@ -80,6 +81,7 @@ describe('city 配置', () => {
       openDistricts: ['south-alley', 'terrace-south'],
       autoExpandThreshold: 0.7,
       openHighTierDistricts: [],
+      houseDoor: { enabled: false },
     });
     expect(
       load(
@@ -87,6 +89,7 @@ describe('city 配置', () => {
         {
           BOTGAME_CITY_HOUSING: '1',
           BOTGAME_CITY_HOUSING_OPEN_DISTRICTS: 'south-alley,terrace-south,sakaue',
+          BOTGAME_CITY_HOUSE_DOOR: '1',
         },
       ).city.housing,
     ).toEqual({
@@ -94,10 +97,12 @@ describe('city 配置', () => {
       openDistricts: ['south-alley', 'terrace-south', 'sakaue'],
       autoExpandThreshold: 0.7,
       openHighTierDistricts: [],
+      houseDoor: { enabled: true },
     });
     expect(
-      load({ city: { housing: { enabled: true } } }, { BOTGAME_CITY_HOUSING: '0' }).city.housing.enabled,
-    ).toBe(false);
+      load({ city: { housing: { enabled: true, houseDoor: { enabled: true } } } }, { BOTGAME_CITY_HOUSING: '0', BOTGAME_CITY_HOUSE_DOOR: '0' }).city
+        .housing,
+    ).toMatchObject({ enabled: false, houseDoor: { enabled: false } });
   });
 
   it('环境变量：开关、数据库路径、桥接密钥、城市专用入口与公网 MCP 地址', () => {

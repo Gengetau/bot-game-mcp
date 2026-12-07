@@ -1103,7 +1103,10 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       items.push({ ref, kernel: { kind: String(kernel.kind), item: String(kernel.item) }, qty: raw.qty, engine_type: engineType, ...(meta ? { meta } : {}) });
     }
     const plan = (body.plan ?? {}) as Record<string, unknown>;
-    const dest = typeof plan.destination === 'string' ? publicPlace(plan.destination) : undefined;
+    const dest =
+      typeof plan.destination === 'string'
+        ? publicPlace(plan.destination, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })
+        : undefined;
     if (!dest) throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
     if (!isInt(plan.start_at_ms) || !isInt(plan.return_by_ms) || plan.return_by_ms <= plan.start_at_ms || plan.return_by_ms <= now) {
       throw cityBadRequest('plan.start_at_ms / plan.return_by_ms 要是 UTC 毫秒整数，return_by 要晚于出发时间和现在。');

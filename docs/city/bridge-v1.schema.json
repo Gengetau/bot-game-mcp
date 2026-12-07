@@ -539,6 +539,36 @@
         "NOT_FOUND",
         "RATE_LIMITED"
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/house/presence",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HousePresenceResponse"
+      },
+      "errors": [
+        "UNAUTHENTICATED",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/house/presence",
+      "request": {
+        "$ref": "#/$defs/HousePresenceUpdateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HousePresenceResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
     }
   ],
   "$defs": {
@@ -1031,6 +1061,15 @@
         },
         {
           "$ref": "#/$defs/ActionDo"
+        },
+        {
+          "$ref": "#/$defs/ActionLook"
+        },
+        {
+          "$ref": "#/$defs/ActionKnock"
+        },
+        {
+          "$ref": "#/$defs/ActionLeaveNote"
         }
       ]
     },
@@ -1701,6 +1740,63 @@
         "type",
         "activity"
       ]
+    },
+    "ActionLook": {
+      "description": "在住宅区街口或栖光馆门前查看指定住处的门牌、门牌留言、公开陈设与是否在家（随 city.housing.enabled 开启）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "look"
+        },
+        "home": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "ActionKnock": {
+      "description": "在住宅区街口或栖光馆门前敲门（每访客每户 3 次/时、10 次/日；普通户 20 次/日、栖光馆 40 次/日；23:00–08:00 仅记来过）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "knock"
+        },
+        "home": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "ActionLeaveNote": {
+      "description": "在住宅区街口或栖光馆门前留一张便签（单行 1..120 字，无换行无链接；每访客每日 3 张，普通户 10 张/日、栖光馆 20 张/日，便签板最多存 50 张）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "leave_note"
+        },
+        "home": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
     },
     "Receipt": {
       "description": "桥接回执。永久保存；同一个 request_id + 同样内容重发返回原回执并带 replayed: true，内容不同返回 409 CONFLICT / request_conflict。state 是处理完之后访问的状态。",
@@ -5184,7 +5280,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，不受外卖或主人邀约开关影响；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，后续版本继续扩展其他 kind。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
       "type": "object",
       "properties": {
         "seq": {
@@ -5232,6 +5328,207 @@
         "items",
         "next_after_seq",
         "more"
+      ],
+      "additionalProperties": false
+    },
+    "HousePresenceMemberInput": {
+      "description": "POST /house/presence 单条室友在家状态上报项。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "at_home": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actor_id",
+        "at_home"
+      ],
+      "additionalProperties": false
+    },
+    "HousePresenceMemberState": {
+      "description": "GET/POST /house/presence 返回的单条室友在家状态。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "at_home": {
+          "type": "boolean"
+        },
+        "updated_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "actor_id",
+        "name",
+        "at_home",
+        "updated_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "HousePresenceUpdateRequest": {
+      "description": "POST /house/presence 请求体：内核上报谁在家，可选设置临时静默截止时刻 quiet_until_ms（毫秒时间戳或 null 清除）与栖光馆门牌留言 doorplate_note（单行 <=40 字）。子开关关闭时返回 409 CONFLICT / disabled。",
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HousePresenceMemberInput"
+          }
+        },
+        "quiet_until_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "doorplate_note": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "additionalProperties": false
+    },
+    "HousePresenceResponse": {
+      "description": "GET/POST /house/presence 响应：栖光馆谁在家与临时静默状态；子开关关闭时 GET 返回 enabled=false 空态。",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HousePresenceMemberState"
+          }
+        },
+        "quiet_until_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "doorplate_note": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "enabled",
+        "at_ms",
+        "members",
+        "quiet_until_ms",
+        "doorplate_note"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxDoorKnockPayload": {
+      "description": "house_inbox kind='house_door_knock' 载荷：外人仅带显示名、地点与不透明句柄，严禁带 resident_id / principal_id。",
+      "type": "object",
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visitor_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quiet_hours": {
+          "type": "boolean"
+        },
+        "untrusted": {
+          "const": true
+        }
+      },
+      "required": [
+        "event_id",
+        "handle",
+        "visitor_name",
+        "place_id",
+        "place_name",
+        "quiet_hours",
+        "untrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxDoorNotePayload": {
+      "description": "house_inbox kind='house_door_note' 载荷：外人仅带显示名、地点、便签文本与不透明句柄，严禁带 resident_id / principal_id。",
+      "type": "object",
+      "properties": {
+        "note_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visitor_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "untrusted": {
+          "const": true
+        }
+      },
+      "required": [
+        "note_id",
+        "handle",
+        "visitor_name",
+        "place_id",
+        "place_name",
+        "excerpt",
+        "body",
+        "untrusted"
       ],
       "additionalProperties": false
     },
