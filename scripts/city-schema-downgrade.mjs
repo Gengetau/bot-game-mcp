@@ -5,12 +5,13 @@
  * 约束：
  *  - --to 11：仅 v12 -> v11（V2.0f 到店点菜回退）。
  *    1) 门禁：PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在、
- *       不存在已结算且合计为 ¥0 的 at_table 邀约（v11 约束 total_yen > 0 无法对账零元结账）、
- *       且所有已结算 at_table 邀约的 settled_total_yen、total_yen 与 reservation_orders 实点合计一致；
+ *       所有已结算 at_table 邀约（含 ¥0 与非零）的 settled_total_yen、per_head_yen、total_yen 与 reservation_orders 实点合计一致，
+ *       且 ¥0 已结算邀约具备无非零分录的 owner_date_settle 账本凭证；
  *    2) 处理未结算 at_table 邀约（held/confirmed/kept）：按现行作废流程置 cancelled（cancel_by='system', cancel_reason='disabled'），
- *       取消关联定时作业、清出包间内主人并将仍在包间内的居民迁回餐厅大厅、向室友 house_inbox 追加 owner_date_void（结账前未扣款，无需退款分录）；
+ *       按本单解锁 accounts.held 中已保留餐费、取消关联定时作业、清出包间内主人并将仍在包间内的居民迁回餐厅大厅、向室友 house_inbox 追加 owner_date_void；
  *    3) 读取 reservation_orders 明细并删除 reservation_orders，重建 reservations_v11 恢复 v11 约束与索引
  *       （既有 course / menu 邀约原样保留；有实点明细的 at_table 折写为 v11 兼容 menu 行以维持对账平衡；
+ *       ¥0 已结算 at_table 不伪造非零金额，无损归档至 meta['owner_dates_v12_zero_settled_archive'] 并将零元账本凭证标为 kind='owner_date_settle_zero_v12'，重升 v12 时自动无损还原；
  *       零点菜的未结算/已取消/爽约 at_table 折写为 course='at_table' 占位行，不触发扣款），清理 meta['owner_dates_at_table_enabled'] 并回拨 PRAGMA user_version = 11。
  *  - --to 10：仅 v11 -> v10（V2.0e 邀约点菜回退）。
  *    1) 门禁：PRAGMA user_version === 11、reservations 含 v11 新增列（mode/menu_items_json/total_yen/per_head_yen）、
@@ -249,11 +250,14 @@ function atomicWriteFsync(targetPath, buf) {
   }
 }
 
+const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
+const ZERO_SETTLED_V12_LEDGER_KIND = 'owner_date_settle_zero_v12';
+
 /**
  * v12 -> v11 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
  *  1) 校验 PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在；
- *  2) 拒绝存在已结算且合计为 ¥0 的 at_table 邀约（v11 约束 total_yen > 0 无法对账零元结账）；
- *  3) 核对已结算 at_table 邀约的 settled_total_yen、total_yen 与 reservation_orders 实点合计一致。
+ *  2) 核对所有已结算 at_table 邀约（含 ¥0 与非零）的 settled_total_yen、per_head_yen、total_yen 与 reservation_orders 实点合计一致；
+ *  3) 核对所有 ¥0 已结算 at_table 邀约均具备完整且无非零分录的 owner_date_settle 零元账本凭证（供无损归档与重升还原）。
  */
 function inspectV12ToV11Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
@@ -271,15 +275,6 @@ function inspectV12ToV11Gates(db) {
     }
   }
 
-  const zeroSettled = Number(
-    db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0").get()?.n ?? 0,
-  );
-  if (zeroSettled > 0) {
-    throw new Error(
-      `存在 ${zeroSettled} 笔已结算且合计为 ¥0 的到店点菜（at_table）邀约（v11 约束 total_yen > 0 无法兼容零元结账对账），拒绝降级到 v11`,
-    );
-  }
-
   const mismatchedSettled = Number(
     db
       .prepare(
@@ -288,6 +283,7 @@ function inspectV12ToV11Gates(db) {
          WHERE r.mode = 'at_table' AND r.status = 'settled'
            AND (
              COALESCE(r.settled_total_yen, -1) <> r.total_yen
+             OR r.per_head_yen <> CAST(ROUND(r.total_yen / 2.0) AS INTEGER)
              OR COALESCE((SELECT SUM(o.qty * o.unit_price_yen) FROM reservation_orders o WHERE o.reservation_id = r.reservation_id), 0) <> r.total_yen
            )`,
       )
@@ -295,6 +291,26 @@ function inspectV12ToV11Gates(db) {
   );
   if (mismatchedSettled > 0) {
     throw new Error(`数据不一致：存在 ${mismatchedSettled} 笔已结算到店点菜邀约的实点合计与结算金额不符，拒绝降级`);
+  }
+
+  const zeroSettledRows = db
+    .prepare("SELECT reservation_id FROM reservations WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0")
+    .all();
+  for (const zr of zeroSettledRows) {
+    const orderCnt = Number(
+      db.prepare('SELECT count(*) AS n FROM reservation_orders WHERE reservation_id = ?').get(zr.reservation_id)?.n ?? 0,
+    );
+    const tx = db
+      .prepare("SELECT transaction_id, kind FROM ledger_transactions WHERE cause_key = ? AND kind = 'owner_date_settle'")
+      .get(`owner_date:${zr.reservation_id}:settle`);
+    const absDelta = tx
+      ? Number(db.prepare('SELECT COALESCE(SUM(ABS(delta)), 0) AS s FROM ledger_entries WHERE transaction_id = ?').get(tx.transaction_id)?.s ?? 0)
+      : -1;
+    if (orderCnt !== 0 || !tx || absDelta !== 0) {
+      throw new Error(
+        `数据不一致：¥0 已结算到店点菜邀约 ${zr.reservation_id} 缺少有效的零元账本凭证或存在异常分录，拒绝降级`,
+      );
+    }
   }
 
   const atTableTotal = Number(db.prepare("SELECT count(*) AS n FROM reservations WHERE mode = 'at_table'").get()?.n ?? 0);
@@ -310,6 +326,7 @@ function inspectV12ToV11Gates(db) {
     at_table_reservations_total: atTableTotal,
     at_table_reservations_unfinished: atTableUnfinished,
     at_table_reservations_settled: atTableSettled,
+    at_table_reservations_zero_settled: zeroSettledRows.length,
     reservation_orders_total: ordersTotal,
   };
 }
@@ -317,9 +334,11 @@ function inspectV12ToV11Gates(db) {
 /**
  * 执行 v12 -> v11 降级（须在 BEGIN IMMEDIATE 事务内调用）：
  *  1) 按现行作废流程作废所有未结算的 at_table 邀约（held/confirmed/kept -> cancelled, cancel_by='system', cancel_reason='disabled'），
- *     取消待跑定时作业、撤出包间主人、迁出包间居民至餐厅大厅、给室友追加 house_inbox owner_date_void（结账前未扣款，无需退款分录）；
+ *     按本单解锁 accounts.held 已保留餐费、取消待跑定时作业、撤出包间主人、迁出包间居民至餐厅大厅、给室友追加 house_inbox owner_date_void；
  *  2) 读取 reservation_orders 明细后删除 reservation_orders，并重建 reservations_v11 恢复 v11 约束与全部索引
- *     （既有 course / menu 原样保留；含实点明细的 at_table 折写为 v11 兼容 menu 行；零点菜非结算 at_table 折写为 course='at_table' 占位行）；
+ *     （既有 course / menu 原样保留；含实点明细的 at_table 折写为 v11 兼容 menu 行；
+ *     ¥0 已结算 at_table 不伪造非零金额，无损归档至 meta['owner_dates_v12_zero_settled_archive'] 并将零元账本凭证标为 kind='owner_date_settle_zero_v12'；
+ *     零点菜非结算 at_table 折写为 course='at_table' 占位行）；
  *  3) 清理 meta['owner_dates_at_table_enabled'] 并回拨 PRAGMA user_version = 11。
  */
 function executeV12ToV11Downgrade(db) {
@@ -341,8 +360,15 @@ function executeV12ToV11Downgrade(db) {
   );
   const isHouseStmt = db.prepare('SELECT 1 AS x FROM house_members WHERE resident_id = ?');
   const appendInboxStmt = db.prepare('INSERT INTO house_inbox(kind, payload, created_at) VALUES (?, ?, ?)');
+  const orderSumStmt = db.prepare(
+    'SELECT COALESCE(SUM(qty * unit_price_yen), 0) AS total FROM reservation_orders WHERE reservation_id = ?',
+  );
+  const unholdOwnerStmt = db.prepare(
+    'UPDATE accounts SET held = MAX(0, held - ?), revision = revision + 1 WHERE account_id = ?',
+  );
 
   let voidedAtTableReservations = 0;
+  let releasedHeldYen = 0;
   let cancelledJobs = 0;
   let evictedOwners = 0;
   let evacuatedResidents = 0;
@@ -356,6 +382,13 @@ function executeV12ToV11Downgrade(db) {
       .run(refNow, row.reservation_id);
     if (Number(upd.changes ?? 0) === 0) continue;
     voidedAtTableReservations += 1;
+
+    // 按本单解锁未结算 at_table 已保留在 accounts.held 中的餐费，维持降级后 v11 钱包与对账一致
+    const heldYen = Number(orderSumStmt.get(row.reservation_id)?.total ?? 0);
+    if (heldYen > 0) {
+      unholdOwnerStmt.run(heldYen, `acct:${row.owner_id}`);
+      releasedHeldYen += heldYen;
+    }
 
     for (const key of [
       `owner_resv_expire:${row.reservation_id}`,
@@ -484,6 +517,11 @@ function executeV12ToV11Downgrade(db) {
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `);
 
+  const retagZeroLedgerStmt = db.prepare(
+    `UPDATE ledger_transactions SET kind = ? WHERE cause_key = ? AND kind = 'owner_date_settle'`,
+  );
+  const zeroSettledArchive = [];
+
   for (const row of allResvRows) {
     let nextMode = row.mode;
     let nextCourse = row.course;
@@ -494,6 +532,45 @@ function executeV12ToV11Downgrade(db) {
 
     if (row.mode === 'at_table') {
       const orders = ordersByResv.get(row.reservation_id) ?? [];
+      if (row.status === 'settled' && orders.length === 0 && Number(row.total_yen) === 0) {
+        // ¥0 已结算邀约不伪造非零金额：完整归档至 meta，保留原零元账本凭证（改标兼容 kind）与 house_inbox 回执，重升 v12 时自动还原
+        zeroSettledArchive.push({
+          reservation_id: String(row.reservation_id),
+          request_id: String(row.request_id),
+          payload_hash: String(row.payload_hash),
+          place_id: String(row.place_id),
+          room_number: Number(row.room_number),
+          room_place_id: String(row.room_place_id),
+          mode: 'at_table',
+          course: null,
+          course_price_yen: null,
+          menu_items_json: null,
+          total_yen: 0,
+          per_head_yen: 0,
+          duration_minutes: Number(row.duration_minutes),
+          start_at: Number(row.start_at),
+          end_at: Number(row.end_at),
+          owner_id: String(row.owner_id),
+          resident_id: String(row.resident_id),
+          caller_resident_id: String(row.caller_resident_id),
+          owner_date_id: String(row.owner_date_id),
+          status: 'settled',
+          hold_until: Number(row.hold_until),
+          cancel_by: row.cancel_by ?? null,
+          cancel_reason: row.cancel_reason ?? null,
+          absent: row.absent ?? null,
+          owner_arrived_at: row.owner_arrived_at !== null && row.owner_arrived_at !== undefined ? Number(row.owner_arrived_at) : null,
+          resident_arrived_at:
+            row.resident_arrived_at !== null && row.resident_arrived_at !== undefined ? Number(row.resident_arrived_at) : null,
+          kept_at: row.kept_at !== null && row.kept_at !== undefined ? Number(row.kept_at) : null,
+          settled_at: row.settled_at !== null && row.settled_at !== undefined ? Number(row.settled_at) : null,
+          settled_total_yen: 0,
+          created_at: Number(row.created_at),
+          updated_at: Number(row.updated_at),
+        });
+        retagZeroLedgerStmt.run(ZERO_SETTLED_V12_LEDGER_KIND, `owner_date:${row.reservation_id}:settle`);
+        continue;
+      }
       if (orders.length > 0) {
         const menuItems = orders.map((o) => {
           const info = dishLookup.get(`${row.place_id}::${o.item_id}`) ?? { name: o.item_id, category: 'main' };
@@ -571,12 +648,43 @@ function executeV12ToV11Downgrade(db) {
     CREATE INDEX IF NOT EXISTS reservations_resident ON reservations(resident_id, status, start_at);
   `);
 
+  if (zeroSettledArchive.length > 0) {
+    const existingRow = db.prepare('SELECT value FROM meta WHERE key = ?').get(ZERO_SETTLED_V12_ARCHIVE_KEY);
+    const mergedById = new Map();
+    if (existingRow?.value) {
+      try {
+        const parsed = JSON.parse(String(existingRow.value));
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item === 'object' && item.reservation_id) {
+              mergedById.set(String(item.reservation_id), item);
+            }
+          }
+        }
+      } catch {
+        /* 忽略损坏旧归档，由本次降级快照覆盖 */
+      }
+    }
+    for (const item of zeroSettledArchive) {
+      mergedById.set(item.reservation_id, item);
+    }
+    const mergedList = [...mergedById.values()].sort(
+      (a, b) => Number(a.created_at) - Number(b.created_at) || String(a.reservation_id).localeCompare(String(b.reservation_id)),
+    );
+    db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+      ZERO_SETTLED_V12_ARCHIVE_KEY,
+      JSON.stringify(mergedList),
+    );
+  }
+
   db.prepare("DELETE FROM meta WHERE key = 'owner_dates_at_table_enabled'").run();
   db.exec('PRAGMA user_version = 11');
 
   return {
     ...gate,
     voided_at_table_reservations: voidedAtTableReservations,
+    released_held_yen: releasedHeldYen,
+    archived_zero_settled_reservations: zeroSettledArchive.length,
     cancelled_jobs: cancelledJobs,
     evicted_owners: evictedOwners,
     evacuated_residents: evacuatedResidents,

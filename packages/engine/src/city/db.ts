@@ -1045,6 +1045,61 @@ const MIGRATIONS: readonly string[] = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (reservation_id, seq)
   ) STRICT, WITHOUT ROWID;
+
+  -- 若该库曾降级回 v11 并无损归档过 ¥0 已结算的 at_table 邀约，重升 v12 时自动还原其预约记录与账本凭证类型。
+  INSERT OR IGNORE INTO reservations(
+    reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+    mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+    duration_minutes, start_at, end_at,
+    owner_id, resident_id, caller_resident_id, owner_date_id,
+    status, hold_until, cancel_by, cancel_reason, absent,
+    owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+    created_at, updated_at
+  )
+  SELECT
+    json_extract(j.value, '$.reservation_id'),
+    json_extract(j.value, '$.request_id'),
+    json_extract(j.value, '$.payload_hash'),
+    json_extract(j.value, '$.place_id'),
+    json_extract(j.value, '$.room_number'),
+    json_extract(j.value, '$.room_place_id'),
+    'at_table',
+    NULL,
+    NULL,
+    NULL,
+    0,
+    0,
+    json_extract(j.value, '$.duration_minutes'),
+    json_extract(j.value, '$.start_at'),
+    json_extract(j.value, '$.end_at'),
+    json_extract(j.value, '$.owner_id'),
+    json_extract(j.value, '$.resident_id'),
+    json_extract(j.value, '$.caller_resident_id'),
+    json_extract(j.value, '$.owner_date_id'),
+    'settled',
+    json_extract(j.value, '$.hold_until'),
+    json_extract(j.value, '$.cancel_by'),
+    json_extract(j.value, '$.cancel_reason'),
+    json_extract(j.value, '$.absent'),
+    json_extract(j.value, '$.owner_arrived_at'),
+    json_extract(j.value, '$.resident_arrived_at'),
+    json_extract(j.value, '$.kept_at'),
+    json_extract(j.value, '$.settled_at'),
+    0,
+    json_extract(j.value, '$.created_at'),
+    json_extract(j.value, '$.updated_at')
+  FROM json_each(COALESCE((SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'), '[]')) j;
+
+  UPDATE ledger_transactions
+  SET kind = 'owner_date_settle'
+  WHERE kind = 'owner_date_settle_zero_v12'
+    AND cause_key IN (
+      SELECT 'owner_date:' || reservation_id || ':settle'
+      FROM reservations
+      WHERE mode = 'at_table' AND status = 'settled' AND total_yen = 0
+    );
+
+  DELETE FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive';
   `,
 ];
 
