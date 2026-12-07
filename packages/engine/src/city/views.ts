@@ -68,7 +68,7 @@ import {
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, kernelItemOf } from './mappings.js';
-import { canViewOwnerInRoom } from './owner-dates.js';
+import { canViewOwnerInRoom, projectPrivateRoomDateOrder } from './owner-dates.js';
 import { card } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampSummary } from './stamps.js';
@@ -579,6 +579,7 @@ export function sceneView(
     doorKnocksCap?: number;
     blockedIdsCap?: number;
     doorplatesCap?: number;
+    dateOrdersCap?: number;
   } = {},
 ): Record<string, unknown> {
   const p = place(placeId)!;
@@ -636,6 +637,9 @@ export function sceneView(
       const allPeers = canSee ? c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id) : [];
       const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
       const people = peerSlice.map((r) => (opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r)));
+      const dateOrder = canSee
+        ? projectPrivateRoomDateOrder(c, placeId, viewer.resident_id, opts.dateOrdersCap ?? 20)
+        : null;
       return {
         place: {
           id: p.id,
@@ -647,6 +651,7 @@ export function sceneView(
         },
         people,
         ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
+        ...(dateOrder ? { date_order: dateOrder } : {}),
         goods: [],
         exits,
         ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
@@ -1102,6 +1107,7 @@ export function selfView(
   let pendingCap: number | undefined;
   let compactNote = false;
   const atPrivateHome = Boolean(herePlaceObj?.homeSpec);
+  const atPrivateRoom = Boolean(herePlaceObj?.privateRoomOf);
   const atResHub = Boolean(herePlaceObj?.residentialDistrict && c.housingEffective);
   let doorKnocksCap = 3;
   let doorNotesCap = 5;
@@ -1109,6 +1115,7 @@ export function selfView(
   let homeItemsCap = 8;
   let homeDisplaysCap = 5;
   let blockedIdsCap = 10;
+  let dateOrdersCap = 20;
 
   const build = (): Record<string, unknown> => {
     const rawItems = allItems.slice(itemOffset, itemOffset + itemCap);
@@ -1200,6 +1207,7 @@ export function selfView(
               ...(atPrivateHome
                 ? { homeItemsCap, homeDisplaysCap, doorNotesCap, doorKnocksCap, blockedIdsCap }
                 : {}),
+              ...(atPrivateRoom ? { dateOrdersCap } : {}),
               ...(atResHub ? { doorplatesCap } : {}),
             })
           : null,
@@ -1281,6 +1289,8 @@ export function selfView(
       homeItemsCap = Math.max(0, homeItemsCap - 2);
     } else if (atPrivateHome && homeDisplaysCap > 0) {
       homeDisplaysCap = Math.max(0, homeDisplaysCap - 2);
+    } else if (atPrivateRoom && dateOrdersCap > 0) {
+      dateOrdersCap = Math.max(0, dateOrdersCap - 4);
     } else if (useCapRegistry && !dropOptionExamples && allOptions && allOptions.length > 0) {
       dropOptionExamples = true;
     } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {

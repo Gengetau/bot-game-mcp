@@ -54,7 +54,7 @@ export interface CityTestOpts {
   seed?: string;
   params?: Record<string, unknown>;
   takeout?: { enabled?: boolean };
-  ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean } };
+  ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
   capabilityRegistry?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   house?: HouseMemberConfig[];
@@ -131,6 +131,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitOwnerDatesMenu =
     opts.ownerDates?.menu !== undefined ||
     (opts.params !== undefined && 'ownerDatesMenuEnabled' in opts.params);
+  const envOwnerDatesAtTable =
+    process.env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === '1' || process.env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === 'true';
+  const hasExplicitOwnerDatesAtTable =
+    opts.ownerDates?.atTable !== undefined ||
+    (opts.params !== undefined && 'ownerDatesAtTableEnabled' in opts.params);
   const envCapReg =
     process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true';
   const hasExplicitCapReg =
@@ -147,9 +152,13 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     ? {
         ...opts.ownerDates,
         ...(!hasExplicitOwnerDatesMenu && envOwnerDatesMenu ? { menu: { enabled: true } } : {}),
+        ...(!hasExplicitOwnerDatesAtTable && envOwnerDatesAtTable ? { atTable: { enabled: true } } : {}),
       }
-    : !hasExplicitOwnerDatesMenu && envOwnerDatesMenu
-      ? { menu: { enabled: true } }
+    : (!hasExplicitOwnerDatesMenu && envOwnerDatesMenu) || (!hasExplicitOwnerDatesAtTable && envOwnerDatesAtTable)
+      ? {
+          ...(!hasExplicitOwnerDatesMenu && envOwnerDatesMenu ? { menu: { enabled: true } } : {}),
+          ...(!hasExplicitOwnerDatesAtTable && envOwnerDatesAtTable ? { atTable: { enabled: true } } : {}),
+        }
       : undefined;
   const c = createCity({
     dbPath: opts.dbPath ?? ':memory:',

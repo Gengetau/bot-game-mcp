@@ -7,7 +7,7 @@
  *  3. 每次已交回的访问：出门入账、回家扣回两笔都在，金额对得上。
  *  4. 室友不在访问里的时候，随身钱包里只剩被结果未知的交易锁住的钱，而且等于她名下 pending 订单的合计。
  *  5. 带着内核来历（origin_ref）的物品只会在进行中的访问里处于 held 状态。
- *  6. 被锁住的钱 = pending 订单合计（所有居民）。
+ *  6. 被锁住的钱 = pending 订单合计 + 未结算到店点菜（at_table）已点餐费合计（所有居民）。
  *  7. 外卖订单：每笔 takeout_orders 都有对应的扣款分录（bridge:ai-house → sys:shops）和 orders 行，failed 订单有对应冲账分录。
  *  8. 主人邀约：sys:owner_topup 余额等于补额总额之负；settled 订位有双人套餐费结账分录，owner_gift_orders 有礼物扣款分录。
  * 另外列出要人处理的事（不算错误）：到家很久还没被内核确认的访问、留着寄存包裹或 pending 订单的访问。
@@ -98,8 +98,31 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
       if (open?.state === 'settled' && balance !== Number(open.purse_final_yen ?? 0) + held) err('purse_mismatch_at_door', { actor_id: m.actor_id, balance, held, purse_final_yen: open.purse_final_yen });
     }
 
-    for (const row of c.db.all<Row>("SELECT a.resident_id AS resident_id, a.held AS held, COALESCE((SELECT SUM(yen) FROM orders o WHERE o.resident_id = a.resident_id AND o.status = 'pending'), 0) AS pending FROM accounts a WHERE a.kind = 'resident'")) {
-      if (Number(row.held) !== Number(row.pending)) err('held_mismatch', { resident_id: row.resident_id, held: Number(row.held), pending_orders_yen: Number(row.pending) });
+    const hasAtTableHeld =
+      c.db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reservations'") > 0 &&
+      c.db.all<{ name: string }>('PRAGMA table_info(reservations)').some((col) => col.name === 'total_yen');
+    const heldRows = hasAtTableHeld
+      ? c.db.all<Row>(
+          `SELECT a.resident_id AS resident_id,
+                  a.held AS held,
+                  COALESCE((SELECT SUM(yen) FROM orders o WHERE o.resident_id = a.resident_id AND o.status = 'pending'), 0) AS pending,
+                  COALESCE((SELECT SUM(r.total_yen) FROM reservations r WHERE r.owner_id = a.resident_id AND r.mode = 'at_table' AND r.status IN ('held','confirmed','kept')), 0) AS pending_dates
+           FROM accounts a
+           WHERE a.kind = 'resident'`,
+        )
+      : c.db.all<Row>(
+          "SELECT a.resident_id AS resident_id, a.held AS held, COALESCE((SELECT SUM(yen) FROM orders o WHERE o.resident_id = a.resident_id AND o.status = 'pending'), 0) AS pending, 0 AS pending_dates FROM accounts a WHERE a.kind = 'resident'",
+        );
+    for (const row of heldRows) {
+      const expectedHeld = Number(row.pending) + Number(row.pending_dates);
+      if (Number(row.held) !== expectedHeld) {
+        err('held_mismatch', {
+          resident_id: row.resident_id,
+          held: Number(row.held),
+          pending_orders_yen: Number(row.pending),
+          ...(Number(row.pending_dates) > 0 ? { pending_at_table_yen: Number(row.pending_dates) } : {}),
+        });
+      }
     }
 
     const stray = c.db.all<Row>(

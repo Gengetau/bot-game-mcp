@@ -416,6 +416,7 @@
         "UNAUTHENTICATED",
         "NOT_FOUND",
         "CONFLICT",
+        "PRECONDITION_FAILED",
         "RATE_LIMITED",
         "RECOVERING"
       ]
@@ -484,6 +485,25 @@
         "UNAUTHENTICATED",
         "NOT_FOUND",
         "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/owner/reservations/{id}/orders",
+      "request": {
+        "$ref": "#/$defs/OwnerReservationOrderCreateRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OwnerReservationOrderResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "PRECONDITION_FAILED",
         "RATE_LIMITED",
         "RECOVERING"
       ]
@@ -5293,7 +5313,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
       "type": "object",
       "properties": {
         "seq": {
@@ -6066,7 +6086,7 @@
           }
         },
         "menu": {
-          "description": "单点菜单（V2.0e）；仅在 city.ownerDates.menu.enabled（及其父开关）开启时下发。",
+          "description": "单点菜单（V2.0e / V2.0f）；在 city.ownerDates.menu.enabled 或 city.ownerDates.atTable.enabled（及其父开关）开启时下发。",
           "type": "array",
           "items": {
             "$ref": "#/$defs/OwnerVenueMenuItem"
@@ -6107,7 +6127,7 @@
           "$ref": "#/$defs/TimeMs"
         },
         "max_order_yen": {
-          "description": "点菜模式单笔合计上限（日元，对应引擎 city.params.ownerDateMaxTotalYen）；仅在 city.ownerDates.menu.enabled（及其父开关）开启时下发。",
+          "description": "点菜/到店点菜模式单笔合计上限（日元，对应引擎 city.params.ownerDateMaxTotalYen）；在 city.ownerDates.menu.enabled 或 city.ownerDates.atTable.enabled（及其父开关）开启时下发。",
           "type": "integer",
           "minimum": 1
         },
@@ -6127,7 +6147,7 @@
       "additionalProperties": false
     },
     "OwnerReservationCreateRequest": {
-      "description": "POST /owner/reservations：创建占座预约（held），支持套餐模式（mode=course，缺省）与点菜模式（mode=menu，受 city.ownerDates.menu.enabled 门控），分配空闲包间并排程 owner_resv_expire。",
+      "description": "POST /owner/reservations：创建占座预约（held），支持套餐模式（mode=course，缺省）、发起点菜模式（mode=menu，受 city.ownerDates.menu.enabled 门控）与到店点菜模式（mode=at_table，受 city.ownerDates.atTable.enabled 门控，发起时只订座不选菜），分配空闲包间并排程 owner_resv_expire。",
       "type": "object",
       "properties": {
         "request_id": {
@@ -6149,11 +6169,12 @@
           "$ref": "#/$defs/PlaceId"
         },
         "mode": {
-          "description": "预约模式：course（默认，双人套餐）或 menu（V2.0e 点菜，需开启 city.ownerDates.menu.enabled）。",
+          "description": "预约模式：course（默认，双人套餐）、menu（V2.0e 发起点菜，需开启 city.ownerDates.menu.enabled）或 at_table（V2.0f 到店点菜，需开启 city.ownerDates.atTable.enabled）。",
           "type": "string",
           "enum": [
             "course",
-            "menu"
+            "menu",
+            "at_table"
           ]
         },
         "course": {
@@ -6210,26 +6231,264 @@
         "start_at",
         "hold_until"
       ],
-      "if": {
-        "properties": {
-          "mode": {
-            "const": "menu"
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "menu"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "items"
+            ]
           }
         },
-        "required": [
-          "mode"
-        ]
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "at_table"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "course"
+                  ]
+                },
+                {
+                  "required": [
+                    "items"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "menu",
+                    "at_table"
+                  ]
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "course"
+            ]
+          }
+        }
+      ]
+    },
+    "OwnerReservationOrderLine": {
+      "description": "到店点菜（mode=at_table）的一条下单明细（按 seq 升序，下单时锁定 unit_price_yen，不可删改）。",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ordered_by": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "resident"
+          ]
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "appetizer",
+            "main",
+            "dessert",
+            "drink"
+          ]
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9
+        },
+        "unit_price_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "subtotal_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "$ref": "#/$defs/TimeMs"
+        }
       },
-      "then": {
-        "required": [
-          "items"
-        ]
+      "required": [
+        "seq",
+        "ordered_by",
+        "item_id",
+        "name",
+        "category",
+        "qty",
+        "unit_price_yen",
+        "subtotal_yen",
+        "label",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerReservationOrderCreateRequest": {
+      "description": "POST /owner/reservations/{id}/orders：到店点菜（mode=at_table）双方入座（kept）后、结算前的加点请求（支持多轮加点，request_id 幂等）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "ordered_by": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "resident"
+          ]
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resident_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/OwnerReservationMenuItemInput"
+          }
+        }
       },
-      "else": {
-        "required": [
-          "course"
-        ]
-      }
+      "required": [
+        "request_id",
+        "ordered_by",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "OwnerReservationOrderResponse": {
+      "description": "POST /owner/reservations/{id}/orders 响应：返回本次新增下单行与整场累计清单、合计及人均。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "reservation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner_date_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "mode": {
+          "const": "at_table"
+        },
+        "ordered_by": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "resident"
+          ]
+        },
+        "added": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/OwnerReservationOrderLine"
+          }
+        },
+        "added_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "orders": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/OwnerReservationOrderLine"
+          }
+        },
+        "dish_list": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "total_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "per_head_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "request_id",
+        "reservation_id",
+        "owner_date_id",
+        "place_id",
+        "mode",
+        "ordered_by",
+        "added",
+        "added_yen",
+        "orders",
+        "dish_list",
+        "total_yen",
+        "per_head_yen"
+      ],
+      "additionalProperties": false
     },
     "OwnerReservationConfirmRequest": {
       "description": "POST /owner/reservations/{id}/confirm：确认占座（held -> confirmed）。",
@@ -6350,36 +6609,44 @@
           ]
         },
         "mode": {
-          "description": "预约模式（course / menu）；city.ownerDates.menu.enabled 关闭且为套餐模式时省略，保持 V2.0d 逐字节一致。",
+          "description": "预约模式（course / menu / at_table）；city.ownerDates.menu.enabled 与 city.ownerDates.atTable.enabled 均关闭且为套餐模式时省略，保持 V2.0d 逐字节一致。",
           "type": "string",
           "enum": [
             "course",
-            "menu"
+            "menu",
+            "at_table"
           ]
         },
         "total_yen": {
-          "description": "下单时锁定的合计金额（日元）。",
+          "description": "当前合计金额（日元；course/menu 下单锁定且 >=1，at_table 随入席加点累计、未点菜时为 0）。",
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "per_head_yen": {
-          "description": "按双人折算的人均金额（Math.round(total_yen / 2)，日元）。",
+          "description": "按双人折算的人均金额（Math.round(total_yen / 2)，日元；at_table 未点菜时为 0）。",
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "menu_items": {
-          "description": "点菜明细快照（套餐模式为空数组）。",
+          "description": "发起点菜明细快照（套餐与到店点菜模式为空数组）。",
           "type": "array",
           "items": {
             "$ref": "#/$defs/OwnerReservationMenuItem"
           }
         },
         "dish_list": {
-          "description": "展示用菜品清单（格式为「菜品名称×份数」；套餐模式为空数组）。",
+          "description": "展示用菜品清单（格式为「菜品名称×份数」；套餐模式或未点菜时为空数组）。",
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "orders": {
+          "description": "到店点菜（mode=at_table）的逐笔加点清单（按 seq 升序，含谁点的、名称×份数、下单锁价）；仅 mode=at_table 时返回。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerReservationOrderLine"
           }
         },
         "duration_minutes": {
@@ -6502,6 +6769,36 @@
         "created_at",
         "updated_at"
       ],
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "at_table"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "properties": {
+          "total_yen": {
+            "minimum": 0
+          },
+          "per_head_yen": {
+            "minimum": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "total_yen": {
+            "minimum": 1
+          },
+          "per_head_yen": {
+            "minimum": 1
+          }
+        }
+      },
       "additionalProperties": false
     },
     "OwnerGiftCreateRequest": {

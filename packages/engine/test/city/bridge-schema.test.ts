@@ -72,6 +72,7 @@ describe('bridge-v1.schema.json 本身', () => {
       'OwnerPrincipalRequest', 'OwnerPrincipalResponse', 'OwnerWalletResponse', 'OwnerWalletTopupRequest', 'OwnerWalletTopupResponse',
       'OwnerVenueCourse', 'OwnerVenueSlot', 'OwnerVenue', 'OwnerVenuesResponse',
       'OwnerReservationCreateRequest', 'OwnerReservationConfirmRequest', 'OwnerReservationCancelRequest', 'OwnerReservationActionRequest', 'OwnerReservationDetail',
+      'OwnerReservationOrderLine', 'OwnerReservationOrderCreateRequest', 'OwnerReservationOrderResponse',
       'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
       'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload',
@@ -80,8 +81,8 @@ describe('bridge-v1.schema.json 本身', () => {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    // 32 个原有接口 + 2 个栖光馆门前 house/presence 接口（GET / POST）
-    expect(endpoints.length).toBe(34);
+    // 32 个原有接口 + 2 个栖光馆门前 house/presence 接口 + 1 个到店点菜 orders 接口
+    expect(endpoints.length).toBe(35);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);
@@ -1244,5 +1245,79 @@ describe('反例：schema 不是什么都放过', () => {
     expectValid('OwnerReservationDetail', menuDetail);
     expectInvalid('OwnerReservationDetail', { ...menuDetail, mode: 'buffet' });
     expectInvalid('OwnerReservationDetail', { ...menuDetail, total_yen: 0 });
+
+    // V2.0f 到店点菜（mode=at_table）：请求、下单明细、下单响应与零元详情正反例
+    const atTableCreateReq = {
+      request_id: 'owner-attable-create-01',
+      owner_id: 'res_owner_1',
+      resident_id: 'nia',
+      place_id: 'hiyorizaka:kappo-mizune',
+      mode: 'at_table',
+      start_at: 1_796_374_800_000,
+      hold_until: 1_796_371_200_000,
+    };
+    expectValid('OwnerReservationCreateRequest', atTableCreateReq);
+    expectInvalid('OwnerReservationCreateRequest', { ...atTableCreateReq, course: 'mizune_a' });
+    expectInvalid('OwnerReservationCreateRequest', { ...atTableCreateReq, items: [{ id: 'mizune_app_chawanmushi', qty: 1 }] });
+
+    const orderCreateReq = {
+      request_id: 'owner-attable-order-01',
+      ordered_by: 'owner',
+      items: [{ id: 'mizune_app_chawanmushi', qty: 2 }],
+    };
+    expectValid('OwnerReservationOrderCreateRequest', orderCreateReq);
+    expectValid('OwnerReservationOrderCreateRequest', { ...orderCreateReq, ordered_by: 'resident' });
+    expectInvalid('OwnerReservationOrderCreateRequest', { ...orderCreateReq, ordered_by: 'guest' });
+    expectInvalid('OwnerReservationOrderCreateRequest', { ...orderCreateReq, items: [] });
+
+    const orderLine = {
+      seq: 1,
+      ordered_by: 'owner',
+      item_id: 'mizune_app_chawanmushi',
+      name: '海胆松叶蟹茶碗蒸',
+      category: 'appetizer',
+      qty: 2,
+      unit_price_yen: 1800,
+      subtotal_yen: 3600,
+      label: '海胆松叶蟹茶碗蒸×2',
+      created_at: 1_796_375_000_000,
+    };
+    expectValid('OwnerReservationOrderLine', orderLine);
+    expectInvalid('OwnerReservationOrderLine', { ...orderLine, seq: 0 });
+    expectInvalid('OwnerReservationOrderLine', { ...orderLine, qty: 10 });
+
+    expectValid('OwnerReservationOrderResponse', {
+      request_id: 'owner-attable-order-01',
+      reservation_id: 'resv_at_01',
+      owner_date_id: 'od_at_01',
+      place_id: 'hiyorizaka:kappo-mizune',
+      mode: 'at_table',
+      ordered_by: 'owner',
+      added: [orderLine],
+      added_yen: 3600,
+      orders: [orderLine],
+      dish_list: ['海胆松叶蟹茶碗蒸×2'],
+      total_yen: 3600,
+      per_head_yen: 1800,
+    });
+
+    const atTableDetailZero = {
+      ...menuDetail,
+      mode: 'at_table',
+      total_yen: 0,
+      per_head_yen: 0,
+      menu_items: [],
+      dish_list: [],
+      orders: [],
+    };
+    expectValid('OwnerReservationDetail', atTableDetailZero);
+    expectValid('OwnerReservationDetail', {
+      ...atTableDetailZero,
+      total_yen: 3600,
+      per_head_yen: 1800,
+      dish_list: ['海胆松叶蟹茶碗蒸×2'],
+      orders: [orderLine],
+    });
+    expectInvalid('OwnerReservationDetail', { ...atTableDetailZero, total_yen: -1 });
   });
 });
