@@ -53,8 +53,8 @@ describe('docs/city/mappings.json', () => {
     expect(kernelItemOf('no-such')).toBeNull();
   });
 
-  it('v5 食材、v6 外卖菜品（kind=dish）与 v7 主人礼物（kind=gift）映射及 ingredientIdOf', () => {
-    expect(MAPPINGS.version).toBe(7);
+  it('v5 食材、v6 外卖菜品（kind=dish）、v7 主人礼物（kind=gift）与 v8 预约餐厅菜单映射及 ingredientIdOf', () => {
+    expect(MAPPINGS.version).toBe(8);
     const rawIngredients = [
       'rice', 'egg', 'pork', 'chicken', 'beef', 'fish', 'potato', 'carrot',
       'onion', 'cabbage', 'tofu', 'miso', 'curry_roux', 'flour', 'pasta',

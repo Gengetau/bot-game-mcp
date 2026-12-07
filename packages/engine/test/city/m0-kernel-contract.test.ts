@@ -26,17 +26,17 @@ function validateDef(def: string, value: unknown): boolean {
 }
 
 describe('M0 桥接协议与 life1 词表对齐守门', () => {
-  it('锁定 mappings_version = 7，拒绝旧版本或未知版本', () => {
-    expect(schema['x-mappings-version']).toBe(7);
-    expect(mappingsJson.version).toBe(7);
-    expect(MAPPINGS.version).toBe(7);
+  it('锁定 mappings_version = 8，拒绝旧版本或未知版本', () => {
+    expect(schema['x-mappings-version']).toBe(8);
+    expect(mappingsJson.version).toBe(8);
+    expect(MAPPINGS.version).toBe(8);
     expect(validateDef('MappingsTable', mappingsJson)).toBe(true);
     expect(validateDef('MappingsTable', { ...mappingsJson, version: 1 })).toBe(false);
 
     const basePrepare = {
       request_id: 'visit:v1:prepare',
       protocol: 'city-bridge/1',
-      mappings_version: 7,
+      mappings_version: 8,
       visit_id: 'v-nia-m0',
       actor_id: 'nia',
       carry: {
@@ -63,7 +63,8 @@ describe('M0 桥接协议与 life1 词表对齐守门', () => {
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 4 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 5 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 6 })).toBe(false);
-    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 8 })).toBe(false);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 7 })).toBe(false);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 9 })).toBe(false);
   });
 
   it('四个城市身体效果名与 life1 约定严格一致（snack / drink_coffee / drink_tea / walk_15m）', () => {

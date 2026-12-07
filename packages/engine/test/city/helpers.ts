@@ -54,7 +54,7 @@ export interface CityTestOpts {
   seed?: string;
   params?: Record<string, unknown>;
   takeout?: { enabled?: boolean };
-  ownerDates?: { enabled?: boolean };
+  ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean } };
   capabilityRegistry?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   house?: HouseMemberConfig[];
@@ -126,6 +126,11 @@ export class CityTest {
 export function makeCity(opts: CityTestOpts = {}): CityTest {
   const clock = opts.clock ?? new FakeClock();
   if (!opts.clock) clock.t = opts.at ?? T0;
+  const envOwnerDatesMenu =
+    process.env.BOTGAME_CITY_OWNER_DATES_MENU === '1' || process.env.BOTGAME_CITY_OWNER_DATES_MENU === 'true';
+  const hasExplicitOwnerDatesMenu =
+    opts.ownerDates?.menu !== undefined ||
+    (opts.params !== undefined && 'ownerDatesMenuEnabled' in opts.params);
   const envCapReg =
     process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || process.env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true';
   const hasExplicitCapReg =
@@ -138,6 +143,14 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitHousing =
     opts.housing !== undefined ||
     (opts.params !== undefined && 'housingEnabled' in opts.params);
+  const resolvedOwnerDates = opts.ownerDates
+    ? {
+        ...opts.ownerDates,
+        ...(!hasExplicitOwnerDatesMenu && envOwnerDatesMenu ? { menu: { enabled: true } } : {}),
+      }
+    : !hasExplicitOwnerDatesMenu && envOwnerDatesMenu
+      ? { menu: { enabled: true } }
+      : undefined;
   const c = createCity({
     dbPath: opts.dbPath ?? ':memory:',
     now: clock.now,
@@ -146,7 +159,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     fetchWeather: 'fetchWeather' in opts ? opts.fetchWeather : (opts.params as { weatherSource?: string } | undefined)?.weatherSource === 'qingkong' ? undefined : null,
     ...(opts.params ? { params: opts.params } : {}),
     ...(opts.takeout ? { takeout: opts.takeout } : {}),
-    ...(opts.ownerDates ? { ownerDates: opts.ownerDates } : {}),
+    ...(resolvedOwnerDates ? { ownerDates: resolvedOwnerDates } : {}),
     ...(opts.capabilityRegistry
       ? { capabilityRegistry: opts.capabilityRegistry }
       : !hasExplicitCapReg && envCapReg

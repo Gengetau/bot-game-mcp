@@ -131,8 +131,14 @@ export const configSchema = z.object({
       ownerDates: z
         .object({
           enabled: z.boolean().default(false),
+          /** 主人邀约点菜模式子开关（V2.0e）：默认关，且须同时开启 city.ownerDates.enabled 才生效；关时拒绝 mode=menu 且目录不下发 menu */
+          menu: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
         })
-        .default({ enabled: false }),
+        .default({ enabled: false, menu: { enabled: false } }),
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
       capabilityRegistry: z
         .object({
@@ -190,7 +196,7 @@ export const configSchema = z.object({
       params: {},
       weather: true,
       takeout: { enabled: false },
-      ownerDates: { enabled: false },
+      ownerDates: { enabled: false, menu: { enabled: false } },
       capabilityRegistry: { enabled: false },
       housing: {
         enabled: false,
@@ -250,6 +256,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_DEV_LOGIN !== undefined ||
     env.BOTGAME_CITY_TAKEOUT !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES !== undefined ||
+    env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined ||
     env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
@@ -273,11 +280,17 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_TAKEOUT !== undefined) {
       raw.city.takeout = { ...(raw.city.takeout ?? {}), enabled: env.BOTGAME_CITY_TAKEOUT === '1' || env.BOTGAME_CITY_TAKEOUT === 'true' };
     }
-    if (env.BOTGAME_CITY_OWNER_DATES !== undefined) {
-      raw.city.ownerDates = {
-        ...(raw.city.ownerDates ?? {}),
-        enabled: env.BOTGAME_CITY_OWNER_DATES === '1' || env.BOTGAME_CITY_OWNER_DATES === 'true',
-      };
+    if (env.BOTGAME_CITY_OWNER_DATES !== undefined || env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined) {
+      raw.city.ownerDates = { ...(raw.city.ownerDates ?? {}) };
+      if (env.BOTGAME_CITY_OWNER_DATES !== undefined) {
+        raw.city.ownerDates.enabled = env.BOTGAME_CITY_OWNER_DATES === '1' || env.BOTGAME_CITY_OWNER_DATES === 'true';
+      }
+      if (env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined) {
+        raw.city.ownerDates.menu = {
+          ...(raw.city.ownerDates.menu ?? {}),
+          enabled: env.BOTGAME_CITY_OWNER_DATES_MENU === '1' || env.BOTGAME_CITY_OWNER_DATES_MENU === 'true',
+        };
+      }
     }
     if (env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined) {
       raw.city.capabilityRegistry = {
