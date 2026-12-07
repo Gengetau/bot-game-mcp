@@ -57,6 +57,8 @@ export const ARRIVE_LATE_MS = 30 * 60_000;
 const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
 /** v12→v11 降级时保留零元结账账本凭证的兼容 kind（无分录、不破坏未改动 v11 对账，重升 v12 时恢复为 owner_date_settle）。 */
 const ZERO_SETTLED_V12_LEDGER_KIND = 'owner_date_settle_zero_v12';
+/** v12→v11 降级时写入 owner_requests 的请求占位 op，阻断未改动 v11 复用已归档的 request_id，重升 v12 时自动清理。 */
+const ZERO_SETTLED_V12_REQUEST_OP = 'owner_reservation_zero_v12';
 
 const MAX_TOPUP_YEN = 100_000_000;
 const MAX_GIFT_NOTE_CHARS = 200;
@@ -3252,9 +3254,10 @@ export function checkOwnerDatesReconcile(
     }
   }
 
-  // 2b. 核对 v12→v11 降级无损归档的 ¥0 已结算 at_table 邀约与零元账本凭证（重升 v12 后不应再残留）
+  // 2b. 核对 v12→v11 降级无损归档的 ¥0 已结算 at_table 邀约、零元账本凭证与请求占位（重升 v12 后不应再残留）
   const zeroArchive = readZeroSettledV12Archive(c);
   const expectedZeroCauses = new Set<string>();
+  const expectedZeroRequestIds = new Set<string>();
   if (zeroArchive.corrupt) {
     err('owner_date_zero_archive_corrupt', { key: ZERO_SETTLED_V12_ARCHIVE_KEY });
   } else if (hasOrdersTbl && zeroArchive.rows.length > 0) {
@@ -3263,9 +3266,11 @@ export function checkOwnerDatesReconcile(
     const seenArchivedIds = new Set<string>();
     for (const row of zeroArchive.rows) {
       const id = typeof row.reservation_id === 'string' ? row.reservation_id : '';
+      const reqId = typeof row.request_id === 'string' ? row.request_id : '';
       const cause = `owner_date:${id}:settle`;
       const validZero =
         Boolean(id) &&
+        Boolean(reqId) &&
         !seenResvIds.has(id) &&
         !seenArchivedIds.has(id) &&
         row.mode === 'at_table' &&
@@ -3286,6 +3291,7 @@ export function checkOwnerDatesReconcile(
       seenArchivedIds.add(id);
       settledDates++;
       expectedZeroCauses.add(cause);
+      expectedZeroRequestIds.add(reqId);
       const tx = c.db.get<{ transaction_id: number; kind: string }>(
         'SELECT transaction_id, kind FROM ledger_transactions WHERE cause_key = ?',
         cause,
@@ -3302,6 +3308,17 @@ export function checkOwnerDatesReconcile(
           found_abs_entry_sum: absSum,
         });
       }
+      const placeholder = c.db.get<{ op: string; payload_hash: string }>(
+        'SELECT op, payload_hash FROM owner_requests WHERE request_id = ?',
+        reqId,
+      );
+      if (!placeholder || placeholder.op !== ZERO_SETTLED_V12_REQUEST_OP || placeholder.payload_hash !== row.payload_hash) {
+        err('owner_date_zero_archive_placeholder_mismatch', {
+          reservation_id: id,
+          request_id: reqId,
+          found_op: placeholder?.op ?? null,
+        });
+      }
     }
   }
   for (const tx of c.db.all<{ cause_key: string }>(
@@ -3309,6 +3326,13 @@ export function checkOwnerDatesReconcile(
   )) {
     if (!expectedZeroCauses.has(tx.cause_key)) {
       err('owner_date_orphan_ledger', { cause_key: tx.cause_key, kind: ZERO_SETTLED_V12_LEDGER_KIND });
+    }
+  }
+  for (const req of c.db.all<{ request_id: string }>(
+    `SELECT request_id FROM owner_requests WHERE op = '${ZERO_SETTLED_V12_REQUEST_OP}'`,
+  )) {
+    if (!expectedZeroRequestIds.has(req.request_id)) {
+      err('owner_date_orphan_zero_placeholder', { request_id: req.request_id, op: ZERO_SETTLED_V12_REQUEST_OP });
     }
   }
 

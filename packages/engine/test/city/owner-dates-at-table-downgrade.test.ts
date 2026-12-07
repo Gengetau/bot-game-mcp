@@ -311,8 +311,15 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退（含零元与非零�
       .sort();
     expect(voidPayloads).toEqual(['od-dg11-at-held', 'od-dg11-at-kept']);
 
-    // ¥0 已结算邀约不伪造非零行进 reservations，而是无损归档至 meta + 保留零元账本凭证与 house_inbox 回执
+    // ¥0 已结算邀约不伪造非零行进 reservations，而是无损归档至 meta + 在 owner_requests 保留旧版可识别请求占位 + 保留零元账本凭证与 house_inbox 回执
     expect(checkDb.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get(atZero.reservation_id)).toBeUndefined();
+    const zeroReqPlaceholder = checkDb
+      .prepare('SELECT request_id, op, payload_hash FROM owner_requests WHERE request_id = ?')
+      .get('dg11-at-zero-01') as { request_id: string; op: string; payload_hash: string } | undefined;
+    expect(zeroReqPlaceholder).toMatchObject({
+      request_id: 'dg11-at-zero-01',
+      op: 'owner_reservation_zero_v12',
+    });
     const archiveRaw = checkDb
       .prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'")
       .get() as { value: string } | undefined;
@@ -451,6 +458,9 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退（含零元与非零�
     });
     expect(t12Re.c.db.userVersion()).toBe(12);
     expect(t12Re.c.db.getMeta('owner_dates_v12_zero_settled_archive')).toBeUndefined();
+    expect(
+      t12Re.c.db.scalar("SELECT COUNT(*) FROM owner_requests WHERE op = 'owner_reservation_zero_v12'"),
+    ).toBe(0);
     const restoredRow = t12Re.c.db.get<{ mode: string; status: string; total_yen: number; per_head_yen: number; settled_total_yen: number }>(
       'SELECT mode, status, total_yen, per_head_yen, settled_total_yen FROM reservations WHERE reservation_id = ?',
       atZero.reservation_id,
@@ -571,5 +581,125 @@ describe('V2.0f 真实 v11 ↔ v12 升级、--to 11 回退（含零元与非零�
     expect(() =>
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11', '--dry-run'], { stdio: 'pipe' }),
     ).toThrow(/凭证|不一致/);
+  });
+
+  it('重升 v12 严禁静默丢弃归档：request_id 冲突、凭证缺失或孤儿凭证均整笔回滚并保留归档与 v11 状态', () => {
+    const setupDowngradedZeroDb = (prefix: string) => {
+      const dir = makeTmpDir(prefix);
+      const file = join(dir, 'city.db');
+      activeSchemaVersion = 12;
+      const t = makeCity({
+        dbPath: file,
+        at: jst('2026-11-18', 17, 30),
+        ownerDates: { enabled: true, atTable: { enabled: true } } as any,
+      });
+      const owner = createOwnerPrincipal(t.c, {
+        request_id: `${prefix}-prin`,
+        display_name: '回滚冲突测试',
+        resident_ids: ['nia'],
+      });
+      topupOwnerWallet(t.c, { request_id: `${prefix}-top`, owner_id: owner.owner_id, amount: 50_000 });
+      const resv = createOwnerReservation(t.c, {
+        request_id: `${prefix}-zero-req`,
+        owner_id: owner.owner_id,
+        resident_id: 'nia',
+        place_id: MIZUNE,
+        mode: 'at_table',
+        start_at: jst('2026-11-18', 18, 0),
+        hold_until: jst('2026-11-18', 17, 50),
+        owner_date_id: `${prefix}-od-zero`,
+      });
+      confirmOwnerReservation(t.c, resv.reservation_id);
+      t.c.commit(() => {
+        t.c.db.run('UPDATE residents SET in_city = 1, place_id = ? WHERE resident_id = ?', resv.room_place_id, t.residentOf('nia'));
+      });
+      t.run(18 * MIN);
+      arriveOwnerReservation(t.c, resv.reservation_id);
+      finishOwnerReservation(t.c, resv.reservation_id);
+      const niaResId = t.residentOf('nia');
+      t.c.close();
+
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '11'], { stdio: 'pipe' });
+      return { file, ownerId: owner.owner_id, niaResId, resvId: resv.reservation_id, reqId: `${prefix}-zero-req` };
+    };
+
+    // 场景 1：人为移除占位并在 v11 插入碰撞同 request_id 的普通预约 → 重升 v12 必须失败回滚，绝不丢归档、不留孤儿凭证
+    const s1 = setupDowngradedZeroDb('rb-conflict');
+    const db1 = new DatabaseSync(s1.file);
+    db1.prepare('DELETE FROM owner_requests WHERE request_id = ?').run(s1.reqId);
+    db1
+      .prepare(
+        `INSERT INTO reservations(
+          reservation_id, request_id, payload_hash, place_id, room_number, room_place_id,
+          mode, course, course_price_yen, menu_items_json, total_yen, per_head_yen,
+          duration_minutes, start_at, end_at,
+          owner_id, resident_id, caller_resident_id, owner_date_id,
+          status, hold_until, cancel_by, cancel_reason, absent,
+          owner_arrived_at, resident_arrived_at, kept_at, settled_at, settled_total_yen,
+          created_at, updated_at
+        ) VALUES ('resv_collide', ?, 'collidehash', ?, 2, ?, 'course', 'mizune_a', 9000, NULL, 18000, 9000, 120, ?, ?, ?, ?, 'nia', 'od-collide', 'held', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+      )
+      .run(
+        s1.reqId,
+        MIZUNE,
+        `${MIZUNE}:room-2`,
+        jst('2026-11-19', 18, 0),
+        jst('2026-11-19', 20, 0),
+        s1.ownerId,
+        s1.niaResId,
+        jst('2026-11-19', 17, 30),
+        jst('2026-11-18', 18, 5),
+        jst('2026-11-18', 18, 5),
+      );
+    db1.close();
+
+    activeSchemaVersion = 12;
+    expect(() => makeCity({ dbPath: s1.file, at: jst('2026-11-18', 18, 10), ownerDates: { enabled: true } })).toThrow(
+      /迁移到 v12 失败/,
+    );
+    const after1 = new DatabaseSync(s1.file, { readOnly: true });
+    expect(after1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
+    expect(after1.prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'").get()).toBeTruthy();
+    expect(
+      after1.prepare('SELECT kind FROM ledger_transactions WHERE cause_key = ?').get(`owner_date:${s1.resvId}:settle`),
+    ).toEqual({ kind: 'owner_date_settle_zero_v12' });
+    after1.close();
+
+    // 场景 2：v11 侧零元账本凭证缺失 → 重升 v12 必须失败回滚并保留归档
+    const s2 = setupDowngradedZeroDb('rb-novoucher');
+    const db2 = new DatabaseSync(s2.file);
+    db2.prepare('DELETE FROM ledger_transactions WHERE cause_key = ?').run(`owner_date:${s2.resvId}:settle`);
+    db2.close();
+
+    activeSchemaVersion = 12;
+    expect(() => makeCity({ dbPath: s2.file, at: jst('2026-11-18', 18, 10), ownerDates: { enabled: true } })).toThrow(
+      /迁移到 v12 失败/,
+    );
+    const after2 = new DatabaseSync(s2.file, { readOnly: true });
+    expect(after2.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
+    expect(after2.prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'").get()).toBeTruthy();
+    after2.close();
+
+    // 场景 3：v11 侧存在孤儿 owner_date_settle_zero_v12 凭证 → 重升 v12 必须失败回滚并保留归档
+    const s3 = setupDowngradedZeroDb('rb-orphan');
+    const db3 = new DatabaseSync(s3.file);
+    db3
+      .prepare(
+        "INSERT INTO ledger_transactions(cause_key, kind, label, visit_id, created_at) VALUES ('owner_date:resv_ghost:settle', 'owner_date_settle_zero_v12', '孤儿零元凭证', NULL, ?)",
+      )
+      .run(jst('2026-11-18', 18, 4));
+    db3.close();
+
+    activeSchemaVersion = 12;
+    expect(() => makeCity({ dbPath: s3.file, at: jst('2026-11-18', 18, 10), ownerDates: { enabled: true } })).toThrow(
+      /迁移到 v12 失败/,
+    );
+    const after3 = new DatabaseSync(s3.file, { readOnly: true });
+    expect(after3.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
+    expect(after3.prepare("SELECT value FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive'").get()).toBeTruthy();
+    expect(
+      after3.prepare('SELECT kind FROM ledger_transactions WHERE cause_key = ?').get(`owner_date:${s3.resvId}:settle`),
+    ).toEqual({ kind: 'owner_date_settle_zero_v12' });
+    after3.close();
   });
 });

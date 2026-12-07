@@ -4,8 +4,8 @@
 
 - **背景与范围**：承接 V2.0d / V2.0e 主人邀约，在原样保留 `mode='course'` 与 `mode='menu'` 的前提下，新增第三种模式 `mode='at_table'`（预约只订座、到包间后再由主人或受邀居民多轮加点、散场按实点结算）；新增子开关 `city.ownerDates.atTable.enabled`（环境变量 `BOTGAME_CITY_OWNER_DATES_AT_TABLE`，默认 `false`，依赖 `city.ownerDates.enabled` 与 schema v12，与 `city.ownerDates.menu.enabled` 互不依赖），与 V2.0f 内核/控制台单成对合并后上线。
 - **Schema v12、`reservation_orders` 与 `--to 11` 回退（`db.ts` / `scripts/city-schema-downgrade.mjs`）**：
-  - 迁移至 `CITY_SCHEMA_VERSION = 12`：重建 `reservations` 表支持 `mode='at_table'` 并允许到店点菜 `total_yen`/`per_head_yen >= 0`（`course`/`menu` 原约束保持不变），新增 `reservation_orders(reservation_id, seq, ordered_by, item_id, qty, unit_price_yen, created_at)` 表记录逐笔加点并锁定下单单价；重升 v12 时自动还原降级归档的 ¥0 已结算 `at_table` 邀约与账本凭证。
-  - `scripts/city-schema-downgrade.mjs` 新增 `--to 11`（含 `--dry-run`）：先 `VACUUM INTO` 备份，按现行作废流程处理未结算 `at_table` 邀约（置 `cancelled`/`system`/`disabled`、按本单解锁 `accounts.held` 已保留餐费、取消待跑作业、撤出包间主人与居民并向室友写 `house_inbox` `owner_date_void`），删除 `reservation_orders`，将已结算非零 `at_table` 邀约折写为 v11 兼容 `menu` 行，将 ¥0 已结算 `at_table` 无损归档至 `meta['owner_dates_v12_zero_settled_archive']` 并将零元账本凭证标为 `kind='owner_date_settle_zero_v12'`（不伪造非零金额，兼容旧版对账且重升 v12 自动还原），清理 `meta['owner_dates_at_table_enabled']` 并回拨 `PRAGMA user_version = 11`。
+  - 迁移至 `CITY_SCHEMA_VERSION = 12`：重建 `reservations` 表支持 `mode='at_table'` 并允许到店点菜 `total_yen`/`per_head_yen >= 0`（`course`/`menu` 原约束保持不变），新增 `reservation_orders(reservation_id, seq, ordered_by, item_id, qty, unit_price_yen, created_at)` 表记录逐笔加点并锁定下单单价；重升 v12 时严格 `INSERT` 还原降级归档的 ¥0 已结算 `at_table` 邀约并逐条校验预约、零元账本凭证与请求占位均恢复成功后才删归档与占位（任何冲突或凭证异常整笔回滚并保留归档）。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 11`（含 `--dry-run`）：先 `VACUUM INTO` 备份，按现行作废流程处理未结算 `at_table` 邀约（置 `cancelled`/`system`/`disabled`、按本单解锁 `accounts.held` 已保留餐费、取消待跑作业、撤出包间主人与居民并向室友写 `house_inbox` `owner_date_void`），删除 `reservation_orders`，将已结算非零 `at_table` 邀约折写为 v11 兼容 `menu` 行，将 ¥0 已结算 `at_table` 无损归档至 `meta['owner_dates_v12_zero_settled_archive']`、在 `owner_requests` 写入旧版可识别请求占位（`op='owner_reservation_zero_v12'`，阻断未改动 v11 复用 `request_id`）并将零元账本凭证标为 `kind='owner_date_settle_zero_v12'`（不伪造非零金额，兼容未改动 v11 与回退构建对账且重升 v12 校验还原），清理 `meta['owner_dates_at_table_enabled']` 并回拨 `PRAGMA user_version = 11`。
 - **发起订座、在席加点接口、结算与视图/桥接事件（`owner-dates.ts` / `reconcile.ts` / `http.ts` / `views.ts` / `config.ts` / `params.ts` / `service.ts` / `errors.ts`）**：
   - `POST /city/bridge/v1/owner/reservations` 支持 `mode='at_table'`：发起时不选菜、不锁金额、不预扣，仅校验主人钱包可用余额 `>=` 目标餐厅最便宜一道菜（不足返回 `422 PRECONDITION_FAILED / insufficient_funds`），拒混传 `course`/`items`。
   - 新增 `POST /city/bridge/v1/owner/reservations/:id/orders`（`request_id` 幂等）：仅允许 `mode='at_table'` 在双方均到达包间入席（`kept`）之后、结算之前调用（否则返回 `409 CONFLICT / not_seated` 或 `already_settled`）；支持 `ordered_by='owner'|'resident'` 多轮加点，逐轮校验本店菜品（`bad_menu_item`）、份数 1–9（含同轮合并 `bad_quantity`）、累计不超单笔上限（`400 BAD_REQUEST / over_limit`）且本轮新增不超主人钱包可用余额（`422 PRECONDITION_FAILED / insufficient_funds`），只追加不可删除，下单价锁在 `unit_price_yen`，并同事务按本轮新增金额在 `accounts.held` 保留餐费（保护已承诺餐费不被后续送礼或其他消费挪用）。
@@ -15,9 +15,10 @@
 - **验证结果**（分支 `collab/822`）：
   - `npm run typecheck`：3 个 workspace 与根 `tsconfig.json` 0 错误。
   - `npm run build`：3 个 workspace 全部构建成功。
-  - `npx vitest run packages/engine/test --maxWorkers=2`（开关默认关）：71 个测试文件、979 个测试全部通过（含新增 `owner-dates-at-table.test.ts` 9 个测试与 `owner-dates-at-table-downgrade.test.ts` 2 个真实 v11 ↔ v12 升降级闭环测试）。
-  - `BOTGAME_CITY_OWNER_DATES_AT_TABLE=1 npx vitest run packages/engine/test/city --maxWorkers=2`：39 个测试文件、387 个测试全部通过。
-  - `BOTGAME_CITY_OWNER_DATES_MENU=1 npx vitest run packages/engine/test/city/owner-dates*.test.ts --maxWorkers=2`：5 个测试文件、39 个测试全部通过。
+  - `npx vitest run packages/engine/test --maxWorkers=2`（开关默认关）：71 个测试文件、980 个测试全部通过（含新增 `owner-dates-at-table.test.ts` 9 个测试与 `owner-dates-at-table-downgrade.test.ts` 3 个真实 v11 ↔ v12 升降级与冲突回滚闭环测试）。
+  - `BOTGAME_CITY_OWNER_DATES_AT_TABLE=1 npx vitest run packages/engine/test/city --maxWorkers=2`：39 个测试文件、388 个测试全部通过。
+  - `BOTGAME_CITY_OWNER_DATES_MENU=1 npx vitest run packages/engine/test/city/owner-dates*.test.ts --maxWorkers=2`：5 个测试文件、40 个测试全部通过。
+  - 真实未改动 v11（`2afac02d`）编译产物端到端验收：v12 混合库（含 ¥0 已结算）→ `--to 11` → 真实 `2afac02d` 对账全绿、拦截归档 `request_id` 复用并完成新 `course`/`menu` 写入结账 → 真实 v12 重升无损还原且全量对账通过。
 
 ## 2026-12-07：晴空都 V2.0e·引擎 邀约点菜：餐厅菜单目录 + 按人均计费（#813）
 
