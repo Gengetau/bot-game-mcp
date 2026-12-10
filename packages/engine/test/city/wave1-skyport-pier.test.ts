@@ -26,12 +26,14 @@ import {
   WALK_SHORTCUTS,
   activitiesAtPlace,
   applyWeather,
+  cityCommand,
   cityPulseView,
   createCity,
   enterCity,
   findCapability,
   findPlaceAtmosphere,
   isTraceSpot,
+  leaveCity,
   place,
   placeHasCapability,
   planRoute,
@@ -46,6 +48,7 @@ import {
   stationStampAtPlace,
   utf8Bytes,
   validateCatalog,
+  visitAct,
   type WeatherReading,
 } from '../../src/city/index.js';
 import { mountCity, renderCityPage } from '../../src/city/http.js';
@@ -413,6 +416,99 @@ describe('Wave 1 云港飞艇栈桥：目录契约、能力红线、V2.3 现场�
 
     t.c.close();
   });
+
+  it('非挂接点双向路线预览与新旧分支真实 travel 均经由挂接点拼接多腿，不绕过挂接点生成直达单腿', () => {
+    // 1) 纯函数路线规划：麦之灯 ↔ 云港飞艇栈桥必须经由云港站拆为两腿，严禁普通同站兜底生成 1 腿直达
+    const fwdPlan = planRoute('kumominato:muginohi', SKYPORT_PIER)!;
+    expect(fwdPlan.minutes).toBe(9);
+    expect(fwdPlan.fareYen).toBe(0);
+    expect(fwdPlan.legs).toEqual([
+      { mode: 'walk', from: 'kumominato:muginohi', to: 'kumominato:station', minutes: 5, fareYen: 0 },
+      { mode: 'walk', from: 'kumominato:station', to: SKYPORT_PIER, minutes: 4, fareYen: 0 },
+    ]);
+
+    const revPlan = planRoute(SKYPORT_PIER, 'kumominato:muginohi')!;
+    expect(revPlan.minutes).toBe(9);
+    expect(revPlan.fareYen).toBe(0);
+    expect(revPlan.legs).toEqual([
+      { mode: 'walk', from: SKYPORT_PIER, to: 'kumominato:station', minutes: 4, fareYen: 0 },
+      { mode: 'walk', from: 'kumominato:station', to: 'kumominato:muginohi', minutes: 5, fareYen: 0 },
+    ]);
+
+    // 2) 另一非挂接点（露台南中庭 ↔ 云港飞艇栈桥）按更短挂接点「云港南口露台步道」拆为两腿（3 + 3 = 6 分钟）
+    const hubFwd = planRoute('kumominato:terrace-south', SKYPORT_PIER)!;
+    expect(hubFwd.minutes).toBe(6);
+    expect(hubFwd.legs).toEqual([
+      { mode: 'walk', from: 'kumominato:terrace-south', to: 'kumominato:southern-terrace', minutes: 3, fareYen: 0 },
+      { mode: 'walk', from: 'kumominato:southern-terrace', to: SKYPORT_PIER, minutes: 3, fareYen: 0 },
+    ]);
+    const hubRev = planRoute(SKYPORT_PIER, 'kumominato:terrace-south')!;
+    expect(hubRev.minutes).toBe(6);
+    expect(hubRev.legs).toEqual([
+      { mode: 'walk', from: SKYPORT_PIER, to: 'kumominato:southern-terrace', minutes: 3, fareYen: 0 },
+      { mode: 'walk', from: 'kumominato:southern-terrace', to: 'kumominato:terrace-south', minutes: 3, fareYen: 0 },
+    ]);
+
+    // 3) 挂接点直连与非支路同站步行均保持原样
+    expect(planRoute('kumominato:station', SKYPORT_PIER)!.legs).toHaveLength(1);
+    expect(planRoute('kumominato:southern-terrace', SKYPORT_PIER)!.legs).toHaveLength(1);
+    expect(planRoute('kumominato:muginohi', 'kumominato:kamitsuki')!.legs).toEqual([
+      { mode: 'walk', from: 'kumominato:muginohi', to: 'kumominato:kamitsuki', minutes: 11, fareYen: 0 },
+    ]);
+
+    // 4) 双向路线预览（routePreview）与新旧两个动作分支（capabilityRegistry 开/关）真实 travel 的腿级断言
+    for (const capEnabled of [false, true]) {
+      const t = makeCity({
+        at: T0,
+        seed: `w1-branch-legs-${capEnabled ? 'reg' : 'legacy'}`,
+        capabilityRegistry: { enabled: capEnabled },
+        activities: { enabled: capEnabled },
+        wave1: { skyportPier: { enabled: true } },
+      });
+
+      const previewFwd = routePreview(t.c, 'kumominato:muginohi', SKYPORT_PIER) as any;
+      expect(previewFwd.minutes).toBe(9);
+      expect(previewFwd.fare_yen).toBe(0);
+      expect(previewFwd.legs.map((l: any) => ({ mode: l.mode, from: l.from, to: l.to, minutes: l.minutes }))).toEqual([
+        { mode: 'walk', from: 'kumominato:muginohi', to: 'kumominato:station', minutes: 5 },
+        { mode: 'walk', from: 'kumominato:station', to: SKYPORT_PIER, minutes: 4 },
+      ]);
+
+      const previewRev = routePreview(t.c, SKYPORT_PIER, 'kumominato:muginohi') as any;
+      expect(previewRev.minutes).toBe(9);
+      expect(previewRev.fare_yen).toBe(0);
+      expect(previewRev.legs.map((l: any) => ({ mode: l.mode, from: l.from, to: l.to, minutes: l.minutes }))).toEqual([
+        { mode: 'walk', from: SKYPORT_PIER, to: 'kumominato:station', minutes: 4 },
+        { mode: 'walk', from: 'kumominato:station', to: 'kumominato:muginohi', minutes: 5 },
+      ]);
+
+      const bot = t.bot('路线验证者', { entry: 'kumominato:station', stay: true });
+      bot.go('kumominato:muginohi');
+      expect((bot.view().here.exits as Array<{ id: string }>).map((e) => e.id)).not.toContain(SKYPORT_PIER);
+
+      const goFwd = bot.act({ type: 'travel', to: SKYPORT_PIER });
+      expect(goFwd.status).toBe('accepted');
+      expect(goFwd.trip.legs.map((l: any) => ({ mode: l.mode, from: l.from, to: l.to, minutes: l.minutes }))).toEqual([
+        { mode: 'walk', from: 'kumominato:muginohi', to: 'kumominato:station', minutes: 5 },
+        { mode: 'walk', from: 'kumominato:station', to: SKYPORT_PIER, minutes: 4 },
+      ]);
+      t.run(10 * MIN);
+      expect(bot.view().here.place.id).toBe(SKYPORT_PIER);
+      expect(bot.events().some((e) => e.type === 'trip_progress' && e.data.at_place === 'kumominato:station')).toBe(true);
+
+      const goRev = bot.act({ type: 'travel', to: 'kumominato:muginohi' });
+      expect(goRev.status).toBe('accepted');
+      expect(goRev.trip.legs.map((l: any) => ({ mode: l.mode, from: l.from, to: l.to, minutes: l.minutes }))).toEqual([
+        { mode: 'walk', from: SKYPORT_PIER, to: 'kumominato:station', minutes: 4 },
+        { mode: 'walk', from: 'kumominato:station', to: 'kumominato:muginohi', minutes: 5 },
+      ]);
+      t.run(10 * MIN);
+      expect(bot.view().here.place.id).toBe('kumominato:muginohi');
+      expect(bot.events().some((e) => e.type === 'trip_progress' && e.data.at_place === 'kumominato:station')).toBe(true);
+
+      t.c.close();
+    }
+  });
 });
 
 describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全回退', () => {
@@ -548,5 +644,276 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
     expect(cityPulseView(t2.c).recent_traces.some((x) => x.place_id === SKYPORT_PIER)).toBe(false);
     expect(runReconcile(t2.c, 'w1_restart_off').ok).toBe(true);
     t2.c.close();
+  });
+
+  it('关闸重启拦截在途行程（单腿改道与多腿停靠）、疏散仍在线居民并保留离线重进保护，视图与动作门控一致收紧', () => {
+    const dir = makeTmpDir('w1-skyport-inflight-');
+    const dbPath = join(dir, 'city.db');
+
+    // Phase 1：开开关运行，制造 6 类居民状态后在到站前停机
+    const t1 = makeCity({
+      dbPath,
+      at: T0,
+      seed: 'w1-inflight-phase1',
+      capabilityRegistry: { enabled: true },
+      activities: { enabled: true },
+      wave1: { skyportPier: { enabled: true } },
+      params: { tracesEnabled: true, houseViewTraces: true, presenceLeaseMs: 2 * HOUR },
+    });
+
+    // 1) 仍在线且正在栈桥做活动的外部居民
+    const botOnline = t1.bot('在线滞留者', { id: 'w1-online-bot', entry: 'kumominato:station', stay: true });
+    botOnline.go(SKYPORT_PIER);
+    const onlineAct = botOnline.act({ type: 'do', activity: 'skyport:watch-airships' });
+    expect(onlineAct.status).toBe('accepted');
+
+    // 2) 已离线且停在栈桥的外部居民（专门覆盖 residents.ts 重新进城保护）
+    const botOffline = t1.bot('离线滞留者', { id: 'w1-offline-bot', entry: 'kumominato:station', stay: false });
+    botOffline.go(SKYPORT_PIER);
+    leaveCity(t1.c, botOffline.id);
+
+    // 3) 仍在线且停在栈桥的室友（claire）
+    const kOnline = t1.kernel('claire');
+    kOnline.depart({ yen: 5000, to: SKYPORT_PIER, returnIn: 3 * HOUR });
+    t1.run(45 * MIN);
+    expect(kOnline.view().here.place.id).toBe(SKYPORT_PIER);
+    const kOnlineAct = kOnline.act({ type: 'do', activity: 'skyport:listen-buskers' }) as any;
+    expect(kOnlineAct.payload.status).toBe('accepted');
+
+    // 4) 在途室友（nia）先抵达云港站，多腿在途者先抵达麦之灯（避免后续 bot.go 推进时钟导致先出发的行程提前到站）
+    const kTransit = t1.kernel('nia');
+    kTransit.depart({ yen: 5000, to: 'kumominato:station', returnIn: 3 * HOUR });
+    const botFreshSingle = t1.bot('刚出发在途者', { id: 'w1-fresh-single', entry: 'kumominato:station', stay: true });
+    const botFreshMulti = t1.bot('刚出发多腿者', { id: 'w1-fresh-multi', entry: 'kumominato:station', stay: true });
+    botFreshMulti.go('kumominato:muginohi');
+    t1.run(40 * MIN);
+    expect(kTransit.view().here.place.id).toBe('kumominato:station');
+
+    // 在停机前同一时刻发起：在线滞留者的新活动 + 三位在途居民（单腿外部、多腿外部、单腿室友）前往栈桥
+    const onlineAct2 = botOnline.act({ type: 'do', activity: 'skyport:watch-sea' });
+    expect(onlineAct2.status).toBe('accepted');
+    const onlineAct2Id = onlineAct2.activity_id as string;
+
+    const niaGo = kTransit.act({ type: 'travel', to: SKYPORT_PIER }) as any;
+    expect(niaGo.payload.status).toBe('accepted');
+
+    const freshSingleGo = botFreshSingle.act({ type: 'travel', to: SKYPORT_PIER });
+    expect(freshSingleGo.status).toBe('accepted');
+    expect(freshSingleGo.trip.legs).toHaveLength(1);
+
+    const freshMultiGo = botFreshMulti.act({ type: 'travel', to: SKYPORT_PIER });
+    expect(freshMultiGo.status).toBe('accepted');
+    expect(freshMultiGo.trip.legs).toHaveLength(2);
+
+    // 推进 1 分钟（三位在途者均未到站，botOnline 仍在栈桥做活动、claire 仍在栈桥），停机
+    const onlineResId = botOnline.id;
+    const offlineResId = botOffline.id;
+    const freshSingleId = botFreshSingle.id;
+    const freshSingleTripId = freshSingleGo.trip.trip_id as string;
+    const freshMultiId = botFreshMulti.id;
+    const freshMultiTripId = freshMultiGo.trip.trip_id as string;
+    const niaResId = t1.residentOf('nia');
+    const niaTripId = niaGo.payload.trip.trip_id as string;
+    const niaVisitId = kTransit.visitId;
+    const niaEpoch = kTransit.epoch;
+    const claireResId = t1.residentOf('claire');
+    const claireVisitId = kOnline.visitId;
+    const claireEpoch = kOnline.epoch;
+
+    t1.run(1 * MIN);
+    // 确认停机前三位在途者均仍在途中
+    expect(t1.c.mustResident(freshSingleId).trip_id).toBe(freshSingleTripId);
+    expect(t1.c.mustResident(freshMultiId).trip_id).toBe(freshMultiTripId);
+    expect(t1.c.mustResident(niaResId).trip_id).toBe(niaTripId);
+    const restartAt = t1.clock.t;
+    t1.c.close();
+
+    // Phase 2：关闭开关重启同一份库（时间停在到站前 restartAt）
+    const t2 = makeCity({
+      dbPath,
+      at: restartAt,
+      seed: 'w1-inflight-phase2',
+      capabilityRegistry: { enabled: true },
+      activities: { enabled: true },
+      wave1: { skyportPier: { enabled: false } },
+      params: { tracesEnabled: true, houseViewTraces: true, presenceLeaseMs: 2 * HOUR },
+    });
+
+    const assertBlockedAtStation = (resId: string, reqPrefix: string) => {
+      const r = t2.c.mustResident(resId);
+      expect(r.place_id).toBe('kumominato:station');
+      expect(r.trip_id).toBeNull();
+      const v = selfView(t2.c, r) as any;
+      expect(v.here.place.id).toBe('kumominato:station');
+      expect(v.here.activities).toBeUndefined();
+      expect((v.here.exits as Array<{ id: string }>).map((e) => e.id)).not.toContain(SKYPORT_PIER);
+      expect(v.can).not.toContain('do');
+      expect(v.can).not.toContain('leave_trace');
+      expect((v.options as Array<{ type: string }>).map((o) => o.type)).not.toContain('do');
+      expect((v.options as Array<{ type: string }>).map((o) => o.type)).not.toContain('leave_trace');
+      rejects(
+        () => cityCommand(t2.c, resId, `${reqPrefix}-do`, { type: 'do', activity: 'skyport:watch-airships' }),
+        'PRECONDITION_FAILED',
+        'activity_not_available',
+      );
+      rejects(
+        () => cityCommand(t2.c, resId, `${reqPrefix}-trace`, { type: 'leave_trace', text: '关闸后不应再能留痕' }),
+        'PRECONDITION_FAILED',
+        'not_at_trace_spot',
+      );
+      rejects(
+        () => cityCommand(t2.c, resId, `${reqPrefix}-travel`, { type: 'travel', to: SKYPORT_PIER }),
+        'NOT_FOUND',
+        'no_such_place',
+      );
+    };
+
+    // A) 仍在线的外部居民：无需重新 enterCity，启动恢复已直接疏散回云港站、中断残留活动、视图与动作门控均收紧
+    assertBlockedAtStation(onlineResId, 'req-online');
+    const interruptedAct = t2.c.db.get<any>('SELECT status, result_json FROM activities WHERE activity_id = ?', onlineAct2Id);
+    expect(interruptedAct?.status).toBe('interrupted');
+
+    // B) 仍在线的室友（claire）：启动恢复已疏散回云港站，视图与桥接动作均不再暴露栈桥与 do
+    const claireAfterBoot = t2.c.mustResident(claireResId);
+    expect(claireAfterBoot.place_id).toBe('kumominato:station');
+    const claireView = selfView(t2.c, claireAfterBoot) as any;
+    expect(claireView.here.place.id).toBe('kumominato:station');
+    expect(claireView.here.activities).toBeUndefined();
+    expect(claireView.can).not.toContain('do');
+    rejects(
+      () =>
+        visitAct(t2.c, claireVisitId, {
+          request_id: 'rec-claire-do-off',
+          domain_epoch: claireEpoch,
+          action: { type: 'do', activity: 'skyport:listen-buskers' },
+        }),
+      'PRECONDITION_FAILED',
+      'activity_not_available',
+    );
+
+    // C) 离线居民（botOffline）：启动恢复不动离线行，重新 enterCity 时仍走 residents.ts 保护回退至入口站
+    expect(t2.c.mustResident(offlineResId).in_city).toBe(0);
+    expect(t2.c.mustResident(offlineResId).place_id).toBe(SKYPORT_PIER);
+    const offlinePrincipal = t2.c.db.get<any>(
+      "SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE subject = 'w1-offline-bot'",
+    )!;
+    const reEntered = enterCity(t2.c, offlinePrincipal);
+    expect(reEntered.resident.place_id).toBe('kumominato:station');
+    assertBlockedAtStation(offlineResId, 'req-offline');
+
+    // D) 到站前的在途居民：在途期间也不得看到栈桥现场或执行 do
+    const transitBefore = selfView(t2.c, t2.c.mustResident(freshSingleId)) as any;
+    expect(transitBefore.location.in_transit).toBe(true);
+    expect(transitBefore.here).toBeNull();
+    expect(transitBefore.can).not.toContain('do');
+    rejects(
+      () => cityCommand(t2.c, freshSingleId, 'req-transit-do-early', { type: 'do', activity: 'skyport:watch-airships' }),
+      'PRECONDITION_FAILED',
+      'in_transit',
+    );
+
+    // E) 推进时间越过所有在途行程原定到站时刻
+    t2.run(15 * MIN);
+
+    const eventsOf = (resId: string): { type: string; data: any }[] =>
+      t2.c.db
+        .all('SELECT type, projection FROM resident_events WHERE resident_id = ? ORDER BY cursor', resId)
+        .map((e) => ({ type: String(e.type), data: JSON.parse(String(e.projection)) }));
+
+    // E1) 单腿在途（云港站 → 栈桥）：到期后改道回云港站，绝不进入栈桥
+    const singleTripRow = t2.c.db.get<any>('SELECT status, stop_reason, finished_at FROM trips WHERE trip_id = ?', freshSingleTripId);
+    expect(singleTripRow).toMatchObject({ status: 'diverted', stop_reason: 'place_disabled' });
+    expect(singleTripRow.finished_at).toBeGreaterThan(0);
+    const singleArrivedEv = eventsOf(freshSingleId).find((e) => e.type === 'you_arrived');
+    expect(singleArrivedEv?.data).toMatchObject({
+      trip_id: freshSingleTripId,
+      place: 'kumominato:station',
+      diverted_from: SKYPORT_PIER,
+      reason: 'place_disabled',
+    });
+    assertBlockedAtStation(freshSingleId, 'req-single-after');
+
+    // E2) 多腿在途（麦之灯 → 云港站 → 栈桥）：第一腿到云港站后即停靠，不再开走第二腿
+    const multiTripRow = t2.c.db.get<any>('SELECT status, stop_reason, leg_index, finished_at FROM trips WHERE trip_id = ?', freshMultiTripId);
+    expect(multiTripRow).toMatchObject({ status: 'stopped', stop_reason: 'place_disabled', leg_index: 0 });
+    expect(multiTripRow.finished_at).toBeGreaterThan(0);
+    const multiStoppedEv = eventsOf(freshMultiId).find((e) => e.type === 'trip_stopped');
+    expect(multiStoppedEv?.data).toMatchObject({
+      trip_id: freshMultiTripId,
+      place: 'kumominato:station',
+      reason: 'place_disabled',
+    });
+    assertBlockedAtStation(freshMultiId, 'req-multi-after');
+
+    // E3) 在途室友（nia）：改道回云港站并收到 diverted decision_wake，视图与动作均无栈桥与 do，且可正常返家对账
+    const niaTripRow = t2.c.db.get<any>('SELECT status, stop_reason FROM trips WHERE trip_id = ?', niaTripId);
+    expect(niaTripRow).toMatchObject({ status: 'diverted', stop_reason: 'place_disabled' });
+    const niaAfter = t2.c.mustResident(niaResId);
+    expect(niaAfter.place_id).toBe('kumominato:station');
+    expect(
+      t2.outbox(niaVisitId).some(
+        (o) => o.kind === 'decision_wake' && o.payload?.reason === 'diverted' && o.payload?.why === 'place_disabled',
+      ),
+    ).toBe(true);
+    const niaView = selfView(t2.c, niaAfter) as any;
+    expect(niaView.here.place.id).toBe('kumominato:station');
+    expect(niaView.here.activities).toBeUndefined();
+    expect(niaView.can).not.toContain('do');
+    rejects(
+      () =>
+        visitAct(t2.c, niaVisitId, {
+          request_id: 'rec-nia-do-off',
+          domain_epoch: niaEpoch,
+          action: { type: 'do', activity: 'skyport:watch-airships' },
+        }),
+      'PRECONDITION_FAILED',
+      'activity_not_available',
+    );
+
+    // 两位室友均可正常返家并完成对账
+    visitAct(t2.c, niaVisitId, { request_id: 'rec-nia-home', domain_epoch: niaEpoch, action: { type: 'go_home' } });
+    visitAct(t2.c, claireVisitId, { request_id: 'rec-claire-home', domain_epoch: claireEpoch, action: { type: 'go_home' } });
+    t2.run(45 * MIN);
+    expect(runReconcile(t2.c, 'w1_inflight_switch_off').ok).toBe(true);
+    t2.c.close();
+
+    // Phase 3：补充「停机越过原定到站时刻」的恢复补跑验证（startSync 追赶到期作业时同样改道回云港站，绝不进栈桥）
+    const dirOverdue = makeTmpDir('w1-skyport-overdue-');
+    const overdueDb = join(dirOverdue, 'city.db');
+    const t3 = makeCity({
+      dbPath: overdueDb,
+      at: T0,
+      seed: 'w1-overdue-1',
+      capabilityRegistry: { enabled: true },
+      activities: { enabled: true },
+      wave1: { skyportPier: { enabled: true } },
+      params: { presenceLeaseMs: 2 * HOUR },
+    });
+    const botOverdue = t3.bot('跨停机在途者', { id: 'w1-overdue-bot', entry: 'kumominato:station', stay: true });
+    const overdueGo = botOverdue.act({ type: 'travel', to: SKYPORT_PIER });
+    const overdueId = botOverdue.id;
+    const overdueTripId = overdueGo.trip.trip_id as string;
+    t3.c.close();
+
+    const t4 = makeCity({
+      dbPath: overdueDb,
+      at: T0 + 10 * MIN,
+      seed: 'w1-overdue-2',
+      capabilityRegistry: { enabled: true },
+      activities: { enabled: true },
+      wave1: { skyportPier: { enabled: false } },
+      params: { presenceLeaseMs: 2 * HOUR },
+    });
+    const overdueTrip = t4.c.db.get<any>('SELECT status, stop_reason FROM trips WHERE trip_id = ?', overdueTripId);
+    expect(overdueTrip).toMatchObject({ status: 'diverted', stop_reason: 'place_disabled' });
+    const overdueRes = t4.c.mustResident(overdueId);
+    expect(overdueRes.place_id).toBe('kumominato:station');
+    expect(overdueRes.trip_id).toBeNull();
+    const overdueView = selfView(t4.c, overdueRes) as any;
+    expect(overdueView.here.place.id).toBe('kumominato:station');
+    expect(overdueView.here.activities).toBeUndefined();
+    expect(overdueView.can).not.toContain('do');
+    expect(runReconcile(t4.c, 'w1_overdue_switch_off').ok).toBe(true);
+    t4.c.close();
   });
 });

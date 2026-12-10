@@ -656,7 +656,7 @@ export interface Place {
   wave1SkyportPier?: boolean;
   /**
    * 若为支路扩展地点，声明仅双向挂接的父节点列表（防同区扇出膨胀突破 exits <= 24 红线）。
-   * 双向挂接仅约束 here.exits / travel 候选出口；跨区或跨店直接 travel 仍通过 planRoute 全图寻路可达。
+   * 双向挂接同时约束 here.exits / travel 候选出口与 planRoute 路径拼接：进出支路必须经由挂接父节点，禁止普通同站步行兜底绕过。
    */
   attachedTo?: readonly string[];
   /** 若为私有住处（hidden: true），绑定所属住宅区公开街口地点编号 */
@@ -2336,12 +2336,28 @@ function trainPath(fromStation: string, toStation: string): TransitEdge[] | null
   return out;
 }
 
-/**
- * 从一个地点到另一个地点怎么走：步行到车站 → 乘车 → 步行到目的地。同一个车站周边的两个地点直接步行；
- * 私有住处绑定所属 residentialHub，上下楼固定 1–2 分钟，同片区往返身边地点经街口寻路（不绕车站翻倍）。
- * 这里不判断营业、容量、公开与否（那是调用方的事），只算路。到不了或地点不存在返回 null。
- */
-export function planRoute(fromId: string, toId: string): RoutePlan | null {
+function findWalkShortcut(a: string, b: string): { a: string; b: string; minutes: number } | undefined {
+  return WALK_SHORTCUTS.find((s) => (s.a === a && s.b === b) || (s.b === a && s.a === b));
+}
+
+function isBetterRoute(cand: RoutePlan, best: RoutePlan | null): boolean {
+  if (!best) return true;
+  if (cand.minutes !== best.minutes) return cand.minutes < best.minutes;
+  if (cand.fareYen !== best.fareYen) return cand.fareYen < best.fareYen;
+  return cand.legs.length < best.legs.length;
+}
+
+function buildRoutePlan(from: string, to: string, legs: LegPlan[]): RoutePlan {
+  return {
+    from,
+    to,
+    legs,
+    minutes: legs.reduce((n, l) => n + l.minutes, 0),
+    fareYen: legs.reduce((n, l) => n + l.fareYen, 0),
+  };
+}
+
+function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<string>): RoutePlan | null {
   const from = PLACE_BY_ID.get(fromId);
   const to = PLACE_BY_ID.get(toId);
   if (!from || !to || fromId === toId) return null;
@@ -2362,18 +2378,59 @@ export function planRoute(fromId: string, toId: string): RoutePlan | null {
       legs.push({ mode: 'walk', from: fromId, to: groundFromId, minutes: from.homeSpec.stairsMinutes, fareYen: 0 });
     }
     if (groundFromId !== groundToId) {
-      const groundRoute = planRoute(groundFromId, groundToId);
+      const groundRoute = planRouteInternal(groundFromId, groundToId, visited);
       if (!groundRoute) return null;
       legs.push(...groundRoute.legs);
     }
     if (to.homeSpec) {
       legs.push({ mode: 'walk', from: groundToId, to: toId, minutes: to.homeSpec.stairsMinutes, fareYen: 0 });
     }
+  } else if (from.attachedTo || to.attachedTo) {
+    // 4) attachedTo 支路地点：只允许经由声明的挂接父节点进出，禁止落入普通同站步行兜底生成绕过挂接点的直达单腿
+    if (from.attachedTo?.includes(toId) || to.attachedTo?.includes(fromId)) {
+      const edge = findWalkShortcut(fromId, toId);
+      if (!edge) return null;
+      return buildRoutePlan(fromId, toId, [{ mode: 'walk', from: fromId, to: toId, minutes: edge.minutes, fareYen: 0 }]);
+    }
+    if (from.attachedTo) {
+      const nextVisited = new Set(visited);
+      nextVisited.add(fromId);
+      let best: RoutePlan | null = null;
+      for (const anchorId of from.attachedTo) {
+        if (nextVisited.has(anchorId)) continue;
+        const edge = findWalkShortcut(fromId, anchorId);
+        if (!edge) continue;
+        const rest = planRouteInternal(anchorId, toId, nextVisited);
+        if (!rest) continue;
+        const cand = buildRoutePlan(fromId, toId, [
+          { mode: 'walk', from: fromId, to: anchorId, minutes: edge.minutes, fareYen: 0 },
+          ...rest.legs,
+        ]);
+        if (isBetterRoute(cand, best)) best = cand;
+      }
+      return best;
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(toId);
+    let best: RoutePlan | null = null;
+    for (const anchorId of to.attachedTo!) {
+      if (nextVisited.has(anchorId)) continue;
+      const edge = findWalkShortcut(anchorId, toId);
+      if (!edge) continue;
+      const prefix = planRouteInternal(fromId, anchorId, nextVisited);
+      if (!prefix) continue;
+      const cand = buildRoutePlan(fromId, toId, [
+        ...prefix.legs,
+        { mode: 'walk', from: anchorId, to: toId, minutes: edge.minutes, fareYen: 0 },
+      ]);
+      if (isBetterRoute(cand, best)) best = cand;
+    }
+    return best;
   } else {
-    // 4) 常规地点与隐藏包间：查步行近路时将隐藏包间折算到所属主餐厅，确保从包间回小屋门口同样走近路
+    // 5) 常规地点与隐藏包间：查步行近路时将隐藏包间折算到所属主餐厅，确保从包间回小屋门口同样走近路
     const effFrom = from.privateRoomOf ?? fromId;
     const effTo = to.privateRoomOf ?? toId;
-    const shortcut = WALK_SHORTCUTS.find((s) => (s.a === effFrom && s.b === effTo) || (s.b === effFrom && s.a === effTo));
+    const shortcut = findWalkShortcut(effFrom, effTo);
     if (shortcut) {
       legs.push({ mode: 'walk', from: fromId, to: toId, minutes: shortcut.minutes, fareYen: 0 });
     } else if (from.station === to.station) {
@@ -2393,7 +2450,17 @@ export function planRoute(fromId: string, toId: string): RoutePlan | null {
       if (to.walkMinutes > 0) legs.push({ mode: 'walk', from: sb.placeId, to: toId, minutes: to.walkMinutes, fareYen: 0 });
     }
   }
-  return { from: fromId, to: toId, legs, minutes: legs.reduce((n, l) => n + l.minutes, 0), fareYen: legs.reduce((n, l) => n + l.fareYen, 0) };
+  return buildRoutePlan(fromId, toId, legs);
+}
+
+/**
+ * 从一个地点到另一个地点怎么走：步行到车站 → 乘车 → 步行到目的地。同一个车站周边的两个地点直接步行；
+ * 私有住处绑定所属 residentialHub，上下楼固定 1–2 分钟，同片区往返身边地点经街口寻路（不绕车站翻倍）；
+ * 声明了 attachedTo 的支路地点按实际挂接点拼接多腿，禁止普通同站兜底生成绕过挂接点的直达单腿。
+ * 这里不判断营业、容量、公开与否（那是调用方的事），只算路。到不了或地点不存在返回 null。
+ */
+export function planRoute(fromId: string, toId: string): RoutePlan | null {
+  return planRouteInternal(fromId, toId, new Set());
 }
 
 /** 从某个地点回小屋门口要多少车费（回程预留额）和多久。已经在门口是 0。 */

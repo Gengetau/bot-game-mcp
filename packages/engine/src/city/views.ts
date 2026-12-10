@@ -741,7 +741,10 @@ export function sceneView(
     const focus = projectFocusForScenePerson(c, r, opts.compactPeople === true);
     return focus ? { ...base, ...focus } : base;
   });
-  const placeActivities = c.activitiesEffective && !opts.dropActivities ? projectPlaceActivities(p) : [];
+  const placeActivities =
+    c.activitiesEffective && !opts.dropActivities && !(p.wave1SkyportPier && !c.wave1SkyportPierEffective)
+      ? projectPlaceActivities(p)
+      : [];
   const allGoods = goodsForPlace(p, ct).map((g) => ({
     sku: g.sku,
     name: g.name,
