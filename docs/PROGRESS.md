@@ -1,5 +1,18 @@
 # 开发进度与测试记录
 
+## 2026-12-10：晴空都扩展总方案落档与 V2-PLAN 12-10 裁定修订（#878）
+
+- **背景与范围**：2026-12-10 主人采纳按全城 12 城区实际 3D 建模编写的晴空都扩展总方案，替代 11-28 定下的「V2 末尾只开墨染町、萤泽两个新片区」旧口径。本期仅改文档、不改代码与 schema（维持 schema v13、mappings v8、目录 `toto-p3.6`），先统一口径以指导后续开单；同步记入 [docs/CITY.md](CITY.md)。
+- **新增 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)**：原文落盘扩展总方案（489 行正文零改写，md5 `ef7efb8bcb139163b470f829016c27fc`），涵盖双端现状与差集矩阵、四项前置裁定、Wave 0–4 五阶段路线、AD-6 双仓解耦清单、回滚疏散 SOP 与工单蓝图；文首补齐 12-10 主人采纳状态说明与四项前置裁定拍板结论（① 墨染町 = 运河工艺下町 + 北岸古书街，保留车站集章 `'books'`；② 萤泽 = 山林温泉生态区，原小剧场「幕间座」、深夜喫茶「夜行船」与 `'stage'` 站章改归镜花 `kagurazaka_media`；③ `life1` 7 处现实地名改为架空名，先改文案；④-a 月见岛按总规划和全景图、④-b 数据契约以代码和 JSON 为准、④-c 棱光街 2C 两块地块朝向 `+X`、④-d 渲染钩子不阻塞），并注明 `01`–`05` 调研底稿与 Wave 0 素材留在主人本机，上传后另开单。
+- **修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)**：
+  - 所有被取代的旧口径均保留原文不删，并以删除线或「12-10 已由 EXPANSION-ROADMAP 取代」标注（涵盖文首修订记录、§0 两个新片区与目录开放化、§2.3 第 122 行、AD-6 代价、§4.2 第四批住宅、§4.7 日历最后两行、§4.10 整节旧定位、§4.11 第 6 条指向 #876、§6 目录说明、§9 V2.7 行与顺序理由、§10/§11、§12.1「两个内容包」行与 §12.2 待定第 1 条）。
+  - 写入墨染町、萤泽、镜花 12-10 新定位，将 V2.7 改为 AD-6 + 12 片区 `cataloged` 目录骨架（方案 Wave 2），新片区开放挪至 V2.8+（方案 Wave 3：东云新都心 `shinonome_cbd` + 墨染町 `sumizomecho`）；新增 §9「12-10 排期衔接」与 §12.3 裁定汇总。
+- **同期关联单与排期衔接**：V2.3 2/2（#873，PR #113）→ V2.4 → V2.5 → V2.6 主线不变，Wave 0 素材归档与之并行；同期立即推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城，对应方案 §3.4 第 1 块）；方案 §3.4 第 2–4 块（西延陶艺工坊、棱光坊画廊副馆、花房与爵士黑胶行）随 V2.5 落地，第 5–6 块（浮光川北岸赛艇库、东坡展望茶亭）作为第二批落地。
+- **验证结果**（分支 `collab/878`，基线 `dbfee086`）：
+  - `docs/city/EXPANSION-ROADMAP.md` 正文 489 行 md5 校验 `ef7efb8bcb139163b470f829016c27fc` 逐字节一致；相对文档链接与旧口径保留核对无误。
+  - `npm run docs`：5 份派生文档重新生成并与基线 `git diff --exit-code` 零漂移。
+  - `npx vitest run packages/engine/test/city/m0-contracts.test.ts packages/engine/test/city/r0-rename-guard.test.ts packages/engine/test/city/connect.test.ts packages/engine/test/city/mappings.test.ts --maxWorkers=2`：4 个测试文件、28 个测试全部通过（4.79s）。
+
 ## 2026-12-10：晴空都 V2.3·引擎 2/2 熟客、地点现场感、路上的瞬时动作（#873）
 
 - **背景与范围**：承接 V2.3 1/2（#871 已建齐 schema v13 含 `place_visits` 表），依据 `docs/city/V2-PLAN.md` AD-2、§4.3「配套的三件小事」、§6 v9 行、§9 V2.3 与 §12，落地熟客事实记录与视图投影、全部 40 处非隐藏公开地点的时段/天气现场感描写，以及电车/步行/室友 `returning` 途中的瞬时动作放行。全部功能挂在既有单一开关 `city.activities.enabled`（须同时开启 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效，默认 `false`，关着时零写库且行为/视图逐字节不变）。**Schema 保持 v13，不新增迁移版本**（直接复用 v13 既有 `place_visits` 表，现有 `scripts/city-schema-downgrade.mjs --to 12` 已涵盖该表清理）。
