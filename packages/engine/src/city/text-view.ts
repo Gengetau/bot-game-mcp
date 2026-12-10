@@ -108,6 +108,7 @@ function renderFooter(view: Record<string, unknown>): string {
 interface TextDraft {
   header: string;
   coreLines: string[];
+  ambianceLine?: string | null;
   welcomeLine: string | null;
   canLines: string[];
   blockedLines: string[];
@@ -120,7 +121,13 @@ interface TextDraft {
 }
 
 function assembleDraft(d: TextDraft): string {
-  const blocks: string[] = [d.header, ...d.coreLines];
+  const [firstCore, ...restCore] = d.coreLines;
+  const blocks: string[] = [
+    d.header,
+    ...(firstCore !== undefined ? [firstCore] : []),
+    ...(d.ambianceLine ? [d.ambianceLine] : []),
+    ...restCore,
+  ];
   if (d.welcomeLine) blocks.push(d.welcomeLine);
   if (d.canLines.length > 0) blocks.push('', '这里可以：', ...d.canLines);
   if (d.blockedLines.length > 0) blocks.push('', '现在不行：', ...d.blockedLines);
@@ -136,6 +143,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   const d: TextDraft = {
     header: draft.header,
     coreLines: [...draft.coreLines],
+    ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
     welcomeLine: draft.welcomeLine,
     canLines: [...draft.canLines],
     blockedLines: [...draft.blockedLines],
@@ -171,6 +179,9 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     d.welcomeLine = truncateChars(d.welcomeLine, 48);
   }
   if (d.welcomeLine && !fits()) d.welcomeLine = null;
+  if (fits()) return assembleDraft(d);
+
+  if (d.ambianceLine && !fits()) d.ambianceLine = null;
   if (fits()) return assembleDraft(d);
 
   while (d.blockedLines.length > 2 && !fits()) d.blockedLines.pop();
@@ -675,10 +686,16 @@ export function renderSelfText(
   const doorplate = sanitizeSingleLineText(placeObj?.doorplate ?? placeName);
   const windowScene = sanitizeSingleLineText(here?.window_scene ?? '');
   const windowView = sanitizeSingleLineText(placeObj?.window_view ?? '');
+  // V2.3（§4.3）：仅消费视图已投影的 familiarity 与 ambiance，关开关时两者均不存在，输出逐字节不变
+  const famObj = asRec(here?.familiarity);
+  const famVisits = asNum(famObj?.visits);
+  const famTag = !isPrivateRes && famVisits !== null && famVisits >= 1 ? `，来过 ${Math.floor(famVisits)} 次` : '';
+  const placeAmbiance = !isPrivateRes ? sanitizeSingleLineText(here?.ambiance) : '';
+  const ambianceLine = placeAmbiance ? `现场：${placeAmbiance}` : null;
   const coreLines: string[] = [
     isPrivateRes
       ? `你在自己家：${doorplate}（${placeId}）。${windowScene || (windowView ? `窗外：${windowView}。` : '')}`
-      : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}）。${rainNotice ? `${rainNotice}` : ''}${peopleText}`,
+      : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}${famTag}）。${rainNotice ? `${rainNotice}` : ''}${peopleText}`,
   ];
 
   const inv = summarizeInventory(view);
@@ -855,6 +872,7 @@ export function renderSelfText(
     {
       header,
       coreLines,
+      ...(ambianceLine ? { ambianceLine } : {}),
       welcomeLine: buildWelcomeLine(view),
       canLines,
       blockedLines: buildBlockedLines(view, placeId),

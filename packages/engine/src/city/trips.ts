@@ -15,6 +15,7 @@ import {
   HOUSE_ENTRANCE,
   HOUSE_STATION,
   TRANSIT_DEFAULT_HOURS,
+  area,
   clockMinutes,
   homeward,
   openAt,
@@ -29,6 +30,7 @@ import {
   type RoutePlan,
   type TransitHours,
 } from './catalog.js';
+import { recordPlaceVisit } from './activities.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
 import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door.js';
 import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
@@ -90,6 +92,36 @@ export interface TripRow {
 }
 
 export const legsOf = (t: TripRow): Leg[] => parseJson<Leg[]>(t.legs_json, []);
+
+/**
+ * V2.3（§4.3）：为在途 read_item 生成扉页批注的位置标注（线路或路段），绝不泄露隐藏节点（小屋门口、私有住处、私密包间）。
+ *  - 铁道乘车段：`<线路名>（<出发站>→<到达站>）`（车站均为公开节点）；
+ *  - 公开步行段：两端均为非隐藏地点时记 `步行（<起点名>→<终点名>）`；
+ *  - 含隐藏端点的步行段：仅记 `<片区名>步行途中`（或兜底 `步行途中`）。
+ */
+export function describeTransitLegForFlyleaf(trip: TripRow): string {
+  const legs = legsOf(trip);
+  const cur = legs[trip.leg_index] ?? legs[0];
+  if (!cur) return '途中';
+  if (cur.mode === 'train') {
+    const fromName = place(cur.from)?.name ?? cur.from;
+    const toName = place(cur.to)?.name ?? cur.to;
+    const line = cur.line ?? transitEdgeBetween(cur.from, cur.to)?.line ?? '电车';
+    return `${line}（${fromName}→${toName}）`;
+  }
+  const fp = place(cur.from);
+  const tp = place(cur.to);
+  if (fp && !fp.hidden && tp && !tp.hidden) {
+    return `步行（${fp.name}→${tp.name}）`;
+  }
+  const areaId =
+    (fp && !fp.hidden ? fp.area : undefined) ??
+    (tp && !tp.hidden ? tp.area : undefined) ??
+    fp?.area ??
+    tp?.area;
+  const areaName = areaId ? (area(areaId)?.name ?? '') : '';
+  return areaName ? `${areaName}步行途中` : '步行途中';
+}
 
 export function runningTrip(c: CityService, residentId: string): TripRow | undefined {
   return c.db.get<TripRow & Row>("SELECT * FROM trips WHERE resident_id = ? AND status = 'running'", residentId);
@@ -642,9 +674,12 @@ export function announceArrival(c: CityService, r: CityResident, placeId: string
   c.emitTo(others.map((x) => x.resident_id), 'arrived', { who: card(r), place: placeId }, at);
 }
 
-/** 行程中途停下（钱不够上车）：人留在这一段的起点。 */
+/** 行程中途停下（钱不够上车或遇夜间停运）：人留在这一段的起点；若已离开原出发点，记录停靠处的熟客事实。 */
 function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, reason: string, visit: VisitRow | null): void {
   const r = finishTrip(c, trip, 'stopped', at, placeId, reason);
+  if (placeId !== trip.from_place) {
+    recordPlaceVisit(c, r.resident_id, placeId, at);
+  }
   announceArrival(c, r, placeId, at);
   c.emitTo([r.resident_id], 'trip_stopped', { trip_id: trip.trip_id, place: placeId, reason }, at);
   if (visit) {

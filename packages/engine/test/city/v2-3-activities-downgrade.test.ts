@@ -122,7 +122,7 @@ describe('V2.3 Schema v12 ↔ v13 升降级与 --to 12 真实 v12 回放闭环',
     const watchRes = botB.act({ type: 'do', activity: 'kissa:watch-street' }, 'v13-watch-1');
     expect(watchRes.status).toBe('accepted');
 
-    // 写入一条 place_visits 行验证删表清理
+    // 另补写一条 botA 在日和汤的 place_visits（加上 botB 自动记录的棱光街站与喫茶「灯」共 3 条）验证删表清理
     t13.c.commit(() => {
       t13.c.db.run(
         'INSERT INTO place_visits(resident_id, place_id, visit_count, first_visit_at, last_visit_at) VALUES (?,?,?,?,?)',
@@ -152,7 +152,7 @@ describe('V2.3 Schema v12 ↔ v13 升降级与 --to 12 真实 v12 回放闭环',
       running_activities: 1,
       completed_activities: 1,
       activity_usage_total: 1,
-      place_visits_total: 1,
+      place_visits_total: 3,
       pending_activity_jobs: 1,
     });
 

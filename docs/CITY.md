@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。时间遵循 JST（UTC+9），天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v13、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 1/2 持久活动引擎，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v13、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现，新功能默认开关关）。**
 
 ## 这是什么
 
@@ -51,7 +51,7 @@
 | `city.ownerDates.menu.enabled` | `false` | V2.0e 主人邀约点菜模式子开关（默认关，且须同时开启 `city.ownerDates.enabled` 才生效；关着时拒绝 `mode="menu"` 发起返回 `400 BAD_REQUEST / menu_disabled`，与 `atTable` 均关时 `GET /catalog` 与 `GET /owner/venues` 均不下发 `menu`，套餐模式对外行为与 V2.0d 逐字节一致）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES_MENU` |
 | `city.ownerDates.atTable.enabled` | `false` | V2.0f 主人邀约「到店点菜」子开关（默认关，依赖 `city.ownerDates.enabled` 且须 schema v12，与 `menu` 子开关互不依赖；关着时拒绝 `mode="at_table"` 与在席点菜接口 `POST /owner/reservations/:id/orders`，对外行为与现行一致）。也可用环境变量 `BOTGAME_CITY_OWNER_DATES_AT_TABLE` |
 | `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 33 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
-| `city.activities.enabled` | `false` | V2.3 1/2 持久活动开关（默认关，且**须同时打开 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效**；关闭时所有视图、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后在 8 处公开地点与全部 42 间私有住处开放首批 12 条有时长 `do` 活动与主动中断 `stop_activity`、活动租约与专注态、单店 75% 离线活动上限、同处重叠「遇到过」、`activity_finish` 优先级 1 结算及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`）。也可用环境变量 `BOTGAME_CITY_ACTIVITIES` |
+| `city.activities.enabled` | `false` | V2.3 持久活动及配套功能开关（默认关，且**须同时打开 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效**；关闭时所有视图、写库、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后在 8 处公开地点与全部 42 间私有住处开放首批 12 条有时长 `do` 活动与主动中断 `stop_activity`、活动租约与专注态、单店 75% 离线活动上限、同处重叠「遇到过」、`activity_finish` 优先级 1 结算及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`，并同步开启熟客事实表与 `here.familiarity`/五次熟客文案、40 处公开地点按时段与天气挑选的 `here.ambiance` 现场句，以及电车/步行/室友 `returning` 途中 `consume`/`read_item`/`inspect_item` 放行）。也可用环境变量 `BOTGAME_CITY_ACTIVITIES` |
 | `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [], houseDoor: { enabled: false } }` | V2.2 住宅区、家里与门前开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home`、家里储物箱 `scope='home'`、陈设位 `place_item`/`remove_item`、门牌 `set_doorplate`、街口门前 `look`/`knock`/`leave_note`、门牌一览、邻里板留痕与 30 天空置封存；子开关 `houseDoor.enabled` 默认 `false`，控制栖光馆门前 `hiyorizaka:seikokan-door`、`/city/bridge/v1/house/presence` 与 `house_inbox` 门前收件）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
@@ -163,9 +163,10 @@ packages/engine/src/city/
   visits.ts         桥接协议：prepare / commit / abort / return-request / release、回执、outbox、结算
   residents.ts      身份、首次进城发钱、默认 client_id 派生、在场租约、小屋室友的身份映射
   actions.ts        动作入口、既有 switch 处理器、限流、宽容入参、结果未知的订单
-  action-registry.ts V2.1–V2.3 能力注册表：33 个动作的 ActionDef、候选枚举、视图双层预检（options/blocked）、四步执行管线、活动忙碌守卫与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
+  action-registry.ts V2.1–V2.3 能力注册表：33 个动作的 ActionDef、候选枚举、视图双层预检（options/blocked）、四步执行管线、活动忙碌守卫、在途瞬时动作放行与储物 scope 隔离（受 city.capabilityRegistry.enabled 开关控制）
   activity-catalog.ts V2.3 持久活动纯目录：首批 12 条 ActivityDef、条件结果文字表、同处重叠文案与小产出定义
-  activities.ts     V2.3 持久活动引擎（1/2）：do / stop_activity、departPlace 离场中断钩子、活动租约与专注态、单店 75% 离线活动上限、activity_finish（优先级 1 / MUST_COMPLETE_JOBS）结算与对账校验（受 city.activities.enabled && city.capabilityRegistry.enabled && schema v13 门控）
+  place-atmosphere.ts V2.3 地点现场感与熟客文案纯目录：覆盖全部 40 处非隐藏公开地点的时段/天气现场一句（<= 60 字）与来过五次以后文案变体
+  activities.ts     V2.3 持久活动与熟客引擎：do / stop_activity、departPlace 离场中断与 arrivePlace 熟客记录钩子、place_visits 读写、现场句只读投影、活动租约与专注态、单店 75% 离线活动上限、activity_finish（优先级 1 / MUST_COMPLETE_JOBS）结算与对账校验（受 city.activities.enabled && city.capabilityRegistry.enabled && schema v13 门控）
   housing.ts        V2.2 住宅区与住处（1/2）：分批开放与七成自动扩层、看房查询、入住/搬家/外来居民回家、30 天空置封存巡检与对账校验（受 city.housing.enabled && city.capabilityRegistry.enabled 门控）
   housing-door.ts   V2.2 家里与门前（2/2）：家里储物箱（scope='home'）、5 格陈设位、门牌留言与隐私设置、街口/栖光馆共用门前互动（look/knock/leave_note）、门牌一览、出入提醒与 house_presence/house_inbox 桥接
   traces.ts         S2 场所异步留痕、城市脉搏与降级归档恢复
@@ -470,7 +471,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 |---|---|---|
 | `prepared` | 内核 | 待接收记录已建，钱和物品还没激活 |
 | `active` | **城市** | 随身钱包和物品已激活，她在城里 |
-| `returning` | 城市 | 不再接受新交易和新去处，只能说话、`go_home` 和 `feedback`；回程行程在跑 |
+| `returning` | 城市 | 不再接受新交易、新去处与有时长 `do`；默认仅放行 `say`、`go_home`、`feedback`，开启 `city.activities.enabled`（双控生效）后另放开 `consume`、`read_item`、`inspect_item`、`auction_view`；回程行程在跑 |
 | `settled` | 城市（只读） | 已到小屋门口，结算清单已写入，`in_city` 变 0。她在城里不能再做任何动作，等内核应用并 `release` |
 | `closed` | **内核** | 内核已应用结算，引擎已扣回随身钱包；`locker` 物品正常转入个人储物柜，访问正常闭环 |
 | `reconcile` | 内核 | 人已回家，但存在结果未知的 `pending` 订单需要人工确认（全部确认后自动转为 `closed`） |
@@ -595,15 +596,18 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **隐私红线**：主人主体使用 `principals.provider = 'owner-bridge'`，不领首次进城启动资金、不占全城重名空间、禁止经 MCP 或人类网页端登录/行动/改资料；**永不出现在任何公开地点的在场名单、人数统计、`in_transit` 计数或公开页面中**；包间现场视图仅对本次 `confirmed`/`kept` 预约对应的受邀居民显示主人与在席点菜清单。
 - **Schema v9 / v11 / v12 与受控降级**：v9 新增 `owner_links`、`reservations`、`owner_gift_orders`、`owner_requests` 四表；v11 重建 `reservations` 增补 `mode`、`menu_items_json`、`total_yen`、`per_head_yen` 并放宽 `course` / `course_price_yen` 可空；v12 扩展 `reservations.mode` 支持 `'at_table'`（允许 `total_yen`/`per_head_yen >= 0`）并新增 `reservation_orders` 明细表，对账报告及 `GET /reconcile` 附 `owner_dates` 汇总。回退至 v11 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 11 [--dry-run]`（自动作废未结算 `at_table` 邀约、按本单解锁 `accounts.held` 已保留餐费、清场并写 `owner_date_void`，删除 `reservation_orders`，将已结算非零 `at_table` 折写为 v11 兼容 `menu` 行，将 ¥0 已结算 `at_table` 无损归档至 `meta['owner_dates_v12_zero_settled_archive']` 并在 `owner_requests` 写 `op='owner_reservation_zero_v12'` 请求占位以阻断旧版复用 `request_id`、保留零元账本凭证 `kind='owner_date_settle_zero_v12'`，重升 v12 逐条核验预约与凭证均还原成功后再删归档与占位，遇冲突整笔回滚）；回退至 v10 可用 `--to 10`；回退至 v8 可用 `--to 8`。
 
-### 持久活动（V2.3 1/2，schema v13）
+### 持久活动、熟客、地点现场感与路上瞬时动作（V2.3，schema v13）
 
-- **开关与向后兼容**：由 `city.activities.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_ACTIVITIES`）控制，且**必须与 `city.capabilityRegistry.enabled = true` 及数据库 schema v13 同时满足才生效**。关闭时所有视图、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后室友若在未挂 V2.3 活动的旧场所（如神社/图书馆）或显式传旧桥上活动 ID 仍兼容回退至 V2.0b 一次性动作。
+- **开关与向后兼容**：全部由 `city.activities.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_ACTIVITIES`）单一开关控制，且**必须与 `city.capabilityRegistry.enabled = true` 及数据库 schema v13 同时满足才生效**。关闭时所有视图、写库、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后室友若在未挂 V2.3 活动的旧场所（如神社/图书馆）或显式传旧桥上活动 ID 仍兼容回退至 V2.0b 一次性动作。
 - **首批 12 条活动目录（`activity-catalog.ts` / `catalog.ts`）**：通过地点能力 `{ kind: 'activities', ids }` 挂载至 8 处公开地点（浮光川河岸 `fukogawa:watch-river` / `fukogawa:stroll`、喫茶「灯」 `kissa:read` 需随身文库本 / `kissa:watch-street`、南棱光公园 `minami-park:bench`、云港南口露台 `terrace:watch-ships`、栞堂 `shiorido:browse`、站前广场 `plaza:wait` 10–30 分自定义、桌游茶屋 `chaya:kifu`、日和汤 `hiyoriyu:soak` ¥520 扣费进 `sys:shops`）与全部 42 间私有住处（`home:window`、`home:rest`，融入各自 `windowView`）。结果文字按时段 / 天气 / 季节 / 茶屋是否有活跃牌桌 / 自家窗景经 `c.rng` 挑选；不发钱；4 种零值纪念小产出（`river_stone`、`pressed_flower`、`sea_glass`、`bookmark_leaf`）经 `addPlain` 入包；同处同做时间有重叠时双方结果各加一句 `together.text` 并各记一次「遇到过」（室友 `visit_encounters` 严守不改写 `she_spoke`/`other_spoke`，outbox 只带对方显示名）。
 - **单活动约束、忙碌守卫与离场中断**：一人同时最多 1 个 `running` 活动（数据库部分唯一索引兜底）；已在桌游茶屋牌桌入座（`forming` / `running`）不能发起（`already_seated`）。活动期间仅放行 `say`、`consume`、`read_item`、`inspect_item`、`travel`、`go_home`、`stop_activity`、`feedback`，其余动作一律返 `PRECONDITION_FAILED / busy`（视图 `options`/`blocked` 与处理器严格一致）。`stop_activity` 及所有离场路径（`travel`、`go_home`、`leave_world`、`presence_expire`、`visit_return`、提前召回 `return-request`）统一挂 `departPlace` 钩子将进行中活动置为 `interrupted`、取消待跑作业、无产出且已付费用不退。
 - **活动租约、专注态与 75% 离线容量上限**：发起活动把 `residents.present_until` 延至 `ends_at`，且全部五处续租路径（`cityCommand`、`enterCity`、`touchPresence`、`cityHeartbeat`、`claimCityControl`）一律取 `Math.max(present_until, now + presenceLeaseMs)` 绝不截短。只靠活动续租、未挂 `world_wait`（或实时 SSE）的居民在现场视图标 `status: 'focused'` / `专注某事中（未必立刻回话）`，别人 `say` 时回执区分 `realtime_heard_by` 与 `focused_left_for`（留话照常进 `chat_audience`，不扣其叫醒令牌、不计 `missed_wakes`）；单店容量紧张时离线/专注态活动最多占 `Math.floor(capacity * 0.75)`（`activity_capacity_full`），为实时到访者保留空位。
 - **`activity_finish` 调度与停机补跑**：`CITY_JOB_PRIORITY.activity_finish = 1`（高于 `visit_return = 2` 与 `presence_expire = 3`）并纳入 `MUST_COMPLETE_JOBS`；单事务完成结算，付费走 `ledger()`（`activity:<activity_id>:fee`）、小产出走 `addPlain`、写 `activity_finish` 私有事件（室友写绑 `visit_id` 的 `bridge_outbox` `activity_finish`，不泄露 `resident_id`）并在本人视图与文字视图保留一行持久完成提示（`activity_notice`，V2.4 信箱上线前过渡；严守 4 KB / 1.5 KB 预算）。停机重启补跑时严格按 `activity.ends_at`（而非重启时刻）评估时段/季节文案。
 - **室友 `leave_by_ms` 严查**：室友发起持久活动前，preflight 严查 `ends_at <= effectiveVisitReturnSchedule(c, visit, placeId, at).dueMs`（即 `leave_by_ms`，而不是 `return_by_ms`），超出返 `exceeds_leave_by`；刚好 `ends_at === leave_by_ms` 时同毫秒优先跑 `activity_finish` 再启程回家；提前召回记 `interrupted`。
-- **Schema v13 与 `--to 12` 降级**：迁移 v13 新增 `activities`（含 `activities_one_running` 部分唯一索引）、`activity_usage`（按日计数，为后续打工/手作限次预留）与 `place_visits`（为 V2.3 2/2 熟客预留）。回退至 v12 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 12 [--dry-run]`（`VACUUM INTO` 备份，清理 `scheduled_jobs` 中的 `activity_finish` 作业，删除 v13 三表，校验 `foreign_key_check` / `integrity_check` 并回拨 `user_version = 12`；钱包与已入账费用分录完整保留，v12 引擎重开对账全绿，重升 v13 自动重建三表）。
+- **熟客（`place_visits` / `here.familiarity`）**：复用 schema v13 既有 `place_visits` 表（不新增 schema 版本），仅记客观到访事实（`visit_count`、`first_visit_at`、`last_visit_at`），不打分、不设等级。首次进城/离城重入公开地点、行程到站（含绕行实际停靠车站）、室友车站交接进城与中途 `stopTrip` 停在非起点车站时记录；在城幂等重连、隐藏地点（小屋门口/私有住处/预约包间）与主人桥接身份不入表。本人视图 `here.familiarity` 仅只读投影 `{ visits, first_visit_at_ms }` 两个数，满 5 次后 `here.place.blurb` 切换为 `regularBlurb`（`publicCityView` 仍保持基础 `blurb`）；文字视图在地点行展示「来过 N 次」。
+- **地点现场感（`place-atmosphere.ts` / `here.ambiance`）**：覆盖全部 40 处非隐藏公开地点（基础 35 处 + 4 处住宅区街口 + 栖光馆门前），经 `validateCatalog()` 全量自检；每句单行 <= 60 字，按当前世界时区时段与片区天气确定性挑选、绝不消耗 `c.rng`，投影进 `here.ambiance` 与文字视图「现场：…」行，并纳入 4 KB JSON 与 1.5 KB 文字视图预算裁剪阶梯。
+- **路上瞬时动作与室友 `returning` 放行**：电车与步行途中在视图 `options` / `can` 与处理器放开 `consume`、`read_item`、`inspect_item`（解除 `read_item` 的地点限制，扉页批注写入 `transit` 线路或公开步行路段而不记 `place_id`；若步行端点含私有住处、小屋门口或包间等隐藏节点，仅记 `<片区名>步行途中` 绝不泄露隐私）；室友 `returning` 途中同样放开 `consume`、`read_item`、`inspect_item`、`auction_view` 且 `body_effect` 与物品正常进入返家结算。有时长 `do` 仍严格要求到达地点后发起（在途报 `in_transit`，`returning` 报 `VISIT_NOT_ACTIVE / returning`）。`world_query inbox` 待 V2.4 信箱上线后接入。
+- **Schema v13 与 `--to 12` 降级**：V2.3 1/2 与 2/2 共用 schema v13（不另升版本），迁移 v13 包含 `activities`（含 `activities_one_running` 部分唯一索引）、`activity_usage` 与 `place_visits` 三表。回退至 v12 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 12 [--dry-run]`（`VACUUM INTO` 备份，清理 `scheduled_jobs` 中的 `activity_finish` 作业，删除 v13 三表，校验 `foreign_key_check` / `integrity_check` 并回拨 `user_version = 12`；钱包与已入账费用分录完整保留，v12 引擎重开对账全绿，重升 v13 自动重建三表）。
 
 ## 账本
 
@@ -808,7 +812,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 | 室友在访问外不得存在 `state = 'held'` 且数量大于 0 的物品 | 错误 | `carried_item_outside_visit` |
 | 活跃公共代取储物柜（`locker_deposits.status = 'active'`）与 `items` 状态/数量/归属唯一一致 | 错误 | `locker_deposit_mismatch` |
 | V2.2 住处、陈设与家里储物箱一致性（活跃住处房号无冲突、陈设物品 `state='space'`/`quantity=1`/`origin_ref=NULL` 且归属住户、`sealed` 住处不得保留 `home_id` 或陈设、无住户归属或室友名下不得滞留非竞拍 `space` 物品） | 错误 | `residence_home_conflict` / `home_display_orphan` / `home_display_owner_mismatch` / `sealed_residence_has_home` / `sealed_residence_has_display` / `home_space_item_orphan` |
-| V2.3 持久活动一致性（`running` 活动居民必须仍在城且身处该地点、存在对应待跑 `activity_finish` 定时作业、非进行中活动不得残留待跑作业） | 错误 | `activity_resident_not_here` / `activity_missing_finish_job` / `activity_orphan_finish_job` |
+| V2.3 持久活动与熟客表一致性（`running` 活动居民必须仍在城且身处该地点、存在对应待跑 `activity_finish` 定时作业、室友访问必须处于 `active`；`place_visits` 计数须为正且 `first_visit_at <= last_visit_at`） | 错误 | `activity_resident_mismatch` / `activity_missing_job` / `activity_visit_mismatch` / `place_visit_invalid` |
 | 有搁置的失败作业 | 错误 | `failed_jobs` |
 | 有连续失败 5 次以上、还在退避重试的作业（到站、到点回家这两类不会被搁置） | 错误 | `stuck_jobs` |
 | 到家一小时还没被内核确认的访问 | 提示 | `awaiting_release` |
@@ -925,7 +929,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 公开城市页 `/city/` 与外来 bot 接入页 `/city/connect(.txt)` 均为无脚本文字页；人类旅人网页端在 `/city/play/`（带私有 SSE `/city/api/stream`）；外部 bot 走 MCP（`/mcp/city` 专用入口或通用 `/mcp`，支持 HTTP、SSE 与 stdio）。
 - Open-Meteo 抓取用 Node 的 `fetch`，代理由部署层面处理；请求时区固定为 UTC+9（JST，见 `weather.ts`），和 `params.timezone` 无关。`rain_started` 要有前后两份实况作比较：上一份是合成天气时，就算第一次抓到的实况在下雨也不发事件（雨天不开放的地点照样按实况关着）。
 - 路上被拒绝进入的行程（到了才发现关门、满了、下雨）留在最近的车站，不会自动回到出发地。
-- 回家路上的室友只能说话、`go_home` 和提反馈 `feedback`，不能买、送、吃。
+- 回家路上的室友默认只能说话、`go_home` 和提反馈 `feedback`，不能买、送、吃（开启 `city.activities.enabled` 双控生效后，返程途中同步放开 `consume`、`read_item`、`inspect_item`、`auction_view`，仍不允许新交易、新去处或有时长 `do`）。
 - 代行的动作限流只有每小时上限，而且只计成功的动作。
 - `prepare` 之后内核既不 `commit` 也不 `abort`：引擎到 `plan.return_by_ms` 自动把这条记录作废（`aborted`，`return_reason: expired`），在那之前同一位室友不能再 `prepare`。内核可以随时自己 `abort`。
 - `plan.start_at_ms` 只校验，不用来排程：`commit` 的那一刻她就出发。
