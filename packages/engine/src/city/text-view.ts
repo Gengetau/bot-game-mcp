@@ -73,7 +73,7 @@ function areaLabel(id: string): string {
 
 function placeLabel(id: string): string {
   if (!id) return '';
-  return publicPlace(id, { includeHousing: true, includeHouseDoor: true })?.name ?? homePlace(id)?.homeSpec?.doorplate ?? id;
+  return publicPlace(id, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true })?.name ?? homePlace(id)?.homeSpec?.doorplate ?? id;
 }
 
 function truncateChars(s: string, maxChars: number): string {

@@ -52,11 +52,15 @@ export const TRACE_SPOTS: readonly TraceSpotSpec[] = placesWithCapability('trace
     return ia - ib;
   });
 
-export function isTraceSpot(placeId: string | null | undefined, opts?: { includeHousing?: boolean }): boolean {
+export function isTraceSpot(
+  placeId: string | null | undefined,
+  opts?: { includeHousing?: boolean; includeSkyportPier?: boolean },
+): boolean {
   if (typeof placeId !== 'string') return false;
   const p = place(placeId);
   if (!p || findCapability(p, 'trace_spot') === undefined) return false;
   if (p.residentialDistrict && !opts?.includeHousing) return false;
+  if (p.wave1SkyportPier && !opts?.includeSkyportPier) return false;
   return true;
 }
 
@@ -76,7 +80,7 @@ function isResidentialBoardEnabledAt(c: CityService, placeId: string | null | un
 export function canLeaveTraceForViewer(c: CityService, viewer: Pick<CityResident, 'origin'>, placeId: string): boolean {
   const atHubBoard = isResidentialBoardEnabledAt(c, placeId);
   if (!atHubBoard && !c.params.tracesEnabled) return false;
-  if (!isTraceSpot(placeId, { includeHousing: c.housingEffective })) return false;
+  if (!isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective })) return false;
   if (viewer.origin === 'house') return Boolean(c.params.houseViewTraces);
   if (viewer.origin === 'human') return Boolean(c.params.allowHumanTraces);
   return true;
@@ -184,7 +188,7 @@ export function preflightLeaveTrace(
   if (r.origin === 'human' && !c.params.allowHumanTraces) {
     return { code: 'FORBIDDEN', reason: 'human_trace_disabled', say: '网页端当前仅开放只读浏览，暂未开放留痕写入。' };
   }
-  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective })) {
+  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective })) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'not_at_trace_spot',
@@ -289,7 +293,7 @@ export function doLeaveTrace(
   if (r.origin === 'human' && !c.params.allowHumanTraces) {
     throw new CityError('FORBIDDEN', '网页端当前仅开放只读浏览，暂未开放留痕写入。', 'human_trace_disabled');
   }
-  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective })) {
+  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective })) {
     throw cityPrecondition('需要停在设有留言簿、寄语牌或住宅区邻里板的指定地点才能写便签。', 'not_at_trace_spot');
   }
 
@@ -466,7 +470,7 @@ export function projectPlaceTraces(
   includeTraces?: boolean,
 ): PlaceTraceViewItem[] | undefined {
   const atHubBoard = isResidentialBoardEnabledAt(c, placeId);
-  if ((!atHubBoard && !c.params.tracesEnabled) || includeTraces === false || !isTraceSpot(placeId, { includeHousing: c.housingEffective })) {
+  if ((!atHubBoard && !c.params.tracesEnabled) || includeTraces === false || !isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective })) {
     return undefined;
   }
   if (viewer.origin === 'house' && !c.params.houseViewTraces) return undefined;
@@ -511,7 +515,7 @@ export interface WakeTraceSummaryItem {
 }
 
 export function wakeTracesSummary(c: CityService, placeId: string, at: number): WakeTraceSummaryItem[] | undefined {
-  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, { includeHousing: c.housingEffective })) return undefined;
+  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective })) return undefined;
   const cut = at - c.params.eventRetentionMs;
   const rows = c.db.all<Row>(
     `SELECT trace_id, author_name, author_origin, body, created_at_ms
@@ -629,9 +633,16 @@ export function cityPulseView(c: CityService): CityPulseResponse {
            FROM place_traces
            WHERE created_at_ms > ?
            ORDER BY created_at_ms DESC, rowid DESC
-           LIMIT 5`,
+           LIMIT 20`,
           at - 24 * 3600_000,
         )
+        .filter((row) =>
+          isTraceSpot(String(row.place_id), {
+            includeHousing: c.housingEffective,
+            includeSkyportPier: c.wave1SkyportPierEffective,
+          }),
+        )
+        .slice(0, 5)
         .map((row) => {
           const pid = String(row.place_id);
           return {
@@ -684,7 +695,7 @@ export function pruneTraces(c: CityService, now: number): void {
   // Recovery can run before overdue prune jobs. Use the same row age window.
   const traceCut = now - S2_TRACE_RETENTION_MS;
   c.db.run('DELETE FROM place_traces WHERE created_at_ms <= ?', traceCut);
-  const allSpots = placesWithCapability('trace_spot', { includeHousing: true });
+  const allSpots = placesWithCapability('trace_spot', { includeHousing: true, includeSkyportPier: true });
   for (const spot of allSpots) {
     c.db.run(
       `DELETE FROM place_traces
