@@ -28,6 +28,7 @@ import {
   BOOK_SHELF_BUYBACK_YEN,
   BOOK_SHELF_RESALE_YEN,
   HOUSE_ENTRANCE,
+  PLACES,
   area,
   bookCornerMode,
   bridgeActivitiesAtPlace,
@@ -120,6 +121,7 @@ import { stampAtStation } from './stamps.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
 import {
+  describeTransitLegForFlyleaf,
   nextPlaceOpenMs,
   nextRainClearMs,
   placeOpen,
@@ -1464,7 +1466,12 @@ const readItemDef: ActionDef<ReadItemInput> = {
   },
   preflight(c, who, input) {
     const tr = checkInTransit(c, who);
-    if (tr) return [tr];
+    if (tr) {
+      // V2.3（§4.3）：开启活动开关后，电车与步行途中放开 read_item（仍要求在城且存在在途行程）
+      if (!(c.city.activitiesEffective && who.in_city === 1 && runningTrip(c.city, who.resident_id))) {
+        return [tr];
+      }
+    }
     if (!input) return [];
     const sel = resolveSelectorReadonly(c.city, who, input.item_id ?? '', input.item ?? '', 'held');
     if (!sel.ok) return [sel.blocker];
@@ -1509,7 +1516,9 @@ const readItemDef: ActionDef<ReadItemInput> = {
       .map((i) => ({ item_id: i.item_id }));
   },
   execute(c, who, input) {
-    const placeId = who.place_id!;
+    const trip = !who.place_id || who.trip_id ? runningTrip(c.city, who.resident_id) : undefined;
+    const transit = trip ? describeTransitLegForFlyleaf(trip) : undefined;
+    const placeId = trip ? undefined : who.place_id!;
     const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'held');
     if (!sel.ok) throw blockerToCityError(sel.blocker);
     const annotated = annotatePaperback(
@@ -1519,7 +1528,8 @@ const readItemDef: ActionDef<ReadItemInput> = {
       {
         ...(typeof input.rawTitle === 'string' ? { title: input.rawTitle } : {}),
         ...(input.rawNote !== undefined ? { note: input.rawNote as string } : {}),
-        placeId,
+        ...(placeId ? { placeId } : {}),
+        ...(transit ? { transit } : {}),
         residentName: who.name,
         visitId: c.visit?.visit_id ?? null,
       },
@@ -3582,7 +3592,47 @@ export function evaluateViewCapabilities(
         }
       }
     }
-    // 室友 returning 期间 visitAct 仅放行 say / go_home / feedback，因此用 say 触发 in_transit 以保持原因码严格一致
+    if (c.activitiesEffective) {
+      // V2.3（§4.3）：电车与步行途中（含室友 returning 返程途中）放开 consume / read_item / inspect_item
+      const fallbackPlace = place(trip.to_place) ?? place(trip.from_place) ?? PLACES[0]!;
+      for (const transitDef of [consumeDef, readItemDef, inspectItemDef] as const) {
+        if (transitDef.preflight(ctx, who).length > 0) continue;
+        if (transitDef.candidates) {
+          for (const cand of transitDef.candidates(ctx, who, fallbackPlace)) {
+            const example: Record<string, unknown> = { type: transitDef.type, ...cand };
+            let parsed: any;
+            try {
+              parsed = transitDef.input.parse(example, ctx, who);
+            } catch {
+              continue;
+            }
+            if (transitDef.preflight(ctx, who, parsed).length === 0) {
+              options.push({
+                type: transitDef.type,
+                summary: viewSummaryFor(transitDef),
+                example,
+              });
+              break;
+            }
+          }
+        } else {
+          const example = defaultExampleForAction(c, transitDef);
+          try {
+            const parsed = transitDef.input.parse(example, ctx, who);
+            if (transitDef.preflight(ctx, who, parsed).length === 0) {
+              options.push({
+                type: transitDef.type,
+                summary: viewSummaryFor(transitDef),
+                example,
+              });
+            }
+          } catch {
+            /* 忽略不可用默认示例 */
+          }
+        }
+      }
+    }
+    // 室友 returning 期间 visitAct 放行 say（以及活动开关开启后的只读与吃喝），用 say 触发 in_transit 以保持原因码严格一致
     const probeDef = visit?.state === 'returning' ? sayDef : travelDef;
     const probeExample =
       visit?.state === 'returning'
@@ -3614,6 +3664,10 @@ export function evaluateViewCapabilities(
   const actionNames: string[] = [];
   if (visit?.state === 'returning') {
     actionNames.push('say', 'go_home');
+    if (c.activitiesEffective) {
+      actionNames.push('consume', 'read_item', 'inspect_item');
+      if (placeHasCapability(herePlace, 'auction_house')) actionNames.push('auction_view');
+    }
   } else if (herePlace.id === HOUSE_ENTRANCE) {
     actionNames.push('say', 'travel');
     if (visit) actionNames.push('go_home');

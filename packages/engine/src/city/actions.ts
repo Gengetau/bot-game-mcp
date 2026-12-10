@@ -953,8 +953,16 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       const visit = requireActingVisit(c, visitId, body.domain_epoch);
       const type = (body.action as Action | undefined)?.type;
       if (visit.state === 'settling' || visit.state === 'settled') throw new CityError('VISIT_NOT_ACTIVE', '她已经到家门口了，城里的事到此为止。', 'settled', { state: visit.state });
-      // 回家路上不再接受新交易和新去处，只能说话
-      if (visit.state === 'returning' && type !== 'say' && type !== 'go_home' && type !== 'feedback') throw new CityError('VISIT_NOT_ACTIVE', '她在回家的路上，不能再做别的。', 'returning', { state: visit.state });
+      // 回家路上不再接受新交易、新去处与有时长活动；开启 V2.3 活动开关后，返程途中放开只读与吃喝
+      const allowedWhileReturning =
+        type === 'say' ||
+        type === 'go_home' ||
+        type === 'feedback' ||
+        (c.activitiesEffective &&
+          (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
+      if (visit.state === 'returning' && !allowedWhileReturning) {
+        throw new CityError('VISIT_NOT_ACTIVE', '她在回家的路上，不能再做别的。', 'returning', { state: visit.state });
+      }
       const r = c.mustResident(visit.resident_id);
       const subject = `house:${visit.actor_id}`;
       rateCheck(c, subject, 'act', c.params.houseActsPerHour, 3600_000, now, 'act_hourly', `每小时最多执行 ${c.params.houseActsPerHour} 次动作，歇一会儿再来。`);

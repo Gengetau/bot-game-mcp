@@ -1,5 +1,27 @@
 # 开发进度与测试记录
 
+## 2026-12-10：晴空都 V2.3·引擎 2/2 熟客、地点现场感、路上的瞬时动作（#873）
+
+- **背景与范围**：承接 V2.3 1/2（#871 已建齐 schema v13 含 `place_visits` 表），依据 `docs/city/V2-PLAN.md` AD-2、§4.3「配套的三件小事」、§6 v9 行、§9 V2.3 与 §12，落地熟客事实记录与视图投影、全部 40 处非隐藏公开地点的时段/天气现场感描写，以及电车/步行/室友 `returning` 途中的瞬时动作放行。全部功能挂在既有单一开关 `city.activities.enabled`（须同时开启 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效，默认 `false`，关着时零写库且行为/视图逐字节不变）。**Schema 保持 v13，不新增迁移版本**（直接复用 v13 既有 `place_visits` 表，现有 `scripts/city-schema-downgrade.mjs --to 12` 已涵盖该表清理）。
+- **熟客（`activities.ts` / `residents.ts` / `trips.ts` / `views.ts` / `text-view.ts`）**：
+  - `recordPlaceVisit()` 写入 `place_visits(resident_id, place_id, visit_count, first_visit_at, last_visit_at)`，以 `MIN/MAX` 兼容补跑乱序时间戳；仅记公开地点与非主人桥接居民，跳过隐藏地点（小屋门口、私有住处、私密包间）与在城幂等重连。
+  - 在 `installActivities` 挂入 `c.hooks.arrivePlace`（统一覆盖行程到站、绕行停靠车站与室友车站交接进城），并在 `enterCity`（首次进城或离线重入公开地点）与 `stopTrip`（停在非起点车站）补齐计数；`checkActivitiesReconcile` 增补 `place_visits` 计数与时间戳顺序对账项（`place_visit_invalid`）。
+  - 视图 `sceneView()` 严格只读查询 `placeFamiliarity()`，仅投影 `here.familiarity: { visits, first_visit_at_ms }` 两个客观数字（不打分、不设等级）；`visits >= 5` 时本人视图的 `here.place.blurb` 切换为 `regularBlurb`（`publicCityView` 仍保持基础 `blurb`）；文字视图在地点行展示「来过 N 次」。
+- **地点现场感（`place-atmosphere.ts` / `catalog.ts` / `activities.ts` / `views.ts` / `text-view.ts`）**：
+  - 新增纯数据与纯函数模块 `place-atmosphere.ts`，覆盖全部 40 处非隐藏公开地点（基础 35 处 + 4 处住宅区街口 + 栖光馆门前），为每处提供按时段（早/午/晚/夜）与天气（晴/多云/雨/雾/雪及微风）匹配的一句现场描写（单行 <= 60 字、零旧词）与五次熟客文案 `regularBlurb`，并接入 `validateCatalog()` 全量自检。
+  - `projectPlaceAtmosphere()` 确定性挑选当前一句，绝不消耗 `c.rng`；投影至 `here.ambiance` 与文字视图「现场：…」行，并在 `selfView`、`enforceSelfViewBudget` 与 `fitToBudget` 补全 4 KB JSON / 1.5 KB 文字预算裁剪阶梯。
+- **路上的瞬时动作与室友 `returning` 放行（`ledger.ts` / `trips.ts` / `action-registry.ts` / `actions.ts`）**：
+  - 解除 `readItemDef` 在 `activitiesEffective` 开启后的地点限制（仍要求在城且在途）；`trips.ts` 新增 `describeTransitLegForFlyleaf()` 按当前行程段生成线路（如 `晴环线（棱光街站→云港站）`）或公开步行路段（如 `步行（喫茶「灯」→棱光街站）`），端点含隐藏节点（小屋门口、私有住处、预约包间）时仅记 `<片区名>步行途中` 绝不泄露隐私；`ledger.ts` `FlyleafEntry` 与 `sanitizeItemMeta` / `annotatePaperback` 新增可选 `transit` 字段，在途批注只记 `transit` 不写 `place_id`。
+  - `evaluateViewCapabilities` 在途与室友 `returning` 分支按同一套双层 preflight 暴露 `consume`、`read_item`、`inspect_item`（文字视图「这里可以」自动同步展示），`visitAct` 在 `returning` 态同步放开 `consume`、`read_item`、`inspect_item`、`auction_view` 且 `body_effect` 与物品正常结算；有时长 `do` 仍严格要求到达地点后发起（在途报 `in_transit`，`returning` 报 `VISIT_NOT_ACTIVE / returning`）。`world_query inbox` 留待 V2.4 信箱上线后开放。
+  - 同步更新 `action-docs.ts`、`docs/CITY.md`、`v2-3-activities-downgrade.test.ts`（`place_visits_total` 随真实记录更新为 `3`）及 `npm run docs` 生成文档。
+- **验证结果**（分支 `collab/873`）：
+  - `npm run docs`：5 份生成文档连续两次执行 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npm run build`：3 个 workspace 全部构建成功。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：42 个测试文件、411 个测试全部通过（55.71s），含新增 `v2-3-companions.test.ts`（10 个测试：开关门控与关开关逐字节不变、熟客计数/重连幂等/满 5 次熟客文案/绕行与 `stopTrip`/隐藏地点不入表/只读与乱序 `MIN/MAX`、40 处地点现场感目录与零旧词自检/时段天气切换/不耗 `c.rng`/4 KB 与 1.5 KB 预算、电车与步行途中瞬时动作与扉页 `transit`/隐藏端点隐私防护/室友 `active` 与 `returning` 放行结算过 Ajv 与不变量 1）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 BOTGAME_CITY_ACTIVITIES=1 npx vitest run packages/engine/test/city --maxWorkers=2`（双开关开）：42 个测试文件、411 个测试全部通过（59.01s）。
+  - `npx vitest run packages/agent-kit/test --maxWorkers=2`：5 个测试文件、33 个测试全部通过（4.61s）。
+
 ## 2026-12-10：晴空都 V2.3·引擎 1/2 持久活动（#871）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` AD-2、§4.3、§6（方案 v9 已被外卖、邀约、住宅区、点菜占用，线上现为 v12，本期顺延至 v13）、§9 V2.3 与 §12，落地持久活动核心引擎：schema v13 与 `--to 12` 降级脚本、首批 12 条 `ActivityDef` 目录、`do`/`stop_activity` 动作与 `departPlace` 离场中断钩子、活动租约与专注态（含单店 75% 离线活动上限）、`activity_finish` 优先级 1 调度结算，以及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`；开关 `city.activities.enabled`（环境变量 `BOTGAME_CITY_ACTIVITIES`）默认 `false` 且须同时开启 `city.capabilityRegistry.enabled` 与 schema v13 才生效，关开关时现状（含 V2.0b 室友桥上一次性 `do`）逐字节不变。熟客、地点现场感、路上的瞬时动作留给 V2.3 2/2。

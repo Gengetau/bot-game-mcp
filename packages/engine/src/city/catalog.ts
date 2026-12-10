@@ -1,5 +1,6 @@
 import { HOME_ACTIVITY_IDS, validateActivitiesCatalog } from './activity-catalog.js';
 import { APPAREL_SHOP_PLACES, apparelWindowForPlace, shopApparelBySku } from './apparel-catalog.js';
+import { validatePlaceAtmospheres } from './place-atmosphere.js';
 import {
   MOUNTED_CONTENT_PACKS,
   validateContentPack,
@@ -2668,6 +2669,7 @@ export function validateCatalog(): string[] {
     }
   }
   problems.push(...validateActivitiesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
+  problems.push(...validatePlaceAtmospheres(PLACES));
   for (const st of STATION_STAMPS) {
     const sp = PLACE_BY_ID.get(st.placeId);
     if (!sp || !placeHasCapability(sp, 'stamp_desk')) {

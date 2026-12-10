@@ -12,8 +12,10 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
   latestPendingActivityNotice,
+  placeFamiliarity,
   projectFocusForScenePerson,
   projectPlaceActivities,
+  projectPlaceAtmosphere,
   projectRunningActivityForSelf,
 } from './activities.js';
 import {
@@ -50,6 +52,7 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
+import { REGULAR_VISIT_THRESHOLD, regularBlurbForPlace } from './place-atmosphere.js';
 import {
   activeResidenceOf,
   publicResidentialSummary,
@@ -580,6 +583,8 @@ export function sceneView(
     tracesCap?: number;
     dropActions?: boolean;
     dropActivities?: boolean;
+    dropAmbiance?: boolean;
+    dropFamiliarity?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -755,14 +760,23 @@ export function sceneView(
       ? projectHubDoorplates(c, p.residentialDistrict, opts.doorplatesCap ?? 8)
       : null;
   const houseDoorBoard = p.houseDoor && c.houseDoorEffective ? projectHouseDoorBoard(c, at) : null;
+  // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
+  const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
+  const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
+  const placeBlurb =
+    familiarity && familiarity.visits >= REGULAR_VISIT_THRESHOLD
+      ? (regularBlurbForPlace(p.id) ?? p.blurb)
+      : p.blurb;
   return {
     place: {
       ...placeCard(c, p, at),
-      ...(opts.compactPlace ? {} : { blurb: p.blurb }),
+      ...(opts.compactPlace ? {} : { blurb: placeBlurb }),
       ...(p.rain === 'notice' ? { rain_notice: '露天，下雨会淋到。' } : {}),
       ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
+    ...(ambiance ? { ambiance } : {}),
+    ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
     ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
     goods,
@@ -1114,6 +1128,8 @@ export function selfView(
   let dropOptions = false;
   let dropHereActions = false;
   let dropHereActivities = false;
+  let dropHereAmbiance = false;
+  let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
   let peopleCap: number | undefined;
@@ -1236,6 +1252,8 @@ export function selfView(
               tracesCap,
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
+              ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
+              ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
                 ? { homeItemsCap, homeDisplaysCap, doorNotesCap, doorKnocksCap, blockedIdsCap }
                 : {}),
@@ -1308,8 +1326,12 @@ export function selfView(
       dropHereActions = true;
     } else if (c.activitiesEffective && !compactActivityNotice && rawActivityNotice) {
       compactActivityNotice = true;
+    } else if (c.activitiesEffective && !dropHereAmbiance && herePlaceObj && !herePlaceObj.hidden) {
+      dropHereAmbiance = true;
     } else if (c.activitiesEffective && !dropHereActivities && herePlaceObj) {
       dropHereActivities = true;
+    } else if (c.activitiesEffective && !dropHereFamiliarity && herePlaceObj && !herePlaceObj.hidden) {
+      dropHereFamiliarity = true;
     } else if (useCapRegistry && blockedCap > 2) {
       // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
       blockedCap = Math.max(2, blockedCap - 2);
@@ -1565,6 +1587,10 @@ export function enforceSelfViewBudget(
       delete here.window_scene;
       if (bytes(out) <= maxBytes) return out;
     }
+    if ('ambiance' in here) {
+      delete here.ambiance;
+      if (bytes(out) <= maxBytes) return out;
+    }
     if (Array.isArray(here.home_items) && here.home_items.length > 0) {
       const totalBox = typeof here.home_box_count === 'number' ? here.home_box_count : (here.home_items as unknown[]).length;
       while ((here.home_items as unknown[]).length > 0 && bytes(out) > maxBytes) {
@@ -1605,6 +1631,10 @@ export function enforceSelfViewBudget(
     }
     if (Array.isArray(here.activities) && here.activities.length > 0) {
       delete here.activities;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if ('familiarity' in here) {
+      delete here.familiarity;
       if (bytes(out) <= maxBytes) return out;
     }
     if (Array.isArray(here.people) && here.people.length > 0) {

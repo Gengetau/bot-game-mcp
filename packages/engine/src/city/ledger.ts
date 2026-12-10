@@ -144,6 +144,8 @@ export interface FlyleafEntry {
   by_name: string;
   note: string;
   place_id?: string;
+  /** V2.3（§4.3）：在途阅读时的线路或路段标注（与 place_id 二选一；绝不泄露隐藏节点） */
+  transit?: string;
   at_ms: number;
   untrusted: true;
 }
@@ -235,11 +237,16 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
       const cleanNote = [...sanitizeSingleLineText(sanitizeUserText(typeof rec.note === 'string' ? rec.note : ''))].slice(0, MAX_FLYLEAF_NOTE_CHARS).join('');
       if (!cleanNote) continue;
       const byName = [...sanitizeSingleLineText(sanitizeUserText(typeof rec.by_name === 'string' ? rec.by_name : ''))].slice(0, 24).join('') || '匿名旅人';
+      const cleanTransit =
+        typeof rec.transit === 'string'
+          ? [...sanitizeSingleLineText(sanitizeUserText(rec.transit))].slice(0, 64).join('')
+          : '';
       cleanEntries.push({
         ...(typeof rec.by_id === 'string' ? { by_id: rec.by_id.slice(0, 64) } : {}),
         by_name: byName,
         note: cleanNote,
         ...(typeof rec.place_id === 'string' ? { place_id: rec.place_id.slice(0, 64) } : {}),
+        ...(cleanTransit ? { transit: cleanTransit } : {}),
         at_ms: typeof rec.at_ms === 'number' && Number.isSafeInteger(rec.at_ms) ? rec.at_ms : 0,
         untrusted: true,
       });
@@ -726,7 +733,7 @@ function parseMeta(raw: string | null): Record<string, unknown> {
 
 function appendFlyleafNote(
   meta: Record<string, unknown>,
-  entry: { byId: string; byName: string; note: string; placeId: string; at: number },
+  entry: { byId: string; byName: string; note: string; placeId?: string; transit?: string; at: number },
 ): Record<string, unknown> {
   const prev = Array.isArray(meta.flyleaf) ? (meta.flyleaf as FlyleafEntry[]) : [];
   const next: FlyleafEntry[] = [
@@ -735,7 +742,8 @@ function appendFlyleafNote(
       by_id: entry.byId,
       by_name: [...sanitizeSingleLineText(sanitizeUserText(entry.byName))].slice(0, 24).join('') || '旅人',
       note: entry.note,
-      place_id: entry.placeId,
+      ...(entry.placeId ? { place_id: entry.placeId } : {}),
+      ...(entry.transit ? { transit: entry.transit } : {}),
       at_ms: entry.at,
       untrusted: true as const,
     },
@@ -758,9 +766,9 @@ export function annotatePaperback(
   c: CityService,
   residentId: string,
   what: { itemId?: string; type?: string },
-  opts: { title?: string; note?: string; placeId: string; residentName: string; visitId: string | null },
+  opts: { title?: string; note?: string; placeId?: string; transit?: string; residentName: string; visitId: string | null },
   at: number,
-): { item_id: string; type: string; reading_progress: number; flyleaf_count: number; title?: string } {
+): { item_id: string; type: string; reading_progress: number; flyleaf_count: number; title?: string; transit?: string } {
   const held = heldItems(c, residentId);
   let row: ItemRow | undefined;
   if (what.itemId) {
@@ -782,6 +790,10 @@ export function annotatePaperback(
     cleanTitle = sanitizeSingleLineText(sanitizeUserText(opts.title));
     if ([...cleanTitle].length > 40) throw cityBadRequest('书名最多 40 个字。', 'text_too_long');
   }
+  const locationOpt = {
+    ...(opts.placeId ? { placeId: opts.placeId } : {}),
+    ...(opts.transit ? { transit: opts.transit } : {}),
+  };
 
   if (row.instance === 0) {
     c.db.run('UPDATE items SET quantity = quantity - 1, updated_at = ? WHERE item_id = ?', at, row.item_id);
@@ -793,7 +805,7 @@ export function annotatePaperback(
       untrusted: true,
     };
     if (cleanNote) {
-      meta = appendFlyleafNote(meta, { byId: residentId, byName: opts.residentName, note: cleanNote, placeId: opts.placeId, at });
+      meta = appendFlyleafNote(meta, { byId: residentId, byName: opts.residentName, note: cleanNote, ...locationOpt, at });
     } else {
       meta = sanitizeItemMeta(meta) ?? { untrusted: true };
     }
@@ -808,7 +820,14 @@ export function annotatePaperback(
       at,
     );
     const count = Array.isArray(meta.flyleaf) ? meta.flyleaf.length : 0;
-    return { item_id: newId, type: row.type, reading_progress: 1, flyleaf_count: count, ...(typeof meta.title === 'string' ? { title: meta.title } : {}) };
+    return {
+      item_id: newId,
+      type: row.type,
+      reading_progress: 1,
+      flyleaf_count: count,
+      ...(typeof meta.title === 'string' ? { title: meta.title } : {}),
+      ...(opts.transit ? { transit: opts.transit } : {}),
+    };
   }
 
   const prev = parseMeta(row.meta_json);
@@ -820,7 +839,7 @@ export function annotatePaperback(
     untrusted: true,
   };
   if (cleanNote) {
-    nextMeta = appendFlyleafNote(nextMeta, { byId: residentId, byName: opts.residentName, note: cleanNote, placeId: opts.placeId, at });
+    nextMeta = appendFlyleafNote(nextMeta, { byId: residentId, byName: opts.residentName, note: cleanNote, ...locationOpt, at });
   } else {
     nextMeta = sanitizeItemMeta(nextMeta) ?? { untrusted: true };
   }
@@ -832,6 +851,7 @@ export function annotatePaperback(
     reading_progress: nextProgress,
     flyleaf_count: count,
     ...(typeof nextMeta.title === 'string' ? { title: nextMeta.title } : {}),
+    ...(opts.transit ? { transit: opts.transit } : {}),
   };
 }
 
