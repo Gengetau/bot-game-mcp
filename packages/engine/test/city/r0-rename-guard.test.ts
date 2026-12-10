@@ -175,7 +175,7 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
       SOURCES,
       RESIDENTIAL_DISTRICTS,
       HOME_PLACES,
-      publicPlaces: publicPlaces({ includeHousing: true }),
+      publicPlaces: publicPlaces({ includeHousing: true, includeHouseDoor: true, includeSkyportPier: true }),
     });
 
     for (const a of AREAS) {

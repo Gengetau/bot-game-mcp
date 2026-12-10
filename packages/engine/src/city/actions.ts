@@ -148,7 +148,7 @@ function mustBeAtPlace(r: CityResident): string {
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
   // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
-  const resolved = resolvePublicPlaceInput(str(a.to));
+  const resolved = resolvePublicPlaceInput(str(a.to), c.publicPlaceFilter());
   if (!resolved) throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
   if ('ambiguous' in resolved) {
     const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));

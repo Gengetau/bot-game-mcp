@@ -42,6 +42,8 @@ export const HOUSE_ENTRANCE = 'hiyorizaka:ai-house:entrance';
 export const HOUSE_DOOR = 'hiyorizaka:seikokan-door';
 /** 日和坂站：一日游与过夜进出城的车站交接点。 */
 export const HOUSE_STATION = 'hiyorizaka:station';
+/** Wave 1 第一块扩展地点：云港飞艇栈桥（合并南侧音乐翼，受独立开关 city.wave1.skyportPier.enabled 控制，默认关）。 */
+export const SKYPORT_PIER = 'kumominato:skyport-pier';
 
 export type { CityContentPack, DistrictSpec, OpennessLevel, PackPrototypeSpec, StationStampSpec, TransportKind, WardSpec };
 export { MOUNTED_CONTENT_PACKS };
@@ -650,6 +652,13 @@ export interface Place {
   residentialDistrict?: ResidentialDistrictId;
   /** 若为栖光馆门前节点，受独立子开关 city.housing.houseDoor.enabled 控制（默认关） */
   houseDoor?: boolean;
+  /** 若为 Wave 1 云港飞艇栈桥试点地点，受独立开关 city.wave1.skyportPier.enabled 控制（默认关） */
+  wave1SkyportPier?: boolean;
+  /**
+   * 若为支路扩展地点，声明仅双向挂接的父节点列表（防同区扇出膨胀突破 exits <= 24 红线）。
+   * 双向挂接仅约束 here.exits / travel 候选出口；跨区或跨店直接 travel 仍通过 planRoute 全图寻路可达。
+   */
+  attachedTo?: readonly string[];
   /** 若为私有住处（hidden: true），绑定所属住宅区公开街口地点编号 */
   residentialHub?: string;
   /** 若为私有住处，附带门牌、楼层、窗景与上下楼分钟元数据 */
@@ -1619,6 +1628,33 @@ const BASE_PLACES: readonly Place[] = [
     source: 'fictional',
     fictional: true,
   },
+  {
+    id: SKYPORT_PIER,
+    area: 'kumominato',
+    neighborhood: 'kumominato:south',
+    name: '云港飞艇栈桥',
+    type: 'promenade',
+    indoor: false,
+    hours: null,
+    capacity: 120,
+    station: 'st:kumominato',
+    walkMinutes: 4,
+    rain: 'notice',
+    goods: [],
+    wave1SkyportPier: true,
+    attachedTo: ['kumominato:station', 'kumominato:southern-terrace'],
+    capabilities: [
+      { kind: 'trace_spot', label: '栈桥栏杆留言牌' },
+      {
+        kind: 'activities',
+        ids: ['skyport:watch-airships', 'skyport:listen-buskers', 'skyport:watch-sea'],
+      },
+    ],
+    actions: BASE_ACTIONS,
+    blurb: '架在云港高处的飞艇栈桥，系留塔与候船廊连着看海的观景台，南侧廊下傍晚常有街头乐手演奏。',
+    source: 'fictional',
+    fictional: true,
+  },
 ];
 
 /** 预约制餐厅隐藏包间的稳定节点 ID：<主餐厅 ID>:room-<包间号>。 */
@@ -2042,6 +2078,9 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:library', minutes: 5 },
   { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:kawahana', minutes: 6 },
   { a: 'hiyorizaka:kawabe', b: 'hiyorizaka:kappo-mizune', minutes: 6 },
+  // ── Wave 1 云港飞艇栈桥支路步行连接（仅双向接云港站与云港南口露台步道） ──
+  { a: SKYPORT_PIER, b: 'kumominato:station', minutes: 4 },
+  { a: SKYPORT_PIER, b: 'kumominato:southern-terrace', minutes: 3 },
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -2126,22 +2165,51 @@ export const homePlace = (id: string): Place | undefined => HOME_PLACE_BY_ID.get
 export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpec);
 export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
 export const isHouseDoor = (p: Place | undefined): boolean => Boolean(p?.houseDoor);
+export const isWave1SkyportPier = (p: Place | undefined): boolean => Boolean(p?.wave1SkyportPier);
 
-/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口与栖光馆门前以保证关开关时现状逐字节不变。 */
-export const publicPlace = (id: string, opts?: { includeHousing?: boolean; includeHouseDoor?: boolean }): Place | undefined => {
+/** 公开地点与能力枚举的开关过滤选项（未传对应项时默认关闭，确保关开关时现状逐字节不变）。 */
+export interface PublicPlaceFilterOpts {
+  includeHousing?: boolean;
+  includeHouseDoor?: boolean;
+  includeSkyportPier?: boolean;
+}
+
+/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口、栖光馆门前与 Wave 1 试点地点，保证关开关时现状逐字节不变。 */
+export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | undefined => {
   const p = PLACE_BY_ID.get(id);
   if (!p || p.hidden) return undefined;
   if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
   if (p.houseDoor && opts?.includeHouseDoor !== true) return undefined;
+  if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) return undefined;
   return p;
 };
-export const publicPlaces = (opts?: { includeHousing?: boolean; includeHouseDoor?: boolean }): Place[] =>
+export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
   PLACES.filter(
     (p) =>
       !p.hidden &&
       (opts?.includeHousing === true || !p.residentialDistrict) &&
-      (opts?.includeHouseDoor === true || !p.houseDoor),
+      (opts?.includeHouseDoor === true || !p.houseDoor) &&
+      (opts?.includeSkyportPier === true || !p.wave1SkyportPier),
   );
+
+/**
+ * 判断从当前地点 `from` 出发，公开地点 `candidate` 是否应出现在 `here.exits` / `travel` 候选列表里。
+ * 支路扩展地点（声明了 `attachedTo`）仅与其挂接父节点双向互现，防止同片区扩展后突破 exits <= 24 红线；
+ * 其余常规地点遵循 CONTENT-PACK-SPEC §3.2：同片区公开地点 + 其他开放片区的代表车站。
+ */
+export function isExitVisible(from: Place, candidate: Place): boolean {
+  if (candidate.id === from.id) return false;
+  if (from.attachedTo) {
+    return from.attachedTo.includes(candidate.id);
+  }
+  if (candidate.attachedTo) {
+    return candidate.attachedTo.includes(from.id);
+  }
+  return (
+    candidate.area === from.area ||
+    (candidate.type === 'station' && area(candidate.area)?.openness !== 'cataloged')
+  );
+}
 
 /** 地点声明的能力列表（纯函数；未定义地点返回空数组）。 */
 export const placeCapabilities = (p: Place | undefined): readonly Capability[] => (p ? p.capabilities : []);
@@ -2166,15 +2234,16 @@ export function placeHasAnyCapability(p: Place | undefined, kinds: CapabilityKin
   return typeof kinds === 'string' ? placeHasCapability(p, kinds) : kinds.some((k) => placeHasCapability(p, k));
 }
 
-/** 查找目录中全部声明了指定能力的地点（默认不含住宅区/私有住处/栖光馆门前，避免关开关时污染既有留痕与能力枚举）。 */
+/** 查找目录中全部声明了指定能力的地点（默认不含住宅区/私有住处/栖光馆门前/Wave 1 试点地点，避免关开关时污染既有留痕与能力枚举）。 */
 export function placesWithCapability<K extends CapabilityKind>(
   kind: K,
-  opts?: { includeHousing?: boolean; includeHouseDoor?: boolean },
+  opts?: PublicPlaceFilterOpts,
 ): Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> {
   const out: Array<{ place: Place; capability: Extract<Capability, { kind: K }> }> = [];
   for (const p of PLACES) {
     if ((p.residentialDistrict || p.homeSpec) && opts?.includeHousing !== true) continue;
     if (p.houseDoor && opts?.includeHouseDoor !== true) continue;
+    if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) continue;
     const cap = findCapability(p, kind);
     if (cap) out.push({ place: p, capability: cap });
   }
@@ -2640,6 +2709,23 @@ export function validateCatalog(): string[] {
         }
       }
     }
+    if (p.attachedTo !== undefined) {
+      if (p.attachedTo.length === 0) {
+        problems.push(`支路地点 ${p.id} 的 attachedTo 不能为空`);
+      } else {
+        dup([...p.attachedTo], `地点 ${p.id} 的 attachedTo`);
+        for (const tid of p.attachedTo) {
+          const target = PLACE_BY_ID.get(tid);
+          if (!target || target.hidden || tid === p.id) {
+            problems.push(`支路地点 ${p.id} 的挂接目标 ${tid} 不合法`);
+          }
+          const hasEdge = WALK_SHORTCUTS.some((s) => (s.a === p.id && s.b === tid) || (s.b === p.id && s.a === tid));
+          if (!hasEdge) {
+            problems.push(`支路地点 ${p.id} 与挂接目标 ${tid} 缺少双向步行连接`);
+          }
+        }
+      }
+    }
     if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
   }
   dup(
@@ -2687,6 +2773,17 @@ export function validateCatalog(): string[] {
   const rDoorSakaue = planRoute(HOUSE_DOOR, 'hiyorizaka:sakaue');
   if (!rDoorSakaue || rDoorSakaue.minutes !== 1 || rDoorSakaue.fareYen !== 0) {
     problems.push('栖光馆门前与坂上街口之间必须 1 分钟步行直连');
+  }
+  const pier = PLACE_BY_ID.get(SKYPORT_PIER);
+  if (
+    !pier ||
+    pier.hidden ||
+    !pier.wave1SkyportPier ||
+    !placeHasCapability(pier, 'activities') ||
+    !placeHasCapability(pier, 'trace_spot') ||
+    placeHasAnyCapability(pier, ['stamp_desk', 'shop', 'vending', 'workplace', 'workbench', 'commission_board', 'consignment'])
+  ) {
+    problems.push('云港飞艇栈桥节点缺失或能力声明不合 Wave 1 规范');
   }
   // 住宅区与私有住处目录自检：四片区、唯一门牌、楼层与上下楼耗时、街口寻路可达
   dup(RESIDENTIAL_DISTRICTS.map((d) => d.id), '住宅区');

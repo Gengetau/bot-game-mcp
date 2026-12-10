@@ -36,6 +36,7 @@ import {
   homePlace,
   homeward,
   isCarryHome,
+  isExitVisible,
   isStorable,
   itemName,
   itemType,
@@ -48,6 +49,7 @@ import {
   stationStamp,
   transitHoursOpenAt,
   type Place,
+  type PublicPlaceFilterOpts,
   type SourceReference,
   type TransitHours,
 } from './catalog.js';
@@ -131,7 +133,7 @@ const normPlaceName = (raw: string): string =>
  */
 export function resolvePublicPlaceInput(
   raw: string,
-  opts?: { includeHousing?: boolean; includeHouseDoor?: boolean },
+  opts?: PublicPlaceFilterOpts,
 ): { place: Place; matchedByName: boolean } | { ambiguous: Place[] } | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
@@ -175,7 +177,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   if (!r.in_city) return [];
   if (trip) {
     const destName =
-      publicPlace(trip.to_place, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })?.name ??
+      publicPlace(trip.to_place, c.publicPlaceFilter())?.name ??
       homePlace(trip.to_place)?.homeSpec?.doorplate ??
       '目的地';
     return [
@@ -222,9 +224,8 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   let closedTransitUntil: number | undefined;
   const closedExits: CityBlocker[] = [];
 
-  for (const x of publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })) {
-    if (x.id === here.id) continue;
-    if (x.area !== here.area && !(x.type === 'station' && area(x.area)?.openness !== 'cataloged')) continue;
+  for (const x of publicPlaces(c.publicPlaceFilter())) {
+    if (!isExitVisible(here, x)) continue;
     const route = planRoute(here.id, x.id);
     if (!route) continue;
     const tc = routeTransitCheck(c, route, at);
@@ -440,7 +441,7 @@ export interface SelfViewOptions {
 export function publicCityView(c: CityService): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now);
-  const places = publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective });
+  const places = publicPlaces(c.publicPlaceFilter());
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   return {
     world_id: c.worldId,
@@ -525,7 +526,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
 /** 城里此刻在公开地点的居民名录。 */
 export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; place: string }[] {
   const out: { id: string; name: string; bio?: string; place: string }[] = [];
-  for (const p of publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })) {
+  for (const p of publicPlaces(c.publicPlaceFilter())) {
     for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
   }
   return out;
@@ -596,9 +597,9 @@ export function sceneView(
 ): Record<string, unknown> {
   const p = place(placeId)!;
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
-  // CONTENT-PACK-SPEC §3.2：exits 只含当前街区公开地点 + 其他开放街区的代表车站（上限 <= 24），跨街区内部店铺仍可直接 travel 或 route 预览
-  const allExits = publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })
-    .filter((x) => x.id !== placeId && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
+  // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接：常规地点含同区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（上限 <= 24）
+  const allExits = publicPlaces(c.publicPlaceFilter())
+    .filter((x) => isExitVisible(p, x))
     .map((x) => {
       const route = planRoute(placeId, x.id);
       const o = placeOpen(c, x, at);
@@ -822,10 +823,7 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
 /** 公开地点之间的路线、耗时与模拟票价试算（支持地点名；隐藏节点一律返回 404 no_such_place）。 */
 export function routePreview(c: CityService, fromRaw: string, toRaw: string): Record<string, unknown> {
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
-    const res = resolvePublicPlaceInput(raw, {
-      includeHousing: c.housingEffective,
-      includeHouseDoor: c.houseDoorEffective,
-    });
+    const res = resolvePublicPlaceInput(raw, c.publicPlaceFilter());
     if (!res) throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
     if ('ambiguous' in res) {
       const candidates = res.ambiguous.map((p) => ({ id: p.id, name: p.name }));
