@@ -72,6 +72,8 @@ export interface CityOptions {
   ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
+  /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
+  activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
   housing?: CityHousingConfig;
 }
@@ -103,9 +105,10 @@ export interface CityJobRow {
 }
 export type CityJobHandler = (payload: Record<string, any>, job: CityJobRow, now: number) => void;
 
-/** 同一时刻先处理到站、到点，再处理别的。数字小的先执行。 */
+/** 同一时刻先处理到站、活动结算，再处理回程与离场。数字小的先执行。 */
 export const CITY_JOB_PRIORITY: Record<string, number> = {
   trip_leg: 1,
+  activity_finish: 1,
   visit_return: 2,
   takeout_deliver: 2,
   owner_resv_expire: 2,
@@ -136,9 +139,10 @@ export interface CityStreamRead {
 
 const ID_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
 const MAX_JOB_ATTEMPTS = 5;
-/** 这几类作业搁置了就有人永远停在路上、回不了家、外卖悬空或主人邀约/礼物无法结算：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
+/** 这几类作业搁置了就有人永远停在路上、活动悬空、回不了家、外卖悬空或主人邀约/礼物无法结算：失败到上限后不标 failed，改成退避着一直重试（对账会报 stuck_jobs） */
 const MUST_COMPLETE_JOBS = new Set([
   'trip_leg',
+  'activity_finish',
   'visit_return',
   'takeout_deliver',
   'owner_resv_expire',
@@ -167,6 +171,8 @@ export class CityService {
   ownerDatesAtTableEnabled: boolean;
   readonly ownerDatesAtTableSchemaReady: boolean;
   readonly capabilityRegistryEnabled: boolean;
+  readonly activitiesEnabled: boolean;
+  readonly activitiesSchemaReady: boolean;
   readonly housingEnabled: boolean;
   readonly housingHouseDoorEnabled: boolean;
   readonly housingSchemaReady: boolean;
@@ -183,6 +189,11 @@ export class CityService {
   /** V2.0f 主人邀约到店点菜生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.atTable.enabled，且库已迁移到 schema v12；与 menu 子开关互不依赖。 */
   get ownerDatesAtTableEffective(): boolean {
     return this.ownerDatesEnabled && this.ownerDatesAtTableEnabled && this.ownerDatesAtTableSchemaReady;
+  }
+
+  /** V2.3 持久活动总生效态：须同时打开 city.activities.enabled 与 city.capabilityRegistry.enabled，且库已迁移到 schema v13 才生效。 */
+  get activitiesEffective(): boolean {
+    return this.activitiesEnabled && this.capabilityRegistryEnabled && this.activitiesSchemaReady;
   }
 
   /** V2.2 住宅区总生效态：须同时打开 city.housing.enabled 与 city.capabilityRegistry.enabled，且库已迁移到 schema v10 才生效。 */
@@ -237,6 +248,7 @@ export class CityService {
     this.ownerDatesMenuEnabled = Boolean(opts.ownerDates?.menu?.enabled ?? this.params.ownerDatesMenuEnabled);
     this.ownerDatesAtTableEnabled = Boolean(opts.ownerDates?.atTable?.enabled ?? this.params.ownerDatesAtTableEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
+    this.activitiesEnabled = Boolean(opts.activities?.enabled ?? this.params.activitiesEnabled);
     this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
     this.housingHouseDoorEnabled = Boolean(opts.housing?.houseDoor?.enabled ?? this.params.housingHouseDoorEnabled);
     this.housingOpenDistricts = opts.housing?.openDistricts
@@ -268,6 +280,9 @@ export class CityService {
     this.ownerDatesAtTableSchemaReady =
       this.db.userVersion() >= 12 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'reservation_orders'") === 1;
+    this.activitiesSchemaReady =
+      this.db.userVersion() >= 13 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('activities', 'activity_usage', 'place_visits')") === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -482,6 +497,11 @@ export class CityService {
     return () => {
       this.emitter.off(channel, fn);
     };
+  }
+
+  /** 这位居民此刻是否挂着实时监听（world_wait / 网页 SSE / 桥接 wait）：用于区分实时在线与活动专注态。 */
+  hasRealtimeWaiter(residentId: string): boolean {
+    return this.emitter.listenerCount(`r:${residentId}`) > 0;
   }
 
   onPublicBump(fn: () => void): () => void {

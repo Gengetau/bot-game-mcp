@@ -113,7 +113,7 @@ describe('V2.0c 回退闸门与真实 v7 历史外卖对账', () => {
     // 1. 真实 v8 下单一笔 ¥1,800（1050 + 450 + 300 配送费）并送达，写 house_inbox seq=1
     activeSchemaVersion = 8;
     const t8 = makeCity({ dbPath: file, at: jst('2026-11-17', 12, 0), params: { takeoutEnabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(12);
+    expect(CITY_SCHEMA_VERSION).toBe(13);
     expect(t8.c.db.userVersion()).toBe(8);
 
     const order = createTakeoutOrder(t8.c, {

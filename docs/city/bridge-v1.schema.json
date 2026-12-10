@@ -1083,6 +1083,9 @@
           "$ref": "#/$defs/ActionDo"
         },
         {
+          "$ref": "#/$defs/ActionStopActivity"
+        },
+        {
           "$ref": "#/$defs/ActionLook"
         },
         {
@@ -1740,7 +1743,7 @@
       ]
     },
     "ActionDo": {
-      "description": "桥上一次性城市活动（仅小屋室友可用，如泡澡 onsen、看书 reading、参拜 pray、散步 stroll 等）；写 activity_done，不写 body_effect。",
+      "description": "城市活动（V2.3 持久活动按 ActivityDef 编号如 kissa:watch-street / hiyoriyu:soak 发起并到点写 activity_finish；旧版或关开关时沿用桥上一次性活动如 onsen / reading / pray / stroll 写 activity_done）。",
       "type": "object",
       "properties": {
         "type": {
@@ -1760,6 +1763,19 @@
         "type",
         "activity"
       ]
+    },
+    "ActionStopActivity": {
+      "description": "提前中断当前进行中的 V2.3 持久活动（记 interrupted，无产出且已付费用不退）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "stop_activity"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
     },
     "ActionLook": {
       "description": "在住宅区街口或栖光馆门前查看指定住处的门牌、门牌留言、公开陈设与是否在家（随 city.housing.enabled 开启）。",
@@ -2620,6 +2636,9 @@
           "$ref": "#/$defs/OutboxActivityDone"
         },
         {
+          "$ref": "#/$defs/OutboxActivityFinish"
+        },
+        {
           "$ref": "#/$defs/OutboxErrandCompleted"
         }
       ]
@@ -2844,6 +2863,23 @@
         }
       ]
     },
+    "OutboxActivityFinish": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OutboxBase"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "activity_finish"
+            },
+            "payload": {
+              "$ref": "#/$defs/ActivityFinishPayload"
+            }
+          }
+        }
+      ]
+    },
     "OutboxErrandCompleted": {
       "allOf": [
         {
@@ -2906,6 +2942,124 @@
         "place",
         "place_name",
         "minutes"
+      ],
+      "additionalProperties": true
+    },
+    "ActivityFinishPayload": {
+      "description": "V2.3 持久活动到点结算记录：绑定活跃访问 visit_id，包含活动定义、结果文案、小产出与同场重叠参与者显示名（绝不泄露他人 resident_id）。",
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activity_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "do",
+            "job",
+            "craft"
+          ]
+        },
+        "def_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        },
+        "started_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "ends_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "yields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "qty": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "item_id",
+              "type",
+              "name",
+              "qty"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "together_with": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "earned_yen": {
+          "$ref": "#/$defs/Yen"
+        }
+      },
+      "required": [
+        "actor_id",
+        "activity_id",
+        "kind",
+        "def_id",
+        "name",
+        "place",
+        "place_name",
+        "minutes",
+        "started_at_ms",
+        "ends_at_ms",
+        "text",
+        "yields",
+        "together_with"
       ],
       "additionalProperties": true
     },

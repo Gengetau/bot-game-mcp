@@ -62,7 +62,7 @@ it('6→7→6→7：保留茶屋、留痕和反馈，并继续原编号和提交
 
     expect(() => run()).toThrow(/栈顶/);
     const latest = makeCity({ dbPath: file });
-    expect(CITY_SCHEMA_VERSION).toBe(12);
+    expect(CITY_SCHEMA_VERSION).toBe(13);
     expect(latest.c.db.userVersion()).toBe(7);
     expect(snapshot(latest.c.db, core)).toEqual(v6Core);
     const first = latest.bot('Fixture A');

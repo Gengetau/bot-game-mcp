@@ -219,6 +219,54 @@ export function outboxActivityDone(
   });
 }
 
+/**
+ * 持久活动（V2.3）到点结算的 outbox 记录：严格绑定非空 visit_id，幂等 record_id 为 <visit_id>:activity_finish:<activity_id>。
+ * 同场重叠参与者只带显示名 { name }，绝不泄露他人的 resident_id 或 principal_id。
+ */
+export function outboxActivityFinish(
+  c: CityService,
+  visit: VisitRow,
+  at: number,
+  data: {
+    activity_id: string;
+    kind: 'do' | 'job' | 'craft';
+    def_id: string;
+    name: string;
+    place: string;
+    place_name: string;
+    minutes: number;
+    started_at_ms: number;
+    ends_at_ms: number;
+    text: string;
+    yields: readonly { item_id: string; type: string; name: string; qty: number }[];
+    together_with: readonly { name: string }[];
+    earned_yen?: number;
+  },
+): string {
+  return outbox(
+    c,
+    visit,
+    'activity_finish',
+    at,
+    {
+      activity_id: data.activity_id,
+      kind: data.kind,
+      def_id: data.def_id,
+      name: data.name,
+      place: data.place,
+      place_name: data.place_name,
+      minutes: data.minutes,
+      started_at_ms: data.started_at_ms,
+      ends_at_ms: data.ends_at_ms,
+      text: data.text,
+      yields: data.yields,
+      together_with: data.together_with,
+      ...(data.earned_yen !== undefined && data.earned_yen > 0 ? { earned_yen: data.earned_yen } : {}),
+    },
+    `${visit.visit_id}:activity_finish:${data.activity_id}`,
+  );
+}
+
 /** 访问关单后未决订单确认为 failed：钱退回桥接账户，写一条幂等 order_refunded 供内核补回家庭钱包。 */
 export function outboxOrderRefunded(
   c: CityService,
@@ -329,6 +377,20 @@ export function noteSpeech(c: CityService, visit: VisitRow, other: CityResident,
   c.db.run(`UPDATE visit_encounters SET ${who === 'she' ? 'she_spoke' : 'other_spoke'} = 1 WHERE visit_id = ? AND other_id = ?`, visit.visit_id, other.resident_id);
   const row = c.db.get<{ she_spoke: number; other_spoke: number; emitted: number }>('SELECT she_spoke, other_spoke, emitted FROM visit_encounters WHERE visit_id = ? AND other_id = ?', visit.visit_id, other.resident_id)!;
   if (row.she_spoke && row.other_spoke && !row.emitted) {
+    c.db.run('UPDATE visit_encounters SET emitted = 1 WHERE visit_id = ? AND other_id = ?', visit.visit_id, other.resident_id);
+    const p = place(placeId);
+    outbox(c, visit, 'encounter', at, { with: { name: other.name }, place: placeId, place_name: p?.name ?? placeId, area: p?.area ?? null });
+  }
+}
+
+/**
+ * 持久活动同处同做重叠的「遇到过」记录：不篡改 she_spoke / other_spoke（保留给 V2.4 写信双向交谈门槛），
+ * 仅在本次访问未发过 encounter 时写一条 outbox encounter（只带对方显示名与地点）。
+ */
+export function noteActivityEncounter(c: CityService, visit: VisitRow, other: CityResident, placeId: string, at: number): void {
+  c.db.run('INSERT OR IGNORE INTO visit_encounters(visit_id, other_id) VALUES (?,?)', visit.visit_id, other.resident_id);
+  const row = c.db.get<{ emitted: number }>('SELECT emitted FROM visit_encounters WHERE visit_id = ? AND other_id = ?', visit.visit_id, other.resident_id)!;
+  if (!row.emitted) {
     c.db.run('UPDATE visit_encounters SET emitted = 1 WHERE visit_id = ? AND other_id = ?', visit.visit_id, other.resident_id);
     const p = place(placeId);
     outbox(c, visit, 'encounter', at, { with: { name: other.name }, place: placeId, place_name: p?.name ?? placeId, area: p?.area ?? null });

@@ -149,6 +149,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'feedback', category: 'suggestion', text: '希望书店傍晚也能看到推荐书单。' },
   },
   {
+    type: 'do',
+    audience: 'both',
+    group: '持久活动',
+    title: '发起有时长的日常活动',
+    summary: '在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。',
+    example: { type: 'do', activity: 'kissa:watch-street' },
+    enabled: (p) => p.activitiesEnabled && p.capabilityRegistryEnabled,
+  },
+  {
+    type: 'stop_activity',
+    audience: 'both',
+    group: '持久活动',
+    title: '提前结束当前活动',
+    summary: '主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。',
+    example: { type: 'stop_activity' },
+    enabled: (p) => p.activitiesEnabled && p.capabilityRegistryEnabled,
+  },
+  {
     type: 'go_home',
     audience: 'both',
     group: '住宅与住处',
@@ -291,6 +309,14 @@ const ACTION_DOC_BY_TYPE = new Map<string, CityActionDoc>(CITY_ACTION_DOCS.map((
 
 export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
   {
+    version: 'V2.3（1/2）',
+    date: '2026-12',
+    items: [
+      '新增持久活动机制（受服务器活动开关与能力注册表开关双控，默认关闭）：在浮光川河岸、喫茶「灯」、南棱光公园、云港南口露台、栞堂、站前广场、桌游茶屋、钱汤「日和汤」与自己家开放首批 12 项有时长活动（do / stop_activity），到点按时段/天气/季节结算文案与偶尔小产出，同处同做重叠双方多一句并记「遇到过」。',
+      '活动开始自动将在场租约延至结束时刻，只靠活动续租且未挂 world_wait 的居民在现场视图标为专注态，别人说话留话不扣叫醒令牌，单店离线活动最多占 75% 容量。',
+    ],
+  },
+  {
     version: 'V2.2（2/2）',
     date: '2026-12',
     items: [
@@ -334,11 +360,14 @@ export function effectiveDocParams(c: {
   params: CityParams;
   capabilityRegistryEnabled: boolean;
   housingEnabled: boolean;
+  activitiesEnabled?: boolean;
+  activitiesEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
     capabilityRegistryEnabled: c.capabilityRegistryEnabled,
     housingEnabled: c.housingEnabled,
+    activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
   };
 }
 
