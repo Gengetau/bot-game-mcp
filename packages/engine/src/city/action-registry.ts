@@ -39,6 +39,7 @@ import {
   homePlace,
   itemName,
   itemType,
+  isExitVisible,
   isStorable,
   place,
   placeHasAnyCapability,
@@ -931,10 +932,7 @@ const travelDef: ActionDef<TravelInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
-    const resolved = resolvePublicPlaceInput(input.to, {
-      includeHousing: c.city.housingEffective,
-      includeHouseDoor: c.city.houseDoorEffective,
-    });
+    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
     if (!resolved) {
       return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
     }
@@ -968,9 +966,9 @@ const travelDef: ActionDef<TravelInput> = {
     return [];
   },
   candidates(c, _who, p) {
-    // 与 sceneView 出口口径一致：当前街区公开地点 + 其他开放街区代表车站（同片区优先、按耗时升序，最多 24 处）
-    return publicPlaces({ includeHousing: c.city.housingEffective, includeHouseDoor: c.city.houseDoorEffective })
-      .filter((x) => x.id !== p.id && (x.area === p.area || (x.type === 'station' && area(x.area)?.openness !== 'cataloged')))
+    // 与 sceneView 出口口径一致：同片区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（最多 24 处）
+    return publicPlaces(c.city.publicPlaceFilter())
+      .filter((x) => isExitVisible(p, x))
       .map((x) => {
         const route = planRoute(p.id, x.id);
         return route ? { id: x.id, sameArea: x.area === p.area, minutes: route.minutes } : null;
@@ -981,10 +979,7 @@ const travelDef: ActionDef<TravelInput> = {
       .map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
-    const resolved = resolvePublicPlaceInput(input.to, {
-      includeHousing: c.city.housingEffective,
-      includeHouseDoor: c.city.houseDoorEffective,
-    });
+    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
     if (!resolved || 'ambiguous' in resolved) {
       throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
     }
@@ -3426,7 +3421,7 @@ function formatCandidateBlockerSay(
   at: number,
 ): string {
   if (type === 'travel' && typeof cand.to === 'string') {
-    const dest = publicPlace(cand.to, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective });
+    const dest = publicPlace(cand.to, c.publicPlaceFilter());
     if (dest && !b.say.includes(dest.name)) {
       return `去${dest.name}：${b.say}`;
     }
@@ -3640,14 +3635,14 @@ export function evaluateViewCapabilities(
         : {
             type: 'travel',
             to:
-              publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })[0]?.id ??
+              publicPlaces(c.publicPlaceFilter())[0]?.id ??
               'ryokogai:station',
           };
     const bList = probeDef.preflight(ctx, who);
     const blocked: ViewBlocked[] = [];
     if (bList.length > 0) {
       const destName =
-        publicPlace(trip.to_place, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })?.name ??
+        publicPlace(trip.to_place, c.publicPlaceFilter())?.name ??
         homePlace(trip.to_place)?.homeSpec?.doorplate ??
         '目的地';
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;

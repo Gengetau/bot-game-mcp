@@ -58,6 +58,7 @@ export interface CityTestOpts {
   capabilityRegistry?: { enabled?: boolean };
   activities?: { enabled?: boolean };
   housing?: CityOptions['housing'];
+  wave1?: CityOptions['wave1'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -154,6 +155,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitHousing =
     opts.housing !== undefined ||
     (opts.params !== undefined && 'housingEnabled' in opts.params);
+  const envWave1SkyportPier =
+    process.env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || process.env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true';
+  const hasExplicitWave1SkyportPier =
+    opts.wave1?.skyportPier !== undefined ||
+    (opts.params !== undefined && 'wave1SkyportPierEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -189,6 +195,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { housing: opts.housing }
       : !hasExplicitHousing && (envHousing || envHouseDoor)
         ? { housing: { enabled: envHousing, ...(envHouseDoor ? { houseDoor: { enabled: true } } : {}) } }
+        : {}),
+    ...(opts.wave1
+      ? { wave1: opts.wave1 }
+      : !hasExplicitWave1SkyportPier && envWave1SkyportPier
+        ? { wave1: { skyportPier: { enabled: true } } }
         : {}),
   });
   if (opts.start !== false) c.startSync();

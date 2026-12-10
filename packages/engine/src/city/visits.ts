@@ -1167,7 +1167,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     const plan = (body.plan ?? {}) as Record<string, unknown>;
     const dest =
       typeof plan.destination === 'string'
-        ? publicPlace(plan.destination, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })
+        ? publicPlace(plan.destination, c.publicPlaceFilter())
         : undefined;
     if (!dest) throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
     if (!isInt(plan.start_at_ms) || !isInt(plan.return_by_ms) || plan.return_by_ms <= plan.start_at_ms || plan.return_by_ms <= now) {

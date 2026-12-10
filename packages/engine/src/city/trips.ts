@@ -14,6 +14,7 @@ import {
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
+  SKYPORT_PIER,
   TRANSIT_DEFAULT_HOURS,
   area,
   clockMinutes,
@@ -400,7 +401,7 @@ export function preflightStartTrip(
   }
   const route = planRoute(fromId, toId);
   const dest = place(toId);
-  if (!route || !dest) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
+  if (!route || !dest || isDisabledDestination(c, dest)) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
   const transitCheck = routeTransitCheck(c, route, at);
   if (!transitCheck.ok) {
     const until = nextTransitOpenMs(c, transitCheck.hours, at);
@@ -511,7 +512,7 @@ export function startTrip(
   }
   const route = planRoute(fromId, toId);
   const dest = place(toId);
-  if (!route || !dest) throw new CityError('NOT_FOUND', '没有这个地方，或者现在去不了。');
+  if (!route || !dest || isDisabledDestination(c, dest)) throw new CityError('NOT_FOUND', '没有这个地方，或者现在去不了。');
   const transitCheck = routeTransitCheck(c, route, at);
   if (!transitCheck.ok) {
     throw cityPrecondition(
@@ -689,7 +690,61 @@ function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, re
   }
 }
 
+/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 云港飞艇栈桥关闸后）。 */
+function isDisabledDestination(c: CityService, p: Place | undefined): boolean {
+  return Boolean(p?.wave1SkyportPier && !c.wave1SkyportPierEffective);
+}
+
+/** 目的地因开关关闭无法进入时的约定回退车站（优先取该地点所属片区车站，兜底默认入口站）。 */
+function disabledFallbackStation(c: CityService, p: Place): string {
+  return PLACE_OF_STATION(p) ?? c.params.entryPlace;
+}
+
 export function installTrips(c: CityService): void {
+  // 关闸重启疏散：对仍在线且停留在已关停支路地点的居民（含访问中室友），在恢复追赶到期作业前迁回约定回退车站；
+  // 离线居民（in_city = 0）不动，继续由 residents.ts::enterCity 在重新进城时回退。
+  c.hooks.recover.push((now) => {
+    if (c.wave1SkyportPierEffective) return;
+    const disabledPlace = place(SKYPORT_PIER);
+    if (!disabledPlace) return;
+    const stranded = c.db.all<CityResident & Row>(
+      'SELECT * FROM residents WHERE in_city = 1 AND trip_id IS NULL AND place_id = ? ORDER BY resident_id',
+      SKYPORT_PIER,
+    );
+    if (stranded.length === 0) return;
+    const fallback = disabledFallbackStation(c, disabledPlace);
+    for (const r of stranded) {
+      // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
+      for (const fn of c.hooks.departPlace) fn(r.resident_id, SKYPORT_PIER, 'place_disabled', now);
+      c.db.run(
+        'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
+        fallback,
+        r.resident_id,
+      );
+      const moved = c.mustResident(r.resident_id);
+      for (const fn of c.hooks.arrivePlace) fn(moved.resident_id, fallback, now);
+      announceArrival(c, moved, fallback, now);
+      c.emitTo(
+        [moved.resident_id],
+        'you_arrived',
+        { place: fallback, diverted_from: SKYPORT_PIER, reason: 'place_disabled' },
+        now,
+      );
+      if (moved.origin === 'house') {
+        const visit = openVisitOf(c, moved.resident_id);
+        if (visit && visit.state === 'active') {
+          progress(c, visit, 'arrived_place', now, {
+            place: fallback,
+            diverted_from: SKYPORT_PIER,
+            reason: 'place_disabled',
+          });
+          wake(c, visit, 'diverted', now, { place: fallback, reason: 'place_disabled' });
+          afterMove(c, visit, fallback);
+        }
+      }
+    }
+  });
+
   c.jobHandlers.set('trip_leg', (payload) => {
     const trip = c.db.get<TripRow & Row>('SELECT * FROM trips WHERE trip_id = ?', String(payload.tripId));
     const n = Number(payload.n);
@@ -706,16 +761,25 @@ export function installTrips(c: CityService): void {
     }
     const last = n === legs.length - 1;
 
-    // 路上被叫回家（到点、内核要求、她自己决定）：这一段照常走完，到了就改走回程
+    // 路上被叫回家（到点、内核要求、她自己决定）：这一段照常走完，到了就改走回程；若本段终点已被关闸则改在回退车站折返
     if (visit && visit.state === 'returning' && trip.purpose !== 'return') {
-      const r = finishTrip(c, trip, 'cancelled', at, leg.to, 'returning');
-      progress(c, visit, last ? 'arrived_place' : 'arrived_station', at, { place: leg.to });
+      const legDest = place(leg.to);
+      const turnaround = isDisabledDestination(c, legDest) ? disabledFallbackStation(c, legDest!) : leg.to;
+      const r = finishTrip(c, trip, 'cancelled', at, turnaround, 'returning');
+      progress(c, visit, last ? 'arrived_place' : 'arrived_station', at, { place: turnaround });
       const plannedTurnaround = Math.max(at, visit.returning_at ?? at);
       startReturnTrip(c, r, visit, Math.max(plannedTurnaround, c.now()), plannedTurnaround);
       return;
     }
 
     if (!last) {
+      // 关闸重启后，在途多腿行程在进入下一腿前按当前开关校验目的地；已关停则直接在当前车站/回退车站停靠，不再继续开往已关停地点
+      const plannedDest = place(trip.to_place);
+      if (trip.purpose === 'travel' && isDisabledDestination(c, plannedDest)) {
+        const stopPlace = place(leg.to)?.type === 'station' ? leg.to : disabledFallbackStation(c, plannedDest!);
+        stopTrip(c, trip, stopPlace, at, 'place_disabled', visit);
+        return;
+      }
       if (visit) progress(c, visit, 'arrived_station', at, { place: leg.to });
       const nextLeg = legs[n + 1];
       // 非匿名住户途经所属住宅区街口（回自己家或刚下楼出门）：仅向此刻在街口的人投一行，不进全城公开事件
@@ -736,24 +800,31 @@ export function installTrips(c: CityService): void {
     let diverted: string | null = null;
     let matchedOwnerDateReservationId: string | null = null;
     if (trip.purpose === 'travel' && dest.type !== 'station') {
-      const currentResident = c.mustResident(trip.resident_id);
-      const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-      const openCheck = placeOpen(c, dest, at);
-      const dateArrival = openCheck.open
-        ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
-        : null;
-      if (dateArrival) {
-        // 命中已确认/进行中的主人邀约且餐厅营业中：直接入隐藏包间（不受大厅满员容量影响，且 hidden=true 自动屏蔽大厅公开播报）
-        arriveAt = dateArrival.roomPlaceId;
-        matchedOwnerDateReservationId = dateArrival.reservationId;
+      if (isDisabledDestination(c, dest)) {
+        // 关闸重启后在途行程到达前校验：目的地开关已关，走既有改道回执将居民引到约定回退车站
+        arriveAt = disabledFallbackStation(c, dest);
+        status = 'diverted';
+        diverted = 'place_disabled';
       } else {
-        const enter = canEnter(c, dest, at);
-        if (!enter.ok) {
-          // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
-          const sp = place(leg.to === dest.id ? leg.from : leg.to);
-          arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
-          status = 'diverted';
-          diverted = enter.reason;
+        const currentResident = c.mustResident(trip.resident_id);
+        const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+        const openCheck = placeOpen(c, dest, at);
+        const dateArrival = openCheck.open
+          ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
+          : null;
+        if (dateArrival) {
+          // 命中已确认/进行中的主人邀约且餐厅营业中：直接入隐藏包间（不受大厅满员容量影响，且 hidden=true 自动屏蔽大厅公开播报）
+          arriveAt = dateArrival.roomPlaceId;
+          matchedOwnerDateReservationId = dateArrival.reservationId;
+        } else {
+          const enter = canEnter(c, dest, at);
+          if (!enter.ok) {
+            // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
+            const sp = place(leg.to === dest.id ? leg.from : leg.to);
+            arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
+            status = 'diverted';
+            diverted = enter.reason;
+          }
         }
       }
     }

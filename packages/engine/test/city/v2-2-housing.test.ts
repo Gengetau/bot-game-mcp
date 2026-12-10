@@ -162,7 +162,9 @@ describe('V2.2 住宅区与住处（1/2）：开关、目录与寻路', () => {
     expect(tOnlyHousing.c.housingEffective).toBe(false);
     expect(JSON.stringify(publicCityView(tOnlyHousing.c))).toBe(JSON.stringify(publicCityView(tBothOff.c)));
     expect(publicCityView(tBothOff.c)).not.toHaveProperty('residential_districts');
-    expect((publicCityView(tBothOff.c).areas as any[]).flatMap((a) => a.places)).toHaveLength(35);
+    expect((publicCityView(tBothOff.c).areas as any[]).flatMap((a) => a.places)).toHaveLength(
+      35 + (tBothOff.c.wave1SkyportPierEffective ? 1 : 0),
+    );
 
     const b1 = tBothOff.bot('旅人甲');
     const b2 = tOnlyHousing.bot('旅人甲');

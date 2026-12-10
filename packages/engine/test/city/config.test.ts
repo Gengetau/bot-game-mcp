@@ -44,6 +44,7 @@ describe('city 配置', () => {
         openHighTierDistricts: [],
         houseDoor: { enabled: false },
       },
+      wave1: { skyportPier: { enabled: false } },
       house: [],
       params: {},
     });
@@ -164,6 +165,18 @@ describe('city 配置', () => {
     expect(load({}, { BOTGAME_CITY_ACTIVITIES: '1' }).city.activities).toEqual({ enabled: true });
     expect(load({ city: { activities: { enabled: true } } }, { BOTGAME_CITY_ACTIVITIES: 'false' }).city.activities).toEqual({
       enabled: false,
+    });
+    expect(load({}, {}).city.wave1).toEqual({ skyportPier: { enabled: false } });
+    expect(load({ city: { wave1: { skyportPier: { enabled: true } } } }, {}).city.wave1).toEqual({
+      skyportPier: { enabled: true },
+    });
+    expect(load({}, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '1' }).city.wave1).toEqual({
+      skyportPier: { enabled: true },
+    });
+    expect(
+      load({ city: { wave1: { skyportPier: { enabled: true } } } }, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '0' }).city.wave1,
+    ).toEqual({
+      skyportPier: { enabled: false },
     });
   });
 

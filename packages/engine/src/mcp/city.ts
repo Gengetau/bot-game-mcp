@@ -613,7 +613,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
   }
   const activeTrip = runningTrip(c, r.resident_id);
   const lastP = r.place_id
-    ? (publicPlace(r.place_id, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective }) ??
+    ? (publicPlace(r.place_id, c.publicPlaceFilter()) ??
       (c.housingEffective ? homePlace(r.place_id) : undefined))
     : undefined;
   const w = wallet(c, r.resident_id);
@@ -622,7 +622,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
   const lastPlaceName = lastP?.homeSpec ? lastP.homeSpec.doorplate : lastP?.name;
   const lastPlaceObj = lastP ? { id: lastP.id, name: lastPlaceName ?? lastP.name, area: lastP.area } : null;
   const destName = activeTrip
-    ? (publicPlace(activeTrip.to_place, { includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective })?.name ??
+    ? (publicPlace(activeTrip.to_place, c.publicPlaceFilter())?.name ??
       homePlace(activeTrip.to_place)?.homeSpec?.doorplate ??
       activeTrip.to_place)
     : null;

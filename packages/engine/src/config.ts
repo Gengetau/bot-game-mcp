@@ -185,6 +185,17 @@ export const configSchema = z.object({
           openHighTierDistricts: [],
           houseDoor: { enabled: false },
         }),
+      /** Wave 1 核心三区加深纯目录扩展开关（默认全关，关着时目录/出口/selfView/地图/快照逐字节不变） */
+      wave1: z
+        .object({
+          /** 云港飞艇栈桥（kumominato:skyport-pier，含南侧音乐翼）开关；默认关 */
+          skyportPier: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
+        })
+        .default({ skyportPier: { enabled: false } }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -218,6 +229,7 @@ export const configSchema = z.object({
         openHighTierDistricts: [],
         houseDoor: { enabled: false },
       },
+      wave1: { skyportPier: { enabled: false } },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -275,7 +287,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_ACTIVITIES !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
-    env.BOTGAME_CITY_HOUSE_DOOR !== undefined
+    env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
+    env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -349,6 +362,15 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
           enabled: env.BOTGAME_CITY_HOUSE_DOOR === '1' || env.BOTGAME_CITY_HOUSE_DOOR === 'true',
         };
       }
+    }
+    if (env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined) {
+      raw.city.wave1 = {
+        ...(raw.city.wave1 ?? {}),
+        skyportPier: {
+          ...(raw.city.wave1?.skyportPier ?? {}),
+          enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
+        },
+      };
     }
   }
   if (env.BOTGAME_SCRIPTS_DIR !== undefined) raw.scriptsDir = env.BOTGAME_SCRIPTS_DIR || null;

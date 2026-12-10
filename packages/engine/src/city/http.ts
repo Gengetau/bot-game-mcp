@@ -964,7 +964,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         carry_home: isCarryHome(i.type),
         storable: isStorable(i.type),
       })),
-      places: publicPlaces({ includeHousing: c.housingEffective, includeHouseDoor: c.houseDoorEffective }).map((p) => ({
+      places: publicPlaces(c.publicPlaceFilter()).map((p) => ({
         id: p.id,
         name: p.name,
         area: p.area,

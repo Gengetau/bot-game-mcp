@@ -89,6 +89,8 @@ export const cityParamsSchema = z.object({
   housingEnabled: z.boolean().default(false),
   /** 栖光馆门前独立子开关（供测试/参数覆盖；生产配置以 city.housing.houseDoor.enabled 为准，须同时开启 housingEnabled 与 capabilityRegistryEnabled 才生效，默认关） */
   housingHouseDoorEnabled: z.boolean().default(false),
+  /** Wave 1 云港飞艇栈桥开关（供测试/参数覆盖；生产配置以 city.wave1.skyportPier.enabled 为准，默认关） */
+  wave1SkyportPierEnabled: z.boolean().default(false),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */

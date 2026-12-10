@@ -19,6 +19,7 @@ import {
   CITY_WORLD_NAME,
   validateCatalog,
   type CatalogTimeContext,
+  type PublicPlaceFilterOpts,
   type ResidentialDistrictId,
 } from './catalog.js';
 import { openCityDb } from './db.js';
@@ -76,6 +77,8 @@ export interface CityOptions {
   activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
   housing?: CityHousingConfig;
+  /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
+  wave1?: { skyportPier?: { enabled?: boolean } };
 }
 
 export interface CityResident {
@@ -179,6 +182,7 @@ export class CityService {
   readonly housingOpenDistricts: readonly ResidentialDistrictId[];
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
+  readonly wave1SkyportPierEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -204,6 +208,20 @@ export class CityService {
   /** V2.2 栖光馆门前生效态：须同时开启住宅区总开关与 city.housing.houseDoor.enabled 子开关。 */
   get houseDoorEffective(): boolean {
     return this.housingEffective && this.housingHouseDoorEnabled;
+  }
+
+  /** Wave 1 云港飞艇栈桥生效态（纯目录数据，不依赖额外 schema 迁移；默认关）。 */
+  get wave1SkyportPierEffective(): boolean {
+    return this.wave1SkyportPierEnabled;
+  }
+
+  /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
+  publicPlaceFilter(): PublicPlaceFilterOpts {
+    return {
+      includeHousing: this.housingEffective,
+      includeHouseDoor: this.houseDoorEffective,
+      includeSkyportPier: this.wave1SkyportPierEffective,
+    };
   }
 
   readonly jobHandlers = new Map<string, CityJobHandler>();
@@ -262,6 +280,7 @@ export class CityService {
     this.housingOpenHighTierDistricts = opts.housing?.openHighTierDistricts
       ? [...new Set(opts.housing.openHighTierDistricts)]
       : [];
+    this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);

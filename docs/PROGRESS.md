@@ -1,5 +1,25 @@
 # 开发进度与测试记录
 
+## 2026-12-10：晴空都扩展路线 Wave 1 第一块——云港飞艇栈桥入城（#877）
+
+- **背景与范围**：依据 `docs/city/EXPANSION-ROADMAP.md` §3.4 与第六节 `QKD-W1-02`，落地 Wave 1 第一块纯目录扩展地点 `kumominato:skyport-pier`「云港飞艇栈桥」（合并原方案中的南侧音乐翼为单地点，省出口数）。新增独立功能开关 `city.wave1.skyportPier.enabled`（环境变量 `BOTGAME_CITY_WAVE1_SKYPORT_PIER`，默认 `false`）；**不改动数据库 schema（保持 v13）、`docs/city/mappings.json`（保持 v8）与 `CITY_CATALOG_VERSION`（保持 `toto-p3.6`）**，旧库零迁移即可启动。
+- **目录、能力与支路连接（`catalog.ts` / `activity-catalog.ts` / `place-atmosphere.ts`）**：
+  - `catalog.ts` 新增 `SKYPORT_PIER = 'kumominato:skyport-pier'`（`area: 'kumominato'`、`neighborhood: 'kumominato:south'`、`type: 'promenade'`、室外全天、`rain: 'notice'`、容量 120、`fictional: true`），描写涵盖高处飞艇栈桥、系留塔、候船廊、看海观景台与傍晚街头乐手，全部架空零现实地名。
+  - 能力仅挂载已上线的 `activities`（3 项：`skyport:watch-airships` 看飞艇起降、`skyport:listen-buskers` 候船廊听街头演奏、`skyport:watch-sea` 观景台看海，均支持时段/天气/季节/同做 `together` 文案，`skyport:watch-sea` 复用既有小产出 `sea_glass`）与 `trace_spot`（`栈桥栏杆留言牌`），不放 `stamp_desk`、商店或工位。
+  - 新增 `Place.attachedTo` 与 `isExitVisible()` 支路挂接机制，`WALK_SHORTCUTS` 仅双向连接 `kumominato:station`（步行 4 分钟）与 `kumominato:southern-terrace`（步行 3 分钟）；云港站、云港南口露台步道与云港飞艇栈桥三处 `here.exits` 均 ≤ 24、`selfView` 均 ≤ 4 KB（文字视图 ≤ 1.5 KB），同区其余地点出口列表不膨胀，并纳入 `validateCatalog()` 启动自检。
+  - `place-atmosphere.ts` 补齐 `kumominato:skyport-pier` 的 V2.3 2/2 现场感条目（雨/雾/雪/微风/早/午/晚/夜与兜底，单行 ≤ 60 字、零旧词）及五次熟客文案 `regularBlurb`。
+- **开关门控与全入口接线（`config.ts` / `params.ts` / `service.ts` / `runtime.ts` / `views.ts` / `actions.ts` / `action-registry.ts` / `traces.ts` / `residents.ts` / `stamps.ts` / `visits.ts` / `http.ts` / `text-view.ts` / `mcp/city.ts`）**：
+  - `CityService` 新增 `wave1SkyportPierEffective` 与统一的 `publicPlaceFilter()`，统一透传至公开目录、快照、HTML 地图页、桥接 `/catalog`、路线预览、`sceneView`、`computeBlockers`、`travel`（新旧双路径）、`traces`、`visits` 与 `recordCatalogActivation`。
+  - 开关关闭时目录、出口、`selfView`、文字视图、地图页、公开快照、桥接目录与留痕点与现行逐字节一致；若开关先开后关重启，`enterCity` 自动将曾停留在栈桥的居民安全回退至默认入口站，`cityPulseView` 过滤已关停地点的留痕。
+  - 同步更新 `docs/CITY.md`，并在 `packages/engine/test/city/wave1-skyport-pier.test.ts` 新增 6 项专项测试锁死开关默认关逐字节不变、目录/能力红线/零旧词与现实地名、三处 `exits ≤ 24` 与 `selfView ≤ 4 KB`、开开关端到端体验及关开关重启回退。
+- **验证结果**（分支 `collab/877`，已 rebase 至 `origin/main` `9f0a494`）：
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功。
+  - `npm run docs`：5 份派生文档重新生成并与基线零漂移。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：43 个测试文件、417 个测试全部通过（68.05s）。
+  - `BOTGAME_CITY_WAVE1_SKYPORT_PIER=1 npx vitest run packages/engine/test/city --maxWorkers=2`（开关开）：43 个测试文件、417 个测试全部通过（75.65s）。
+  - `npx vitest run packages/agent-kit/test --maxWorkers=2`：5 个测试文件、33 个测试全部通过（5.42s）。
+
 ## 2026-12-10：晴空都扩展总方案落档与 V2-PLAN 12-10 裁定修订（#878）
 
 - **背景与范围**：2026-12-10 主人采纳按全城 12 城区实际 3D 建模编写的晴空都扩展总方案，替代 11-28 定下的「V2 末尾只开墨染町、萤泽两个新片区」旧口径。本期仅改文档、不改代码与 schema（维持 schema v13、mappings v8、目录 `toto-p3.6`），先统一口径以指导后续开单；同步记入 [docs/CITY.md](CITY.md)。
