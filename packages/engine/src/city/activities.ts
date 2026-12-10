@@ -468,7 +468,7 @@ export function preflightPersistentDo(
 
   const p = place(who.place_id);
   if (!input) {
-    if (!p) {
+    if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
       return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
     }
     // 私有住处仅住户本人可用
@@ -525,7 +525,7 @@ export function preflightPersistentDo(
   if (!dur.ok) return dur.issue;
   const minutes = dur.minutes;
 
-  if (!p) {
+  if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
     return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
   }
   if (p.homeSpec) {
@@ -835,11 +835,11 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const who = c.resident(row.resident_id);
   const p = place(row.place_id);
   const def = findActivityDef(row.def_id);
-  if (!who || !p || !def) {
+  if (!who || !p || !def || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
     c.db.run(
       "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ? WHERE activity_id = ?",
       row.ends_at,
-      JSON.stringify({ interrupted: true, reason: 'missing_ref' }),
+      JSON.stringify({ interrupted: true, reason: p?.wave1SkyportPier && !c.wave1SkyportPierEffective ? 'place_disabled' : 'missing_ref' }),
       row.activity_id,
     );
     return;
