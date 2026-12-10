@@ -34,7 +34,8 @@ import {
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
-import type { CityResident, CityService } from './service.js';
+import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
+import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip, spendable } from './trips.js';
 import { getActiveVenueSeat } from './venue-games.js';
 import {
@@ -123,6 +124,12 @@ export interface FocusPersonOverlay {
   focus_label?: string;
 }
 
+/** V2.3（§4.3）：熟客事实投影（仅给来访次数与首次来访时刻两个数，不打分、不设等级）。 */
+export interface PlaceFamiliarityView {
+  visits: number;
+  first_visit_at_ms: number;
+}
+
 /** 持久活动进行期间仍放行的动作：说话、吃喝、看书、看物品，以及离场/结束活动/反馈；其余一律返回 busy。 */
 export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'say',
@@ -178,6 +185,64 @@ export function projectPlaceActivities(p: Place | undefined): PlaceActivitySumma
     ...(def.costYen !== undefined && def.costYen > 0 ? { cost_yen: def.costYen } : {}),
     ...(def.needsItem ? { needs_item: def.needsItem } : {}),
   }));
+}
+
+/**
+ * V2.3（§4.3）：记录居民到访公开地点的客观事实（复用 schema v13 的 place_visits 表）。
+ *  - 受 city.activities.enabled 双控开关门控（关开关零写库）；
+ *  - 跳过隐藏地点（小屋门口、私有住处、私密包间）与主人桥接身份；
+ *  - 乱序补跑时以 MIN/MAX 保持 first_visit_at <= last_visit_at。
+ */
+export function recordPlaceVisit(c: CityService, residentId: string, placeId: string, at: number): boolean {
+  if (!c.activitiesEffective) return false;
+  const p = place(placeId);
+  if (!p || p.hidden) return false;
+  const r = c.resident(residentId);
+  if (!r) return false;
+  const principal = c.db.get<{ provider: string }>('SELECT provider FROM principals WHERE principal_id = ?', r.principal_id);
+  if (principal?.provider === OWNER_PROVIDER) return false;
+  c.db.run(
+    `INSERT INTO place_visits(resident_id, place_id, visit_count, first_visit_at, last_visit_at)
+     VALUES (?, ?, 1, ?, ?)
+     ON CONFLICT(resident_id, place_id) DO UPDATE SET
+       visit_count = place_visits.visit_count + 1,
+       first_visit_at = MIN(place_visits.first_visit_at, excluded.first_visit_at),
+       last_visit_at = MAX(place_visits.last_visit_at, excluded.last_visit_at)`,
+    residentId,
+    placeId,
+    at,
+    at,
+  );
+  return true;
+}
+
+/** V2.3（§4.3）：只读查询居民在某地点的到访次数与首次来访时刻（视图专用，绝不写库）。 */
+export function placeFamiliarity(c: CityService, residentId: string, placeId: string): PlaceFamiliarityView | null {
+  if (!c.activitiesEffective) return null;
+  const row = c.db.get<{ visit_count: number; first_visit_at: number } & Row>(
+    'SELECT visit_count, first_visit_at FROM place_visits WHERE resident_id = ? AND place_id = ?',
+    residentId,
+    placeId,
+  );
+  if (!row || Number(row.visit_count) <= 0) return null;
+  return {
+    visits: Number(row.visit_count),
+    first_visit_at_ms: Number(row.first_visit_at),
+  };
+}
+
+/** V2.3（§4.3）：按地点时段与当前天气确定性投影一句现场描写（<= 60 字，只读不消耗 c.rng）。 */
+export function projectPlaceAtmosphere(c: CityService, p: Place, at: number): string | undefined {
+  if (!c.activitiesEffective || p.hidden) return undefined;
+  const lp = localParts(c.params.timezone, at);
+  const wx = weatherOf(c, p.area);
+  const breezy = wx?.breeze_level === 'breezy' || wx?.breeze_level === 'gusty';
+  return pickPlaceAtmosphere(p.id, {
+    timeOfDay: timeOfDayFromHour(lp.hour),
+    weather: weatherKindFromSnapshot(wx),
+    rain: Boolean(wx?.rain),
+    breezy,
+  });
 }
 
 /** 查询居民当前进行中的持久活动（兼容降级库：表不存在直接返回 undefined）。 */
@@ -968,14 +1033,31 @@ export function checkActivitiesReconcile(
       }
     }
   }
+  const badVisits = c.db.all<Row>(
+    'SELECT resident_id, place_id, visit_count, first_visit_at, last_visit_at FROM place_visits WHERE visit_count <= 0 OR first_visit_at > last_visit_at',
+  );
+  for (const bv of badVisits) {
+    err('place_visit_invalid', {
+      resident_id: bv.resident_id,
+      place_id: bv.place_id,
+      visit_count: Number(bv.visit_count),
+      first_visit_at: Number(bv.first_visit_at),
+      last_visit_at: Number(bv.last_visit_at),
+    });
+  }
 }
 
-/** 注册持久活动定时作业与 departPlace / recover 钩子（无论开关是否开启，确保关开关重启后已开始的活动也能干净收口）。 */
+/** 注册持久活动定时作业与 departPlace / arrivePlace / recover 钩子（无论开关是否开启，确保关开关重启后已开始的活动也能干净收口）。 */
 export function installActivities(c: CityService): void {
   c.jobHandlers.set('activity_finish', (payload) => {
     const id = typeof payload.activityId === 'string' ? payload.activityId : '';
     if (!id) return;
     settleActivityFinish(c, id);
+  });
+
+  // 所有公开地点到站路径（行程到站、绕行停靠车站、室友车站交接进城）统一经 arrivePlace 记熟客事实
+  c.hooks.arrivePlace.push((residentId, placeId, at) => {
+    recordPlaceVisit(c, residentId, placeId, at);
   });
 
   // 所有离场路径（travel / go_home / leave_world / presence_expire / visit_return / return-request / 未来主人暂停注销）
