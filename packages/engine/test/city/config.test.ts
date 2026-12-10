@@ -159,6 +159,12 @@ describe('city 配置', () => {
       dedicatedMcp: true,
       mcpPublicUrl: 'https://city.example.com/mcp/city',
     });
+    expect(load({}, {}).city.activities).toEqual({ enabled: false });
+    expect(load({ city: { activities: { enabled: true } } }, {}).city.activities).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_ACTIVITIES: '1' }).city.activities).toEqual({ enabled: true });
+    expect(load({ city: { activities: { enabled: true } } }, { BOTGAME_CITY_ACTIVITIES: 'false' }).city.activities).toEqual({
+      enabled: false,
+    });
   });
 
   it('密钥范围 scope 支持 city / all，缺省合法，非法值拒绝', () => {

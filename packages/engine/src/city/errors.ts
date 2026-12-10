@@ -290,6 +290,22 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '栖光馆门前子开关暂未开启。' };
     case 'house_door_muted':
       return { fix: '栖光馆门前当前处于临时静默中，请稍后再来。' };
+    case 'busy':
+      return { fix: '你正在进行持久活动，等活动结束（until_ms）后再试，或先调用 stop_activity / travel 结束当前活动。', example: { type: 'stop_activity' } };
+    case 'missing_required_item':
+      return { fix: '这项活动需要随身携带指定物品，请先买好或从储物柜取出后再试。', example: docExample('buy') };
+    case 'activity_capacity_full':
+      return { fix: '这家店当前专注活动人数已达上限，请稍后再试，或保持 world_wait 实时在线参与。' };
+    case 'exceeds_leave_by':
+      return { fix: '这项活动在返程动身时刻前做不完，请换一个更短的活动或直接准备回家。', example: { type: 'go_home' } };
+    case 'activity_condition_not_met':
+      return { fix: '当前时段或天气不满足这项活动的进行条件，请查看视图里的 options 换一项活动。' };
+    case 'no_running_activity':
+      return { fix: '你当前没有正在进行的活动。' };
+    case 'unknown_activity':
+      return { fix: '不认识这个活动编号，请查看当前地点 here.activities 或 options 里的示例。', example: { type: 'do', activity: 'kissa:watch-street' } };
+    case 'bad_duration':
+      return { fix: '活动时长参数不合法，固定时长活动可省略 minutes，区间活动请在允许分钟范围内填整数。' };
     default:
       break;
   }

@@ -11,6 +11,12 @@
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
+  latestPendingActivityNotice,
+  projectFocusForScenePerson,
+  projectPlaceActivities,
+  projectRunningActivityForSelf,
+} from './activities.js';
+import {
   AREAS,
   BOOK_SHELF_RESALE_YEN,
   CITY_CATALOG_VERSION,
@@ -573,6 +579,7 @@ export function sceneView(
     includeTraces?: boolean;
     tracesCap?: number;
     dropActions?: boolean;
+    dropActivities?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -689,6 +696,12 @@ export function sceneView(
           },
           people: [],
           goods: [],
+          ...(c.activitiesEffective && !opts.dropActivities
+            ? (() => {
+                const acts = projectPlaceActivities(p);
+                return acts.length > 0 ? { activities: acts } : {};
+              })()
+            : {}),
           ...homeExtras,
           exits,
           ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
@@ -716,7 +729,13 @@ export function sceneView(
   const books = opts.booksCap !== undefined ? allBooks.slice(0, Math.max(0, opts.booksCap)) : allBooks;
   const allPeers = c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id);
   const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
-  const people = peerSlice.map((r) => (opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r)));
+  const people = peerSlice.map((r) => {
+    const base = opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r);
+    if (!c.activitiesEffective) return base;
+    const focus = projectFocusForScenePerson(c, r, opts.compactPeople === true);
+    return focus ? { ...base, ...focus } : base;
+  });
+  const placeActivities = c.activitiesEffective && !opts.dropActivities ? projectPlaceActivities(p) : [];
   const allGoods = goodsForPlace(p, ct).map((g) => ({
     sku: g.sku,
     name: g.name,
@@ -748,6 +767,7 @@ export function sceneView(
     ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
     goods,
     ...(goods.length < allGoods.length ? { goods_truncated: allGoods.length - goods.length } : {}),
+    ...(placeActivities.length > 0 ? { activities: placeActivities } : {}),
     ...(books.length > 0 ? { books } : {}),
     ...(opts.dropActions ? {} : { actions }),
     ...(hubDoorplates
@@ -1064,6 +1084,8 @@ export function selfView(
       : { epoch: r.control_epoch, mine: Boolean(inCity && (opts.clientId ? r.controller_id === opts.clientId : r.controller_id === null)) };
   const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const residence = residenceViewFor(c, r, now);
+  const runningAct = projectRunningActivityForSelf(c, r.resident_id);
+  const rawActivityNotice = latestPendingActivityNotice(c, r.resident_id);
   const missedWakes = readMissedWakes(c, r.resident_id);
 
   const itemOffset =
@@ -1091,6 +1113,8 @@ export function selfView(
   let dropOptionExamples = false;
   let dropOptions = false;
   let dropHereActions = false;
+  let dropHereActivities = false;
+  let compactActivityNotice = false;
   let compactPeople = false;
   let peopleCap: number | undefined;
   let exitCap = 24;
@@ -1143,6 +1167,11 @@ export function selfView(
         : undefined;
     const itemsNextOffset = itemOffset + items.length < allItems.length ? itemOffset + items.length : null;
     const lockerNextOffset = lockerOffset + locker.length < allLocker.length ? lockerOffset + locker.length : null;
+    const shownActivityNotice = rawActivityNotice
+      ? compactActivityNotice
+        ? { ...rawActivityNotice, text: truncateBudgetChars(rawActivityNotice.text, 40) }
+        : rawActivityNotice
+      : null;
     const meCard = card(r);
     if (compactMeBio && 'bio' in meCard) delete (meCard as Record<string, unknown>).bio;
     return {
@@ -1152,6 +1181,8 @@ export function selfView(
       me: { ...meCard, origin: r.origin, in_city: inCity },
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
+      ...(runningAct ? { activity: runningAct } : {}),
+      ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
       ...(items.length < allItems.length ? { items_truncated: allItems.length - items.length } : {}),
@@ -1204,6 +1235,7 @@ export function selfView(
               ...(opts.includeTraces !== undefined ? { includeTraces: opts.includeTraces } : {}),
               tracesCap,
               ...(dropHereActions ? { dropActions: true } : {}),
+              ...(dropHereActivities ? { dropActivities: true } : {}),
               ...(atPrivateHome
                 ? { homeItemsCap, homeDisplaysCap, doorNotesCap, doorKnocksCap, blockedIdsCap }
                 : {}),
@@ -1274,6 +1306,10 @@ export function selfView(
     } else if (useCapRegistry && !dropHereActions && herePlaceObj) {
       // 顶层已有 can 与 options，预算吃紧时先省去冗余的 here.actions（与 enforceSelfViewBudget 一致）
       dropHereActions = true;
+    } else if (c.activitiesEffective && !compactActivityNotice && rawActivityNotice) {
+      compactActivityNotice = true;
+    } else if (c.activitiesEffective && !dropHereActivities && herePlaceObj) {
+      dropHereActivities = true;
     } else if (useCapRegistry && blockedCap > 2) {
       // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
       blockedCap = Math.max(2, blockedCap - 2);
@@ -1440,6 +1476,16 @@ export function enforceSelfViewBudget(
     if (bytes(out) <= maxBytes) return out;
   }
 
+  if (out.activity_notice && typeof out.activity_notice === 'object') {
+    const an = out.activity_notice as Record<string, unknown>;
+    if (typeof an.text === 'string' && an.text.length > 24) {
+      an.text = truncateBudgetChars(an.text, 24);
+      if (bytes(out) <= maxBytes) return out;
+    }
+    delete out.activity_notice;
+    if (bytes(out) <= maxBytes) return out;
+  }
+
   if (Array.isArray(out.new_events) && out.new_events.length > 0) {
     while ((out.new_events as unknown[]).length > 0 && bytes(out) > maxBytes) {
       (out.new_events as unknown[]).pop();
@@ -1555,6 +1601,10 @@ export function enforceSelfViewBudget(
     }
     if (Array.isArray(here.goods) && here.goods.length > 0) {
       here.goods = [];
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.activities) && here.activities.length > 0) {
+      delete here.activities;
       if (bytes(out) <= maxBytes) return out;
     }
     if (Array.isArray(here.people) && here.people.length > 0) {

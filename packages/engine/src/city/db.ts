@@ -1174,6 +1174,54 @@ const MIGRATIONS: readonly string[] = [
   DELETE FROM meta WHERE key = 'owner_dates_v12_zero_settled_archive';
   DROP TABLE temp._v12_restore_guard;
   `,
+  // v13（V2.3 1/2）：持久活动表 activities、每日次数 activity_usage 与熟客事实表 place_visits（预建供 V2.3 2/2 复用，无须二次升库）
+  `
+  CREATE TABLE IF NOT EXISTS activities (
+    activity_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('do','job','craft')),
+    def_id TEXT NOT NULL,
+    visit_id TEXT,
+    started_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('running','completed','interrupted')),
+    input_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT,
+    notice_pending INTEGER NOT NULL DEFAULT 0 CHECK (notice_pending IN (0, 1))
+  ) STRICT;
+
+  -- 每位居民同一时刻最多一个进行中的持久活动
+  CREATE UNIQUE INDEX IF NOT EXISTS activities_one_running
+    ON activities(resident_id) WHERE status = 'running';
+
+  -- 同处同做重叠查询索引
+  CREATE INDEX IF NOT EXISTS activities_place_def_time
+    ON activities(place_id, def_id, status, started_at, ends_at);
+
+  -- 本人视图持久提示与最近活动查询索引
+  CREATE INDEX IF NOT EXISTS activities_resident_notice
+    ON activities(resident_id, status, notice_pending, finished_at DESC);
+
+  CREATE TABLE IF NOT EXISTS activity_usage (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    business_date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('do','job','craft')),
+    def_id TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+    PRIMARY KEY (resident_id, business_date, kind, def_id)
+  ) STRICT, WITHOUT ROWID;
+
+  CREATE TABLE IF NOT EXISTS place_visits (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    visit_count INTEGER NOT NULL DEFAULT 0 CHECK (visit_count >= 0),
+    first_visit_at INTEGER NOT NULL,
+    last_visit_at INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, place_id)
+  ) STRICT, WITHOUT ROWID;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

@@ -1348,8 +1348,8 @@ describe('V2.0b 4：桥上一次性动作 do（正例与全部反例）', () => 
     nia2.act({ type: 'go_home' });
     rejects(() => nia2.act({ type: 'do', activity: 'onsen' }), 'VISIT_NOT_ACTIVE', 'returning');
 
-    // 4) 外部 bot 在营业中的日和汤调 do -> BAD_REQUEST / unknown_action
-    const t3 = makeCity({ at: jst('2026-11-17', 18, 0) });
+    // 4) 外部 bot 在关闭持久活动开关的日和汤调 do -> BAD_REQUEST / unknown_action
+    const t3 = makeCity({ at: jst('2026-11-17', 18, 0), activities: { enabled: false } });
     const ext = t3.bot('外来汤客', { entry: 'ryokogai:station' });
     ext.go('hiyorizaka:sento');
     expect(ext.view().can).not.toContain('do');

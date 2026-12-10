@@ -67,7 +67,7 @@ describe('bridge-v1.schema.json 本身', () => {
       'PrepareRequest', 'CommitRequest', 'AbortRequest', 'ReturnRequest', 'ReleaseRequest', 'ActRequest', 'Action', 'Receipt',
       'PreparePayload', 'CommitPayload', 'AbortPayload', 'ReturnRequestPayload', 'ReleasePayload', 'ActPayload', 'VisitState',
       'VisitDescription', 'OutboxPage', 'OutboxRecord', 'Settlement', 'WeatherResponse', 'WeatherSnapshot', 'ReconcileResponse', 'Catalog', 'Error',
-      'ActionLeaveTrace', 'ActionDo', 'OutboxActivityDone', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
+      'ActionLeaveTrace', 'ActionDo', 'ActionStopActivity', 'OutboxActivityDone', 'OutboxActivityFinish', 'ActivityFinishPayload', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
       'TakeoutMenuResponse', 'TakeoutShopMenu', 'TakeoutMenuItem', 'TakeoutOrderRequest', 'TakeoutOrderReceipt', 'TakeoutOrderDetail', 'HouseInboxResponse', 'HouseInboxItem', 'TakeoutReconcileSummary',
       'OwnerPrincipalRequest', 'OwnerPrincipalResponse', 'OwnerWalletResponse', 'OwnerWalletTopupRequest', 'OwnerWalletTopupResponse',
       'OwnerVenueCourse', 'OwnerVenueSlot', 'OwnerVenue', 'OwnerVenuesResponse',
@@ -204,6 +204,8 @@ describe('协议产物和 schema 对得上', () => {
       { type: 'auction_view', auction_id: 'auc_1' },
       { type: 'do', activity: 'onsen' },
       { type: 'do', activity: 'reading', minutes: 45 },
+      { type: 'do', activity: 'kissa:watch-street' },
+      { type: 'stop_activity' },
     ]) {
       expectValid('Action', action);
     }

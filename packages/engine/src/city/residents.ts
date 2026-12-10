@@ -443,7 +443,8 @@ export function enterCity(
       if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');
       placeId = entry;
     }
-    const until = now + c.params.presenceLeaseMs;
+    // AD-2：五处续租一律取 Math.max(present_until, now + presenceLeaseMs)，不截短进行中活动续出的长租约
+    const until = Math.max(r.present_until, now + c.params.presenceLeaseMs);
     let controlEpoch = r.control_epoch;
     let controllerId = r.controller_id;
     let notifyControl = false;
@@ -489,7 +490,9 @@ export function touchPresence(c: CityService, residentId: string): void {
   // 租约还剩一大半就不写库：等待循环里每次都写没有意义
   if (r.present_until - now > c.params.presenceLeaseMs * 0.6) return;
   c.commit(() => {
-    const until = now + c.params.presenceLeaseMs;
+    // AD-2：五处续租统一 Math.max(present_until, now + presenceLeaseMs)
+    const fresh = c.resident(residentId);
+    const until = Math.max(fresh?.present_until ?? r.present_until, now + c.params.presenceLeaseMs);
     c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
     c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
   });
@@ -509,7 +512,8 @@ export function cityHeartbeat(c: CityService, residentId: string, clientId?: str
       if (r.in_city) depart(c, r, now, false);
       throw cityPrecondition('你现在不在城里，请先进入城市。', 'not_in_city');
     }
-    const until = now + c.params.presenceLeaseMs;
+    // AD-2：五处续租统一 Math.max(present_until, now + presenceLeaseMs)
+    const until = Math.max(r.present_until, now + c.params.presenceLeaseMs);
     c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, r.resident_id);
     c.reschedule('presence_expire', `pres:${r.resident_id}`, until, { residentId: r.resident_id });
     return {
@@ -534,7 +538,8 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
     }
     if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋室友由外出访问代次控制。');
     if (!r.in_city) throw cityPrecondition('你现在不在城里，请先进入城市。', 'not_in_city');
-    const until = now + c.params.presenceLeaseMs;
+    // AD-2：五处续租统一 Math.max(present_until, now + presenceLeaseMs)
+    const until = Math.max(r.present_until, now + c.params.presenceLeaseMs);
     let epoch = r.control_epoch;
     if (r.controller_id !== clientId) {
       epoch = r.control_epoch + 1;
