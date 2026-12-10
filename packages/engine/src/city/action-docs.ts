@@ -309,6 +309,14 @@ const ACTION_DOC_BY_TYPE = new Map<string, CityActionDoc>(CITY_ACTION_DOCS.map((
 
 export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
   {
+    version: 'V2.3（2/2）',
+    date: '2026-12',
+    items: [
+      '补齐熟客记录、地点现场感与路上瞬时动作（同受服务器活动开关与能力注册表开关双控，默认关闭）：客观记录每位居民到访各公开地点的次数与首次到访时刻（不打分），在本人视图 `here.familiarity` 返回这两个数，来过五次以后切换熟客地点描述。',
+      '为全部公开地点补充按时段与天气挑选的一句现场描写（60 字以内，进 `here.ambiance` 与文字视图）；电车与步行途中放开 `consume`、`read_item`（扉页改记线路或路段，不泄隐藏地点）与 `inspect_item`，有时长 `do` 仍须抵达地点后发起。',
+    ],
+  },
+  {
     version: 'V2.3（1/2）',
     date: '2026-12',
     items: [

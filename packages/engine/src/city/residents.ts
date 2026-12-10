@@ -12,6 +12,7 @@ import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
 import { place, publicPlace } from './catalog.js';
+import { recordPlaceVisit } from './activities.js';
 import { CityError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
@@ -471,6 +472,8 @@ export function enterCity(
       c.emitTo([fresh.resident_id], 'control', { epoch: controlEpoch }, now);
     }
     if (!wasPresent && placeId && !place(placeId)?.hidden) {
+      // 仅首次进城或离线后再次回到公开地点时记一次熟客事实；在城幂等重连（wasPresent = true）不重复计数
+      recordPlaceVisit(c, fresh.resident_id, placeId, now);
       c.emitTo(c.presentAt(placeId).filter((x) => x.resident_id !== fresh.resident_id).map((x) => x.resident_id), 'arrived', { who: card(fresh), place: placeId }, now);
     }
     return {
