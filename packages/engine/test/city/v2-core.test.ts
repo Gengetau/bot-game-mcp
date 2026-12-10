@@ -60,12 +60,36 @@ const FORBIDDEN_TOKENS = [
 const legacyHits = (raw: string): string[] => FORBIDDEN_TOKENS.filter((tok) => raw.toLowerCase().includes(tok.toLowerCase()));
 
 describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
-  it('CITY_ACTION_DOCS 完整覆盖全部 CITY_ACTIONS 与 V2.2 住处动作且 go_home / leave_trace 归属与开关正确', () => {
+  it('CITY_ACTION_DOCS 完整覆盖全部 CITY_ACTIONS 与 V2.2/V2.3 动作且开关门控正确', () => {
     const docTypes = CITY_ACTION_DOCS.map((d) => d.type);
     expect(new Set(docTypes).size).toBe(docTypes.length);
     expect([...docTypes].sort()).toEqual(
-      [...CITY_ACTIONS, 'move_in', 'move_home', 'place_item', 'remove_item', 'set_doorplate', 'look', 'knock', 'leave_note'].sort(),
+      [
+        ...CITY_ACTIONS,
+        'do',
+        'stop_activity',
+        'move_in',
+        'move_home',
+        'place_item',
+        'remove_item',
+        'set_doorplate',
+        'look',
+        'knock',
+        'leave_note',
+      ].sort(),
     );
+
+    const doDoc = actionDocOf('do');
+    expect(doDoc).toBeDefined();
+    expect(doDoc!.audience).toBe('both');
+    expect(doDoc!.enabled!(resolveCityParams({ activitiesEnabled: false, capabilityRegistryEnabled: true }))).toBe(false);
+    expect(doDoc!.enabled!(resolveCityParams({ activitiesEnabled: true, capabilityRegistryEnabled: false }))).toBe(false);
+    expect(doDoc!.enabled!(resolveCityParams({ activitiesEnabled: true, capabilityRegistryEnabled: true }))).toBe(true);
+
+    const stopDoc = actionDocOf('stop_activity');
+    expect(stopDoc).toBeDefined();
+    expect(stopDoc!.enabled!(resolveCityParams({ activitiesEnabled: true, capabilityRegistryEnabled: true }))).toBe(true);
+    expect(stopDoc!.enabled!(resolveCityParams({ activitiesEnabled: false, capabilityRegistryEnabled: true }))).toBe(false);
 
     const goHome = actionDocOf('go_home');
     expect(goHome).toBeDefined();

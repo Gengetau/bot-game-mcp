@@ -1,3 +1,4 @@
+import { HOME_ACTIVITY_IDS, validateActivitiesCatalog } from './activity-catalog.js';
 import { APPAREL_SHOP_PLACES, apparelWindowForPlace, shopApparelBySku } from './apparel-catalog.js';
 import {
   MOUNTED_CONTENT_PACKS,
@@ -381,6 +382,11 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'gift_aroma_candle', name: '香薰蜡烛', kind: 'thing', carry_home: true },
   { type: 'gift_hair_ornament', name: '发饰', kind: 'thing', carry_home: true },
   { type: 'gift_bracelet', name: '手链', kind: 'thing', carry_home: true },
+  // ── v2.3：持久活动偶尔产出的小东西（无价、可送人、可存箱或摆上家里陈设位） ──
+  { type: 'river_stone', name: '河边的石头', kind: 'thing' },
+  { type: 'pressed_flower', name: '押花', kind: 'thing' },
+  { type: 'sea_glass', name: '海玻璃', kind: 'thing' },
+  { type: 'bookmark_leaf', name: '干叶书签', kind: 'thing' },
 ];
 
 export const GIFT_ITEM_TYPES = [
@@ -702,7 +708,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 2,
     rain: 'notice',
     goods: [],
-    capabilities: [],
+    capabilities: [{ kind: 'activities', ids: ['plaza:wait'] }],
     actions: BASE_ACTIONS,
     blurb: '等人的地方。长椅不多，傍晚最热闹。',
     source: 'prototype-spaces',
@@ -740,7 +746,10 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 18,
     rain: 'closed',
     goods: [],
-    capabilities: [{ kind: 'trace_spot', label: '河堤木牌' }],
+    capabilities: [
+      { kind: 'trace_spot', label: '河堤木牌' },
+      { kind: 'activities', ids: ['fukogawa:watch-river', 'fukogawa:stroll'] },
+    ],
     actions: BASE_ACTIONS,
     blurb: '河堤上的步道，天晴的傍晚能看到很远的桥。下雨时堤上很滑，不开放。',
     source: 'prototype-spaces',
@@ -896,7 +905,7 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'milk', type: 'milk', name: '牛奶', priceYen: 260 },
       { sku: 'green_tea', type: 'green_tea', name: '瓶装绿茶', priceYen: 150 },
     ],
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [{ kind: 'shop' }, { kind: 'activities', ids: ['hiyoriyu:soak'] }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '带老式砖砌烟囱的街坊澡堂，池水清亮，泡完澡可以在番台旁的冷柜拿一瓶冰牛奶。',
     source: 'fictional',
@@ -1194,7 +1203,11 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cheesecake', type: 'cheesecake', name: '烤芝士蛋糕', priceYen: 520 },
       { sku: 'coffee_beans', type: 'coffee_beans', name: '店里的咖啡豆（100 克）', priceYen: 900 },
     ],
-    capabilities: [{ kind: 'shop' }, { kind: 'trace_spot', label: '吧台留言簿' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'trace_spot', label: '吧台留言簿' },
+      { kind: 'activities', ids: ['kissa:read', 'kissa:watch-street'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '一楼只有吧台和四张小桌，墙上挂着一盏老煤油灯。',
     source: 'fictional',
@@ -1216,7 +1229,12 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'paperback', type: 'paperback', name: '文库本', priceYen: 800 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
     ],
-    capabilities: [{ kind: 'shop' }, { kind: 'book_corner', mode: 'shelf' }, { kind: 'trace_spot', label: '荐书黑板' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'book_corner', mode: 'shelf' },
+      { kind: 'trace_spot', label: '荐书黑板' },
+      { kind: 'activities', ids: ['shiorido:browse'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '两层的小书店，楼梯转角摆着店员手写的推荐卡，一角还设着古书二手架。',
     source: 'fictional',
@@ -1287,6 +1305,7 @@ const BASE_PLACES: readonly Place[] = [
       { kind: 'shop' },
       { kind: 'game_tables', games: ['liars_dice', 'color_chain'] },
       { kind: 'auction_house' },
+      { kind: 'activities', ids: ['chaya:kifu'] },
     ],
     actions: [...BASE_ACTIONS, 'buy', 'open_table', 'join_table', 'start_table', 'game_act', 'leave_table', 'auction_bid', 'auction_view'],
     blurb: '巷子深处的木门帘后摆着几张原木桌与旧物展柜，雨天也点着暖灯照常营业。',
@@ -1306,7 +1325,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 7,
     rain: 'notice',
     goods: [],
-    capabilities: [],
+    capabilities: [{ kind: 'activities', ids: ['minami-park:bench'] }],
     actions: BASE_ACTIONS,
     blurb: '楼群中间的一片草坪，天好的时候坐满了人。',
     source: 'prototype-spaces',
@@ -1428,7 +1447,10 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 4,
     rain: 'notice',
     goods: [],
-    capabilities: [{ kind: 'trace_spot', label: '露台寄语牌' }],
+    capabilities: [
+      { kind: 'trace_spot', label: '露台寄语牌' },
+      { kind: 'activities', ids: ['terrace:watch-ships'] },
+    ],
     actions: BASE_ACTIONS,
     blurb: '架在铁轨上方的步道，能看见电车一列一列地进站。',
     source: 'prototype-spaces',
@@ -1867,7 +1889,10 @@ function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
         goods: [],
         residentialHub: d.hubPlaceId,
         homeSpec: u,
-        capabilities: [{ kind: 'locker', scope: 'home' }],
+        capabilities: [
+          { kind: 'locker', scope: 'home' },
+          { kind: 'activities', ids: HOME_ACTIVITY_IDS },
+        ],
         actions: ['travel', 'store_locker', 'take_locker', 'place_item', 'remove_item', 'set_doorplate', 'consume', 'read_item', 'inspect_item'],
         blurb: `${u.doorplate}（${u.floor} 楼），窗外可见${u.windowView}。`,
         source: 'fictional',
@@ -2642,6 +2667,7 @@ export function validateCatalog(): string[] {
       if (!PLACE_BY_ID.has(pid)) problems.push(`桥上动作 ${act.id} 的地点 ${pid} 不存在`);
     }
   }
+  problems.push(...validateActivitiesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
   for (const st of STATION_STAMPS) {
     const sp = PLACE_BY_ID.get(st.placeId);
     if (!sp || !placeHasCapability(sp, 'stamp_desk')) {
