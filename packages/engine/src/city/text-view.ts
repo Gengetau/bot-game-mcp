@@ -235,6 +235,33 @@ function buildMissedWakesLine(view: Record<string, unknown>): string | null {
   return `提醒：有 ${Math.floor(n)} 句话你没被叫醒，可用 world_query(what="history") 查看。`;
 }
 
+function buildActivityLines(view: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const act = asRec(view.activity);
+  if (act) {
+    const name = sanitizeSingleLineText(act.name ?? act.def_id);
+    const eta = fmtClockMs(asNum(act.ends_at_ms));
+    if (name) {
+      lines.push(`进行中活动：${name}${eta ? `（预计 ${eta} 结束）` : ''}`);
+    }
+  }
+  const notice = asRec(view.activity_notice);
+  if (notice) {
+    const name = sanitizeSingleLineText(notice.name ?? notice.def_id);
+    const doneClk = fmtClockMs(asNum(notice.finished_at_ms));
+    const text = sanitizeSingleLineText(notice.text);
+    const yields = asArr(notice.yields)
+      .map((y) => sanitizeSingleLineText(asRec(y)?.name))
+      .filter(Boolean);
+    const yieldStr = yields.length > 0 ? `（得到：${yields.join('、')}）` : '';
+    const detail = text ? `：${truncateChars(text, 48)}` : '';
+    if (name || text) {
+      lines.push(`活动完成：${name || '活动'}${doneClk ? `（${doneClk}）` : ''}${detail}${yieldStr}`);
+    }
+  }
+  return lines;
+}
+
 function buildWelcomeLine(view: Record<string, unknown>): string | null {
   const w = asRec(view.welcome);
   if (!w) return null;
@@ -303,7 +330,8 @@ function buildBlockedLines(view: Record<string, unknown>, herePlaceId = ''): str
 const OPTION_TEXT_PRIORITY: Record<string, number> = {
   buy: 1,
   do: 2,
-  game_act: 3,
+  stop_activity: 3,
+  game_act: 4,
   start_table: 4,
   join_table: 5,
   open_table: 6,
@@ -339,6 +367,7 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   travel: '去别处',
   say: '说话',
   do: '活动',
+  stop_activity: '结束活动',
   consume: '吃/喝',
   give: '送人',
   read_item: '读书',
@@ -461,6 +490,22 @@ function buildOptionCanLines(
       continue;
     }
 
+    if (type === 'do') {
+      const targetAct = asStr(example?.activity);
+      const hereActs = asArr(here?.activities)
+        .map((a) => asRec(a))
+        .filter((a): a is Record<string, unknown> => Boolean(a));
+      const matched = targetAct ? hereActs.find((a) => asStr(a.id) === targetAct) : hereActs[0];
+      if (matched) {
+        const name = sanitizeSingleLineText(matched.name ?? targetAct);
+        const mins = asNum(matched.minutes);
+        const cost = asNum(matched.cost_yen);
+        const meta = [mins !== null ? `${mins}分` : '', cost && cost > 0 ? yen(cost) : ''].filter(Boolean).join('，');
+        lines.push(`- 活动：${name}${meta ? `（${meta}）` : ''}  ${exJson}`);
+        continue;
+      }
+    }
+
     const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
     lines.push(`- ${label}  ${exJson}`);
   }
@@ -514,6 +559,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
+    coreLines.push(...buildActivityLines(view));
 
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -552,6 +598,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
+    coreLines.push(...buildActivityLines(view));
     if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -607,7 +654,16 @@ export function renderSelfText(
   const closedNote = placeObj?.open === false ? (placeObj?.closed_reason === 'rain' ? '，下雨暂闭' : '，此刻打烊') : '';
   const rainNotice = sanitizeSingleLineText(placeObj?.rain_notice);
   const people = asArr(here?.people)
-    .map((p) => sanitizeSingleLineText(asRec(p)?.name))
+    .map((p) => {
+      const rec = asRec(p);
+      const name = sanitizeSingleLineText(rec?.name);
+      if (!name) return '';
+      if (rec?.status === 'focused') {
+        const actName = sanitizeSingleLineText(rec.activity_name);
+        return actName ? `${name}（专注${actName}中，未必立刻回话）` : `${name}（专注某事中，未必立刻回话）`;
+      }
+      return name;
+    })
     .filter(Boolean);
   const peopleTrunc = asNum(here?.people_truncated) ?? 0;
   const peopleText =
@@ -628,6 +684,7 @@ export function renderSelfText(
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
+  coreLines.push(...buildActivityLines(view));
 
   if (isPrivateRes) {
     const boxCount = asNum(here?.home_box_count) ?? asArr(here?.home_items).length;

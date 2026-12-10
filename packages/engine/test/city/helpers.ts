@@ -56,6 +56,7 @@ export interface CityTestOpts {
   takeout?: { enabled?: boolean };
   ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
   capabilityRegistry?: { enabled?: boolean };
+  activities?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
@@ -141,6 +142,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitCapReg =
     opts.capabilityRegistry !== undefined ||
     (opts.params !== undefined && 'capabilityRegistryEnabled' in opts.params);
+  const envActivities =
+    process.env.BOTGAME_CITY_ACTIVITIES === '1' || process.env.BOTGAME_CITY_ACTIVITIES === 'true';
+  const hasExplicitActivities =
+    opts.activities !== undefined ||
+    (opts.params !== undefined && 'activitiesEnabled' in opts.params);
   const envHousing =
     process.env.BOTGAME_CITY_HOUSING === '1' || process.env.BOTGAME_CITY_HOUSING === 'true';
   const envHouseDoor =
@@ -173,6 +179,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { capabilityRegistry: opts.capabilityRegistry }
       : !hasExplicitCapReg && envCapReg
         ? { capabilityRegistry: { enabled: true } }
+        : {}),
+    ...(opts.activities
+      ? { activities: opts.activities }
+      : !hasExplicitActivities && envActivities
+        ? { activities: { enabled: true } }
         : {}),
     ...(opts.housing
       ? { housing: opts.housing }

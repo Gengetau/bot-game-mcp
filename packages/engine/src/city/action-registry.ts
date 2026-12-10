@@ -14,6 +14,17 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { actionDocOf } from './action-docs.js';
 import {
+  ACTIVITIES_ALLOWED_WHILE_BUSY,
+  activitiesAtPlace,
+  executePersistentDo,
+  executeStopActivity,
+  isFocusedActivityResident,
+  preflightPersistentDo,
+  preflightStopActivity,
+  runningActivity,
+} from './activities.js';
+import { findActivityDef } from './activity-catalog.js';
+import {
   BOOK_SHELF_BUYBACK_YEN,
   BOOK_SHELF_RESALE_YEN,
   HOUSE_ENTRANCE,
@@ -303,8 +314,27 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     return true;
   });
-  if (house) allowed.push('do');
+  if (house || c.activitiesEffective) allowed.push('do');
+  if (c.activitiesEffective) allowed.push('stop_activity');
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
+}
+
+/** 持久活动进行中守卫（AD-2）：仅放行说话、吃喝、看书、看物品与离场/结束活动/反馈，其余一律返回 busy。 */
+function checkBusyForAction(c: ReadCtx, who: CityResident, actionType: string): Blocker | null {
+  if (!c.city.activitiesEffective) return null;
+  if (ACTIVITIES_ALLOWED_WHILE_BUSY.has(actionType)) return null;
+  const act = runningActivity(c.city, who.resident_id);
+  if (!act) return null;
+  const def = findActivityDef(act.def_id);
+  const actName = def?.name ?? act.def_id;
+  return blocker(
+    'busy',
+    `你正在「${actName}」（预计 ${c.city.clock(act.ends_at)} 结束），现在只能说话、吃喝、看书、看物品，或出发离开/结束活动。`,
+    {
+      until_ms: act.ends_at,
+      data: { activity_id: act.activity_id, def_id: act.def_id, ends_at_ms: act.ends_at },
+    },
+  );
 }
 
 function checkQty(v: unknown, max: number): { ok: true; qty: number } | { ok: false; blocker: Blocker } {
@@ -1010,14 +1040,25 @@ const sayDef: ActionDef<SayInput> = {
       c.city.db.run('INSERT INTO chat_audience(resident_id, message_id) VALUES (?,?)', id, messageId);
     }
     const projection = { from: card(who), place: placeId, text, untrusted: true, message_id: messageId };
+    let realtimeCount = 0;
+    let focusedCount = 0;
+    const focusedRecipients: string[] = [];
     for (const o of audience) {
-      if (takeWakeToken(c.city, o.resident_id, 'wake', c.city.params.wakeBurst, c.city.params.wakePerHour, c.at)) {
-        c.city.emitTo([o.resident_id], 'chat', projection, c.at);
+      const focused = c.city.activitiesEffective && isFocusedActivityResident(c.city, o);
+      if (focused) {
+        // AD-2：只靠活动续租、未挂 world_wait 的专注态居民，消息已入 chat_audience 留话，不白扣其叫醒令牌也不计漏唤醒
+        focusedCount += 1;
+        focusedRecipients.push(o.name);
       } else {
-        const key = `missed_wakes:${o.resident_id}`;
-        const prev = Number(c.city.db.getMeta(key) ?? 0);
-        const next = (Number.isFinite(prev) && prev > 0 ? Math.floor(prev) : 0) + 1;
-        c.city.db.setMeta(key, String(next));
+        realtimeCount += 1;
+        if (takeWakeToken(c.city, o.resident_id, 'wake', c.city.params.wakeBurst, c.city.params.wakePerHour, c.at)) {
+          c.city.emitTo([o.resident_id], 'chat', projection, c.at);
+        } else {
+          const key = `missed_wakes:${o.resident_id}`;
+          const prev = Number(c.city.db.getMeta(key) ?? 0);
+          const next = (Number.isFinite(prev) && prev > 0 ? Math.floor(prev) : 0) + 1;
+          c.city.db.setMeta(key, String(next));
+        }
       }
       if (c.visit) noteSpeech(c.city, c.visit, o, 'she', placeId, c.at);
       if (o.origin === 'house') {
@@ -1030,7 +1071,17 @@ const sayDef: ActionDef<SayInput> = {
         }
       }
     }
-    return { status: 'completed', message_id: messageId, heard_by: audience.length };
+    if (!c.city.activitiesEffective) {
+      return { status: 'completed', message_id: messageId, heard_by: audience.length };
+    }
+    return {
+      status: 'completed',
+      message_id: messageId,
+      heard_by: audience.length,
+      realtime_heard_by: realtimeCount,
+      focused_left_for: focusedCount,
+      ...(focusedRecipients.length > 0 ? { focused_recipients: focusedRecipients } : {}),
+    };
   },
 };
 
@@ -2066,58 +2117,19 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
   },
 };
 
-// 16. do（仅桥上室友；V2.1 不挂 activities 能力，沿用 BRIDGE_ACTIVITIES 数据）
+// 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
   rawMinutes: unknown;
 }
-const doDef: ActionDef<BridgeDoInput> = {
-  type: 'do',
-  audience: 'house',
-  doc: {
-    summary: '在支持对应活动的地点执行一次桥上日常活动（仅常驻居民外出访问通道可用）。',
-    example: { type: 'do', activity: 'stroll', minutes: 20 },
-  },
-  input: {
-    parse(raw) {
-      return { activity: trimmedStr(raw.activity), rawMinutes: raw.minutes };
-    },
-  },
-  preflight(c, who, input) {
-    const tr = checkInTransit(c, who);
-    if (tr) return [tr];
-    const placeId = who.place_id!;
-    const p = place(placeId)!;
-    if (!input) {
-      if (bridgeActivitiesAtPlace(placeId).length === 0) {
-        return [blocker('activity_not_available', `在${p.name}没有可做的活动。`, { data: { place: placeId } })];
-      }
-      const open = placeOpen(c.city, p, c.at);
-      if (!open.open) {
-        const until = open.why === 'closed_rain' ? nextRainClearMs(c.city, p.area, c.at) : nextPlaceOpenMs(c.city, p, c.at);
-        return [
-          blocker(
-            open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
-            open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
-            { ...(until !== undefined ? { until_ms: until } : {}) },
-          ),
-        ];
-      }
-      return [];
-    }
-    const spec = input.activity ? findBridgeActivity(input.activity) : undefined;
-    if (!spec) return [blocker('unknown_activity', '不认识这个活动。', { code: 'BAD_REQUEST' })];
-    if (input.rawMinutes !== undefined) {
-      if (typeof input.rawMinutes !== 'number' || !Number.isInteger(input.rawMinutes) || input.rawMinutes < 1 || input.rawMinutes > 240) {
-        return [blocker('bad_duration', 'minutes 要是 1 到 240 的整数。', { code: 'BAD_REQUEST' })];
-      }
-    }
-    if (!spec.places.includes(placeId)) {
-      return [
-        blocker('activity_not_available', `在${p.name}不能做「${spec.label}」。`, {
-          data: { place: placeId, activity: spec.id },
-        }),
-      ];
+function preflightLegacyBridgeDo(c: ReadCtx, who: CityResident, input?: Partial<BridgeDoInput>): Blocker[] {
+  const tr = checkInTransit(c, who);
+  if (tr) return [tr];
+  const placeId = who.place_id!;
+  const p = place(placeId)!;
+  if (!input) {
+    if (bridgeActivitiesAtPlace(placeId).length === 0) {
+      return [blocker('activity_not_available', `在${p.name}没有可做的活动。`, { data: { place: placeId } })];
     }
     const open = placeOpen(c.city, p, c.at);
     if (!open.open) {
@@ -2130,39 +2142,122 @@ const doDef: ActionDef<BridgeDoInput> = {
         ),
       ];
     }
-    const costYen = spec.costYen;
-    if (costYen > 0) {
-      const can = spendable(c.city, who);
-      if (can.yen < costYen) {
-        if (wallet(c.city, who.resident_id).available >= costYen) {
-          return [
-            blocker(
-              'return_fare_reserved',
-              `花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
-              {
-                data: {
-                  price_yen: costYen,
-                  return_reserve_yen: can.returnReserveYen,
-                  spendable_yen: can.yen,
-                },
-              },
-            ),
-          ];
-        }
+    return [];
+  }
+  const spec = input.activity ? findBridgeActivity(input.activity) : undefined;
+  if (!spec) return [blocker('unknown_activity', '不认识这个活动。', { code: 'BAD_REQUEST' })];
+  if (input.rawMinutes !== undefined) {
+    if (typeof input.rawMinutes !== 'number' || !Number.isInteger(input.rawMinutes) || input.rawMinutes < 1 || input.rawMinutes > 240) {
+      return [blocker('bad_duration', 'minutes 要是 1 到 240 的整数。', { code: 'BAD_REQUEST' })];
+    }
+  }
+  if (!spec.places.includes(placeId)) {
+    return [
+      blocker('activity_not_available', `在${p.name}不能做「${spec.label}」。`, {
+        data: { place: placeId, activity: spec.id },
+      }),
+    ];
+  }
+  const open = placeOpen(c.city, p, c.at);
+  if (!open.open) {
+    const until = open.why === 'closed_rain' ? nextRainClearMs(c.city, p.area, c.at) : nextPlaceOpenMs(c.city, p, c.at);
+    return [
+      blocker(
+        open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed',
+        open.why === 'closed_rain' ? `下雨了，${p.name}暂时不开放。` : `${p.name}现在不营业。`,
+        { ...(until !== undefined ? { until_ms: until } : {}) },
+      ),
+    ];
+  }
+  const costYen = spec.costYen;
+  if (costYen > 0) {
+    const can = spendable(c.city, who);
+    if (can.yen < costYen) {
+      if (wallet(c.city, who.resident_id).available >= costYen) {
         return [
-          blocker('insufficient_funds', `钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, {
-            data: { price_yen: costYen, spendable_yen: can.yen },
-          }),
+          blocker(
+            'return_fare_reserved',
+            `花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            {
+              data: {
+                price_yen: costYen,
+                return_reserve_yen: can.returnReserveYen,
+                spendable_yen: can.yen,
+              },
+            },
+          ),
         ];
       }
+      return [
+        blocker('insufficient_funds', `钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, {
+          data: { price_yen: costYen, spendable_yen: can.yen },
+        }),
+      ];
+    }
+  }
+  return [];
+}
+
+const doDef: ActionDef<BridgeDoInput> = {
+  type: 'do',
+  audience: 'both',
+  doc: docFor('do', {
+    summary: '在支持对应活动的地点发起一项有时长的活动（关持久活动开关时仅常驻居民桥上一次性活动可用）。',
+    example: { type: 'do', activity: 'kissa:watch-street' },
+  }),
+  input: {
+    parse(raw) {
+      return { activity: trimmedStr(raw.activity), rawMinutes: raw.minutes };
+    },
+  },
+  preflight(c, who, input) {
+    if (!c.city.activitiesEffective) {
+      return preflightLegacyBridgeDo(c, who, input);
+    }
+    const placeId = who.place_id ?? '';
+    const p = placeId ? place(placeId) : undefined;
+    // 室友在未挂 V2.3 活动的旧桥上场所（如神社/图书馆）或显式传旧桥上活动 ID 时保留兼容
+    if (c.visit) {
+      if (!input) {
+        if (p && activitiesAtPlace(p).length === 0 && bridgeActivitiesAtPlace(placeId).length > 0) {
+          return preflightLegacyBridgeDo(c, who);
+        }
+      } else if (input.activity && !findActivityDef(input.activity) && findBridgeActivity(input.activity)) {
+        return preflightLegacyBridgeDo(c, who, input);
+      }
+    }
+    const issue = preflightPersistentDo(c.city, who, c.visit, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who, p) {
+    if (!c.city.activitiesEffective) {
+      if (who.origin !== 'house') return [];
+      return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
+    }
+    const v23 = activitiesAtPlace(p);
+    if (v23.length > 0) {
+      if (p.homeSpec) {
+        const owned = activeResidenceOf(c.city, who.resident_id);
+        if (!owned || owned.home_id !== p.id) return [];
+      }
+      return v23.map((def) => ({ activity: def.id }));
+    }
+    if (who.origin === 'house') {
+      return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
     }
     return [];
   },
-  candidates(_c, who, p) {
-    if (who.origin !== 'house') return [];
-    return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
-  },
   execute(c, who, input) {
+    if (c.city.activitiesEffective && findActivityDef(input.activity)) {
+      return executePersistentDo(c.city, who, c.visit, c.at, input);
+    }
     const visit = c.visit!;
     const placeId = who.place_id!;
     const p = place(placeId)!;
@@ -2204,6 +2299,36 @@ const doDef: ActionDef<BridgeDoInput> = {
       paid_yen: costYen,
       purse_yen: wallet(c.city, who.resident_id).balance,
     };
+  },
+};
+
+// 16b. stop_activity（V2.3 主动中断当前进行中的持久活动，无产出、费用不退）
+const stopActivityDef: ActionDef<EmptyInput> = {
+  type: 'stop_activity',
+  audience: 'both',
+  enabled: (c) => c.activitiesEffective,
+  doc: docFor('stop_activity', {
+    summary: '提前结束当前正在进行的持久活动（记 interrupted，无产出且已付费用不退）。',
+    example: { type: 'stop_activity' },
+  }),
+  input: {
+    parse() {
+      return {};
+    },
+  },
+  preflight(c, who) {
+    const issue = preflightStopActivity(c.city, who);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who) {
+    return executeStopActivity(c.city, who, c.at);
   },
 };
 
@@ -3036,7 +3161,7 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 32 个动作定义清单。 */
+/** 全量 33 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3054,6 +3179,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   doDef,
+  stopActivityDef,
   goHomeDef,
   openTableDef,
   joinTableDef,
@@ -3101,12 +3227,13 @@ export function performViaRegistry(
   const a = action as Record<string, unknown>;
   const type = typeof a.type === 'string' ? a.type : '';
 
-  // 1) 查定义：检查动作是否已注册、功能开关是否启用以及受众门禁（house 专属动作对外部视作不存在，关住宅开关时隐藏 move_in/move_home/外来 go_home）
+  // 1) 查定义：检查动作是否已注册、功能开关是否启用以及受众门禁（关活动开关时外部隐藏 do，关住宅开关时隐藏 move_in/move_home/外来 go_home）
   const def = ACTION_REGISTRY.get(type);
   if (
     !def ||
     (def.enabled && !def.enabled(c)) ||
     (def.audience === 'house' && !visit) ||
+    (def.type === 'do' && !visit && !c.activitiesEffective) ||
     (def.type === 'go_home' && !visit && !c.housingEffective)
   ) {
     throw unknownActionError(c, visit !== null);
@@ -3123,8 +3250,9 @@ export function performViaRegistry(
   // 2) 校验入参
   const parsed = def.input.parse(a, ctx, r);
 
-  // 3) 带完整入参跑只读 preflight
-  const blockers = def.preflight(ctx, r, parsed);
+  // 3) 持久活动忙碌守卫 + 带完整入参跑只读 preflight（与 evaluateViewCapabilities 保持严格一致）
+  const busyBlocker = checkBusyForAction(ctx, r, def.type);
+  const blockers = busyBlocker ? [busyBlocker] : def.preflight(ctx, r, parsed);
   if (blockers.length > 0) {
     // 兼容旧 doStartTable()：仅在实际执行入口走到旧开局校验失败（cannot_start_table）时，
     // 保留旧路径在 sharedRunner.create() 前分配 gameId 的随机源推进，确保同一种子下后续回执逐字节一致；
@@ -3175,6 +3303,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   do: '日常活动',
+  stop_activity: '结束活动',
   go_home: '回家',
   move_in: '选房入住',
   move_home: '当面搬家',
@@ -3209,7 +3338,7 @@ function defaultExampleForAction(c: CityService, def: ActionDef<any>): Record<st
   if (def.type === 'inspect_item') {
     return { type: 'inspect_item', scope: 'held' };
   }
-  if (def.type === 'stamp_station' || def.type === 'leave_table' || def.type === 'go_home') {
+  if (def.type === 'stamp_station' || def.type === 'leave_table' || def.type === 'go_home' || def.type === 'stop_activity') {
     return { type: def.type };
   }
   if (def.type === 'update_profile') {
@@ -3297,6 +3426,10 @@ function formatCandidateBlockerSay(
       return `买${good.name}（¥${good.priceYen}）：${b.say}`;
     }
   } else if (type === 'do' && typeof cand.activity === 'string') {
+    const v23 = c.activitiesEffective ? findActivityDef(cand.activity) : undefined;
+    if (v23 && !b.say.includes(v23.name)) {
+      return `${v23.name}：${b.say}`;
+    }
     const spec = findBridgeActivity(cand.activity);
     if (spec && !b.say.includes(spec.label)) {
       return `${spec.label}：${b.say}`;
@@ -3341,6 +3474,9 @@ function classifyBlocked(item: ViewBlocked, herePlace: Place, cand?: Record<stri
   if (item.reason === 'in_transit') {
     return { priority: 0, dedupeKey: 'in_transit', bucketKey: 'in_transit', bucketCap: 1, item };
   }
+  if (item.reason === 'busy') {
+    return { priority: 0, dedupeKey: 'busy', bucketKey: 'busy', bucketCap: 1, item };
+  }
   if (item.action === 'travel') {
     if (item.reason === 'transit_closed_night' || item.reason === 'last_train_cutoff') {
       return {
@@ -3377,9 +3513,9 @@ function classifyBlocked(item: ViewBlocked, herePlace: Place, cand?: Record<stri
       item,
     };
   }
-  // 桥上活动别名（如 onsen / bath、pray / worship）在 blocked 中按标签合并，避免重复展示同一活动
+  // 桥上活动别名（如 onsen / bath、pray / worship）与 V2.3 持久活动在 blocked 中按标签合并，避免重复展示同一活动
   if (item.action === 'do' && typeof cand?.activity === 'string') {
-    const label = findBridgeActivity(cand.activity)?.label ?? cand.activity;
+    const label = findActivityDef(cand.activity)?.name ?? findBridgeActivity(cand.activity)?.label ?? cand.activity;
     return {
       priority: 1,
       dedupeKey: `do:${label}:${item.reason}`,
@@ -3482,9 +3618,11 @@ export function evaluateViewCapabilities(
     actionNames.push('say', 'travel');
     if (visit) actionNames.push('go_home');
   } else if (herePlace.homeSpec) {
-    // 私有住处屋内：住户本人可存取储物箱、摆/撤陈设位、设门牌、出门、吃喝、读书、看物品、改名片
+    // 私有住处屋内：住户本人可存取储物箱、摆/撤陈设位、设门牌、居家活动、出门、吃喝、读书、看物品、改名片
     actionNames.push(
       'travel',
+      ...(c.activitiesEffective && placeHasCapability(herePlace, 'activities') ? ['do'] : []),
+      ...(c.activitiesEffective && runningActivity(c, who.resident_id) ? ['stop_activity'] : []),
       'store_locker',
       'take_locker',
       'place_item',
@@ -3498,8 +3636,14 @@ export function evaluateViewCapabilities(
   } else {
     actionNames.push('say', 'travel');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
-    if (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0) {
+    if (
+      (c.activitiesEffective && placeHasCapability(herePlace, 'activities')) ||
+      (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0)
+    ) {
       actionNames.push('do');
+    }
+    if (c.activitiesEffective && runningActivity(c, who.resident_id)) {
+      actionNames.push('stop_activity');
     }
     const doorCap = findCapability(herePlace, 'doorstep');
     if (
@@ -3551,9 +3695,12 @@ export function evaluateViewCapabilities(
     if (def.enabled && !def.enabled(c)) continue;
     if (def.audience === 'house' && !visit) continue;
     if (def.audience === 'external' && visit) continue;
+    if (def.type === 'do' && !visit && !c.activitiesEffective) continue;
+    if (def.type === 'go_home' && !visit && !c.housingEffective) continue;
 
-    // 第一层：无参动作级 preflight
-    const l1 = def.preflight(ctx, who);
+    // 第一层：持久活动忙碌守卫 + 无参动作级 preflight
+    const busyBlocker = checkBusyForAction(ctx, who, def.type);
+    const l1 = busyBlocker ? [busyBlocker] : def.preflight(ctx, who);
     if (l1.length > 0) {
       const b = l1[0]!;
       let example: Record<string, unknown> | null = null;
@@ -3563,9 +3710,13 @@ export function evaluateViewCapabilities(
         if (cands.length === 0) continue; // 无具体目标（如空书架打烊或无其他凑桌），不造空壳受阻项
         const c0 = cands[0]!;
         example = { type: def.type, ...c0 };
-        // 整店打烊或整点配额满时 target 保持当前地点 id（与 V2.0 blocked 口径对齐）
+        // 整店打烊、整点配额满或进行中活动 busy 时 target 保持当前地点 id（与 V2.0 blocked 口径对齐）
         target =
-          b.reason === 'place_closed' || b.reason === 'place_closed_rain' || b.reason === 'trace_quota_exceeded'
+          b.reason === 'place_closed' ||
+          b.reason === 'place_closed_rain' ||
+          b.reason === 'trace_quota_exceeded' ||
+          b.reason === 'busy' ||
+          b.reason === 'activity_capacity_full'
             ? herePlace.id
             : targetOfCandidate(def.type, c0);
       } else {
@@ -3575,7 +3726,7 @@ export function evaluateViewCapabilities(
       // 二次核验：确保照该 example 提交给同一段 preflight 得到完全相同的 reason
       try {
         const parsed = def.input.parse(example, ctx, who);
-        const verify = def.preflight(ctx, who, parsed);
+        const verify = busyBlocker ? [busyBlocker] : def.preflight(ctx, who, parsed);
         if (verify.length > 0 && verify[0]!.reason === b.reason) {
           const vb = buildViewBlocked(def.type, target, example, verify[0]!);
           rawBlocked.push(classifyBlocked(vb, herePlace));

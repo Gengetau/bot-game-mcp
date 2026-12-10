@@ -151,6 +151,12 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** V2.3 持久活动开关（默认关，且须同时开启 capabilityRegistry 才生效；关着时现状与 V2.0b 桥上一次性 do 逐字节不变） */
+      activities: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** V2.2 住宅区与住处开关及分批开放配置（默认关，且须同时开启 capabilityRegistry 才生效） */
       housing: z
         .object({
@@ -204,6 +210,7 @@ export const configSchema = z.object({
       takeout: { enabled: false },
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
       capabilityRegistry: { enabled: false },
+      activities: { enabled: false },
       housing: {
         enabled: false,
         openDistricts: ['south-alley', 'terrace-south'],
@@ -265,6 +272,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES_AT_TABLE !== undefined ||
     env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
+    env.BOTGAME_CITY_ACTIVITIES !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined
@@ -313,6 +321,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.capabilityRegistry = {
         ...(raw.city.capabilityRegistry ?? {}),
         enabled: env.BOTGAME_CITY_CAPABILITY_REGISTRY === '1' || env.BOTGAME_CITY_CAPABILITY_REGISTRY === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_ACTIVITIES !== undefined) {
+      raw.city.activities = {
+        ...(raw.city.activities ?? {}),
+        enabled: env.BOTGAME_CITY_ACTIVITIES === '1' || env.BOTGAME_CITY_ACTIVITIES === 'true',
       };
     }
     if (

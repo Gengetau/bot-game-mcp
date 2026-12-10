@@ -128,7 +128,6 @@ const ALL_PRECONDITION_REASONS = [
 ] as const;
 
 const RESERVED_V2_CAPABILITIES: readonly CapabilityKind[] = [
-  'activities',
   'workplace',
   'workbench',
   'commission_board',
@@ -170,8 +169,8 @@ class DualCity {
     private readonly coveredActions: Set<string>,
     private readonly coveredReasons: Set<string>,
   ) {
-    this.off = makeCity({ ...opts, capabilityRegistry: { enabled: false }, housing: { enabled: false } });
-    this.on = makeCity({ ...opts, capabilityRegistry: { enabled: true }, housing: { enabled: false } });
+    this.off = makeCity({ ...opts, capabilityRegistry: { enabled: false }, housing: { enabled: false }, activities: { enabled: false } });
+    this.on = makeCity({ ...opts, capabilityRegistry: { enabled: true }, housing: { enabled: false }, activities: { enabled: false } });
     expect(this.off.c.capabilityRegistryEnabled).toBe(false);
     expect(this.on.c.capabilityRegistryEnabled).toBe(true);
   }
@@ -438,9 +437,10 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 32 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all32 = [
+  it('ACTION_REGISTRY 精确注册全部 33 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all33 = [
       ...ALL_24_ACTIONS,
+      'stop_activity',
       'move_in',
       'move_home',
       'place_item',
@@ -450,11 +450,11 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'knock',
       'leave_note',
     ];
-    expect(ACTION_DEFS).toHaveLength(32);
-    expect(ACTION_REGISTRY.size).toBe(32);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all32].sort());
+    expect(ACTION_DEFS).toHaveLength(33);
+    expect(ACTION_REGISTRY.size).toBe(33);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all33].sort());
 
-    for (const type of all32) {
+    for (const type of all33) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -465,7 +465,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
 
     // 全局动作不设 needs
-    for (const globalType of ['auction_view', 'feedback', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do']) {
+    for (const globalType of ['auction_view', 'feedback', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity']) {
       expect(getActionDef(globalType)!.needs).toBeUndefined();
     }
     // 能力门控动作精确声明 needs
@@ -632,7 +632,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
 
   it('do / go_home 对外部 bot 报错不可见，owner_principal_restricted 在新旧实现下逐字节一致', () => {
     for (const enabled of [false, true]) {
-      const t = makeCity({ capabilityRegistry: { enabled }, housing: { enabled: false }, ownerDates: { enabled: true } });
+      const t = makeCity({ capabilityRegistry: { enabled }, housing: { enabled: false }, activities: { enabled: false }, ownerDates: { enabled: true } });
       const ext = t.bot('访客甲', { entry: 'ryokogai:station', stay: true });
 
       const errDo = rejects(() => ext.act({ type: 'do', activity: 'stroll' }), 'BAD_REQUEST', 'unknown_action');

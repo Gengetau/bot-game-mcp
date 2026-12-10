@@ -38,6 +38,7 @@ import {
   inspectSingleItem,
   isHouseIdentity,
   issueCityTicket,
+  latestPendingActivityNotice,
   leaveCity,
   listFeedback,
   normalizeClientId,
@@ -626,6 +627,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
       activeTrip.to_place)
     : null;
   const residence = residenceViewFor(c, r, now);
+  const activityNotice = latestPendingActivityNotice(c, r.resident_id);
   const say = activeTrip
     ? `你现在不在城里，但有一趟在途行程正在前往「${destName}」（后台会照常到站）。调用 enter_world 即可回到城里。`
     : lastP
@@ -642,6 +644,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     control: { epoch: r.control_epoch, mine: false },
     wallet: { yen: w.balance, held_yen: w.held, spendable_yen: canSpend.yen },
     ...(residence ? { residence } : {}),
+    ...(activityNotice ? { activity_notice: activityNotice } : {}),
     location: null,
     last_place: lastPlaceObj,
     trip: tripProjected,

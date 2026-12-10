@@ -905,7 +905,9 @@ export function cityCommand(
       attempted = subject;
       const result = perform(c, r, action, now, null, subject);
       rateNote(c, subject, 'act', now);
-      const until = now + c.params.presenceLeaseMs;
+      // AD-2：重新读取 perform 后的 present_until 并取 Math.max，避免持久活动续到 ends_at 的长租约被截短回默认租约
+      const curPresentUntil = c.mustResident(residentId).present_until;
+      const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
       c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
       c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };

@@ -1,5 +1,32 @@
 # 开发进度与测试记录
 
+## 2026-12-10：晴空都 V2.3·引擎 1/2 持久活动（#871）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` AD-2、§4.3、§6（方案 v9 已被外卖、邀约、住宅区、点菜占用，线上现为 v12，本期顺延至 v13）、§9 V2.3 与 §12，落地持久活动核心引擎：schema v13 与 `--to 12` 降级脚本、首批 12 条 `ActivityDef` 目录、`do`/`stop_activity` 动作与 `departPlace` 离场中断钩子、活动租约与专注态（含单店 75% 离线活动上限）、`activity_finish` 优先级 1 调度结算，以及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`；开关 `city.activities.enabled`（环境变量 `BOTGAME_CITY_ACTIVITIES`）默认 `false` 且须同时开启 `city.capabilityRegistry.enabled` 与 schema v13 才生效，关开关时现状（含 V2.0b 室友桥上一次性 `do`）逐字节不变。熟客、地点现场感、路上的瞬时动作留给 V2.3 2/2。
+- **Schema v13 与 `--to 12` 降级脚本（`db.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - 迁移至 `CITY_SCHEMA_VERSION = 13`：新增 `activities`（`activity_id`、`resident_id`、`place_id`、`kind` `do`/`job`/`craft`、`def_id`、`started_at`、`ends_at`、`status` `running`/`completed`/`interrupted`、`input_json`、`result_json`、`finished_at`、`notice_pending`，附单人单运行部分唯一索引 `activities_one_running` 与地点/时间查询索引）、`activity_usage`（按日计数，为后续打工/手作限次预留）与 `place_visits`（为 V2.3 2/2 熟客预留）。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 12`（含 `--dry-run`）：先 `VACUUM INTO` 备份，统计 `running`/`completed`/`interrupted` 及待跑 `activity_finish` 作业，清理 `scheduled_jobs` 中 `kind='activity_finish'`，删除 v13 三表，校验 `PRAGMA foreign_key_check` / `integrity_check` 并回拨 `user_version = 12`（既有钱包与已入账费用分录完整保留，v12 引擎重开对账全绿，重升 v13 自动重建三表）。
+- **首批 12 条活动目录与能力挂载（`activity-catalog.ts` / `catalog.ts`）**：
+  - 新增纯函数目录模块 `activity-catalog.ts`（`ActivityDef`、时段/天气/季节/茶屋牌桌/自家窗景条件求值与 `c.rng` 挑选文案、`validateActivitiesCatalog()`），通过 `{ kind: 'activities', ids }` 挂载至 8 处公开地点（浮光川河岸看河/沿河散步、喫茶「灯」读书/看街、南棱光公园长椅、云港南口露台看船、栞堂翻书、站前广场等人 10–30 分、桌游茶屋摆棋谱/看棋、日和汤泡汤 ¥520）与全部 42 间私有住处（看窗外、休息，文案融入自家 `windowView`）。
+  - 不发钱；新增 4 种零值纪念小产出（`river_stone` 河畔圆石、`pressed_flower` 压平的小花、`sea_glass` 海玻璃、`bookmark_leaf` 干叶书签）走 `addPlain` 入包；同处同做时间有重叠时双方结果各多一句 `together.text` 并各记一次「遇到过」（室友 `visit_encounters` 严守不改写 `she_spoke`/`other_spoke`，outbox 只带对方显示名）。
+- **`do`/`stop_activity`、忙碌守卫、离场中断、租约与专注态（`activities.ts` / `action-registry.ts` / `actions.ts` / `residents.ts` / `views.ts` / `text-view.ts` / `service.ts` / `visits.ts` / `reconcile.ts`）**：
+  - 注册表扩至 33 个动作（升级 `do`、新增 `stop_activity`），视图 `options`/`blocked` 与执行共享 `preflightPersistentDo` / `preflightStopActivity` / `checkBusyForAction`；一人同时最多 1 个进行中活动；茶屋牌桌入座（`forming`/`running`）禁发起（`already_seated`）；活动期间仅放行 `say`/`consume`/`read_item`/`inspect_item`/`travel`/`go_home`/`stop_activity`/`feedback`，其余返 `PRECONDITION_FAILED / busy`。
+  - 所有离场路径（`travel`、`go_home`、`leave_world`、`presence_expire`、`visit_return`、提前召回 `return-request`）与 `stop_activity` 统一经 `departPlace` 钩子将进行中活动标为 `interrupted`、取消待跑作业、无产出且已付费用不退。
+  - 活动开始将 `residents.present_until` 延至 `ends_at`；五处续租（`cityCommand`、`enterCity`、`touchPresence`、`cityHeartbeat`、`claimCityControl`）统一改为 `Math.max(present_until, now + presenceLeaseMs)` 绝不截短。只靠活动续租且无活跃 `world_wait`/SSE 监听的居民在现场视图标 `status: 'focused'` / `专注某事中（未必立刻回话）`；`say` 回执区分 `realtime_heard_by` 与 `focused_left_for`（留话入 `chat_audience`，不扣专注者叫醒令牌、不计 `missed_wakes`）；单店离线活动上限 `Math.floor(capacity * 0.75)`（`activity_capacity_full`）。
+  - `activity_finish` 调度优先级设为 `1`（高于 `visit_return=2`、`presence_expire=3`）并纳入 `MUST_COMPLETE_JOBS`；单事务结算（扣费 `ledger()` 原因键 `activity:<activity_id>:fee`、小产出 `addPlain`、写事件与本人视图/文字视图持久 `activity_notice`，严守 4 KB / 1.5 KB 预算）；停机补跑按 `activity.ends_at` 取时段与季节文案。
+  - 室友 preflight 严查 `ends_at <= effectiveVisitReturnSchedule.dueMs`（`leave_by_ms`，不是 `return_by_ms`），超出返 `exceeds_leave_by`；贴边 `ends_at === leave_by_ms` 同毫秒先结算 `activity_finish` 再启程回程；提前召回记 `interrupted`；完成写入绑 `visit_id` 的 `bridge_outbox` `activity_finish`（零 `resident_id` 泄露，过 `docs/city/bridge-v1.schema.json` Ajv 校验）；`reconcile.ts` 接入 `checkActivitiesReconcile`；同步更新 `action-docs.ts`、`docs/city/bridge-v1.schema.json`、`docs/CITY.md` 与 5 份生成文档。
+- **降级演练结果**：因开发容器未挂载线上库目录，在基于真实 v12 迁移构建的仿真线上库副本（2 位室友、2 位外部居民、住处、已完成 ¥520 泡汤、室友与外部居民重叠看河活动、进行中喫茶看街活动与 `place_visits` 行）上完成 `v12 → v13 → --to 12 --dry-run → --to 12 → 真实 v12 引擎打开对账 → 重升 v13 对账与新活动` 闭环演练：
+  - `--dry-run` 预检：`from_version=13`、`to_version=12`、`activities_total=4`（`running=1`、`completed=3`、`interrupted=0`）、`activity_usage_total=3`、`place_visits_total=1`、`pending_activity_jobs=1`。
+  - `--to 12` 执行：`ok=true`、`removed_activity_jobs=4`、`VACUUM INTO` 预降级备份 `user_version=13` 存在。
+  - 降级后校验：`user_version=12`、`integrity_check=ok`、`foreign_key_check=0`、残留 v13 表 `0`、残留 `activity_finish` 作业 `0`；真实 v12 引擎打开后 `runReconcile().ok=true`、`ledgerImbalance=0`、余额完整无损、`activitiesEffective=false`；重升回 v13 后 `runReconcile().ok=true` 且新活动正常发起与完成。上线前可对线上库离线副本再跑一遍 `--to 12 --dry-run` / `--to 12`。
+- **验证结果**（分支 `collab/871`）：
+  - `npm run docs`：5 份生成文档连续两次执行 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npx vitest run packages/engine/test/city --maxWorkers=2`（开关默认关）：41 个测试文件、401 个测试全部通过（56.38s），含新增 `v2-3-activities.test.ts`（12 个测试：开关门控与 V2.0b 逐字节不变、12 条目录/条件/c.rng/小产出/零旧词、单活动与牌桌拦截及忙碌矩阵、全部离场路径中断不退费、重叠遇到过且不改 `she_spoke`/`other_spoke`、五处续租 `Math.max`、专注态与 `say` 不扣叫醒令牌、75% 离线容量上限、停机按 `ends_at` 补跑与 4 KB / 1.5 KB 持久提示、室友 `leave_by_ms` 严查/贴边优先结算/提前召回/outbox Ajv 校验）与 `v2-3-activities-downgrade.test.ts`（真实 v12 ↔ v13 升降级与 `--to 12` v12 引擎回放闭环）。
+  - `BOTGAME_CITY_CAPABILITY_REGISTRY=1 BOTGAME_CITY_ACTIVITIES=1 npx vitest run packages/engine/test/city --maxWorkers=2`（双开关开）：41 个测试文件、401 个测试全部通过（60.10s）。
+  - `npx vitest run packages/agent-kit/test --maxWorkers=2`：5 个测试文件、33 个测试全部通过（4.70s）。
+  - `npm run build`：3 个 workspace 全部构建成功。
+
 ## 2026-12-07：晴空都 V2.0f·引擎 邀约「到店点菜」（#822）
 
 - **背景与范围**：承接 V2.0d / V2.0e 主人邀约，在原样保留 `mode='course'` 与 `mode='menu'` 的前提下，新增第三种模式 `mode='at_table'`（预约只订座、到包间后再由主人或受邀居民多轮加点、散场按实点结算）；新增子开关 `city.ownerDates.atTable.enabled`（环境变量 `BOTGAME_CITY_OWNER_DATES_AT_TABLE`，默认 `false`，依赖 `city.ownerDates.enabled` 与 schema v12，与 `city.ownerDates.menu.enabled` 互不依赖），与 V2.0f 内核/控制台单成对合并后上线。

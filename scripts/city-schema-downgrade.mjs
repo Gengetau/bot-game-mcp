@@ -3,6 +3,11 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 12：仅 v13 -> v12（V2.3 1/2 持久活动回退）。
+ *    1) 门禁：PRAGMA user_version === 13，且 v13 三表（activities、activity_usage、place_visits）完整存在；
+ *    2) 清理：删除 scheduled_jobs 中残留的 activity_finish 定时作业（防止 v12 引擎启动恢复或对账报未知作业/stuck_jobs），
+ *       校验无残留待跑 activity_finish 作业后，删除 v13 三表并回拨 PRAGMA user_version = 12；
+ *       已发生的活动费用分录（activity_fee）与既有账本保持平衡不删，v12 与重升 v13 对账均保持 ok=true。
  *  - --to 11：仅 v12 -> v11（V2.0f 到店点菜回退）。
  *    1) 门禁：PRAGMA user_version === 12、reservation_orders 表与 reservations 的 v12 列存在、
  *       所有已结算 at_table 邀约（含 ¥0 与非零）的 settled_total_yen、per_head_yen、total_yen 与 reservation_orders 实点合计一致，
@@ -62,6 +67,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [12, 13],
   [11, 12],
   [10, 11],
   [9, 10],
@@ -248,6 +254,73 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v13 -> v12 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 13 且 v13 三张持久活动表（activities、activity_usage、place_visits）完整存在；
+ *  2) 统计活动行数、进行中活动数与待跑 activity_finish 作业数供运维确认。
+ */
+function inspectV13ToV12Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 13) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('activities', 'activity_usage', 'place_visits')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 3) {
+    throw new Error('v13 持久活动表（activities / activity_usage / place_visits）缺失，拒绝降级');
+  }
+  const activitiesTotal = Number(db.prepare('SELECT count(*) AS n FROM activities').get()?.n ?? 0);
+  const runningActivities = Number(db.prepare("SELECT count(*) AS n FROM activities WHERE status = 'running'").get()?.n ?? 0);
+  const completedActivities = Number(db.prepare("SELECT count(*) AS n FROM activities WHERE status = 'completed'").get()?.n ?? 0);
+  const interruptedActivities = Number(db.prepare("SELECT count(*) AS n FROM activities WHERE status = 'interrupted'").get()?.n ?? 0);
+  const activityUsageTotal = Number(db.prepare('SELECT count(*) AS n FROM activity_usage').get()?.n ?? 0);
+  const placeVisitsTotal = Number(db.prepare('SELECT count(*) AS n FROM place_visits').get()?.n ?? 0);
+  const pendingActivityJobs = Number(
+    db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'activity_finish' AND status = 'pending'").get()?.n ?? 0,
+  );
+  return {
+    activities_total: activitiesTotal,
+    running_activities: runningActivities,
+    completed_activities: completedActivities,
+    interrupted_activities: interruptedActivities,
+    activity_usage_total: activityUsageTotal,
+    place_visits_total: placeVisitsTotal,
+    pending_activity_jobs: pendingActivityJobs,
+  };
+}
+
+/**
+ * 执行 v13 -> v12 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 清理 scheduled_jobs 中的 activity_finish 作业（防旧版 v12 引擎启动或对账报未知作业）；
+ *  - 删除 v13 新增三表（activities、activity_usage、place_visits）并回拨 PRAGMA user_version = 12；
+ *  - 既有账本分录与物品完整保留（复式记账零差额，再次升级 v13 无损衔接）。
+ */
+function executeV13ToV12Downgrade(db) {
+  const gate = inspectV13ToV12Gates(db);
+  const removedActivityJobs = Number(
+    db.prepare("DELETE FROM scheduled_jobs WHERE kind = 'activity_finish'").run().changes ?? 0,
+  );
+  const remActivityJobs = Number(
+    db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'activity_finish'").get()?.n ?? 0,
+  );
+  if (remActivityJobs !== 0) {
+    throw new Error(`清理 activity_finish 定时作业后仍有残留：${remActivityJobs}`);
+  }
+  db.exec(`
+    DROP TABLE IF EXISTS activities;
+    DROP TABLE IF EXISTS activity_usage;
+    DROP TABLE IF EXISTS place_visits;
+    PRAGMA user_version = 12;
+  `);
+  return {
+    ...gate,
+    removed_activity_jobs: removedActivityJobs,
+  };
 }
 
 const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
@@ -1403,17 +1476,19 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 11
-        ? inspectV12ToV11Gates(db)
-        : args.to === 10
-          ? inspectV11ToV10Gates(db)
-          : args.to === 9
-            ? inspectV10ToV9Gates(db)
-            : args.to === 8
-              ? inspectV9ToV8Gates(db)
-              : args.to === 7
-                ? inspectV8ToV7Gates(db, args)
-                : null;
+      args.to === 12
+        ? inspectV13ToV12Gates(db)
+        : args.to === 11
+          ? inspectV12ToV11Gates(db)
+          : args.to === 10
+            ? inspectV11ToV10Gates(db)
+            : args.to === 9
+              ? inspectV10ToV9Gates(db)
+              : args.to === 8
+                ? inspectV9ToV8Gates(db)
+                : args.to === 7
+                  ? inspectV8ToV7Gates(db, args)
+                  : null;
     if (args.dryRun) {
       process.stdout.write(
         JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
@@ -1429,7 +1504,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 11) {
+      if (args.to === 12) {
+        extraOut = executeV13ToV12Downgrade(db);
+      } else if (args.to === 11) {
         extraOut = executeV12ToV11Downgrade(db);
       } else if (args.to === 10) {
         extraOut = executeV11ToV10Downgrade(db);
