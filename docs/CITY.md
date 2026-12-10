@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。时间遵循 JST（UTC+9），天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v13、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v13、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥纯目录入城，新功能默认开关关）。**
 
 > **2026-12-10 扩展路线口径更新（#878）**：主人 12-10 采纳基于全城 12 城区实际 3D 建模编写的扩展总方案 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)，并同步修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)（替代 11-28「只开墨染町、萤泽两个新片区」旧口径；墨染町 = 运河工艺下町 + 北岸古书街、萤泽 = 山林温泉生态区、小剧场「幕间座」与深夜喫茶「夜行船」及 `'stage'` 站章改归镜花 `kagurazaka_media`；V2.7 改为 AD-6 + 12 片区 `cataloged` 骨架〔Wave 2〕，新片区开放挪至 V2.8+〔Wave 3：东云 + 墨染町〕）。本仓库现行实现仍为三片区；同期先行推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城），完整记录见 [docs/PROGRESS.md](PROGRESS.md)。
 
@@ -55,6 +55,7 @@
 | `city.capabilityRegistry.enabled` | `false` | V2.1 地点能力注册表与视图双层预检开关（默认关；关着时 `perform()`、`selfView()` 与 `renderSelfText()` 均走既有路径逐字节不变；开启后动作执行走 `action-registry.ts` 33 动作 `ActionDef` 四步流程，本人视图按同一套 `preflight` / `candidates` 输出 `options` 与细粒度 `blocked`，`can` 兼容保留为 `options` 动作名列表，文字视图「这里可以」改用 `options` 实测通过示例）。也可用环境变量 `BOTGAME_CITY_CAPABILITY_REGISTRY` |
 | `city.activities.enabled` | `false` | V2.3 持久活动及配套功能开关（默认关，且**须同时打开 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效**；关闭时所有视图、写库、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后在 8 处公开地点与全部 42 间私有住处开放首批 12 条有时长 `do` 活动与主动中断 `stop_activity`、活动租约与专注态、单店 75% 离线活动上限、同处重叠「遇到过」、`activity_finish` 优先级 1 结算及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`，并同步开启熟客事实表与 `here.familiarity`/五次熟客文案、40 处公开地点按时段与天气挑选的 `here.ambiance` 现场句，以及电车/步行/室友 `returning` 途中 `consume`/`read_item`/`inspect_item` 放行）。也可用环境变量 `BOTGAME_CITY_ACTIVITIES` |
 | `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [], houseDoor: { enabled: false } }` | V2.2 住宅区、家里与门前开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home`、家里储物箱 `scope='home'`、陈设位 `place_item`/`remove_item`、门牌 `set_doorplate`、街口门前 `look`/`knock`/`leave_note`、门牌一览、邻里板留痕与 30 天空置封存；子开关 `houseDoor.enabled` 默认 `false`，控制栖光馆门前 `hiyorizaka:seikokan-door`、`/city/bridge/v1/house/presence` 与 `house_inbox` 门前收件）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR` |
+| `city.wave1.skyportPier.enabled` | `false` | Wave 1 第一块纯目录扩展开关（默认关；关着时目录、出口、`selfView`、地图、公开快照与桥接目录均与现行逐字节一致；开启后在云港开放 `kumominato:skyport-pier`「云港飞艇栈桥」，含南侧音乐翼描写、仅双向挂接 `kumominato:station` 与 `kumominato:southern-terrace`、`activities` 3 项持久活动、`trace_spot`「栈桥栏杆留言牌」及 V2.3 现场感，不新增 schema 迁移与 mappings 变更）。也可用环境变量 `BOTGAME_CITY_WAVE1_SKYPORT_PIER` |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -234,6 +235,13 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **公开视图与隐私**：公开视图 `/city/api/public` 与 `/city/` 仅追加每片住宅区的已住户数（`occupied_count`）与开放空房数（`open_vacant_count`），绝不暴露私有住处节点、住户名单或门牌对应关系；住户本人在家时本人视图正常投影窗景、门牌与屋内可用动作。
 - **Schema v10 与退物降回 v9**：v10 一次建齐 `residences`、`home_displays`（`UNIQUE(item_id)`）、`door_notes`、`door_events`、`house_presence` 并保障 `house_inbox`（`IF NOT EXISTS`，保留 v8 既有表与数据），同时扩展 `trips.purpose` 支持 `'go_home'`。降级至 v9 运行 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 9 [--dry-run]`（停服后执行，须无未结束 `go_home` 行程）：脚本自动做 `VACUUM INTO` 备份，删表前将所有住处 `state = 'space'` 物品（不动茶屋竞拍品 `res:auction_house`）在城退随身（普通堆叠合并）、不在城退个人储物柜、柜满留所属片区车站待领（`locker_deposits`，绝不进 `lost_found`），全部写 `item_events`，将滞留私有住处/住宅街口居民疏散至所属车站、取消 `home_seal_check` 作业，校验零残留、外键与完整性后才删除 5 张 v10 新表（保留 `house_inbox`）、恢复 `trips.purpose` 约束并回拨 `user_version = 9`。
 - **本期范围说明**：储物箱读写（`scope: 'home'`）、陈设摆撤、门牌改名/匿名切换、门前（`look` / `knock` / `leave_note`）、邻里板与栖光馆门前留给 V2.2 2/2。
+
+### Wave 1 核心三区扩展（纯目录数据，开关 `city.wave1.skyportPier.enabled`）
+
+- **第一块：`kumominato:skyport-pier`「云港飞艇栈桥」**（合并南侧音乐翼为单地点，全天开放、室外、雨天 `notice`、容量 120、纯虚构架空，默认开关关）：
+  - **支路双向连接**：`WALK_SHORTCUTS` 与 `attachedTo` 仅双向连接 `kumominato:station`（步行 4 分钟）与 `kumominato:southern-terrace`（步行 3 分钟），三处 `here.exits` 均 ≤ 24、本人视图 `selfView` 均 ≤ 4 KB（文字视图 ≤ 1.5 KB），同区其余地点出口列表不膨胀。
+  - **已上线能力**：仅挂载 `activities`（`skyport:watch-airships` 看飞艇起降、`skyport:listen-buskers` 候船廊听街头演奏、`skyport:watch-sea` 观景台看海）与 `trace_spot`（`栈桥栏杆留言牌`），不设 `stamp_desk`、商店或工位；已同步补齐 V2.3 `place-atmosphere.ts` 时段/天气现场感与熟客文案。
+  - **零库迁移与安全回退**：复用现有 schema v13 与 mappings v8；开关关闭时所有公开目录、出口、视图、地图与快照逐字节不变；若曾开启后改回关闭，上次停留在栈桥的居民重新进城时自动回退至入口站。
 
 商品价格和营业时间都是虚构的。所有价格是整数日元。物品类型共 21 种（见 `catalog.ts` 的 `ITEM_TYPES`）：
 

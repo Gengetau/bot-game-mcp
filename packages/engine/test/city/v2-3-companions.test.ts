@@ -321,10 +321,10 @@ describe('晴空都 V2.3 2/2：熟客记录与视图投影', () => {
 // ───────────────────────── 3. 地点现场感（place-atmosphere / here.ambiance） ─────────────────────────
 
 describe('晴空都 V2.3 2/2：地点现场感（按时段与天气）', () => {
-  it('覆盖全部 40 处非隐藏公开地点，每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
+  it('覆盖全部 41 处非隐藏公开地点（含 Wave 1 试点地点），每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
     expect(validateCatalog()).toEqual([]);
     const nonHidden = PLACES.filter((p) => !p.hidden);
-    expect(nonHidden).toHaveLength(40);
+    expect(nonHidden).toHaveLength(41);
     expect(PLACE_ATMOSPHERES).toHaveLength(nonHidden.length);
 
     const covered = new Set(PLACE_ATMOSPHERES.map((d) => d.placeId));

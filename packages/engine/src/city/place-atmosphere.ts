@@ -491,6 +491,22 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
     ],
     regularBlurb: '逛熟了的「潮汐匣」，玻璃展台里香薰的尾调和细银饰品的陈列位置，你早就记在心里。',
   },
+  {
+    placeId: 'kumominato:skyport-pier',
+    scenes: [
+      { when: { rain: true }, text: '雨雾绕过系留塔与高处栈桥，候船廊檐下干爽亮堂，远处海面蒙着薄纱。' },
+      { when: { weather: ['fog'] }, text: '海雾浮上飞艇栈桥与观景台，系留塔顶的橙色航灯在白气里一明一暗。' },
+      { when: { weather: ['snow'] }, text: '细雪随高风掠过栈桥栏杆，候船廊暖灯下静谧清爽，远海银白一片。' },
+      { when: { timeOfDay: ['evening'], breezy: true }, text: '晚风吹过观景台，飞艇航灯渐亮，南侧候船廊飘来街头乐手轻快的琴声。' },
+      { when: { breezy: true }, text: '清朗海风穿过高处的飞艇栈桥与系留塔，栏杆上的留言牌轻轻晃动。' },
+      { when: { timeOfDay: ['morning'] }, text: '晨光照亮系留塔与候船廊，早班飞艇静静泊在云海边，远海清澈开阔。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后晴空下栈桥视野辽阔，能一路望到海平线与缓缓靠泊的银白飞艇。' },
+      { when: { timeOfDay: ['evening'] }, text: '暮色染红观景台外的海面，南侧候船廊响起街头乐手的吉他与弦乐声。' },
+      { when: { timeOfDay: ['night'] }, text: '夜里系留塔航灯排成温柔光带，观景台海风凉爽，栈桥格外静谧。' },
+      { text: '架在高处的飞艇栈桥开阔清朗，连着系留塔、候船廊与看海的观景台。' },
+    ],
+    regularBlurb: '常来吹风的云港飞艇栈桥，哪段栏杆最看清飞艇起降、傍晚街头乐手爱挑哪根廊柱，你早就熟门熟路。',
+  },
 
   // ───────────────────────── 住宅区街口（4 处）与栖光馆门前（1 处） ─────────────────────────
   {
