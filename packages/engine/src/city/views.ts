@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
@@ -97,6 +98,7 @@ import {
 } from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
+import { selfBuffs } from './buffs.js';
 import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
@@ -586,6 +588,7 @@ export function sceneView(
     dropActivities?: boolean;
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
+    dropChronicle?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -772,6 +775,8 @@ export function sceneView(
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
+  const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
+    ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
     familiarity && familiarity.visits >= REGULAR_VISIT_THRESHOLD
       ? (regularBlurbForPlace(p.id) ?? p.blurb)
@@ -785,6 +790,7 @@ export function sceneView(
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     ...(ambiance ? { ambiance } : {}),
+    ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
     ...(people.length < allPeers.length ? { people_truncated: allPeers.length - people.length } : {}),
@@ -1122,6 +1128,7 @@ export function selfView(
   const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now)).length : 0;
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
+  const buffs = selfBuffs(c, r.resident_id, now);
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1135,6 +1142,7 @@ export function selfView(
   let dropHereActions = false;
   let dropHereActivities = false;
   let dropHereAmbiance = false;
+  let dropHereChronicle = false;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
@@ -1204,6 +1212,7 @@ export function selfView(
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
+      ...(buffs.length ? { buffs } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
@@ -1258,6 +1267,7 @@ export function selfView(
               tracesCap,
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
+              dropChronicle: dropHereChronicle,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1295,6 +1305,8 @@ export function selfView(
       compactBlocked = true;
     } else if (!useCapRegistry && blockedCap > 2) {
       blockedCap = Math.max(2, blockedCap - 2);
+    } else if (c.chronicleEffective && !dropHereChronicle && (herePlaceObj?.type === 'station' || herePlaceObj?.type === 'plaza')) {
+      dropHereChronicle = true;
     } else if (exitCap > 8) {
       // 各片区扩充地点后出口较多，先收紧多余出口（保留各片区车站），再裁剪现场聊天与背包
       exitCap = Math.max(8, exitCap - 4);
@@ -1471,7 +1483,16 @@ export function enforceSelfViewBudget(
     Buffer.byteLength(prettyIndent > 0 ? JSON.stringify(v, null, prettyIndent) : JSON.stringify(v), 'utf8');
   if (bytes(out) <= maxBytes) return out;
 
+  if (out.here && typeof out.here === 'object' && 'yesterday_news' in out.here) {
+    const here = { ...out.here as Record<string, unknown> };
+    delete here.yesterday_news;
+    out.here = here;
+    if (bytes(out) <= maxBytes) return out;
+  }
+
   delete out.note;
+  if (bytes(out) <= maxBytes) return out;
+  delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
 
   // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB

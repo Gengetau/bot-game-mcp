@@ -80,7 +80,7 @@ async function mountLawServer(
 
 describe('律法举报 1：开关门控（city.law.enabled 默认关）与配置覆盖', () => {
   it('默认关时配置/参数为 false，动作与管理接口均不可用且不暴露在动作描述中', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(15);
+    expect(CITY_SCHEMA_VERSION).toBe(17);
     expect(resolveCityParams({}).lawEnabled).toBe(false);
     expect(resolveCityParams({}).lawReportDailyLimit).toBe(10);
     expect(loadConfig(undefined, {}).city.law).toEqual({ enabled: false });
@@ -865,12 +865,12 @@ describe('律法举报 5：主人页举报接口 /city/api/owner/cases 与管理
     expect(((await cRes.json()) as any).law_cases.items[0].status).toBe('closed');
   });
 
-  it('Schema v15 降级 --to 14 保留 law_cases 证据表不删除，重升 v15 无损且对账通过', () => {
+  it('Schema v17 降级 --to 16 保留 law_cases 证据表不删除，重升 v17 无损且对账通过', () => {
     const dir = makeTmpDir('law-downgrade-');
     const file = join(dir, 'city.db');
     const c1 = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     c1.startSync();
-    expect(c1.db.userVersion()).toBe(15);
+    expect(c1.db.userVersion()).toBe(17);
     const pA = cityPrincipal(c1, { id: '8301', name: '升降级甲' });
     const pB = cityPrincipal(c1, { id: '8302', name: '升降级乙' });
     const rA = enterCity(c1, pA, { name: '升降级甲' }).resident;
@@ -882,27 +882,27 @@ describe('律法举报 5：主人页举报接口 /city/api/owner/cases 与管理
       target_id: String(said.message_id),
       reason_code: 'ART-201',
     });
-    expect(runReconcile(c1, 'v15_before').ok).toBe(true);
+    expect(runReconcile(c1, 'v17_before').ok).toBe(true);
     c1.close();
 
     const dry = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14', '--dry-run'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '16', '--dry-run'], { encoding: 'utf8' }).trim(),
     );
-    expect(dry).toMatchObject({ ok: true, dry_run: true, from_version: 15, to_version: 14, law_cases_total: 1 });
+    expect(dry).toMatchObject({ ok: true, dry_run: true, from_version: 17, to_version: 16, law_cases_total: 1 });
 
     const out = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '16'], { encoding: 'utf8' }).trim(),
     );
-    expect(out).toMatchObject({ ok: true, from_version: 15, to_version: 14, law_cases_preserved: true });
+    expect(out).toMatchObject({ ok: true, from_version: 17, to_version: 16, law_cases_preserved: true });
 
-    // 重升 v15：原证据完整留存
+    // 重升 v17：原证据完整留存
     const c2 = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     c2.startSync();
     cleanups.push(() => c2.close());
-    expect(c2.db.userVersion()).toBe(15);
+    expect(c2.db.userVersion()).toBe(17);
     const kept = c2.db.get<any>('SELECT * FROM law_cases WHERE case_id = ?', String(rep.case_id));
     expect(kept).toBeDefined();
     expect(JSON.parse(kept.snapshot_json).body).toBe('降级保留证据测试');
-    expect(runReconcile(c2, 'v15_after').ok).toBe(true);
+    expect(runReconcile(c2, 'v17_after').ok).toBe(true);
   });
 });

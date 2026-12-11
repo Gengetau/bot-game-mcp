@@ -639,6 +639,10 @@ export class ColorChainGame extends BaseGame<ColorChainState, ColorChainOptions>
     return { action: this.phase?.key === 'drawn' ? 'pass' : 'draw' };
   }
 
+  override practiceAction(seat: Seat): ColorChainAction | null {
+    return this.chooseAction(seat, false);
+  }
+
   override randomAction(seat: Seat): ColorChainAction | null {
     return this.chooseAction(seat, true);
   }
