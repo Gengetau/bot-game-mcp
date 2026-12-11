@@ -1,9 +1,10 @@
 // @ts-check
 /**
  * 晴空都主人页前端脚本（/city/owner）：
+ *  - 同时兼容开关关闭时的纯密钥直登页（owner.html）与开关开启时的三入口主人账号页（owner-accounts.html）；
  *  - 所有不可信文本一律经 textContent / createTextNode 渲染，零 HTML 拼接（防 XSS）；
- *  - 只调用 /city/api/owner/* 接口，提交后立刻清空密钥输入框；
- *  - 只读令牌仅在生成/轮换时展示一次，不写入 localStorage / sessionStorage / URL。
+ *  - 只调用 /city/api/owner/* 接口，提交后立刻清空密码与密钥输入框；
+ *  - 一次性签发/重置的 MCP 密钥与只读令牌仅展示一次，绝不写入浏览器本地存储或 URL。
  */
 export {};
 
@@ -59,11 +60,38 @@ export {};
  *   summary: string;
  *   untrusted?: boolean;
  * }} NotifyItem
+ * @typedef {{
+ *   identity_id: string;
+ *   name: string;
+ *   source: 'issued' | 'claimed';
+ *   bound_at_ms: number;
+ *   key_active: boolean;
+ *   entered: boolean;
+ *   in_city: boolean;
+ *   in_transit: boolean;
+ *   status_line: string;
+ * }} AccountBotSummary
+ * @typedef {{
+ *   kind: string;
+ *   role: string;
+ *   title: string;
+ *   granted_at_ms: number;
+ * }} AccountBadge
  */
 
-/** @type {{ notifyCursor: string | null }} */
+/** @type {{
+ *   notifyCursor: string | null;
+ *   authMode: 'none' | 'key' | 'account';
+ *   selectedBotId: string | null;
+ *   confirmingResetBotId: string | null;
+ *   hasAccountUi: boolean;
+ * }} */
 const state = {
   notifyCursor: null,
+  authMode: 'none',
+  selectedBotId: null,
+  confirmingResetBotId: null,
+  hasAccountUi: false,
 };
 
 /**
@@ -75,6 +103,15 @@ function byId(id) {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element: ${id}`);
   return /** @type {T} */ (el);
+}
+
+/**
+ * @template {HTMLElement} T
+ * @param {string} id
+ * @returns {T | null}
+ */
+function maybeById(id) {
+  return /** @type {T | null} */ (document.getElementById(id));
 }
 
 /** @param {HTMLElement} el */
@@ -110,18 +147,14 @@ function fmtYen(n) {
   return `¥${Number(n || 0).toLocaleString('en-US')}`;
 }
 
-/**
- * @param {string} msg
- */
+/** @param {string} msg */
 function showError(msg) {
   const banner = byId('error-banner');
   banner.textContent = msg;
   banner.hidden = !msg;
 }
 
-/**
- * @param {string} msg
- */
+/** @param {string} msg */
 function showStatus(msg) {
   const banner = byId('status-banner');
   banner.textContent = msg;
@@ -160,23 +193,44 @@ function renderEmpty(container, emptyText) {
   container.appendChild(makeEl('p', 'muted', emptyText));
 }
 
+/** @returns {string} */
+function currentBotApiBase() {
+  if (state.authMode === 'account' && state.selectedBotId) {
+    return `/city/api/owner/account/bots/${encodeURIComponent(state.selectedBotId)}`;
+  }
+  return '/city/api/owner';
+}
+
 /**
  * @param {Record<string, any>} view
+ * @param {boolean} [isAccountBot]
  */
-function renderDashboard(view) {
+function renderDashboard(view, isAccountBot = false) {
   byId('login-section').hidden = true;
   byId('dashboard-section').hidden = false;
   byId('refresh-btn').hidden = false;
   byId('logout-btn').hidden = false;
+
+  const accountNav = maybeById('dashboard-account-nav');
+  if (accountNav) {
+    accountNav.hidden = !isAccountBot;
+  }
 
   const identity = view.identity || { id: '', name: '' };
   const resident = view.resident || null;
   const clockEl = byId('header-clock');
   clockEl.textContent = `晴空都时间 ${view.local_time || '--:--'}（${view.timezone || 'JST'}）`;
 
-  const badge = byId('header-identity-badge');
-  badge.textContent = resident ? `${resident.name}（${identity.id}）` : `${identity.name}（${identity.id}）`;
-  badge.hidden = false;
+  if (!isAccountBot) {
+    const badge = byId('header-identity-badge');
+    badge.textContent = resident ? `${resident.name}（${identity.id}）` : `${identity.name}（${identity.id}）`;
+    badge.hidden = false;
+  } else {
+    const botLabel = maybeById('dashboard-bot-label');
+    if (botLabel) {
+      botLabel.textContent = resident ? `${resident.name}（${identity.id}）` : `${identity.name}（${identity.id}）`;
+    }
+  }
 
   const presenceBadge = byId('presence-badge');
   if (!view.entered) {
@@ -467,20 +521,73 @@ function renderNotifications(items) {
   box.appendChild(ul);
 }
 
+/** 隐藏并清空一次性 MCP 密钥展示卡片中的全部明文。 */
+function hideIssuedKeyCard() {
+  const card = maybeById('issued-key-once-card');
+  if (!card) return;
+  card.hidden = true;
+  for (const id of [
+    'issued-key-value',
+    'issued-key-meta',
+    'issued-key-endpoint',
+    'snippet-claude',
+    'snippet-cursor',
+    'snippet-openai',
+    'snippet-sdk',
+    'snippet-check',
+  ]) {
+    const el = maybeById(id);
+    if (el) el.textContent = '';
+  }
+}
+
+/**
+ * 展示一次性签发或重置后的 bot 密钥与客户端配置片段。
+ * @param {Record<string, any>} data
+ * @param {string} title
+ */
+function showIssuedKeyCard(data, title) {
+  const card = maybeById('issued-key-once-card');
+  if (!card) return;
+  byId('issued-key-heading').textContent = title;
+  byId('issued-key-warn').textContent = String(data.note || '请马上保存，关掉就看不到了！');
+  byId('issued-key-value').textContent = String(data.key || '');
+  const bot = data.bot || {};
+  byId('issued-key-meta').textContent = `bot：${bot.name || ''}（身份编号 ${bot.identity_id || ''} · 权限范围 ${bot.scope || 'city'}）`;
+  const endpointText = data.mcp_url
+    ? `MCP 地址（Streamable HTTP）：${data.mcp_url}`
+    : `MCP 入口路径：${data.mcp_endpoint || '/mcp'}（请向管理员确认公网主机地址）`;
+  byId('issued-key-endpoint').textContent = endpointText;
+  const snippets = data.snippets || {};
+  byId('snippet-claude').textContent = String(snippets.claudeCode || '');
+  byId('snippet-cursor').textContent = String(snippets.cursor || '');
+  byId('snippet-openai').textContent = String(snippets.openaiAgents || '');
+  byId('snippet-sdk').textContent = String(snippets.mcpSdk || '');
+  byId('snippet-check').textContent = String(snippets.checkCmd || '');
+  card.hidden = false;
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function showLoginView() {
+  state.authMode = 'none';
+  state.selectedBotId = null;
+  state.confirmingResetBotId = null;
+  state.notifyCursor = null;
   byId('login-section').hidden = false;
   byId('dashboard-section').hidden = true;
+  const acctSec = maybeById('account-section');
+  if (acctSec) acctSec.hidden = true;
   byId('header-identity-badge').hidden = true;
   byId('refresh-btn').hidden = true;
   byId('logout-btn').hidden = true;
   byId('token-once-box').hidden = true;
   byId('token-once-value').textContent = '';
-  state.notifyCursor = null;
+  hideIssuedKeyCard();
 }
 
 async function loadNotify(useCursor = false) {
   const qs = useCursor && state.notifyCursor ? `?cursor=${encodeURIComponent(state.notifyCursor)}` : '';
-  const res = await apiJson(`/city/api/owner/notify${qs}`);
+  const res = await apiJson(`${currentBotApiBase()}/notify${qs}`);
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
@@ -500,7 +607,8 @@ async function loadNotify(useCursor = false) {
 
 async function loadDashboard() {
   showError('');
-  const res = await apiJson('/city/api/owner/view');
+  const isAccountBot = state.authMode === 'account' && Boolean(state.selectedBotId);
+  const res = await apiJson(`${currentBotApiBase()}/view`);
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
@@ -509,11 +617,487 @@ async function loadDashboard() {
     showError(String(res.data.message || '读取主人页失败。'));
     return;
   }
-  renderDashboard(res.data);
+  byId('token-once-box').hidden = true;
+  byId('token-once-value').textContent = '';
+  renderDashboard(res.data, isAccountBot);
   await loadNotify(false);
 }
 
+/**
+ * 渲染主人账号总览面板（我的 bot 列表、名额、邀请码与徽章、强制改密状态）。
+ * @param {Record<string, any>} data
+ */
+function renderAccountOverview(data) {
+  const acctSec = maybeById('account-section');
+  if (!acctSec) return;
+  byId('login-section').hidden = true;
+  acctSec.hidden = false;
+  byId('refresh-btn').hidden = false;
+  byId('logout-btn').hidden = false;
+
+  const account = data.account || {};
+  const quota = data.quota || {};
+  const referrals = data.referrals || {};
+  const bots = /** @type {AccountBotSummary[]} */ (Array.isArray(data.bots) ? data.bots : []);
+
+  const badge = byId('header-identity-badge');
+  badge.textContent = `账号：${account.username || ''}`;
+  badge.hidden = false;
+
+  const mustChange = Boolean(account.must_change_password);
+  byId('force-password-card').hidden = !mustChange;
+  byId('account-main-body').hidden = mustChange;
+  if (mustChange) {
+    byId('dashboard-section').hidden = true;
+    state.selectedBotId = null;
+    return;
+  }
+
+  const botCount = Number(quota.bot_count ?? bots.length);
+  const maxBots = Number(quota.max_bots ?? 3);
+  byId('account-bot-quota-badge').textContent = `${botCount} / ${maxBots}`;
+  byId('account-quota-hint').textContent =
+    `今日已新领 ${Number(quota.issued_today ?? 0)} / ${Number(quota.max_daily_issues ?? 3)} 只 · 今日全服新建身份 ${Number(quota.global_new_identities_today ?? 0)} / ${Number(quota.global_daily_new_identity_limit ?? 10)} 个`;
+
+  const issueBtn = /** @type {HTMLButtonElement} */ (byId('issue-bot-submit-btn'));
+  const claimBtn = /** @type {HTMLButtonElement} */ (byId('claim-bot-submit-btn'));
+  const quotaFull = botCount >= maxBots;
+  issueBtn.disabled = quotaFull;
+  claimBtn.disabled = quotaFull;
+
+  // 我的 bot 列表
+  const listBox = byId('account-bots-list');
+  if (bots.length === 0) {
+    renderEmpty(listBox, '名下还没有 bot。你可以在下方领一只新 bot，或认领已有的外来 bot。');
+  } else {
+    clearEl(listBox);
+    const ul = makeEl('ul', 'entry-list');
+    for (const bot of bots) {
+      const li = makeEl('li', 'entry-item bot-row');
+      const head = makeEl('div', 'entry-head');
+      const titleGroup = makeEl('div', 'bot-title-group');
+      titleGroup.appendChild(makeEl('strong', '', bot.name || bot.identity_id));
+      titleGroup.appendChild(makeEl('span', 'badge badge-muted', bot.source === 'claimed' ? '已认领' : '自助领取'));
+      const presenceCls = !bot.entered ? 'badge badge-muted' : bot.in_city || bot.in_transit ? 'badge badge-ok' : 'badge badge-muted';
+      const presenceText = !bot.entered ? '尚未入城' : bot.in_transit ? '在途中' : bot.in_city ? '在城' : '不在城';
+      titleGroup.appendChild(makeEl('span', presenceCls, presenceText));
+      if (!bot.key_active) {
+        titleGroup.appendChild(makeEl('span', 'badge badge-err', '密钥已失效'));
+      }
+      head.appendChild(titleGroup);
+      head.appendChild(makeEl('span', 'entry-meta', `${bot.identity_id} · 绑定于 ${fmtTime(bot.bound_at_ms)}`));
+      li.appendChild(head);
+
+      li.appendChild(makeEl('div', 'bot-status-line', bot.status_line || ''));
+
+      const actions = makeEl('div', 'form-actions');
+      const viewBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-primary btn-sm', '查看只读视图'));
+      viewBtn.type = 'button';
+      viewBtn.addEventListener('click', async () => {
+        state.selectedBotId = bot.identity_id;
+        state.notifyCursor = null;
+        showStatus(`正在加载 ${bot.name} 的只读视图…`);
+        await loadDashboard();
+        showStatus('');
+        byId('dashboard-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      actions.appendChild(viewBtn);
+
+      const resetBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-danger btn-sm', '重置密钥'));
+      resetBtn.type = 'button';
+      resetBtn.addEventListener('click', () => {
+        state.confirmingResetBotId = state.confirmingResetBotId === bot.identity_id ? null : bot.identity_id;
+        renderAccountOverview(data);
+      });
+      actions.appendChild(resetBtn);
+      li.appendChild(actions);
+
+      // 二次确认条（重置密钥）
+      if (state.confirmingResetBotId === bot.identity_id) {
+        const confirmBox = makeEl('div', 'notice-box reset-confirm-box');
+        confirmBox.appendChild(
+          makeEl(
+            'p',
+            'token-once-warn',
+            `确认重置「${bot.name}」（${bot.identity_id}）的 MCP 密钥？旧密钥以及该 bot 的密钥直登会话和只读令牌会立即失效，你的账号会话不受影响。`,
+          ),
+        );
+        const confirmActions = makeEl('div', 'form-actions');
+        const okBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-danger btn-sm', '确认立即重置'));
+        okBtn.type = 'button';
+        okBtn.addEventListener('click', async () => {
+          okBtn.disabled = true;
+          showError('');
+          showStatus('');
+          try {
+            const res = await apiJson(`/city/api/owner/account/bots/${encodeURIComponent(bot.identity_id)}/reset-key`, {
+              method: 'POST',
+              body: '{}',
+            });
+            if (!res.ok) {
+              if (res.status === 401) {
+                showLoginView();
+                return;
+              }
+              showError(String(res.data.message || '重置密钥失败。'));
+              return;
+            }
+            state.confirmingResetBotId = null;
+            showIssuedKeyCard(res.data, `「${bot.name}」的新密钥已生成（仅显示一次）`);
+            showStatus('密钥已重置，请立即复制保存新密钥。');
+            await loadAccountOverview();
+            if (state.selectedBotId === bot.identity_id) {
+              await loadDashboard();
+            }
+          } finally {
+            okBtn.disabled = false;
+          }
+        });
+        const cancelBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-secondary btn-sm', '取消'));
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => {
+          state.confirmingResetBotId = null;
+          renderAccountOverview(data);
+        });
+        confirmActions.appendChild(okBtn);
+        confirmActions.appendChild(cancelBtn);
+        confirmBox.appendChild(confirmActions);
+        li.appendChild(confirmBox);
+      }
+
+      ul.appendChild(li);
+    }
+    listBox.appendChild(ul);
+  }
+
+  // 邀请码与奖励
+  byId('my-referral-code').textContent = String(referrals.code || account.referral_code || '');
+  const refCount = Number(referrals.referred_count ?? 0);
+  byId('referral-stats-text').textContent = `已邀请 ${refCount} 位好友注册`;
+  const badgesBox = byId('referral-badges-box');
+  clearEl(badgesBox);
+  const badges = /** @type {AccountBadge[]} */ (Array.isArray(referrals.badges) ? referrals.badges : []);
+  if (badges.length === 0) {
+    badgesBox.appendChild(makeEl('span', 'field-hint', '暂未获得徽章（通过邀请码互绑且非同 IP 同天注册即可获得「引路人」徽章）。'));
+  } else {
+    for (const b of badges) {
+      badgesBox.appendChild(makeEl('span', 'badge badge-ok', `徽章：${b.title}`));
+    }
+  }
+}
+
+async function loadAccountOverview() {
+  showError('');
+  const res = await apiJson('/city/api/owner/account/me');
+  if (!res.ok) {
+    if (res.status === 401) {
+      showLoginView();
+      return;
+    }
+    showError(String(res.data.message || '读取主人账号信息失败。'));
+    return;
+  }
+  renderAccountOverview(res.data);
+}
+
+/**
+ * 切换三入口标签页（账号登录 / 注册新账号 / 密钥直登）。
+ * @param {'account-login' | 'account-register' | 'key-login'} active
+ */
+function activateEntryTab(active) {
+  const defs = /** @type {const} */ ([
+    { id: 'account-login', tab: 'tab-account-login', panel: 'panel-account-login' },
+    { id: 'account-register', tab: 'tab-account-register', panel: 'panel-account-register' },
+    { id: 'key-login', tab: 'tab-key-login', panel: 'panel-key-login' },
+  ]);
+  for (const d of defs) {
+    const tabEl = maybeById(d.tab);
+    const panelEl = maybeById(d.panel);
+    const on = d.id === active;
+    if (tabEl) {
+      tabEl.classList.toggle('is-active', on);
+      tabEl.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+    if (panelEl) {
+      panelEl.hidden = !on;
+    }
+  }
+  showError('');
+  showStatus('');
+}
+
+function bindAccountUiHandlers() {
+  const tabLogin = maybeById('tab-account-login');
+  const tabRegister = maybeById('tab-account-register');
+  const tabKey = maybeById('tab-key-login');
+  tabLogin?.addEventListener('click', () => activateEntryTab('account-login'));
+  tabRegister?.addEventListener('click', () => activateEntryTab('account-register'));
+  tabKey?.addEventListener('click', () => activateEntryTab('key-login'));
+
+  // 账号登录
+  const acctLoginForm = /** @type {HTMLFormElement | null} */ (maybeById('account-login-form'));
+  acctLoginForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    showError('');
+    showStatus('');
+    const userInput = /** @type {HTMLInputElement} */ (byId('acct-login-username'));
+    const passInput = /** @type {HTMLInputElement} */ (byId('acct-login-password'));
+    const submitBtn = /** @type {HTMLButtonElement} */ (byId('acct-login-submit-btn'));
+    const username = userInput.value.trim();
+    const password = passInput.value;
+    passInput.value = '';
+    if (!username || !password) {
+      showError('请输入用户名和密码。');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const res = await apiJson('/city/api/owner/account/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        showError(String(res.data.message || '登录失败。'));
+        return;
+      }
+      state.authMode = 'account';
+      state.selectedBotId = null;
+      byId('dashboard-section').hidden = true;
+      await loadAccountOverview();
+      showStatus('');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // 注册新账号
+  const acctRegForm = /** @type {HTMLFormElement | null} */ (maybeById('account-register-form'));
+  acctRegForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    showError('');
+    showStatus('');
+    const userInput = /** @type {HTMLInputElement} */ (byId('acct-reg-username'));
+    const passInput = /** @type {HTMLInputElement} */ (byId('acct-reg-password'));
+    const confirmInput = /** @type {HTMLInputElement} */ (byId('acct-reg-confirm'));
+    const refInput = /** @type {HTMLInputElement} */ (byId('acct-reg-referral'));
+    const submitBtn = /** @type {HTMLButtonElement} */ (byId('acct-reg-submit-btn'));
+    const username = userInput.value;
+    const password = passInput.value;
+    const confirmPassword = confirmInput.value;
+    const referralCode = refInput.value.trim();
+    passInput.value = '';
+    confirmInput.value = '';
+    if (!username || !password || !confirmPassword) {
+      showError('请填写用户名、密码和确认密码。');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const res = await apiJson('/city/api/owner/account/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username,
+          password,
+          confirm_password: confirmPassword,
+          ...(referralCode ? { referral_code: referralCode } : {}),
+        }),
+      });
+      if (!res.ok) {
+        showError(String(res.data.message || '注册失败。'));
+        return;
+      }
+      refInput.value = '';
+      state.authMode = 'account';
+      state.selectedBotId = null;
+      byId('dashboard-section').hidden = true;
+      await loadAccountOverview();
+      const gotBadge = Boolean(res.data.referral && res.data.referral.reward_granted);
+      showStatus(gotBadge ? '注册成功，已获得「引路人」徽章！' : '注册成功，欢迎来到晴空都主人页。');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // 领一只新 bot
+  const issueBotForm = /** @type {HTMLFormElement | null} */ (maybeById('issue-bot-form'));
+  issueBotForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    showError('');
+    showStatus('');
+    const nameInput = /** @type {HTMLInputElement} */ (byId('issue-bot-name'));
+    const bioInput = /** @type {HTMLInputElement} */ (byId('issue-bot-bio'));
+    const submitBtn = /** @type {HTMLButtonElement} */ (byId('issue-bot-submit-btn'));
+    const name = nameInput.value.trim();
+    const bio = bioInput.value.trim();
+    if (!name) {
+      showError('请填写 bot 的名字（2–20 个字）。');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const res = await apiJson('/city/api/owner/account/bots', {
+        method: 'POST',
+        body: JSON.stringify({ name, ...(bio ? { bio } : {}) }),
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          showLoginView();
+          return;
+        }
+        showError(String(res.data.message || '领取新 bot 失败。'));
+        return;
+      }
+      nameInput.value = '';
+      bioInput.value = '';
+      showIssuedKeyCard(res.data, '新 bot 密钥已生成（仅显示一次）');
+      showStatus('已领取新 bot，请马上复制保存密钥！');
+      await loadAccountOverview();
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // 认领已有 bot
+  const claimBotForm = /** @type {HTMLFormElement | null} */ (maybeById('claim-bot-form'));
+  claimBotForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    showError('');
+    showStatus('');
+    const keyInput = /** @type {HTMLInputElement} */ (byId('claim-bot-key'));
+    const submitBtn = /** @type {HTMLButtonElement} */ (byId('claim-bot-submit-btn'));
+    const key = keyInput.value.trim();
+    keyInput.value = '';
+    if (!key) {
+      showError('请粘贴要认领的外来 bot MCP 密钥。');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const res = await apiJson('/city/api/owner/account/bots/claim', {
+        method: 'POST',
+        body: JSON.stringify({ key }),
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          showError(String(res.data.message || '密钥无效或会话已过期。'));
+          return;
+        }
+        showError(String(res.data.message || '认领失败。'));
+        return;
+      }
+      await loadAccountOverview();
+      showStatus(`已成功认领「${res.data.bot?.name || ''}」。`);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // 改密码（常规与强制改密共用同一后端接口）
+  /**
+   * @param {string} formId
+   * @param {string} oldId
+   * @param {string} newId
+   * @param {string} confirmId
+   * @param {string} btnId
+   */
+  const wirePasswordForm = (formId, oldId, newId, confirmId, btnId) => {
+    const form = /** @type {HTMLFormElement | null} */ (maybeById(formId));
+    form?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      showError('');
+      showStatus('');
+      const oldInput = /** @type {HTMLInputElement} */ (byId(oldId));
+      const newInput = /** @type {HTMLInputElement} */ (byId(newId));
+      const confirmInput = /** @type {HTMLInputElement} */ (byId(confirmId));
+      const submitBtn = /** @type {HTMLButtonElement} */ (byId(btnId));
+      const oldPassword = oldInput.value;
+      const newPassword = newInput.value;
+      const confirmPassword = confirmInput.value;
+      oldInput.value = '';
+      newInput.value = '';
+      confirmInput.value = '';
+      if (!oldPassword || !newPassword || !confirmPassword) {
+        showError('请填写当前密码、新密码和确认密码。');
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        const res = await apiJson('/city/api/owner/account/password', {
+          method: 'POST',
+          body: JSON.stringify({
+            old_password: oldPassword,
+            new_password: newPassword,
+            confirm_password: confirmPassword,
+          }),
+        });
+        if (!res.ok) {
+          if (res.status === 401 && res.data.reason === 'owner_session_expired') {
+            showLoginView();
+            return;
+          }
+          showError(String(res.data.message || '修改密码失败。'));
+          return;
+        }
+        await loadAccountOverview();
+        showStatus('密码已更新，本账号在其他设备上的登录会话已全部失效。');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  };
+  wirePasswordForm('change-password-form', 'cp-old-password', 'cp-new-password', 'cp-confirm-password', 'cp-submit-btn');
+  wirePasswordForm(
+    'force-password-form',
+    'force-old-password',
+    'force-new-password',
+    'force-confirm-password',
+    'force-password-submit-btn',
+  );
+
+  // 复制我的邀请码
+  maybeById('copy-referral-btn')?.addEventListener('click', async () => {
+    const code = byId('my-referral-code').textContent || '';
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      showStatus('已复制你的邀请码。');
+    } catch {
+      showError('浏览器不允许自动复制，请手动选中复制。');
+    }
+  });
+
+  // 复制 / 关闭一次性密钥卡片
+  maybeById('issued-key-copy-btn')?.addEventListener('click', async () => {
+    const val = byId('issued-key-value').textContent || '';
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showStatus('已复制 MCP 密钥。');
+    } catch {
+      showError('浏览器不允许自动复制，请手动选中复制。');
+    }
+  });
+  maybeById('issued-key-dismiss-btn')?.addEventListener('click', () => {
+    hideIssuedKeyCard();
+  });
+
+  // 返回我的 bot 列表
+  maybeById('back-to-account-btn')?.addEventListener('click', () => {
+    state.selectedBotId = null;
+    state.notifyCursor = null;
+    byId('dashboard-section').hidden = true;
+    byId('token-once-box').hidden = true;
+    byId('token-once-value').textContent = '';
+    byId('account-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
+
 async function init() {
+  state.hasAccountUi = Boolean(maybeById('account-section'));
+  if (state.hasAccountUi) {
+    bindAccountUiHandlers();
+  }
+
   const loginForm = /** @type {HTMLFormElement} */ (byId('login-form'));
   const keyInput = /** @type {HTMLInputElement} */ (byId('key-input'));
   const loginBtn = /** @type {HTMLButtonElement} */ (byId('login-submit-btn'));
@@ -539,6 +1123,10 @@ async function init() {
         showError(String(res.data.message || '登录失败，请检查密钥。'));
         return;
       }
+      state.authMode = 'key';
+      state.selectedBotId = null;
+      const acctSec = maybeById('account-section');
+      if (acctSec) acctSec.hidden = true;
       showStatus('已登录，正在加载你的 bot 状态…');
       await loadDashboard();
       showStatus('');
@@ -549,7 +1137,12 @@ async function init() {
 
   byId('refresh-btn').addEventListener('click', async () => {
     showStatus('正在刷新…');
-    await loadDashboard();
+    if (state.authMode === 'account') {
+      await loadAccountOverview();
+      if (state.selectedBotId) await loadDashboard();
+    } else {
+      await loadDashboard();
+    }
     showStatus('已刷新。');
   });
 
@@ -568,7 +1161,7 @@ async function init() {
   byId('token-issue-btn').addEventListener('click', async () => {
     showError('');
     showStatus('');
-    const res = await apiJson('/city/api/owner/token', { method: 'POST', body: '{}' });
+    const res = await apiJson(`${currentBotApiBase()}/token`, { method: 'POST', body: '{}' });
     if (!res.ok) {
       if (res.status === 401) {
         showLoginView();
@@ -597,7 +1190,7 @@ async function init() {
   byId('token-revoke-btn').addEventListener('click', async () => {
     showError('');
     showStatus('');
-    const res = await apiJson('/city/api/owner/token', { method: 'DELETE' });
+    const res = await apiJson(`${currentBotApiBase()}/token`, { method: 'DELETE' });
     if (!res.ok) {
       if (res.status === 401) {
         showLoginView();
@@ -614,7 +1207,13 @@ async function init() {
 
   const sess = await apiJson('/city/api/owner/session');
   if (sess.ok && sess.data.logged_in) {
-    await loadDashboard();
+    if (sess.data.auth_mode === 'account' && state.hasAccountUi) {
+      state.authMode = 'account';
+      await loadAccountOverview();
+    } else {
+      state.authMode = 'key';
+      await loadDashboard();
+    }
   } else {
     showLoginView();
   }

@@ -1249,6 +1249,9 @@ export function installActions(c: CityService): void {
       c.db.run('DELETE FROM owner_tokens WHERE revoked_at IS NOT NULL AND revoked_at <= ?', now - 7 * 86_400_000);
       c.db.run('DELETE FROM owner_action_log WHERE at <= ?', now - c.params.eventRetentionMs);
     }
+    if (c.ownerAccountsSchemaReady) {
+      c.db.run('DELETE FROM owner_account_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
+    }
     const cut = now - c.params.eventRetentionMs;
     for (const row of c.db.all<{ resident_id: string; cut: number }>('SELECT resident_id, MAX(cursor) AS cut FROM resident_events WHERE created_at <= ? GROUP BY resident_id', cut)) {
       c.db.run('DELETE FROM resident_events WHERE resident_id = ? AND cursor <= ?', row.resident_id, row.cut);

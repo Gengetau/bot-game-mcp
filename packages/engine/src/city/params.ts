@@ -95,6 +95,8 @@ export const cityParamsSchema = z.object({
   ownerPageEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 主人账号开关（供测试/参数覆盖；生产配置以 city.ownerAccounts.enabled 为准，须同时开启 ownerPage 才生效，默认关） */
+  ownerAccountsEnabled: z.boolean().default(false),
   /** 邀请码自助换密钥及新居民 24 小时锁/日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */
   invitesEnabled: z.boolean().default(false),
   /** 新外来居民跨居民转出高价物品/现金的冷却时长（毫秒），默认 24 小时（V2-PLAN §4.5 ①） */

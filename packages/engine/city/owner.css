@@ -422,3 +422,67 @@ pre {
   overflow-x: auto;
   margin: 0.35rem 0;
 }
+
+.entry-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.6rem;
+}
+
+.tab-btn {
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.tab-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.tab-panel {
+  margin-top: 0.25rem;
+}
+
+.bot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.bot-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.bot-status-line {
+  font-size: 0.92rem;
+}
+
+.reset-confirm-box {
+  margin-top: 0.4rem;
+}
+
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+}
+
+.token-once-card {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
