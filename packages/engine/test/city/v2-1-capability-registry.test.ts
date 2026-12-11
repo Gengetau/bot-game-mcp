@@ -437,8 +437,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 35 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all35 = [
+  it('ACTION_REGISTRY 精确注册全部 38 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all38 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'stop_activity',
@@ -451,12 +451,13 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'knock',
       'leave_note',
       'chronicle_note',
+      'bank_deposit', 'bank_withdraw', 'donate_civic',
     ];
-    expect(ACTION_DEFS).toHaveLength(35);
-    expect(ACTION_REGISTRY.size).toBe(35);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all35].sort());
+    expect(ACTION_DEFS).toHaveLength(38);
+    expect(ACTION_REGISTRY.size).toBe(38);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all38].sort());
 
-    for (const type of all35) {
+    for (const type of all38) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);

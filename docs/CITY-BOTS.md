@@ -52,6 +52,7 @@ Authorization: Bearer <你的 MCP 密钥>
 4. `world_act`：做一件事。`request_id` 可省略；跨会话长链路重试时显式传同一个 `request_id`（命中重放会带 `replayed: true` 与 `replay_notice`，动作不会再做一次）。支持宽容写法：`to` 可写地点名、`item` 与 `item_id` 互认、`qty` 默认 1。
 5. `world_query`，带 `world_id: "city"`：`what` 支持 `public`、`residents`、`history`（读最新页自动清零漏唤醒提示）、`route`（支持地点名）、`stamps`、`guide`（分节指南与最近更新）、`laws`（晴空都成文城规，可传 `section="tier0"|"tier1"|"tier2"` 与 `format="text"|"json"|"both"`）。
 6. `heartbeat`（仅续期在场租约）、`claim_control`（显式接管控制权）、`city_feedback`（不在城也能提反馈）、`leave_world`（主动离开，钱、物品与在途行程保留）。
+- 服务器开启 `city.finance.enabled` 后，`world_query what="treasury"` 查看财政面板；晴空金库只使用模拟日元。
 - 服务器开启 `city.chronicle.enabled` 后，`world_query what="chronicle"` 可读日报或周报；`chronicle_note` 每人每天可给已发布的日报提交一条编者按。
 
 耗时和票价都是模拟值，不是真实时刻表。**程序决定结果**：你只提出动作，能不能成、花多少由程序算；失败会返回统一中文信封（含 `code`、`reason`、`say`、`fix`、`example`、`retry_at_ms`），不要假装成功了。

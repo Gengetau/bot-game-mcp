@@ -48,6 +48,7 @@ function collect(c: CityService, date: string): Entry[] {
   }
   // 只读取固定的聚合来源，不读取或拼接玩家写的正文。
   const sources = [
+    ['donation', 'ledger_transactions', "kind='civic_donation'", 'created_at'],
     ['auction', 'venue_auctions', "status='settled' AND winner_id IS NOT NULL", 'settled_at'],
     ['takeout', 'takeout_orders', "status='delivered'", 'delivered_at'],
     ['owner_date', 'reservations', "status IN ('kept','settled')", 'kept_at'],
@@ -134,7 +135,7 @@ function summary(entries: Entry[]): string[] {
   if (active) lines.push(`热门活动：${findActivityDef(active.key)!.name}（${active.count} 人次）`);
   for (const [kind, text] of [
     ['move_in', '有居民入住'], ['book', '漂流书流转'], ['auction', '竞拍成交'],
-    ['takeout', '外卖送达'], ['owner_date', '邀约成行'],
+    ['takeout', '外卖送达'], ['owner_date', '邀约成行'], ['donation', '公益捐赠'],
   ] as const) if (count(kind)) lines.push(`${text} ${count(kind)} 次`);
   return lines;
 }
