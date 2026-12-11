@@ -70,6 +70,7 @@ export * from './feedback.js';
 export * from './housing.js';
 export * from './housing-door.js';
 export * from './join.js';
+export * from './law-cases.js';
 export * from './laws.js';
 export * from './ledger.js';
 export * from './mappings.js';

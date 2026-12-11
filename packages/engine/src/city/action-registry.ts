@@ -55,6 +55,7 @@ import {
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import { preflightLawReport, recordLawCase, type LawReportInput } from './law-cases.js';
 import {
   activeResidenceOf,
   executeExternalGoHome,
@@ -251,6 +252,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'file_report',
   'go_home',
   'move_in',
   'move_home',
@@ -327,6 +329,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
       return false;
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
+    if (x === 'file_report' && !c.lawEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -2221,6 +2224,61 @@ const chronicleNoteDef: ActionDef<{ text: unknown }> = {
   execute: (c, who, input) => writeChronicleNote(c.city, who.resident_id, input.text, c.at),
 };
 
+// 15b. file_report（律法举报与证据快照：全局动作，不设 needs，受 city.law.enabled 开关门控）
+const fileReportDef: ActionDef<LawReportInput> = {
+  type: 'file_report',
+  audience: 'both',
+  enabled: (c) => c.lawEffective,
+  doc: docFor('file_report', {
+    summary: '举报城内公开违规内容或账本分录并在同一事务内冻结证据快照。',
+    example: {
+      type: 'file_report',
+      target_kind: 'chat_message',
+      target_id: '12',
+      reason_code: 'ART-201',
+      reason_text: '反复刷屏干扰对话',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        target_kind: raw.target_kind,
+        target_id: raw.target_id,
+        reason_code: raw.reason_code,
+        reason_text: raw.reason_text,
+        entry_index: raw.entry_index,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input) return [];
+    const issue = preflightLawReport(
+      c.city,
+      { reporter: who.resident_id, viewerResident: who, isAdmin: false },
+      input,
+      c.at,
+    );
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return {
+      ...recordLawCase(
+        c.city,
+        { reporter: who.resident_id, viewerResident: who, isAdmin: false },
+        input,
+        c.at,
+      ),
+    };
+  },
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -3285,6 +3343,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  fileReportDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3409,6 +3468,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   stamp_station: '盖站章',
   leave_trace: '留下痕迹',
   update_profile: '改名片',
+  file_report: '举报违规',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',

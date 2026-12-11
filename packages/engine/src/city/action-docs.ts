@@ -159,6 +159,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' },
   },
   {
+    type: 'file_report',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '举报违规并冻结证据',
+    summary: '举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。',
+    example: { type: 'file_report', target_kind: 'chat_message', target_id: '12', reason_code: 'ART-201', reason_text: '反复刷屏干扰对话' },
+    enabled: (p) => p.lawEnabled,
+  },
+  {
     type: 'do',
     audience: 'both',
     group: '持久活动',
@@ -386,6 +395,8 @@ export function effectiveDocParams(c: {
   invitesEnabled?: boolean;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
+  lawEnabled?: boolean;
+  lawEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -396,6 +407,7 @@ export function effectiveDocParams(c: {
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
+    lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
   };
 }
 

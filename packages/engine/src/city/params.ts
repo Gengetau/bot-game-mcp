@@ -133,6 +133,10 @@ export const cityParamsSchema = z.object({
   doorNoteHomeDaily: z.number().int().min(1).default(10),
   doorNoteHouseDaily: z.number().int().min(1).default(20),
   doorNoteMaxBoard: z.number().int().min(1).default(50),
+  /** 律法举报与证据快照开关（供测试/参数覆盖；生产配置以 city.law.enabled 为准，默认关） */
+  lawEnabled: z.boolean().default(false),
+  /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
+  lawReportDailyLimit: z.number().int().min(1).default(10),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;
