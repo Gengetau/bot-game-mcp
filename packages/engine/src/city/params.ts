@@ -93,8 +93,13 @@ export const cityParamsSchema = z.object({
   wave1SkyportPierEnabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
+  /** 律法 A3 官方签名市政公告开关（供测试/参数覆盖；生产配置以 city.notices.enabled 为准，默认关） */
+  noticesEnabled: z.boolean().default(false),
+  chronicleEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 主人账号开关（供测试/参数覆盖；生产配置以 city.ownerAccounts.enabled 为准，须同时开启 ownerPage 才生效，默认关） */
+  ownerAccountsEnabled: z.boolean().default(false),
   /** 邀请码自助换密钥及日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */
   invitesEnabled: z.boolean().default(false),
   /** 管理员手发密钥与邀请码进城使用相同的冷却期。 */
@@ -130,6 +135,10 @@ export const cityParamsSchema = z.object({
   doorNoteHomeDaily: z.number().int().min(1).default(10),
   doorNoteHouseDaily: z.number().int().min(1).default(20),
   doorNoteMaxBoard: z.number().int().min(1).default(50),
+  /** 律法举报与证据快照开关（供测试/参数覆盖；生产配置以 city.law.enabled 为准，默认关） */
+  lawEnabled: z.boolean().default(false),
+  /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
+  lawReportDailyLimit: z.number().int().min(1).default(10),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;
@@ -144,7 +153,7 @@ export function transferRulesText(p: CityParams): string {
   const lock = p.transferLock24hEnabled
     ? `新居民流转保护：进城未满 ${Math.round(p.newResidentLockMs / 3_600_000)} 小时，外来居民不能转出现金或原价 ≥ ${yen(p.newResidentLockMinItemYen)} 的物品。`
     : '';
-  const daily = p.invitesEnabled
+  const daily = (p.invitesEnabled || p.ownerAccountsEnabled)
     ? `每天（JST）外来居民对人转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${yen(p.externalTransferInDailyYen)}。`
     : '';
   return lock + daily;

@@ -1080,6 +1080,9 @@
           "$ref": "#/$defs/ActionFeedback"
         },
         {
+          "$ref": "#/$defs/ActionFileReport"
+        },
+        {
           "$ref": "#/$defs/ActionDo"
         },
         {
@@ -1741,6 +1744,64 @@
         "type",
         "text"
       ]
+    },
+    "ActionFileReport": {
+      "description": "举报公开违规内容或账本分录并在同一事务内深拷贝冻结证据快照（受 city.law.enabled 开关门控；同人同目标去重，每人每日默认最多 10 次）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "file_report"
+        },
+        "target_kind": {
+          "enum": [
+            "chat_message",
+            "place_trace",
+            "door_note",
+            "doorplate",
+            "flyleaf",
+            "book_title",
+            "bio",
+            "ledger_entry"
+          ]
+        },
+        "target_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        },
+        "reason_code": {
+          "enum": [
+            "ART-201",
+            "ART-202",
+            "ART-203",
+            "ART-204",
+            "ART-205",
+            "other"
+          ]
+        },
+        "reason_text": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "entry_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "target_kind",
+        "target_id"
+      ],
+      "additionalProperties": false
     },
     "ActionDo": {
       "description": "城市活动（V2.3 持久活动按 ActivityDef 编号如 kissa:watch-street / hiyoriyu:soak 发起并到点写 activity_finish；旧版或关开关时沿用桥上一次性活动如 onsen / reading / pray / stroll 写 activity_done）。",
@@ -5467,7 +5528,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆。",
       "type": "object",
       "properties": {
         "seq": {
@@ -5716,6 +5777,163 @@
         "excerpt",
         "body",
         "untrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxOfficialNoticeRef": {
+      "description": "官方签名市政公告摘要引用（用于吊销事件里的 superseded_by）。",
+      "type": "object",
+      "properties": {
+        "notice_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "law",
+            "disaster",
+            "fund_report",
+            "rumor_correction",
+            "enforcement",
+            "civic_result"
+          ]
+        },
+        "kind_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "authority": {
+          "const": "municipal"
+        },
+        "issued_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        }
+      },
+      "required": [
+        "notice_id",
+        "kind",
+        "kind_label",
+        "title",
+        "body",
+        "authority",
+        "issued_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxOfficialNoticePayload": {
+      "description": "house_inbox kind='official_notice' 载荷：官方签名市政公告发布与吊销事件（供小屋内核按 notice_id / revoked / superseded_by 同步作废或更新记忆）。",
+      "type": "object",
+      "properties": {
+        "notice_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "law",
+            "disaster",
+            "fund_report",
+            "rumor_correction",
+            "enforcement",
+            "civic_result"
+          ]
+        },
+        "kind_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "authority": {
+          "const": "municipal"
+        },
+        "issued_by": {
+          "type": "string",
+          "enum": [
+            "admin",
+            "engine"
+          ]
+        },
+        "issued_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "revoked_at_ms": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TimeMs"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supersedes_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "superseded_by_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "superseded_by": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HouseInboxOfficialNoticeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revoke_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "notice_id",
+        "kind",
+        "kind_label",
+        "title",
+        "body",
+        "authority",
+        "issued_by",
+        "issued_at_ms",
+        "revoked",
+        "revoked_at_ms",
+        "supersedes_id",
+        "superseded_by_id",
+        "superseded_by",
+        "revoke_reason"
       ],
       "additionalProperties": false
     },

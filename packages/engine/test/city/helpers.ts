@@ -60,7 +60,12 @@ export interface CityTestOpts {
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
   ownerPage?: CityOptions['ownerPage'];
+  ownerAccounts?: CityOptions['ownerAccounts'];
+  notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
+  law?: CityOptions['law'];
+  venue?: CityOptions['venue'];
+  buffs?: boolean;
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -167,6 +172,16 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitOwnerPage =
     opts.ownerPage !== undefined ||
     (opts.params !== undefined && 'ownerPageEnabled' in opts.params);
+  const envNotices =
+    process.env.BOTGAME_CITY_NOTICES === '1' || process.env.BOTGAME_CITY_NOTICES === 'true';
+  const hasExplicitNotices =
+    opts.notices !== undefined ||
+    (opts.params !== undefined && 'noticesEnabled' in opts.params);
+  const envLaw =
+    process.env.BOTGAME_CITY_LAW === '1' || process.env.BOTGAME_CITY_LAW === 'true';
+  const hasExplicitLaw =
+    opts.law !== undefined ||
+    (opts.params !== undefined && 'lawEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -213,7 +228,20 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitOwnerPage && envOwnerPage
         ? { ownerPage: { enabled: true } }
         : {}),
+    ...(opts.ownerAccounts ? { ownerAccounts: opts.ownerAccounts } : {}),
+    ...(opts.notices
+      ? { notices: opts.notices }
+      : !hasExplicitNotices && envNotices
+        ? { notices: { enabled: true } }
+        : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
+    ...(opts.law
+      ? { law: opts.law }
+      : !hasExplicitLaw && envLaw
+        ? { law: { enabled: true } }
+        : {}),
+    ...(opts.venue ? { venue: opts.venue } : {}),
+    ...(opts.buffs !== undefined ? { buffs: opts.buffs } : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);

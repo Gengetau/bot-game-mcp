@@ -21,6 +21,7 @@ import {
 } from './catalog.js';
 import { cityPrecondition } from './errors.js';
 import type { CityResident, CityService } from './service.js';
+import { useBuffHint } from './buffs.js';
 
 export interface StampSummary {
   collected: number;
@@ -163,10 +164,12 @@ export function stampAtStation(
       at,
     );
   }
+  const hint = newlyStamped ? useBuffHint(c, r.resident_id, at) : undefined;
   const summary = stampSummary(c, r.resident_id, placeId);
   return {
     status: 'completed',
     newly_stamped: newlyStamped,
+    ...(hint ? { buff_hint: hint } : {}),
     stamp: {
       stamp_id: spec.stampId,
       station_id: spec.stationId,

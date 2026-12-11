@@ -463,6 +463,12 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
         adminKeys: config.auth.adminKeys,
         revokeIssued: (id) => auth.revokeResidentKey(id),
         ownerAuth: auth,
+        ownerAccounts: {
+          auth: rt.auth,
+          inviteStore: rt.invites,
+          maxDailyNewIdentities: config.city.invites.maxDailyRedemptions,
+          inviteReservedNames: config.city.invites.reservedNames,
+        },
         admissionList: config.city.allowedAgents !== undefined,
         mcpPublicUrl: config.city.mcpPublicUrl,
         dedicatedMcp: config.city.dedicatedMcp,
@@ -474,6 +480,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
           auth: rt.auth,
           config: config.city.invites,
           ownerPageEnabled: config.city.ownerPage.enabled,
+          ownerAccountsEnabled: rt.city.ownerAccountsEffective,
         },
       })
     : () => undefined;

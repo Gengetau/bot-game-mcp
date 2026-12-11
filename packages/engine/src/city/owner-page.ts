@@ -70,6 +70,19 @@ export type OwnerNotifyKind = (typeof OWNER_NOTIFY_KINDS)[number];
 export interface OwnerKeyVerifier {
   verifyBotKey(key: string | undefined | null): VerifiedBotKey | null;
   verifyActiveBotKey(identityId: string, predicate: (activeKey: string) => boolean): VerifiedBotKey | null;
+  deriveActiveBotKeyFingerprint?(
+    identityId: string,
+    derive: (activeKey: string) => string,
+  ): { verified: VerifiedBotKey; fingerprint: string } | null;
+  getIssuedKeyMeta?(identityId: string): {
+    id: string;
+    name: string;
+    owner?: string;
+    scope?: 'all' | 'city';
+    bio?: string;
+    issuedBy: string;
+    issuedAt: number;
+  } | null;
 }
 
 export interface OwnerAuthContext {
@@ -868,6 +881,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
       recent_chat: [],
       missed_wakes: 0,
       stamps: null,
+      ...(c.lawEffective ? { law_enabled: true } : {}),
     };
   }
   const held = heldItems(c, r.resident_id).map((i) => formatHeldItemSummary(i, r));
@@ -943,6 +957,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     recent_chat: recentChat,
     missed_wakes: readMissedWakesReadOnly(c, r.resident_id),
     stamps: stampBookView(c, r.resident_id),
+    ...(c.lawEffective ? { law_enabled: true } : {}),
   };
 }
 
