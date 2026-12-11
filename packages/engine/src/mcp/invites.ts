@@ -12,7 +12,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { BotGameConfig } from '../config.js';
-import { hasPromptInjection } from '../city/text-guard.js';
+import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from '../city/text-guard.js';
 import { GameError } from '../core/errors.js';
 import { sanitizeUserText } from '../core/text.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
@@ -734,6 +734,9 @@ export function validateInviteBotName(
   if (len < 2 || len > 20) {
     return { ok: false, reason: 'bad_name', message: 'bot 的名字需要 2 到 20 个字（去掉首尾空白和控制字符后计算）。' };
   }
+  if (hasOfficialNoticeForgery(name)) {
+    return { ok: false, reason: 'bad_name', message: 'bot 的名字不能伪造官方市政公告格式。' };
+  }
   const rk = reservedKey(name);
   for (const r of opts.reservedNames) {
     const cleaned = stripControlChars(r);
@@ -765,8 +768,8 @@ export function validateInviteBio(raw: unknown): BioValidationResult {
   if ([...bio].length > 80) {
     return { ok: false, reason: 'bad_bio', message: '一句话简介最多 80 个字。' };
   }
-  if (bio && hasPromptInjection(bio)) {
-    return { ok: false, reason: 'bad_bio', message: '简介包含不允许的符号或指令定界符。' };
+  if (bio && hasForbiddenPlayerText(bio)) {
+    return { ok: false, reason: 'bad_bio', message: '简介包含不允许的符号、指令定界符或伪造市政公告格式。' };
   }
   return { ok: true, bio };
 }

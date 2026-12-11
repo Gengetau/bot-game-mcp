@@ -73,6 +73,7 @@ export * from './join.js';
 export * from './laws.js';
 export * from './ledger.js';
 export * from './mappings.js';
+export * from './notices.js';
 export * from './owner-accounts.js';
 export * from './owner-dates.js';
 export * from './owner-page.js';

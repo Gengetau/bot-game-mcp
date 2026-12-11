@@ -381,6 +381,8 @@ export function effectiveDocParams(c: {
   activitiesEnabled?: boolean;
   activitiesEffective?: boolean;
   chronicleEffective?: boolean;
+  noticesEnabled?: boolean;
+  noticesEffective?: boolean;
   invitesEnabled?: boolean;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
@@ -391,6 +393,7 @@ export function effectiveDocParams(c: {
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
+    noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
   };
@@ -519,6 +522,9 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
       ? '、`homes`（查看开放住宅区与空房，哪都能查）'
       : '';
   const chronicleQueryHint = params.chronicleEnabled ? '、`chronicle`（日报/周报，可传 date、kind）' : '';
+  const noticesQueryHint = params.noticesEnabled
+    ? '、`notices`（官方签名市政公告与近 7 天已作废吊销记录）'
+    : '';
   const sections: CityGuideSection[] = [
     {
       id: 'rules',
@@ -540,7 +546,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${noticesQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },

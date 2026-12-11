@@ -53,7 +53,7 @@ import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
-import { hasPromptInjection } from './text-guard.js';
+import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { doLeaveTrace, pruneTraces } from './traces.js';
 import {
@@ -187,7 +187,7 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   const text = sanitizeSingleLineText(sanitizeUserText(str(a.text)));
   if (!text) throw cityBadRequest('要说的话不能是空的。', 'text_empty');
   if ([...text].length > c.params.chatMaxChars) throw cityBadRequest(`一句话最多 ${c.params.chatMaxChars} 个字。`, 'text_too_long');
-  if (hasPromptInjection(text)) throw cityBadRequest('发言内容包含不允许的符号或指令定界符。', 'forbidden_content');
+  if (hasForbiddenPlayerText(text)) throw cityBadRequest('发言内容包含不允许的符号、指令定界符或伪造市政公告格式。', 'forbidden_content');
   rateCheck(c, subject, 'chat', c.params.chatPerMinute, 60_000, at, 'chat', '说话太密了，歇一会儿再说。');
   rateNote(c, subject, 'chat', at);
   // 听众在说话的这一刻定下：同一个地点里在场的人。之后来的人听不到
