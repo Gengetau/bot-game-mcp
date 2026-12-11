@@ -98,6 +98,7 @@ import {
 } from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
+import { selfBuffs } from './buffs.js';
 import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
@@ -1127,6 +1128,7 @@ export function selfView(
   const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now)).length : 0;
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
+  const buffs = selfBuffs(c, r.resident_id, now);
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1210,6 +1212,7 @@ export function selfView(
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
+      ...(buffs.length ? { buffs } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
@@ -1488,6 +1491,8 @@ export function enforceSelfViewBudget(
   }
 
   delete out.note;
+  if (bytes(out) <= maxBytes) return out;
+  delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
 
   // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB

@@ -264,8 +264,8 @@ export function checkCrossResidentTransfer(
   c: CityService,
   input: CrossResidentTransferCheckInput,
 ): TransferGuardIssue | null {
-  // 开关关闭时完全不生效，行为与既有一致
-  if (!c.invitesEnabled) return null;
+  // 开关关闭时完全不生效，行为与既有一致；邀请码或主人账号任一开启时对新外来居民流转启用保护
+  if (!c.invitesEnabled && !c.ownerAccountsEffective) return null;
   // 小屋室友与非外部居民不受转出限制
   if (input.from.origin !== 'external') return null;
 

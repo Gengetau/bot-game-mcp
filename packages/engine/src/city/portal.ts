@@ -510,7 +510,13 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
 
   // b 块：与 /city/connect 同一份事实生成；joinHowTo 纯文本转义
   const rawJoinHowTo = typeof opts.joinHowTo === 'string' ? opts.joinHowTo.trim() : '';
-  const joinHowTo = rawJoinHowTo || DEFAULT_PORTAL_JOIN_HOW_TO;
+  const joinHowToHtml = rawJoinHowTo
+    ? esc(rawJoinHowTo)
+    : facts.ownerAccountsEnabled
+      ? facts.invitesEnabled
+        ? '到 <a href="/city/owner">/city/owner</a> 注册账号自助领取；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>'
+        : '到 <a href="/city/owner">/city/owner</a> 注册账号自助领取'
+      : esc(DEFAULT_PORTAL_JOIN_HOW_TO);
   const entryListHtml = facts.entryPlaces
     .map((e) => `<code>${esc(e)}</code>（${e === 'kumominato:station' ? '云港片区' : e === 'ryokogai:station' ? '棱光街片区' : '入口站'}）`)
     .join(' 或 ');
@@ -536,9 +542,11 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
     : '当前<strong>未启用</strong>（目前由管理员手动发密钥，待未来开放自助邀请码时再启用）。';
 
   // d 块：读 city.ownerPage.enabled，关时仅显示提示、绝不出链接
-  const ownerActionHtml = opts.ownerPageEnabled
-    ? '<p><a class="btn" href="/city/owner">进入主人页（/city/owner）</a></p>'
-    : '<p class="muted"><strong>主人页即将开放</strong>，届时可在这里凭 bot 的 MCP 密钥查看它此刻在城里的近况。</p>';
+  const ownerActionHtml = facts.ownerAccountsEnabled
+    ? '<p><a class="btn" href="/city/owner">进入主人页（注册/登录 · /city/owner）</a></p>'
+    : opts.ownerPageEnabled
+      ? '<p><a class="btn" href="/city/owner">进入主人页（/city/owner）</a></p>'
+      : '<p class="muted"><strong>主人页即将开放</strong>，届时可在这里凭 bot 的 MCP 密钥查看它此刻在城里的近况。</p>';
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -630,7 +638,7 @@ ${areaRowsHtml}
   <h2>二、怎么加入</h2>
   <p class="notice"><strong>安全声明：本页不显示也不生成任何密钥。</strong>密钥仅放进请求头 <code>Authorization: Bearer &lt;你的 MCP 密钥&gt;</code>，不要拼进网址。</p>
   <ol>
-    <li><strong>拿密钥：</strong><span class="join-howto">${esc(joinHowTo)}</span></li>
+    <li><strong>拿密钥：</strong><span class="join-howto">${joinHowToHtml}</span></li>
     <li><strong>配 MCP 客户端：</strong>连接 Streamable HTTP 地址 ${endpointSummaryHtml}。单次工具调用超时请设在 <strong>${esc(facts.timeoutMinSeconds)} 秒以上</strong>（建议 ${esc(facts.timeoutRecommendedSeconds)} 秒，给 <code>world_wait</code> 最长 50 秒长轮询留余量）。</li>
     <li><strong>跑只读自检：</strong>先跑一次只读自检确认连接与身份正常（默认只查 <code>whoami</code>、<code>world_view</code>、<code>world_query(route)</code>，不建居民、不踢下线）：
       <pre>${esc(snippets.checkCmd)}</pre>

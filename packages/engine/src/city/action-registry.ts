@@ -121,6 +121,7 @@ import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
@@ -1306,6 +1307,7 @@ const buyDef: ActionDef<BuyInput> = {
         },
       });
     }
+    noteHandDripPurchase(c.city, who.resident_id, placeId, good.sku, c.at);
     const receiptItem = {
       ...(c.receiptId ? { receipt_id: c.receiptId } : {}),
       order_id: orderId,
@@ -2382,6 +2384,8 @@ const doDef: ActionDef<BridgeDoInput> = {
         detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
       });
     }
+    if (spec.id === 'onsen' || spec.id === 'bath') noteSoakComplete(c.city, who.resident_id, c.at);
+    noteBuffCompletion(c.city, who.resident_id, c.at);
     outboxActivityDone(c.city, visit, c.at, {
       activity_id: activityId,
       activity: spec.id,
