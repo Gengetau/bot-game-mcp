@@ -1080,6 +1080,9 @@
           "$ref": "#/$defs/ActionFeedback"
         },
         {
+          "$ref": "#/$defs/ActionFileReport"
+        },
+        {
           "$ref": "#/$defs/ActionDo"
         },
         {
@@ -1741,6 +1744,64 @@
         "type",
         "text"
       ]
+    },
+    "ActionFileReport": {
+      "description": "举报公开违规内容或账本分录并在同一事务内深拷贝冻结证据快照（受 city.law.enabled 开关门控；同人同目标去重，每人每日默认最多 10 次）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "file_report"
+        },
+        "target_kind": {
+          "enum": [
+            "chat_message",
+            "place_trace",
+            "door_note",
+            "doorplate",
+            "flyleaf",
+            "book_title",
+            "bio",
+            "ledger_entry"
+          ]
+        },
+        "target_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        },
+        "reason_code": {
+          "enum": [
+            "ART-201",
+            "ART-202",
+            "ART-203",
+            "ART-204",
+            "ART-205",
+            "other"
+          ]
+        },
+        "reason_text": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "entry_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "target_kind",
+        "target_id"
+      ],
+      "additionalProperties": false
     },
     "ActionDo": {
       "description": "城市活动（V2.3 持久活动按 ActivityDef 编号如 kissa:watch-street / hiyoriyu:soak 发起并到点写 activity_finish；旧版或关开关时沿用桥上一次性活动如 onsen / reading / pray / stroll 写 activity_done）。",

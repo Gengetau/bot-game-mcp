@@ -1144,11 +1144,27 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, principal_id: 'pr_secret' });
     expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, body: '字'.repeat(121) });
 
-    // ActionLook / ActionKnock / ActionLeaveNote 正反例
+    // ActionLook / ActionKnock / ActionLeaveNote / ActionFileReport 正反例
     expectValid('Action', { type: 'look', home: 'ryokogai:home:tomoshibi-201' });
     expectValid('Action', { type: 'knock', home: 'ryokogai:home:tomoshibi-201' });
     expectValid('Action', { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过问好' });
     expectInvalid('Action', { type: 'leave_note', text: '' });
+    expectValid('Action', {
+      type: 'file_report',
+      target_kind: 'chat_message',
+      target_id: '42',
+      reason_code: 'ART-201',
+      reason_text: '刷屏骚扰',
+    });
+    expectValid('Action', { type: 'file_report', target_kind: 'ledger_entry', target_id: 10 });
+    expectInvalid('Action', { type: 'file_report', target_kind: 'unknown', target_id: '1' });
+    expectInvalid('Action', { type: 'file_report', target_kind: 'chat_message', target_id: '' });
+    expectInvalid('Action', {
+      type: 'file_report',
+      target_kind: 'chat_message',
+      target_id: '1',
+      reason_code: 'ART-999',
+    });
 
     // V2.0e 邀约点菜：OwnerVenueMenuItem / OwnerReservationCreateRequest(mode=menu) / OwnerReservationDetail(mode=menu) 正反例
     const menuItem = {

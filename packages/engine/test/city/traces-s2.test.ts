@@ -101,7 +101,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     const h = await createIsolatedCityHarness({ dbPath, cityOverrides: { devLogin: true } });
     // 先用内存 city 测默认参数与 HTTP 行为
     const t = makeCity({ at: T0 });
-    expect(CITY_SCHEMA_VERSION).toBe(17);
+    expect(CITY_SCHEMA_VERSION).toBe(18);
     expect(t.c.params.tracesEnabled).toBe(false);
     expect(t.c.params.houseViewTraces).toBe(false);
     expect(t.c.params.allowHumanTraces).toBe(false);
@@ -887,7 +887,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     await cV6.start();
     expect(cV6.status).toBe('running');
     expect(cV6.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(6);
-    expect(CITY_SCHEMA_VERSION).toBe(17);
+    expect(CITY_SCHEMA_VERSION).toBe(18);
     const preV6Backups = readdirSync(dirname(dbPath)).filter((f) => f.startsWith(`${basename(dbPath)}.pre-v6-`) && f.endsWith('.bak'));
     expect(preV6Backups.length).toBeGreaterThanOrEqual(1);
     expect(cV6.db.scalar('SELECT COUNT(*) FROM place_traces')).toBe(0);

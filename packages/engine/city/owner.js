@@ -204,10 +204,26 @@ function currentBotApiBase() {
 }
 
 /**
+ * @param {string} kind
+ * @param {string} targetId
+ */
+function prefillReportForm(kind, targetId) {
+  const sec = maybeById('report-section');
+  if (!sec) return;
+  sec.hidden = false;
+  /** @type {HTMLSelectElement} */ (byId('report-target-kind')).value = kind;
+  /** @type {HTMLInputElement} */ (byId('report-target-id')).value = targetId;
+  byId('report-reason-text').focus();
+}
+
+/**
  * @param {Record<string, any>} view
  * @param {boolean} [isAccountBot]
  */
 function renderDashboard(view, isAccountBot = false) {
+  const reportSec = maybeById('report-section');
+  const lawEnabled = Boolean(view.law_enabled && view.entered && reportSec && !isAccountBot);
+  if (reportSec) reportSec.hidden = !lawEnabled;
   byId('login-section').hidden = true;
   byId('dashboard-section').hidden = false;
   byId('refresh-btn').hidden = false;
@@ -367,7 +383,15 @@ function renderDashboard(view, isAccountBot = false) {
       const sign = row.delta_yen >= 0 ? `+${fmtYen(row.delta_yen)}` : `-${fmtYen(Math.abs(row.delta_yen))}`;
       head.appendChild(makeEl('span', row.delta_yen >= 0 ? 'delta-pos' : 'delta-neg', sign));
       li.appendChild(head);
-      li.appendChild(makeEl('div', 'entry-meta', fmtTime(row.at_ms)));
+      const metaRow = makeEl('div', 'entry-head');
+      metaRow.appendChild(makeEl('span', 'entry-meta', `${fmtTime(row.at_ms)} · #${row.entry_id}`));
+      if (lawEnabled) {
+        const repBtn = makeEl('button', 'btn btn-ghost btn-sm', '举报');
+        repBtn.setAttribute('type', 'button');
+        repBtn.addEventListener('click', () => prefillReportForm('ledger_entry', String(row.entry_id)));
+        metaRow.appendChild(repBtn);
+      }
+      li.appendChild(metaRow);
       ul.appendChild(li);
     }
     ledgerBox.appendChild(ul);
@@ -452,6 +476,15 @@ function renderDashboard(view, isAccountBot = false) {
       head.appendChild(makeEl('span', 'entry-meta', `${m.place_name || m.place || ''} · ${fmtTime(m.at_ms)}`));
       li.appendChild(head);
       li.appendChild(makeEl('div', '', String(m.text || '')));
+      if (lawEnabled && !m.mine && typeof m.message_id === 'number') {
+        const actionsRow = makeEl('div', 'entry-head');
+        actionsRow.appendChild(makeEl('span', 'entry-meta', `消息 #${m.message_id}`));
+        const repBtn = makeEl('button', 'btn btn-ghost btn-sm', '举报');
+        repBtn.setAttribute('type', 'button');
+        repBtn.addEventListener('click', () => prefillReportForm('chat_message', String(m.message_id)));
+        actionsRow.appendChild(repBtn);
+        li.appendChild(actionsRow);
+      }
       ul.appendChild(li);
     }
     chatBox.appendChild(ul);
@@ -585,6 +618,8 @@ function showLoginView() {
   byId('logout-btn').hidden = true;
   byId('token-once-box').hidden = true;
   byId('token-once-value').textContent = '';
+  const reportSec = maybeById('report-section');
+  if (reportSec) reportSec.hidden = true;
   hideIssuedKeyCard();
 }
 
@@ -1214,6 +1249,48 @@ async function init() {
     renderTokenMeta({ has_token: false, created_at_ms: null });
     showStatus('只读令牌已作废。');
   });
+
+  const reportForm = /** @type {HTMLFormElement | null} */ (maybeById('report-form'));
+  const reportBtn = /** @type {HTMLButtonElement | null} */ (maybeById('report-submit-btn'));
+  if (reportForm && reportBtn) {
+    reportForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      showError('');
+      showStatus('');
+      const targetKind = /** @type {HTMLSelectElement} */ (byId('report-target-kind')).value;
+      const targetId = /** @type {HTMLInputElement} */ (byId('report-target-id')).value.trim();
+      const reasonCode = /** @type {HTMLSelectElement} */ (byId('report-reason-code')).value;
+      const reasonText = /** @type {HTMLInputElement} */ (byId('report-reason-text')).value.trim();
+      if (!targetId) {
+        showError('请填写要举报的目标编号。');
+        return;
+      }
+      reportBtn.disabled = true;
+      try {
+        const res = await apiJson('/city/api/owner/cases', {
+          method: 'POST',
+          body: JSON.stringify({
+            target_kind: targetKind,
+            target_id: targetId,
+            reason_code: reasonCode,
+            ...(reasonText ? { reason_text: reasonText } : {}),
+          }),
+        });
+        if (!res.ok) {
+          if (res.status === 401) {
+            showLoginView();
+            return;
+          }
+          showError(String(res.data.message || '提交举报失败。'));
+          return;
+        }
+        /** @type {HTMLInputElement} */ (byId('report-reason-text')).value = '';
+        showStatus(String(res.data.message || `已提交举报，案件编号 ${res.data.case_id || ''}`));
+      } finally {
+        reportBtn.disabled = false;
+      }
+    });
+  }
 
   const sess = await apiJson('/city/api/owner/session');
   if (sess.ok && sess.data.logged_in) {

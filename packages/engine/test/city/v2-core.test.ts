@@ -103,6 +103,10 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(typeof trace!.enabled).toBe('function');
     expect(trace!.enabled!(resolveCityParams({ tracesEnabled: false }))).toBe(false);
     expect(trace!.enabled!(resolveCityParams({ tracesEnabled: true }))).toBe(true);
+    const reportDoc = actionDocOf('file_report');
+    expect(reportDoc).toBeDefined();
+    expect(reportDoc!.enabled!(resolveCityParams({ lawEnabled: false }))).toBe(false);
+    expect(reportDoc!.enabled!(resolveCityParams({ lawEnabled: true }))).toBe(true);
     expect(actionDocOf('no_such_action')).toBeUndefined();
 
     expect(CITY_RECENT_UPDATES.length).toBeGreaterThanOrEqual(1);

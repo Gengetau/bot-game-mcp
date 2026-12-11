@@ -1386,6 +1386,51 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS official_notices_active ON official_notices(revoked_at, issued_at DESC, notice_id DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS official_notices_supersedes ON official_notices(supersedes_id) WHERE supersedes_id IS NOT NULL;
   `,
+  // v18（律法 Phase A）：举报案件与证据快照表（law_cases）。
+  // 永久留存、永不被 prune 清理，确保原记录过期清理或被下架后证据快照仍完整可查；降回 v17 时保留原表不删。
+  `
+  CREATE TABLE IF NOT EXISTS law_cases (
+    case_id TEXT PRIMARY KEY,
+    reporter TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN (
+      'chat_message',
+      'place_trace',
+      'door_note',
+      'doorplate',
+      'flyleaf',
+      'book_title',
+      'bio',
+      'ledger_entry'
+    )),
+    target_id TEXT NOT NULL,
+    target_resident_id TEXT,
+    reason_code TEXT NOT NULL CHECK (reason_code IN (
+      'ART-201',
+      'ART-202',
+      'ART-203',
+      'ART-204',
+      'ART-205',
+      'other'
+    )),
+    reason_text TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN (
+      'open',
+      'dismissed',
+      'actioned',
+      'appealed',
+      'closed'
+    )),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS law_cases_reporter_target ON law_cases(reporter, target_kind, target_id);
+  CREATE INDEX IF NOT EXISTS law_cases_status_time ON law_cases(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
+  CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
