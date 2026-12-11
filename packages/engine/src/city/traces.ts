@@ -14,7 +14,7 @@ import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
-import { INJECTION_RE } from './text-guard.js';
+import { INJECTION_RE, OFFICIAL_NOTICE_FORGERY_RE } from './text-guard.js';
 import type { VisitRow } from './visits.js';
 import { allWeather, eventsToday } from './weather.js';
 
@@ -140,8 +140,8 @@ export function validateAndCleanTraceBody(raw: unknown): string {
     throw cityBadRequest('便签正文不能包含控制字符、换行符或隐藏字符。', 'trace_forbidden_content');
   }
   const nfkcRaw = raw.normalize('NFKC');
-  if (FORBIDDEN_SYMBOLS_RE.test(nfkcRaw) || INJECTION_RE.test(nfkcRaw)) {
-    throw cityBadRequest('便签正文包含不允许的符号或指令定界符。', 'trace_forbidden_content');
+  if (FORBIDDEN_SYMBOLS_RE.test(nfkcRaw) || INJECTION_RE.test(nfkcRaw) || OFFICIAL_NOTICE_FORGERY_RE.test(nfkcRaw)) {
+    throw cityBadRequest('便签正文包含不允许的符号、指令定界符或伪造市政公告格式。', 'trace_forbidden_content');
   }
   const cleaned = raw.replace(/\s+/gu, ' ').trim();
   const len = [...cleaned].length;

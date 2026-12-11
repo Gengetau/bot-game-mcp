@@ -89,9 +89,11 @@ export interface CityOptions {
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
   chronicle?: { enabled?: boolean };
+  /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
+  notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
-  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v17 才生效，默认关） */
+  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
 }
 
@@ -218,6 +220,8 @@ export class CityService {
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
   readonly chronicleEffective: boolean;
+  readonly noticesEnabled: boolean;
+  readonly noticesSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
@@ -263,7 +267,12 @@ export class CityService {
     return this.ownerPageEffective && this.ownerAccountsEnabled && this.ownerAccountsSchemaReady;
   }
 
-  /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v17 才生效。 */
+  /** 律法 A3 官方签名市政公告生效态：须打开 city.notices.enabled 且数据库达到 schema v17 才生效。 */
+  get noticesEffective(): boolean {
+    return this.noticesEnabled && this.noticesSchemaReady;
+  }
+
+  /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v18 才生效。 */
   get lawEffective(): boolean {
     return this.lawEnabled && this.lawSchemaReady;
   }
@@ -355,6 +364,7 @@ export class CityService {
         ? [...opts.ownerAccounts.reservedNames]
         : [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
     };
+    this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     const seen = new Set<string>();
@@ -388,8 +398,11 @@ export class CityService {
       ) === 5;
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
-    this.lawSchemaReady =
+    this.noticesSchemaReady =
       this.db.userVersion() >= 17 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'official_notices'") === 1;
+    this.lawSchemaReady =
+      this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
     try {
       this.secret = this.db.tx(() => {

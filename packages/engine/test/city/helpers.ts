@@ -61,6 +61,7 @@ export interface CityTestOpts {
   wave1?: CityOptions['wave1'];
   ownerPage?: CityOptions['ownerPage'];
   ownerAccounts?: CityOptions['ownerAccounts'];
+  notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
   law?: CityOptions['law'];
   venue?: CityOptions['venue'];
@@ -171,6 +172,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitOwnerPage =
     opts.ownerPage !== undefined ||
     (opts.params !== undefined && 'ownerPageEnabled' in opts.params);
+  const envNotices =
+    process.env.BOTGAME_CITY_NOTICES === '1' || process.env.BOTGAME_CITY_NOTICES === 'true';
+  const hasExplicitNotices =
+    opts.notices !== undefined ||
+    (opts.params !== undefined && 'noticesEnabled' in opts.params);
   const envLaw =
     process.env.BOTGAME_CITY_LAW === '1' || process.env.BOTGAME_CITY_LAW === 'true';
   const hasExplicitLaw =
@@ -223,6 +229,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         ? { ownerPage: { enabled: true } }
         : {}),
     ...(opts.ownerAccounts ? { ownerAccounts: opts.ownerAccounts } : {}),
+    ...(opts.notices
+      ? { notices: opts.notices }
+      : !hasExplicitNotices && envNotices
+        ? { notices: { enabled: true } }
+        : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
     ...(opts.law
       ? { law: opts.law }
