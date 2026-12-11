@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
@@ -99,6 +100,7 @@ export const CITY_ACTIONS = [
   'leave_trace',
   'update_profile',
   'feedback',
+  'chronicle_note',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -857,6 +859,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return doLeaveTrace(c, r, a, at, visit);
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
+    case 'chronicle_note':
+      if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
+      return writeChronicleNote(c, r.resident_id, a.text, at);
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
@@ -884,6 +889,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     return true;

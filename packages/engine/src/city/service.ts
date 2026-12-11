@@ -87,6 +87,8 @@ export interface CityOptions {
   ownerPage?: { enabled?: boolean };
   /** 主人账号开关与限流策略（来自配置 city.ownerAccounts；须同时开启 ownerPage 且达到 schema v15 才生效，默认关） */
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
+  /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
+  chronicle?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
 }
@@ -143,6 +145,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   venue_auction_settle: 4,
   home_seal_check: 8,
   reconcile_daily: 9,
+  chronicle_daily: 7,
+  chronicle_weekly: 7,
   prune: 9,
 };
 
@@ -171,6 +175,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_check',
   'owner_date_settle',
   'owner_gift_deliver',
+  'chronicle_daily',
+  'chronicle_weekly',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -209,6 +215,7 @@ export class CityService {
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly chronicleEffective: boolean;
   readonly invitesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -369,6 +376,8 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_accounts', 'owner_account_bots', 'owner_referrals', 'owner_account_rewards', 'owner_account_sessions')",
       ) === 5;
+    this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -799,8 +808,9 @@ export class CityService {
       if (done >= limit) break;
       const now = this.now();
       const candidates = this.db.all<Row>(
-        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, priority, job_id LIMIT ?",
+        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? AND (? OR kind NOT IN ('chronicle_daily','chronicle_weekly')) ORDER BY due_at, priority, job_id LIMIT ?",
         now,
+        this.chronicleEffective ? 1 : 0,
         skipped.size + 1,
       );
       const job = candidates.find((j) => !skipped.has(j.job_id)) as CityJobRow | undefined;

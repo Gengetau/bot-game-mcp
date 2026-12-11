@@ -109,6 +109,7 @@ interface TextDraft {
   header: string;
   coreLines: string[];
   ambianceLine?: string | null;
+  newsLines?: string[];
   welcomeLine: string | null;
   canLines: string[];
   blockedLines: string[];
@@ -128,6 +129,7 @@ function assembleDraft(d: TextDraft): string {
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
   ];
+  if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
   if (d.welcomeLine) blocks.push(d.welcomeLine);
   if (d.canLines.length > 0) blocks.push('', '这里可以：', ...d.canLines);
   if (d.blockedLines.length > 0) blocks.push('', '现在不行：', ...d.blockedLines);
@@ -144,6 +146,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     header: draft.header,
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
+    ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
     welcomeLine: draft.welcomeLine,
     canLines: [...draft.canLines],
     blockedLines: [...draft.blockedLines],
@@ -155,6 +158,9 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     footer: draft.footer,
   };
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
+  if (fits()) return assembleDraft(d);
+
+  while (d.newsLines?.length && !fits()) d.newsLines.pop();
   if (fits()) return assembleDraft(d);
 
   // 裁剪优先级：留痕 → 门前便签 → 门牌一览 → 最近对话 → 欢迎提示 → 受阻项 → 可做动作 → 兜底按字符硬截断正文（绝不破坏末尾 JSON 元数据行）
@@ -886,6 +892,7 @@ export function renderSelfText(
       welcomeLine: buildWelcomeLine(view),
       canLines,
       blockedLines: buildBlockedLines(view, placeId),
+      newsLines: asArr(asRec(here?.yesterday_news)?.lines).slice(0, 3).map((line) => '- ' + sanitizeSingleLineText(line)),
       chatLines,
       ...(doorplateLines.length > 0 ? { doorplateLines } : {}),
       ...(doorNoteLines.length > 0 ? { doorNoteLines } : {}),
