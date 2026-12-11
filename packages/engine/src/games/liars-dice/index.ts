@@ -422,6 +422,11 @@ export class LiarsDiceGame extends BaseGame<LiarsDiceState, LiarsDiceOptions> {
     return { action: 'bid', quantity: q, face: f };
   }
 
+  override practiceAction(seat: Seat): ActionInput | null {
+    if (!this.pendingOf(seat)) return null;
+    return this.state.bid ? { action: 'challenge' } : { action: 'bid', quantity: this.openMin(), face: 2 };
+  }
+
   override randomAction(seat: Seat): ActionInput | null {
     if (!this.pendingOf(seat)) return null;
     const st = this.state;
