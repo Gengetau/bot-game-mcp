@@ -60,6 +60,7 @@ export interface CityTestOpts {
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
   ownerPage?: CityOptions['ownerPage'];
+  invites?: CityOptions['invites'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -212,6 +213,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitOwnerPage && envOwnerPage
         ? { ownerPage: { enabled: true } }
         : {}),
+    ...(opts.invites ? { invites: opts.invites } : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);

@@ -34,6 +34,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import type { CityInvitesConfig } from '../config.js';
+import type { Authenticator } from '../mcp/auth.js';
+import { InviteIpLimiter, InviteStore, validateInviteBio, validateInviteBotName } from '../mcp/invites.js';
 import { cityCommand, inspectSingleItem, requireActingVisit, resolvePendingOrder, visitAct } from './actions.js';
 import { listFeedback, setFeedbackStatus, showFeedback } from './feedback.js';
 import {
@@ -53,7 +56,8 @@ import {
 import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
-import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
+import { clientSnippets, renderConnectPage, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
+import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import { mappingsForBridge } from './mappings.js';
 import {
@@ -104,7 +108,7 @@ import {
   touchPresence,
   type CityWebSession,
 } from './residents.js';
-import type { CityService } from './service.js';
+import { OWNER_PROVIDER, type CityService } from './service.js';
 import { stampBookView } from './stamps.js';
 import {
   createTakeoutOrder,
@@ -118,6 +122,15 @@ import { areHouseTracesEnabled, cityPulseView, readTraceReplies } from './traces
 import { SELF_VIEW_MAX_BYTES, chatHistory, publicCityView, routePreview, selfView } from './views.js';
 import { BRIDGE_PROTOCOL, abortVisit, commitVisit, describeVisit, prepareVisit, readOutbox, releaseVisit, requestReturn } from './visits.js';
 import { adminClearWeatherOverride, adminGetWeather, adminSetWeatherOverride, allWeather, isQingkongMode, weatherAttribution } from './weather.js';
+
+export interface CityHttpInvitesOptions {
+  enabled: boolean;
+  store: InviteStore;
+  auth: Authenticator;
+  config: CityInvitesConfig;
+  /** 主人页开关（开启时在兑换成功页补充 /city/owner 入口说明） */
+  ownerPageEnabled?: boolean;
+}
 
 export interface CityHttpOptions {
   /** 桥接密钥。不给 = 不挂桥接接口 */
@@ -136,12 +149,14 @@ export interface CityHttpOptions {
   mcpPublicUrl?: string | null | undefined;
   /** 是否已挂载城市专用入口 /mcp/city（用于接入页拼地址与说明） */
   dedicatedMcp?: boolean | undefined;
+  /** 邀请码自助换密钥配置（仅 enabled=true 时挂载 /city/join 与 /city/api/invite/redeem） */
+  invites?: CityHttpInvitesOptions | undefined;
   /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置（config.city.publicPortal），默认关 */
   publicPortal?: {
     enabled?: boolean;
     joinHowTo?: string | null | undefined;
   };
-  /** 主人页（/city/owner）开关（config.city.ownerPage.enabled），控制门户页是否展示 /city/owner 入口链接，默认关 */
+  /** 主人页（/city/owner）开关（config.city.ownerPage.enabled），控制门户页与兑换结果页是否展示 /city/owner 入口链接，默认关 */
   ownerPageEnabled?: boolean | undefined;
 }
 
@@ -258,11 +273,11 @@ function isInternalProxyIp(rawIp: string): boolean {
 }
 
 /**
- * 提取客户端 IP（适配反向代理 X-Forwarded-For）：
+ * 提取主人页登录请求的客户端 IP（适配反向代理 X-Forwarded-For）：
  * 仅当直连对端是本机或私网反代时采信 X-Forwarded-For，并从右向左取最右非私网地址，
  * 防止客户端在请求头左侧伪造假 IP 绕过限流和连错锁定。
  */
-function clientIpOf(req: Request): string {
+function ownerClientIpOf(req: Request): string {
   const peer = normalizeIpText(String(req.socket?.remoteAddress ?? req.ip ?? ''));
   const xffRaw = req.headers['x-forwarded-for'];
   if (xffRaw && isInternalProxyIp(peer)) {
@@ -364,6 +379,68 @@ function requireJsonAndSameOrigin(req: Request): void {
     if (!expectedHost || originHost !== expectedHost) {
       throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
     }
+  }
+}
+
+function isLoopbackAddr(addr: string | undefined): boolean {
+  return Boolean(addr && /^(127\.|::1$|::ffff:127\.)/.test(addr));
+}
+
+/** 经本机反代/隧道进来的请求信任代理头中的客户端 IP；直连请求只看 socket 地址。 */
+function clientIpOf(req: Request): string {
+  const direct = req.socket?.remoteAddress ?? req.ip ?? 'unknown';
+  if (!isLoopbackAddr(direct)) return String(direct).slice(0, 64);
+  const cf = req.header('cf-connecting-ip');
+  if (cf && cf.trim()) return cf.trim().slice(0, 64);
+  const xff = req.header('x-forwarded-for')?.split(',')[0];
+  if (xff && xff.trim()) return xff.trim().slice(0, 64);
+  return String(direct).slice(0, 64);
+}
+
+/**
+ * 邀请码兑换接口的同源校验：
+ *  - 若带有 Sec-Fetch-Site，只放行 same-origin / none；
+ *  - 若带有 Origin 或 Referer，必须为 http(s) 且 host 与当前请求一致（本机反代时允许 X-Forwarded-Host）；
+ *  - 原生 HTML 表单 POST（无 CORS 预检）缺少 Origin 和 Referer 时一律拒绝，防止跨站表单 CSRF。
+ */
+function verifyInviteSameOrigin(req: Request, isForm: boolean): void {
+  const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
+  }
+  const remote = req.socket?.remoteAddress ?? req.ip;
+  const rawHost = isLoopbackAddr(remote)
+    ? (req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
+    : (req.headers.host ?? '');
+  const expectedHost = String(rawHost).split(',')[0]!.trim().toLowerCase();
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+  if (origin !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(String(origin));
+    } catch {
+      throw new CityError('FORBIDDEN', 'Origin 请求头不合法。', 'cross_origin');
+    }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !expectedHost || parsed.host.toLowerCase() !== expectedHost) {
+      throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
+    }
+    return;
+  }
+  if (referer !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(String(referer));
+    } catch {
+      throw new CityError('FORBIDDEN', 'Referer 请求头不合法。', 'cross_origin');
+    }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !expectedHost || parsed.host.toLowerCase() !== expectedHost) {
+      throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
+    }
+    return;
+  }
+  if (isForm) {
+    throw new CityError('FORBIDDEN', '缺少同源来源信息，请从 /city/join 页面提交。', 'cross_origin');
   }
 }
 
@@ -513,6 +590,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
   });
 
+  const invitesOpt = opts.invites?.enabled ? opts.invites : undefined;
+
   const connectOpts = (): ConnectPageOptions => ({
     requestsPerMinute: opts.requestsPerMinute ?? 240,
     admissionList: opts.admissionList === true,
@@ -521,6 +600,17 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     dedicatedMcp: opts.dedicatedMcp === true,
     ownerPageEnabled: c.ownerPageEffective,
     publicPortalEnabled,
+    invitesEnabled: Boolean(c.invitesEnabled || invitesOpt),
+  });
+
+  const joinOpts = (): JoinPageOptions => ({
+    mcpPublicUrl: opts.mcpPublicUrl ?? null,
+    publicUrl: c.publicUrl,
+    dedicatedMcp: opts.dedicatedMcp === true,
+    ownerPageEnabled: (invitesOpt?.ownerPageEnabled ?? opts.ownerPageEnabled) === true,
+    ipPer10Min: invitesOpt?.config.ipPer10Min ?? 5,
+    ipPerDay: invitesOpt?.config.ipPerDay ?? 20,
+    maxDailyRedemptions: invitesOpt?.config.maxDailyRedemptions ?? 10,
   });
 
   if (publicPortalEnabled) {
@@ -572,6 +662,24 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       sendError(res, e, log);
     }
   });
+
+  // 邀请码自助换密钥页（开关关时不挂载，自然 404）
+  if (invitesOpt) {
+    app.get(['/city/join', '/city/join/'], guard, (_req, res) => {
+      try {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Content-Security-Policy', JOIN_PAGE_CSP);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        // 允许同源原生 HTML 表单提交携带 Referer，方便同源校验；绝不向跨站泄露
+        res.setHeader('Referrer-Policy', 'same-origin');
+        res.send(renderJoinPage(effectiveDocParams(c), joinOpts()));
+      } catch (e) {
+        sendError(res, e, log);
+      }
+    });
+  }
 
   // ───────────────────────── 人类文字网页端（/city/play/） ─────────────────────────
   app.get(['/city/play', '/city/play/', '/city/play/:asset'], guard, (req, res) => {
@@ -697,6 +805,204 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       return routePreview(c, from, to);
     }),
   );
+
+  // 邀请码自助兑换接口（开关关时不挂载，自然落到 api 404）
+  if (invitesOpt) {
+    const ipLimiter = new InviteIpLimiter({
+      per10Min: invitesOpt.config.ipPer10Min,
+      perDay: invitesOpt.config.ipPerDay,
+      lockAfterFailures: invitesOpt.config.ipLockAfterFailures,
+      lockMs: invitesOpt.config.ipLockMs,
+      timezone: c.params.timezone,
+    });
+    const parseForm = express.urlencoded({ extended: false, limit: '8kb' });
+
+    api.post('/invite/redeem', parseForm, (req, res) => {
+      const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+      const isForm = ct.startsWith('application/x-www-form-urlencoded');
+      const isJson = ct.startsWith('application/json');
+      const rawBody =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      // 失败回显表单时只保留非敏感的 name/bio，绝不回显 code
+      const preservedName = typeof rawBody.name === 'string' ? [...rawBody.name.trim()].slice(0, 20).join('') : '';
+      const preservedBio = typeof rawBody.bio === 'string' ? [...rawBody.bio.trim()].slice(0, 80).join('') : '';
+
+      const sendInviteFailure = (err: CityError): void => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (err.code === 'RATE_LIMITED' && typeof err.data?.retryAfterMs === 'number') {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.data.retryAfterMs / 1000))));
+        }
+        if (isForm) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Content-Security-Policy', JOIN_PAGE_CSP);
+          // 允许用户在失败页修改名字后原地重提时携带同源 Referer
+          res.setHeader('Referrer-Policy', 'same-origin');
+          res.status(CITY_HTTP_STATUS[err.code]).send(
+            renderJoinErrorPage(effectiveDocParams(c), joinOpts(), {
+              message: err.message,
+              ...(typeof err.data?.fix === 'string' ? { fix: err.data.fix } : {}),
+              preservedName,
+              preservedBio,
+            }),
+          );
+          return;
+        }
+        res.status(CITY_HTTP_STATUS[err.code]).json(err.toJSON());
+      };
+
+      try {
+        if (!isForm && !isJson) {
+          throw cityBadRequest('请求头 Content-Type 需要是 application/x-www-form-urlencoded 或 application/json。', 'unsupported_content_type');
+        }
+        verifyInviteSameOrigin(req, isForm);
+        if (!invitesOpt.auth.canIssue) {
+          throw new CityError('FORBIDDEN', '服务器当前未开启密钥发放功能，请联系管理员。', 'invite_issuance_disabled');
+        }
+
+        const now = c.now();
+        const ip = clientIpOf(req);
+        const ipCheck = ipLimiter.checkAndRecordAttempt(ip, now);
+        if (!ipCheck.ok) {
+          const retryAfterMs = Math.max(1000, ipCheck.retryAtMs - now);
+          throw new CityError('RATE_LIMITED', ipCheck.message, ipCheck.reason, {
+            retryAfterMs,
+            retry_at_ms: ipCheck.retryAtMs,
+          });
+        }
+
+        const result = invitesOpt.store.redeem(rawBody.code, ({ batchId }) => {
+          const reservedNames = [
+            ...invitesOpt.config.reservedNames,
+            ...c.house.flatMap((m) => [m.name, m.actorId]),
+          ];
+          const residentRows = c.db.all<{ name: string }>(
+            'SELECT r.name FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
+            OWNER_PROVIDER,
+          );
+          const existingNames = [
+            ...invitesOpt.auth.allIdentityNames(),
+            ...residentRows.map((r) => String(r.name)),
+          ];
+          const nameCheck = validateInviteBotName(rawBody.name, { reservedNames, existingNames });
+          if (!nameCheck.ok) {
+            if (nameCheck.reason === 'name_taken') {
+              throw new CityError('CONFLICT', nameCheck.message, 'name_taken', {
+                fix: '邀请码尚未消耗，换一个未被占用的名字重试即可。',
+              });
+            }
+            throw new CityError('BAD_REQUEST', nameCheck.message, nameCheck.reason, {
+              fix: '邀请码尚未消耗，修改名字后重试即可。',
+            });
+          }
+          const bioCheck = validateInviteBio(rawBody.bio);
+          if (!bioCheck.ok) {
+            throw new CityError('BAD_REQUEST', bioCheck.message, 'bad_bio', {
+              fix: '邀请码尚未消耗，把简介缩短到 80 字以内或留空后重试即可。',
+            });
+          }
+
+          let identityId = '';
+          for (let i = 0; i < 16; i++) {
+            const cand = `inv_${randomBytes(8).toString('hex')}`;
+            if (!invitesOpt.auth.hasKeyFor(cand)) {
+              identityId = cand;
+              break;
+            }
+          }
+          if (!identityId) {
+            throw new CityError('INTERNAL', '暂时无法生成新的身份编号，请稍后重试。', 'id_generation_failed');
+          }
+          const inviteActor = { id: 'invite', name: 'invite', admin: true };
+          const issued = invitesOpt.auth.issueKey(inviteActor, {
+            id: identityId,
+            name: nameCheck.name,
+            owner: `invite:${batchId}`,
+            scope: 'city',
+            ...(bioCheck.bio ? { bio: bioCheck.bio } : {}),
+          });
+          return {
+            identityId,
+            identityName: nameCheck.name,
+            data: { identityId, name: nameCheck.name, bio: bioCheck.bio, key: issued.key },
+            rollback: () => {
+              invitesOpt.auth.revokeKey(inviteActor, identityId);
+            },
+          };
+        });
+
+        if (!result.ok) {
+          if (result.codeFailure) {
+            const failState = ipLimiter.recordFailure(ip, now);
+            log(`[city:invite] 兑换失败（reason=${result.reason}${failState.locked ? '，已触发 IP 锁定' : ''}）`);
+          } else {
+            log(`[city:invite] 兑换被拒（reason=${result.reason}）`);
+          }
+          if (result.reason === 'invite_daily_limit') {
+            const retryAtMs = result.retryAtMs ?? now + 3_600_000;
+            throw new CityError('RATE_LIMITED', result.message, 'invite_daily_limit', {
+              retryAfterMs: Math.max(1000, retryAtMs - now),
+              retry_at_ms: retryAtMs,
+            });
+          }
+          if (result.reason === 'invite_used') {
+            throw new CityError('CONFLICT', result.message, 'invite_used');
+          }
+          if (result.reason === 'invite_revoked' || result.reason === 'invite_expired') {
+            throw new CityError('REQUEST_EXPIRED', result.message, result.reason);
+          }
+          throw new CityError('BAD_REQUEST', result.message, 'invite_invalid');
+        }
+
+        ipLimiter.recordSuccess(ip, now);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+
+        if (isForm) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Content-Security-Policy', JOIN_PAGE_CSP);
+          res.status(200).send(renderJoinResultPage(effectiveDocParams(c), joinOpts(), result.data));
+          return;
+        }
+
+        const jOpts = joinOpts();
+        const dedicatedMcp = Boolean(jOpts.dedicatedMcp);
+        const endpointPath = dedicatedMcp ? '/mcp/city' : '/mcp';
+        const resolvedUrl = resolveMcpPublicUrl(jOpts);
+        const exampleUrl = resolvedUrl ?? `https://<主机>${endpointPath}`;
+        res.status(200).json({
+          ok: true,
+          identity: {
+            id: result.data.identityId,
+            name: result.data.name,
+            scope: 'city' as const,
+            ...(result.data.bio ? { bio: result.data.bio } : {}),
+          },
+          key: result.data.key,
+          mcp_url: resolvedUrl,
+          mcp_endpoint: endpointPath,
+          snippets: clientSnippets(exampleUrl, result.data.key),
+          ...(jOpts.ownerPageEnabled ? { owner_page: '/city/owner' } : {}),
+          note: '请马上保存密钥，关掉就看不到了；这把密钥只在本次响应显示一次，仅限晴空都城市工具（scope=city）。',
+        });
+      } catch (e) {
+        if (e instanceof CityError) {
+          sendInviteFailure(e);
+          return;
+        }
+        const safeMsg = (e instanceof Error ? e.message : 'unknown')
+          .replace(/(?:QK-|bgk_)[A-Za-z0-9_-]+/gi, '[REDACTED]')
+          .slice(0, 120);
+        log(`[city:invite] 兑换处理异常：${safeMsg}`);
+        sendInviteFailure(new CityError('INTERNAL', '服务器暂时无法完成兑换，请稍后再试。', 'invite_internal_error'));
+      }
+    });
+  }
 
   api.post(
     '/auth/exchange',
@@ -1089,7 +1395,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/login',
     apiSync((req, res) => {
       requireOwnerSameOrigin(req, { requireJson: true });
-      const ip = clientIpOf(req);
+      const ip = ownerClientIpOf(req);
       ownerLoginGuard.checkAndConsume(ip);
       const b = jsonObj(req);
       try {

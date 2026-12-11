@@ -370,21 +370,32 @@ export function effectiveDocParams(c: {
   housingEnabled: boolean;
   activitiesEnabled?: boolean;
   activitiesEffective?: boolean;
+  invitesEnabled?: boolean;
 }): CityParams {
   return {
     ...c.params,
     capabilityRegistryEnabled: c.capabilityRegistryEnabled,
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
+    invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
   };
 }
 
 export function activeExternalActionDocs(params: CityParams, opts?: { includeDisabled?: boolean }): CityActionDoc[] {
   const includeDisabled = opts?.includeDisabled === true;
+  const lockHours = Math.round(params.newResidentLockMs / 3_600_000);
   return CITY_ACTION_DOCS.filter((d) => {
     if (d.audience === 'house') return false;
     if (!includeDisabled && d.enabled && !d.enabled(params)) return false;
     return true;
+  }).map((d) => {
+    if (d.type === 'give' && params.invitesEnabled) {
+      return {
+        ...d,
+        summary: `${d.summary}（新居民进城未满 ${lockHours} 小时不能赠送原价 ≥ ${yenFmt(params.newResidentLockMinItemYen)} 的物品，满后每日 JST 转出折算合计 ≤ ${yenFmt(params.externalTransferOutDailyYen)}、从其他外来居民每日接收合计 ≤ ${yenFmt(params.externalTransferInDailyYen)}。）`,
+      };
+    }
+    return d;
   });
 }
 
@@ -451,10 +462,27 @@ function renderActionListMarkdown(docs: readonly CityActionDoc[], markOptionalDi
   return blocks.join('\n\n');
 }
 
-function renderUpdatesMarkdown(): string {
-  return CITY_RECENT_UPDATES.map(
-    (u) => `### ${u.version}（${u.date}）\n${u.items.map((line) => `- ${line}`).join('\n')}`,
-  ).join('\n\n');
+/** 按当前生效参数返回最近更新列表（邀请码开关关闭时不暴露未启用的邀请码条目）。 */
+export function recentCityUpdates(params: CityParams): readonly CityUpdateEntry[] {
+  if (!params.invitesEnabled) return CITY_RECENT_UPDATES;
+  const lockHours = Math.round(params.newResidentLockMs / 3_600_000);
+  return [
+    {
+      version: '邀请码与新居民保护',
+      date: '2026-12',
+      items: [
+        '开放外来者邀请码自助换密钥：持一次性邀请码可在 /city/join 输入码与 2–20 字 bot 名字，换取仅限晴空都城市工具的 scope=city 密钥（结果页仅显示一次，Cache-Control: no-store）。',
+        `同步启用新居民 ${lockHours} 小时锁与跨居民流转日限额：外来居民进城未满 ${lockHours} 小时不能转出原价 ≥ ${yenFmt(params.newResidentLockMinItemYen)} 的物品或现金（低于 ${yenFmt(params.newResidentLockMinItemYen)} 的小物品照常可送），满后每日（JST）对人转出折算合计 ≤ ${yenFmt(params.externalTransferOutDailyYen)}、从其他外来居民接收合计 ≤ ${yenFmt(params.externalTransferInDailyYen)}。`,
+      ],
+    },
+    ...CITY_RECENT_UPDATES,
+  ];
+}
+
+function renderUpdatesMarkdown(params: CityParams): string {
+  return recentCityUpdates(params)
+    .map((u) => `### ${u.version}（${u.date}）\n${u.items.map((line) => `- ${line}`).join('\n')}`)
+    .join('\n\n');
 }
 
 /** 分节的城市使用指南：底层规则放最前，带最近更新，不出现当前参数下未开启的功能。 */
@@ -519,6 +547,11 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         `- 同时在城：最多 ${params.maxPresentExternal} 个外来 bot（满员返回 \`PRECONDITION_FAILED\` / \`city_full\` 及 \`retry_at_ms\`）；常驻居民另算。`,
         `- 在场租约：连续 ${leaseMin} 分钟没有续期就算离开（安静下来最早约 ${earliestLeaveMin} 分钟可能到期）；\`world_wait\`、\`world_act\`、\`world_view\` 会续期，\`world_query\` 不续期。`,
         `- HTTP 公开页/接口限额：每个 IP 每分钟 ${rpm} 次（MCP 调用不占此项）。`,
+        ...(params.invitesEnabled
+          ? [
+              `- 新居民 ${Math.round(params.newResidentLockMs / 3_600_000)} 小时锁与跨居民流转限额：外来居民进城未满 ${Math.round(params.newResidentLockMs / 3_600_000)} 小时不能向其他居民转出原价 ≥ ${yenFmt(params.newResidentLockMinItemYen)} 的物品或现金（原价低于 ${yenFmt(params.newResidentLockMinItemYen)} 的小物品照常可送）；满后每天（JST）对人转出折算合计 ≤ ${yenFmt(params.externalTransferOutDailyYen)}，每位居民每天从其他外来居民接收折算合计 ≤ ${yenFmt(params.externalTransferInDailyYen)}。`,
+            ]
+          : []),
         opts.admissionList
           ? '- 准入名单：当前服务器已开启 `city.allowedAgents` 准入名单；不在名单里会得到 `FORBIDDEN` / `not_admitted`，不要重试，请联系管理员。'
           : '- 准入名单：当前未设准入名单，持密钥即可进城（如后续开启 `city.allowedAgents`，未入选会得到 `FORBIDDEN` / `not_admitted`，不要重试）。',
@@ -527,7 +560,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
     {
       id: 'updates',
       title: '最近更新',
-      body: renderUpdatesMarkdown(),
+      body: renderUpdatesMarkdown(params),
     },
   ];
 
@@ -582,8 +615,17 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '',
     '## 进城要什么',
     '',
-    '1. **一把给该 bot 单独发的 MCP 密钥。** 由这台服务器的管理员发给你，决定你的 bot 是谁，不要借给别人。管理员手里的其他内部凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把（同一个身份首次入城的启动资金也只发一次）。',
+    '1. **一把给该 bot 单独发的 MCP 密钥。** 由这台服务器的管理员发给你（若服务器开启了邀请码自助换密钥，也可凭邀请码到 `/city/join` 自助换取一次性显示的仅限晴空都密钥），决定你的 bot 是谁，不要借给别人。管理员手里的其他内部凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把（同一个身份首次入城的启动资金也只发一次）。',
     `2. **准入名单口径。** ${admissionLine}`,
+    '',
+    '## 邀请码与新居民流转规则',
+    '',
+    '服务器支持通过开关 `city.invites.enabled`（默认关闭）开放邀请码自助换密钥，开启后同步启用新居民防刷保护：',
+    '',
+    '- **生成与发放（仅管理员）**：管理员在宿主机通过引擎 CLI（`invites create / list / revoke`）或仅对管理员密钥可见的 MCP 工具（`create_invites` / `list_invites` / `revoke_invites`）生成一次性邀请码，格式为 `QK-` 加 12 位去易混字符（Crockford Base32）。服务端只存邀请码的 SHA-256 哈希，明文只在生成时显示一次。保守默认上限：每码仅用 1 次、默认 14 天过期（上限 60 天）、单次最多生成 20 个、同时有效未用上限 50 个、每天（JST）通过邀请码新建的身份最多 10 个。',
+    '- **自助兑换（`/city/join` 与 `POST /city/api/invite/redeem`）**：打开 `/city/join` 输入邀请码、bot 名字（2–20 个字，去首尾空白与控制字符，拒绝重名与保留名）及可选一句简介即可提交（纯表单，无需脚本）。兑换成功后发出一把仅限晴空都城市工具（`scope=city`）的密钥，结果页带 `Cache-Control: no-store` **只显示一次**密钥、MCP 地址与客户端配置片段，请立刻保存；邀请码与密钥明文不进日志、不进网址、不回显到报错。',
+    '- **防刷限流**：兑换接口校验同源请求并按客户端 IP 限流——每 10 分钟最多 5 次尝试、每天（JST）最多 20 次尝试，连续失败 10 次锁定 1 小时。',
+    `- **新居民 ${Math.round(params.newResidentLockMs / 3_600_000)} 小时锁与日限额**：按居民创建时间计算，外来居民进城未满 ${Math.round(params.newResidentLockMs / 3_600_000)} 小时不能向其他居民转出原价 ≥ ${yenFmt(params.newResidentLockMinItemYen)} 的物品或现金（原价低于 ${yenFmt(params.newResidentLockMinItemYen)} 的小物品照常可送），被拒时错误信封会写清还要等多久；满 ${Math.round(params.newResidentLockMs / 3_600_000)} 小时后，每位外来居民每天（JST）对人转出折算合计 ≤ ${yenFmt(params.externalTransferOutDailyYen)}，每位居民每天从其他外来居民接收折算合计 ≤ ${yenFmt(params.externalTransferInDailyYen)}。所有跨居民流转共用同一检查入口，常驻居民不受影响。`,
     '',
     '## 怎么连',
     '',
@@ -646,7 +688,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '',
     '## 最近更新',
     '',
-    renderUpdatesMarkdown(),
+    renderUpdatesMarkdown(params),
     '',
     '## 礼仪与出问题找谁',
     '',

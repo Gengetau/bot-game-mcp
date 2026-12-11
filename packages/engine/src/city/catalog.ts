@@ -2964,3 +2964,29 @@ export function findGoodAtPlace(placeId: string, sku: string, ctx?: string | Cat
   }
   return undefined;
 }
+
+const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
+  const prices = new Map<string, number>();
+  const record = (g: Good) => {
+    const base = g.originalPriceYen ?? g.priceYen;
+    const prev = prices.get(g.type) ?? 0;
+    if (base > prev) prices.set(g.type, base);
+  };
+  for (const g of CONBINI_GOODS) record(g);
+  for (const g of ALL_VENDING_GOODS) record(g);
+  for (const p of PLACES) {
+    for (const g of p.goods) record(g);
+    if (p.delivery) {
+      for (const g of p.delivery.goods) record(g);
+    }
+  }
+  return prices;
+})();
+
+/**
+ * 物品类型的目录原价（整数日元；折扣前原价，多店销售取最高目录原价；无价活动小物返回 0）。
+ * 服饰礼盒（apparel_bundle）与拍卖孤品由 transfer-guard 按单件实例的资产/拍卖记录精算。
+ */
+export function catalogOriginalPriceYen(type: string): number {
+  return ITEM_ORIGINAL_PRICE_BY_TYPE.get(type) ?? 0;
+}

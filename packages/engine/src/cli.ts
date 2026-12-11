@@ -12,7 +12,8 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { loadConfig } from './config.js';
+import { loadConfig, resolveAuth } from './config.js';
+import { InviteStore, invitePolicyFromConfig, type InviteStatus } from './mcp/invites.js';
 import { startAdminServer } from './server/admin.js';
 import { startBridge } from './server/bridge.js';
 import { startHttpServer } from './server/http.js';
@@ -34,11 +35,17 @@ const HELP = `bot-game-mcp ${VERSION} —— QQ 群桌游引擎（MCP 服务器�
                        [--scripts <剧本目录>]（剧本杀用）
   bot-game-mcp check-script <剧本.json> [...] [--assets <图片目录> | --config 文件]
                        校验剧本杀数据包；给了图片目录或配置了云盘时，再检查图片是否都在
+  bot-game-mcp invites create --count N [--days D] [--label 文本] [--config 文件] [--json]
+                       生成一批一次性晴空都邀请码（明文仅打印这一次，磁盘只存 SHA-256）
+  bot-game-mcp invites list [--batch 批次号] [--status all|active|used|expired|revoked] [--config 文件] [--json]
+                       查看邀请码状态统计与列表（不含明文码）
+  bot-game-mcp invites revoke <batch_id|code> [--config 文件] [--json]
+                       按批次号或单个邀请码作废未使用的邀请码
   bot-game-mcp gen-key [-n 3]
   bot-game-mcp init-config [--force]
 
 环境变量：BOTGAME_CONFIG BOTGAME_HOST BOTGAME_PORT BOTGAME_STATE_FILE BOTGAME_AUTH_MODE
-          BOTGAME_ADMIN_KEY BOTGAME_AGENT_ID BOTGAME_AGENT_NAME（stdio 身份）
+          BOTGAME_ADMIN_KEY BOTGAME_AGENT_ID BOTGAME_AGENT_NAME（stdio 身份） BOTGAME_CITY_INVITES
 代码裁判（OneBot v11）在另一个包：bot-game-mcp-referee-onebot（命令 bot-game-referee）
 文档：README.md / docs/`;
 
@@ -84,6 +91,12 @@ async function main(argv: string[]): Promise<void> {
       assets: { type: 'string' },
       cq: { type: 'boolean' },
       n: { type: 'string', short: 'n' },
+      count: { type: 'string' },
+      days: { type: 'string' },
+      label: { type: 'string' },
+      batch: { type: 'string' },
+      status: { type: 'string' },
+      json: { type: 'boolean' },
       force: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -196,6 +209,92 @@ async function main(argv: string[]): Promise<void> {
       }
       process.exitCode = bad ? 1 : 0;
       return;
+    }
+    case 'invites': {
+      const sub = positionals[1];
+      const cfg = configFor();
+      const auth = resolveAuth(cfg);
+      const inviteStore = new InviteStore(auth.invitesFile, invitePolicyFromConfig(cfg));
+      const asJson = Boolean(values.json);
+      if (sub === 'create') {
+        const rawCount = str('count') ?? str('n');
+        if (!rawCount) throw new Error('用法：bot-game-mcp invites create --count N [--days D] [--label 文本] [--config 文件]');
+        if (!/^\d+$/.test(rawCount)) throw new Error('--count 必须是正整数');
+        const count = Number(rawCount);
+        const rawDays = str('days');
+        let days: number | undefined;
+        if (rawDays !== undefined) {
+          if (!/^\d+$/.test(rawDays)) throw new Error('--days 必须是正整数');
+          days = Number(rawDays);
+        }
+        const res = inviteStore.create({
+          count,
+          ...(days !== undefined ? { days } : {}),
+          ...(str('label') !== undefined ? { label: str('label') } : {}),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `批次：${res.batch_id}（共 ${res.count} 个，有效期 ${res.days} 天，到期 ${new Date(res.expires_at).toISOString()}${res.label ? `，备注：${res.label}` : ''}）`,
+          );
+          for (const code of res.codes) console.log(code);
+          console.error('提示：明文邀请码只显示这一次，磁盘只存 SHA-256 哈希，请妥善保存后逐一分发。');
+        }
+        return;
+      }
+      if (sub === 'list') {
+        const rawStatus = str('status') ?? 'all';
+        const allowedStatuses = new Set(['all', 'active', 'used', 'expired', 'revoked']);
+        if (!allowedStatuses.has(rawStatus)) {
+          throw new Error('--status 只能是 all、active、used、expired 或 revoked');
+        }
+        const res = inviteStore.list({
+          ...(str('batch') ? { batchId: str('batch') } : {}),
+          status: rawStatus as InviteStatus | 'all',
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          const s = res.summary;
+          console.log(
+            `邀请码统计：共 ${s.total} 个（有效未用 ${s.active}/${s.active_unused_limit}，已用 ${s.used}，过期 ${s.expired}，作废 ${s.revoked}；今日 JST 兑换 ${s.redeemed_today_jst}/${s.daily_redemption_limit}）`,
+          );
+          for (const item of res.invites) {
+            const parts = [
+              item.batch_id,
+              item.code_id,
+              item.status.padEnd(7, ' '),
+              `到期=${new Date(item.expires_at).toISOString()}`,
+              ...(item.used_identity_id ? [`身份=${item.used_identity_id}`] : []),
+              ...(item.label ? [`备注=${item.label}`] : []),
+            ];
+            console.log(`  ${parts.join('  ')}`);
+          }
+        }
+        return;
+      }
+      if (sub === 'revoke') {
+        const target = positionals[2];
+        if (!target) throw new Error('用法：bot-game-mcp invites revoke <batch_id|code> [--config 文件]');
+        const res = inviteStore.revoke(target);
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else if (res.kind === 'code') {
+          if (res.revoked > 0) console.log('已作废 1 个未使用的邀请码。');
+          else if (res.already === 'used') console.log('该邀请码已被使用，无法作废。');
+          else console.log('该邀请码此前已作废。');
+        } else if (res.kind === 'batch') {
+          console.log(`批次 ${target}：已作废 ${res.revoked} 个未使用的邀请码。`);
+        } else {
+          console.error('未找到匹配的批次或邀请码。');
+          process.exitCode = 1;
+        }
+        return;
+      }
+      throw new Error(
+        '用法：\n  bot-game-mcp invites create --count N [--days D] [--label 文本]\n  bot-game-mcp invites list [--batch ID] [--status all|active|used|expired|revoked]\n  bot-game-mcp invites revoke <batch_id|code>',
+      );
     }
     case 'gen-key': {
       const n = Math.max(1, Math.min(50, Number(str('n') ?? 1)));
