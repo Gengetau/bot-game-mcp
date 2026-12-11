@@ -106,7 +106,7 @@ describe('晴空日报 / 周报', () => {
       initial.c.close();
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
       for (const extra of [['--dry-run'], []]) {
-        const out = execFileSync(process.execPath, [script, '--db', dbPath, '--to', '14', ...extra], { encoding: 'utf8' });
+        const out = execFileSync(process.execPath, [script, '--db', dbPath, '--to', '15', ...extra], { encoding: 'utf8' });
         expect(JSON.parse(out)).toMatchObject({ ok: true, chronicle_preserved: true });
       }
       const reopened = makeChronicle({ at: at('2026-12-13'), dbPath });

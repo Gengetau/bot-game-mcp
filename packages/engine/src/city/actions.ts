@@ -52,6 +52,7 @@ import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { doLeaveTrace, pruneTraces } from './traces.js';
@@ -299,6 +300,7 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
       },
     });
   }
+  noteHandDripPurchase(c, r.resident_id, placeId, good.sku, at);
   const receiptItem = {
     ...(receiptId ? { receipt_id: receiptId } : {}),
     order_id: orderId,
@@ -797,6 +799,8 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
       detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
     });
   }
+  if (spec.id === 'onsen' || spec.id === 'bath') noteSoakComplete(c, r.resident_id, at);
+  noteBuffCompletion(c, r.resident_id, at);
   outboxActivityDone(c, visit, at, {
     activity_id: activityId,
     activity: spec.id,
@@ -1104,6 +1108,7 @@ export function resolvePendingOrder(
     unhold(c, r.resident_id, yen);
     c.db.run('UPDATE orders SET status = ?, resolved_at = ? WHERE order_id = ?', outcome, now, orderId);
     if (outcome === 'completed') {
+      noteHandDripPurchase(c, r.resident_id, String(o.place_id), String(o.sku), now);
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
       ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
@@ -1256,6 +1261,9 @@ export function installActions(c: CityService): void {
       c.db.run('DELETE FROM owner_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
       c.db.run('DELETE FROM owner_tokens WHERE revoked_at IS NOT NULL AND revoked_at <= ?', now - 7 * 86_400_000);
       c.db.run('DELETE FROM owner_action_log WHERE at <= ?', now - c.params.eventRetentionMs);
+    }
+    if (c.ownerAccountsSchemaReady) {
+      c.db.run('DELETE FROM owner_account_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
     }
     const cut = now - c.params.eventRetentionMs;
     for (const row of c.db.all<{ resident_id: string; cut: number }>('SELECT resident_id, MAX(cursor) AS cut FROM resident_events WHERE created_at <= ? GROUP BY resident_id', cut)) {

@@ -60,7 +60,10 @@ export interface CityTestOpts {
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
   ownerPage?: CityOptions['ownerPage'];
+  ownerAccounts?: CityOptions['ownerAccounts'];
   invites?: CityOptions['invites'];
+  venue?: CityOptions['venue'];
+  buffs?: boolean;
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -213,7 +216,10 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitOwnerPage && envOwnerPage
         ? { ownerPage: { enabled: true } }
         : {}),
+    ...(opts.ownerAccounts ? { ownerAccounts: opts.ownerAccounts } : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
+    ...(opts.venue ? { venue: opts.venue } : {}),
+    ...(opts.buffs !== undefined ? { buffs: opts.buffs } : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);
