@@ -479,7 +479,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
           auth: rt.auth,
           config: config.city.invites,
           ownerPageEnabled: config.city.ownerPage.enabled,
-          ownerAccountsEnabled: config.city.ownerPage.enabled && config.city.ownerAccounts.enabled,
+          ownerAccountsEnabled: rt.city.ownerAccountsEffective,
         },
       })
     : () => undefined;

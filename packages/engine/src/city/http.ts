@@ -690,7 +690,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     publicUrl: c.publicUrl,
     dedicatedMcp: opts.dedicatedMcp === true,
     ownerPageEnabled: (invitesOpt?.ownerPageEnabled ?? opts.ownerPageEnabled) === true,
-    ownerAccountsEnabled: (invitesOpt?.ownerAccountsEnabled ?? c.ownerAccountsEffective) === true,
+    // 严格遵守 schema v15 + 双开关生效态：数据库未到 v15 或开关未生效时绝不展示「注册账号认领」提示
+    ownerAccountsEnabled: c.ownerAccountsEffective && invitesOpt?.ownerAccountsEnabled !== false,
     ipPer10Min: invitesOpt?.config.ipPer10Min ?? 5,
     ipPerDay: invitesOpt?.config.ipPerDay ?? 20,
     maxDailyRedemptions: invitesOpt?.config.maxDailyRedemptions ?? 10,
@@ -808,7 +809,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res
         .status(400)
         .type('text/plain; charset=utf-8')
-        .send('请勿将密钥、密码或邀请码写入网址，请打开 /city/owner 在页面输入框提交。');
+        .send(
+          c.ownerAccountsEffective
+            ? '请勿将密钥、密码或邀请码写入网址，请打开 /city/owner 在页面输入框提交。'
+            : '请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。',
+        );
       return;
     }
     const rawAsset = Array.isArray(req.params.asset) ? req.params.asset.join('/') : req.params.asset;
@@ -1474,7 +1479,13 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           req.query.code !== undefined ||
           req.query.referral_code !== undefined))
     ) {
-      res.status(400).json({ error: 'BAD_REQUEST', reason: 'key_in_url_forbidden', message: '不要把密钥、密码或邀请码写进网址，请通过请求体提交。' });
+      res.status(400).json({
+        error: 'BAD_REQUEST',
+        reason: 'key_in_url_forbidden',
+        message: c.ownerAccountsEffective
+          ? '不要把密钥、密码或邀请码写进网址，请通过请求体提交。'
+          : '不要把密钥写进网址，请通过请求体提交。',
+      });
       return;
     }
     next();
