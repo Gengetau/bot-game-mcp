@@ -4,9 +4,77 @@
  * 示例见 examples/botgame.config.example.json。
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { stderrLog } from './server/log.js';
+
+/** 邀请码兑换时默认拒绝的保留名（配置里的 city.house 室友名与 actorId 也会在运行时自动并入） */
+export const DEFAULT_INVITE_RESERVED_NAMES: readonly string[] = [
+  '主人',
+  '管理员',
+  '系统',
+  '客服',
+  '官方',
+  '晴空都',
+  '栖光馆',
+  'admin',
+  'administrator',
+  'system',
+  'root',
+  'owner',
+  'moderator',
+  'mod',
+  'bot',
+  'staff',
+  'support',
+  'official',
+  'city',
+  'qingkong',
+];
+
+const cityInvitesSchema = z
+  .object({
+    /** 是否开放外来者邀请码自助换密钥（/city/join、/city/api/invite/redeem、管理员 MCP 工具与新居民 24 小时锁）。默认关 */
+    enabled: z.boolean().default(false),
+    /** 邀请码默认有效期（天），默认 14 */
+    defaultDays: z.number().int().min(1).max(365).default(14),
+    /** 邀请码有效期上限（天），默认 60 */
+    maxDays: z.number().int().min(1).max(365).default(60),
+    /** 单次最多生成多少个邀请码，默认 20 */
+    maxPerBatch: z.number().int().min(1).max(500).default(20),
+    /** 同时有效未用的邀请码上限，超出拒绝生成，默认 50 */
+    maxActiveUnused: z.number().int().min(1).max(5000).default(50),
+    /** 每天（JST）通过邀请码新建的身份上限，超出当天拒绝兑换，默认 10 */
+    maxDailyRedemptions: z.number().int().min(1).max(1000).default(10),
+    /** 同一客户端 IP 每 10 分钟最多兑换尝试次数，默认 5 */
+    ipPer10Min: z.number().int().min(1).max(1000).default(5),
+    /** 同一客户端 IP 每天（JST）最多兑换尝试次数，默认 20 */
+    ipPerDay: z.number().int().min(1).max(10000).default(20),
+    /** 同一客户端 IP 连续失败多少次触发锁定，默认 10 */
+    ipLockAfterFailures: z.number().int().min(1).max(1000).default(10),
+    /** IP 触发连续失败锁定后的锁定时长（毫秒），默认 1 小时 */
+    ipLockMs: z.number().int().min(60_000).max(7 * 24 * 3600_000).default(3_600_000),
+    /** 拒绝用于邀请码兑换的保留名列表（运行期自动追加 city.house 的室友显示名与 actorId） */
+    reservedNames: z.array(z.string().min(1)).default([...DEFAULT_INVITE_RESERVED_NAMES]),
+  })
+  .refine((v) => v.defaultDays <= v.maxDays, {
+    message: 'city.invites.defaultDays 不能大于 city.invites.maxDays',
+  })
+  .default({
+    enabled: false,
+    defaultDays: 14,
+    maxDays: 60,
+    maxPerBatch: 20,
+    maxActiveUnused: 50,
+    maxDailyRedemptions: 10,
+    ipPer10Min: 5,
+    ipPerDay: 20,
+    ipLockAfterFailures: 10,
+    ipLockMs: 3_600_000,
+    reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
+  });
+
+export type CityInvitesConfig = z.infer<typeof cityInvitesSchema>;
 
 const agentKeySchema = z.object({
   /** 该 agent 访问 MCP 时携带的密钥（Authorization: Bearer <key>） */
@@ -86,6 +154,11 @@ export const configSchema = z.object({
        * null 表示关闭运行时发放。
        */
       issuedKeysFile: z.string().nullable().default('./data/botgame-keys.json'),
+      /**
+       * 晴空都邀请码存储文件（仅存 SHA-256 哈希，不进 city.db）；
+       * 不填时默认与 issuedKeysFile 同目录 botgame-invites.json（issuedKeysFile 为 null 时默认 null）。
+       */
+      invitesFile: z.string().nullable().optional(),
     })
     .default({ adminKeys: [], agents: [], issuedKeysFile: './data/botgame-keys.json' }),
   /**
@@ -196,6 +269,8 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
+      /** 外来者邀请码自助换密钥及新居民 24 小时锁开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
+      invites: cityInvitesSchema,
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
         .object({
@@ -204,7 +279,7 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
-      /** 主人页（/city/owner）开关；默认关，门户页据此决定是否展示 /city/owner 入口链接 */
+      /** 主人页（/city/owner）开关；默认关，门户页与邀请码结果页据此决定是否展示 /city/owner 入口链接 */
       ownerPage: z
         .object({
           enabled: z.boolean().default(false),
@@ -244,6 +319,19 @@ export const configSchema = z.object({
         houseDoor: { enabled: false },
       },
       wave1: { skyportPier: { enabled: false } },
+      invites: {
+        enabled: false,
+        defaultDays: 14,
+        maxDays: 60,
+        maxPerBatch: 20,
+        maxActiveUnused: 50,
+        maxDailyRedemptions: 10,
+        ipPer10Min: 5,
+        ipPerDay: 20,
+        ipLockAfterFailures: 10,
+        ipLockMs: 3_600_000,
+        reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
+      },
       publicPortal: { enabled: false },
       ownerPage: { enabled: false },
       house: [],
@@ -266,11 +354,25 @@ export interface ResolvedAuth {
   agents: AgentKey[];
   /** 运行时发放的密钥的存放文件；不给则只存内存（测试用），null 为关闭发放 */
   issuedKeysFile?: string | null;
+  /** 邀请码的存放文件（仅存 SHA-256）；未设时与 issuedKeysFile 同目录 botgame-invites.json，null 为关闭 */
+  invitesFile?: string | null;
 }
 
 export function resolveAuth(cfg: BotGameConfig): ResolvedAuth {
   const mode = cfg.auth.mode ?? (cfg.auth.agents.length > 0 ? 'keys' : 'open');
-  return { mode, adminKeys: cfg.auth.adminKeys, agents: cfg.auth.agents, issuedKeysFile: cfg.auth.issuedKeysFile };
+  const invitesFile =
+    cfg.auth.invitesFile !== undefined
+      ? cfg.auth.invitesFile
+      : cfg.auth.issuedKeysFile
+        ? join(dirname(cfg.auth.issuedKeysFile), 'botgame-invites.json')
+        : null;
+  return {
+    mode,
+    adminKeys: cfg.auth.adminKeys,
+    agents: cfg.auth.agents,
+    issuedKeysFile: cfg.auth.issuedKeysFile,
+    invitesFile,
+  };
 }
 
 /** 读取配置：显式路径 > BOTGAME_CONFIG > ./botgame.config.json；再用环境变量覆盖。 */
@@ -305,6 +407,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_INVITES !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined
@@ -391,6 +494,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         },
       };
     }
+    if (env.BOTGAME_CITY_INVITES !== undefined) {
+      raw.city.invites = {
+        ...(raw.city.invites ?? {}),
+        enabled: env.BOTGAME_CITY_INVITES === '1' || env.BOTGAME_CITY_INVITES === 'true',
+      };
+    }
     if (
       env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
       env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined
@@ -442,6 +551,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     }
   }
   if (new Set(parsed.data.city.house.map((m) => m.actorId)).size !== parsed.data.city.house.length) throw new Error('配置无效：city.house 里有重复的 actorId。');
+  if (parsed.data.city.invites.defaultDays > parsed.data.city.invites.maxDays) {
+    throw new Error('配置无效：city.invites.defaultDays 不能大于 city.invites.maxDays。');
+  }
   if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'town') && raw.town !== undefined) {
     log('配置里的 town 已不再使用，可以删掉');
   }

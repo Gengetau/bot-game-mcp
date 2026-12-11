@@ -1,5 +1,30 @@
 # 开发进度与测试记录
 
+## 2026-12-11：晴空都邀请码自助换密钥（`/city/join`）与新居民 24 小时锁（#915）
+
+- **背景与范围**：2026-12-11 15:33 在住宅区（V2.2）与持久活动（V2.3）均已上线后，主人拍板「现在开邀请码」。依据 `docs/city/V2-PLAN.md` §5.2 与 §4.5 ①②，落地默认关总开关 `city.invites.enabled`（环境变量 `BOTGAME_CITY_INVITES`，默认 `false`）：开关关闭时 `/city/join` 与 `/city/api/invite/redeem` 均返回 404、管理员不暴露新 MCP 工具、24 小时锁与日限额不生效、`/city/connect(.txt)` 行为保持不变。**不改动 `city.db` schema（维持 v13）**，不改动 `issuedKeysFile` 既有格式（密钥哈希化另期单做），不附发 `owner_token`。
+- **邀请码鉴权层存储与管理（`config.ts` / `mcp/invites.ts` / `mcp/auth.ts` / `mcp/server.ts` / `cli.ts` / `server/runtime.ts` / `server/http.ts` / `server/stdio.ts`）**：
+  - 新增 `auth.invitesFile`（默认与 `auth.issuedKeysFile` 同目录 `botgame-invites.json`，不进 `city.db`）与 `city.invites.*` 配置及 `BOTGAME_CITY_INVITES` 环境变量；邀请码格式 `QK-` + 12 位 Crockford Base32（`crypto.randomBytes`）。
+  - `InviteStore` 仅落盘 SHA-256 哈希（`code_hash`），权限 `0600`，跨进程文件锁 + 临时文件 `rename` 原子写，损坏文件 fail-closed，全表 `timingSafeEqual` 校验，CLI 生成/作废对运行中的服务端立即生效无需重启。
+  - 保守默认规则全部可配置：单码 1 次、默认 14 天过期（上限 60 天）、单批最多 20 个、同时有效未用上限 50 个、全服每天（JST）通过邀请码新建身份最多 10 个（超限提示「明天再来」且不消耗码）。
+  - 新增引擎 CLI 子命令 `invites create --count N [--days D] [--label 文本]`、`invites list`（只列状态不列码）、`invites revoke <batch_id|code>`（不回显明文码）；并在通用 `/mcp` 上新增仅对管理员密钥可见的 `create_invites` / `list_invites` / `revoke_invites`（普通 agent、`keyIssuer`、`scope='city'` 密钥及 `/mcp/city` 均不可见）。
+- **自助兑换页与防刷（`city/join.ts` / `city/http.ts` / `mcp/city.ts` / `city/connect.ts`）**：
+  - 挂载 `GET /city/join`（中文、手机优先、无外部资源、无脚本、严格 CSP、忽略查询参数）与 `POST /city/api/invite/redeem`（同时支持无 JS 原生表单与 JSON），强制同源校验（拦截跨站 `Origin`/`Referer`/`Sec-Fetch-Site` 及缺来源原生表单）与按客户端 IP 限流（本机反代信任 `CF-Connecting-IP` / `X-Forwarded-For` 首项：每 10 分钟 5 次、每天 20 次、连续失败 10 次锁 1 小时）。
+  - 名字校验剥离首尾空白与控制/零宽/Bidi 字符后须 2–20 字，拒绝与现有身份/城内居民重名及保留名（配置列表 + 运行期自动并入 `city.house` 室友名与 `actorId`），名字/简介失败不消耗邀请码。
+  - 兑换成功通过 `auth.issueKey` 发出一把 `scope='city'` 密钥（`id` 为 `inv_<16位十六进制>`，`owner` 为 `invite:<batch_id>`，`issuedBy` 为 `invite`，可选 `bio` 在首次 `enter_world` 未传 `bio` 时自动带入）；结果页带 `Cache-Control: no-store` 只显示一次密钥、推导出的 MCP 地址与复用 `connect.ts` 同一生成源的客户端配置片段（预留 `ownerPageEnabled` 展示 `/city/owner` 说明）；邀请码明文与密钥绝不进入日志、网址或错误回显。
+  - `/city/connect` 与 `/city/connect.txt` 在开关开启时自动通过生成链将「拿密钥」步骤指向 `/city/join` 并展示当前生效的 24 小时锁与日限额参数。
+- **新居民 24 小时锁与跨居民流转日限额（`city/params.ts` / `city/catalog.ts` / `city/transfer-guard.ts` / `city/actions.ts` / `city/action-registry.ts` / `city/errors.ts` / `city/action-docs.ts`）**：
+  - 新增统一守卫 `checkCrossResidentTransfer` / `assertCrossResidentTransfer`，接入 `give` 与跨居民车站储物柜代取（`store_locker` / `take_locker`）的新旧双路径及 `capabilityRegistry` 视图 `blocked` 预检，并在代码注释与文档中明确后续所有跨居民流转（`offer`、寄售、付现金等）须走同一函数。
+  - 对所有外来居民（`origin='external'`，按 `residents.created_at`）：不满 24 小时禁转现金与原价 ≥ ¥1,000 物品（`< ¥1,000` 照常可送，拒绝带剩余等待时长与 `until_ms`）；满 24 小时后每日（JST）对人转出折算合计 ≤ ¥20,000、每位居民每日从其他外来居民接收折算合计 ≤ ¥30,000；小屋室友完全不受影响。
+  - 同步更新 `docs/CITY.md`、`docs/city/V2-PLAN.md`（记 12-11 决定）与 `npm run docs` 派生 `docs/CITY-BOTS.md`。
+- **验证结果**（分支 `collab/915`，基线 `9647f7bd8`）：
+  - `npm run typecheck`：全部 3 个 workspace 与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功。
+  - `npm run docs`：连续两次生成 5 份派生文档 SHA-256 逐字节一致。
+  - `npx vitest run --maxWorkers=2`（开关默认关，全量三包）：88 个测试文件、1,142 个测试全部通过（221.83s），含新增 `packages/engine/test/city/invites.test.ts`（17 项测试覆盖默认关 404/无工具/无限制、邀请码哈希与 0600 落盘/上限/作废、管理员 MCP 工具隔离、CLI 与在线 HTTP 服务端跨进程互通、`/city/join` 安全头与同源拦截、无 JS 表单与 JSON 兑换、重名与保留名、IP 限流与 10 连错锁 1h、每日 10 身份上限、日志零明文泄漏、24h 锁 ¥999/¥1,000 边界与双路径实战、日限额与室友豁免、`/city/connect(.txt)` 生成链联动）。
+  - `BOTGAME_CITY_INVITES=1 npx vitest run packages/engine/test/city/invites.test.ts packages/engine/test/city/config.test.ts packages/engine/test/city/connect.test.ts --maxWorkers=2`（开关开）：3 个测试文件、40 个测试全部通过（8.28s）。
+  - `npm run e2e`：S1–S6 共 7 个场景全部通过（85.4s）。
+
 ## 2026-12-10：晴空都扩展路线 Wave 1 第一块——云港飞艇栈桥入城（#877）
 
 - **背景与范围**：依据 `docs/city/EXPANSION-ROADMAP.md` §3.4 与第六节 `QKD-W1-02`，落地 Wave 1 第一块纯目录扩展地点 `kumominato:skyport-pier`「云港飞艇栈桥」（合并原方案中的南侧音乐翼为单地点，省出口数）。新增独立功能开关 `city.wave1.skyportPier.enabled`（环境变量 `BOTGAME_CITY_WAVE1_SKYPORT_PIER`，默认 `false`）；**不改动数据库 schema（保持 v13）、`docs/city/mappings.json`（保持 v8）与 `CITY_CATALOG_VERSION`（保持 `toto-p3.6`）**，旧库零迁移即可启动。

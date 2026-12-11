@@ -10,7 +10,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
-  CITY_RECENT_UPDATES,
   CITY_WORLD_ID,
   CityError,
   ENTRY_PLACES,
@@ -45,6 +44,7 @@ import {
   publicCityView,
   publicPlace,
   queryHomes,
+  recentCityUpdates,
   renderCityGuide,
   renderSelfText,
   renderWorldActDescription,
@@ -471,9 +471,12 @@ function enter(
   if (!isHouseIdentity(c, me.id)) requireAdmitted(deps, me);
   const clientId = sessionClientId(ctx, me, rawArgs.client_id);
   const principal = cityPrincipal(c, me, { selfClaimed: !ctx.fixed });
+  const existingResident = c.residentOfPrincipal(principal.principal_id);
+  // 通过邀请码兑换页填写的可选简介仅在首次进城且未显式传 bio 时带入，避免后续重进城覆盖修改过的简介
+  const initialBio = bio === undefined && !existingResident ? deps.auth?.bioFor(me.id) : undefined;
   const out = enterCity(c, principal, {
-    ...(name !== undefined ? { name } : c.residentOfPrincipal(principal.principal_id) ? {} : { name: me.name }),
-    ...(bio !== undefined ? { bio } : {}),
+    ...(name !== undefined ? { name } : existingResident ? {} : { name: me.name }),
+    ...(bio !== undefined ? { bio } : initialBio ? { bio: initialBio } : {}),
     ...(entry !== undefined ? { entry } : {}),
     clientId,
     ...(claim !== undefined ? { claim } : {}),
@@ -1087,14 +1090,14 @@ function query(
           sections: [hit],
           text: `# ${hit.title}\n\n${hit.body}`,
           available_sections: sections.map((s) => ({ id: s.id, title: s.title })),
-          recent_updates: CITY_RECENT_UPDATES,
+          recent_updates: recentCityUpdates(docParams),
         };
       }
       return {
         world_id: c.worldId,
         sections,
         guide: renderCityGuide(docParams, guideOpts),
-        recent_updates: CITY_RECENT_UPDATES,
+        recent_updates: recentCityUpdates(docParams),
       };
     }
     if (what === 'route') {

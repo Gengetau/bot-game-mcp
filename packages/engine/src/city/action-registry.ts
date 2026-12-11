@@ -122,6 +122,12 @@ import { stampAtStation } from './stamps.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
 import {
+  assertCrossResidentTransfer,
+  checkCrossResidentTransfer,
+  estimateHeldItemsOriginalValue,
+  estimateLockerDepositOriginalValue,
+} from './transfer-guard.js';
+import {
   describeTransitLegForFlyleaf,
   nextPlaceOpenMs,
   nextRainClearMs,
@@ -643,6 +649,20 @@ function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Part
         return [blocker('not_enough_items', '你身上没有这么多可寄存的物品。')];
       }
     }
+    if ((recipientId && recipientId !== who.resident_id) || issueVoucher) {
+      const targetResident = recipientId ? (c.city.resident(recipientId) ?? null) : null;
+      const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, what, qty);
+      const issue = checkCrossResidentTransfer(c.city, { from: who, to: targetResident, valueYen, at: c.at });
+      if (issue) {
+        return [
+          blocker(issue.reason, issue.say, {
+            code: issue.code,
+            until_ms: issue.until_ms,
+            data: { ...issue.data, fix: issue.fix },
+          }),
+        ];
+      }
+    }
     return [];
   }
 
@@ -714,6 +734,15 @@ function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: str
   }
   const issueVoucher = input.rawVoucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
+    if ((recipientId && recipientId !== who.resident_id) || issueVoucher) {
+      const targetResident = recipientId ? (c.city.resident(recipientId) ?? null) : null;
+      if (!recipientId || targetResident) {
+        const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, sel.what, qty);
+        if (valueYen > 0) {
+          assertCrossResidentTransfer(c.city, { from: who, to: targetResident, valueYen, at: c.at });
+        }
+      }
+    }
     const created = createLockerDeposit(
       c.city,
       who.resident_id,
@@ -800,6 +829,28 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
     if (!item || item.state !== 'locker' || item.quantity < deposit.quantity) {
       return [blocker('not_enough_items', '储物柜里的物品状态异常。')];
     }
+    if (deposit.sender_id !== who.resident_id) {
+      const sender = c.city.resident(deposit.sender_id);
+      if (sender) {
+        const valueYen = estimateLockerDepositOriginalValue(c.city, deposit);
+        const issue = checkCrossResidentTransfer(c.city, {
+          from: sender,
+          to: who,
+          valueYen,
+          excludeDepositId: deposit.deposit_id,
+          at: c.at,
+        });
+        if (issue) {
+          return [
+            blocker(issue.reason, issue.say, {
+              code: issue.code,
+              until_ms: issue.until_ms,
+              data: { ...issue.data, fix: issue.fix },
+            }),
+          ];
+        }
+      }
+    }
     return [];
   }
 
@@ -832,6 +883,21 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
 
 function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
   if (input.voucher || input.deposit_id) {
+    const dep = input.voucher
+      ? c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(input.voucher))
+      : c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', input.deposit_id);
+    if (dep && dep.status === 'active' && dep.expires_at > c.at && dep.sender_id !== who.resident_id) {
+      const sender = c.city.resident(dep.sender_id);
+      if (sender) {
+        assertCrossResidentTransfer(c.city, {
+          from: sender,
+          to: who,
+          valueYen: estimateLockerDepositOriginalValue(c.city, dep),
+          excludeDepositId: dep.deposit_id,
+          at: c.at,
+        });
+      }
+    }
     const claimed = claimLockerDeposit(
       c.city,
       who.resident_id,
@@ -1390,6 +1456,18 @@ const giveDef: ActionDef<GiveInput> = {
       }
       left -= Math.min(left, row.quantity);
     }
+    // 统一走跨居民价值流转检查（V2-PLAN §4.5 ①②：24 小时锁与 JST 日限额；开关关时自动放行，室友不受影响）
+    const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, resolved.what, qtyRes.qty);
+    const guardIssue = checkCrossResidentTransfer(c.city, { from: who, to, valueYen, at: c.at });
+    if (guardIssue) {
+      return [
+        blocker(guardIssue.reason, guardIssue.say, {
+          code: guardIssue.code,
+          until_ms: guardIssue.until_ms,
+          data: { ...guardIssue.data, fix: guardIssue.fix },
+        }),
+      ];
+    }
     return [];
   },
   candidates(c, who, p) {
@@ -1422,6 +1500,9 @@ const giveDef: ActionDef<GiveInput> = {
     const resolved = resolveHeldItemReadonly(c.city, who, input.item_id, input.item);
     if (!resolved.ok) throw blockerToCityError(resolved.blocker);
     const qty = parseQtyStrict(input.rawQty, 9);
+    // 兜底复核跨居民流转防刷规则，确保与 preflight 同源一致
+    const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, resolved.what, qty);
+    assertCrossResidentTransfer(c.city, { from: who, to, valueYen, at: c.at });
     const theirs = to.origin === 'house' ? (openVisitOf(c.city, to.resident_id) ?? null) : null;
     const moved = transferItems(c.city, who.resident_id, to.resident_id, resolved.what, qty, c.visit?.visit_id ?? null, theirs?.visit_id ?? null);
     const gift = {
