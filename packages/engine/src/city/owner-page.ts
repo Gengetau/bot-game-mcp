@@ -16,6 +16,7 @@
  *     - 会话与只读令牌库内只存 SHA-256 哈希（token_hash），只读令牌仅在生成/轮换响应中显示一次；
  *     - MCP 密钥作废或轮换后，关联的所有主人会话与只读令牌即刻失效。
  */
+import { contentIsHidden } from './moderation.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -773,11 +774,25 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       const reqId = String(row.request_id);
       seenReq.add(reqId);
       const ok = Number(row.ok) === 1;
+      let summary = String(row.action_summary);
+      const kind = row.action_type === 'leave_trace' ? 'trace' : row.action_type === 'leave_note' ? 'door_note' : null;
+      if (ok && kind && c.moderationSchemaReady) {
+        let id = parseJson<Record<string, unknown>>(String(row.detail_json), {}).content_id;
+        if (!id) {
+          // 升级前的日志只有请求号；回执也过期时，只展示动作名。
+          const path = kind === 'trace' ? '$.trace.trace_id' : '$.note.note_id';
+          id = c.db.get<Row>(
+            'SELECT json_extract(response, ?) AS id FROM request_receipts WHERE resident_id = ? AND request_id = ? AND created_at = ?',
+            path, residentId, reqId, Number(row.at),
+          )?.id;
+        }
+        if (!id || contentIsHidden(c, kind, id)) summary = String(row.action_type);
+      }
       out.push({
         log_id: Number(row.log_id),
         request_id: reqId,
         action_type: String(row.action_type),
-        summary: String(row.action_summary),
+        summary,
         ok,
         ...(row.status ? { status: String(row.status) } : {}),
         ...(!ok && row.error_code ? { error_code: String(row.error_code) } : {}),

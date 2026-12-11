@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { residentActionRestriction } from './moderation.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -3633,7 +3634,15 @@ export function evaluateViewCapabilities(
   visit: VisitRow | undefined,
   at: number,
 ): { options: ViewOption[]; blocked: ViewBlocked[] } {
-  if (who.in_city !== 1) return { options: [], blocked: [] };
+  if (who.in_city !== 1 || residentActionRestriction(c, who)) return { options: [], blocked: [] };
+
+  // 带参示例要按实际字段判断，例如禁言中仍可以读书，但不能题写扉页。
+  function visibleCapabilities(options: ViewOption[], blocked: ViewBlocked[]) {
+    return {
+      options: options.filter(o => !residentActionRestriction(c, who, o.example ?? { type: o.type })),
+      blocked: blocked.filter(b => !residentActionRestriction(c, who, b.example ?? { type: b.action })),
+    };
+  }
 
   const subject = visit ? `house:${visit.actor_id}` : who.principal_id;
   const ctx: ActionContext = {
@@ -3729,7 +3738,7 @@ export function evaluateViewCapabilities(
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
       blocked.push(buildViewBlocked(probeDef.type, undefined, probeExample, bList[0]!, say));
     }
-    return { options, blocked };
+    return visibleCapabilities(options, blocked);
   }
 
   if (!who.place_id) return { options: [], blocked: [] };
@@ -3935,5 +3944,5 @@ export function evaluateViewCapabilities(
     blocked.push(entry.item);
   }
 
-  return { options, blocked };
+  return visibleCapabilities(options, blocked);
 }

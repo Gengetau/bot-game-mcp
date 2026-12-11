@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { residentActionRestriction } from './moderation.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
@@ -1091,6 +1092,9 @@ export function selfView(
               ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
               ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
             ];
+    // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
+    if (residentActionRestriction(c, r)) allOptions = [];
+    actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
   }
   const control =
