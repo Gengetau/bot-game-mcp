@@ -165,7 +165,10 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
 
     const failedJobs = c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'failed'");
     if (failedJobs > 0) err('failed_jobs', { count: failedJobs });
-    const stuckJobs = c.db.scalar("SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'pending' AND attempts >= 5");
+    const stuckJobs = c.db.scalar(
+      "SELECT COUNT(*) FROM scheduled_jobs WHERE status = 'pending' AND attempts >= 5 AND (? OR kind NOT IN ('chronicle_daily','chronicle_weekly'))",
+      c.chronicleEffective ? 1 : 0,
+    );
     if (stuckJobs > 0) err('stuck_jobs', { count: stuckJobs });
 
     // 主人邀约一节：核对补额来源 sys:owner_topup、约会双人结账与礼物扣款分录

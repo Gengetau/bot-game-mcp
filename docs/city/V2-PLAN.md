@@ -980,6 +980,13 @@ interface ActivityDef {
 - **本期落地**：引擎鉴权层 `auth.invitesFile`（仅存 SHA-256 哈希，不进 `city.db`）、管理员 CLI（`invites create/list/revoke`）与仅管理员可见的 MCP 工具、`GET /city/join` + `POST /city/api/invite/redeem`（纯表单无脚本、同源校验、IP 限流与连续失败锁定、重名与保留名校验、一次性 `no-store` 显示 `scope=city` 密钥与同源配置片段）、`/city/connect(.txt)` 拿密钥步骤联动，以及随 `city.invites.enabled`（默认关）同步生效的 §4.5 ①② 新居民 24 小时锁和跨居民流转日限额（统一检查函数，室友不受影响）。
 - **保持拆分不做**：`issuedKeysFile` 密钥哈希化仍按 §5.2 单独一期上线与回退；兑换附发只读 `owner_token` 待主人页合并后再另行决定（主人可直接用换得的密钥登录 `/city/owner`）。
 
+### 12.5 12-11 主人账号与邀请码奖励决定
+
+2026-12-11 20:02–20:04，主人定调晴空都引入「主人账号」自助注册与 bot 管理（看板 #923），并明确「邀请码只做奖励，货币等之后完善金融系统再说」：
+
+- **定位与开关**：并入 `/city/owner`（不再另起第二套站点），挂独立开关 `city.ownerAccounts.enabled`（默认关，依赖 `city.ownerPage.enabled` 与 schema v15）。注册完全放开，不设门槛；邀请码选填，仅用于发放账号层「引路人」徽章并计人数（奖励通过 `hooks.ownerReferralReward` 留扩展点），**绝不发钱、绝不发可换钱物品、不改既有启动资金或金融规则**。
+- **账号能力与边界**：每账号最多绑定/领发 3 个 `scope=city` 外来 bot（含认领已有外来 bot），支持自助签发新密钥与一键重置密钥（旧密钥、密钥直登会话与只读 `owner_token` 立即失效，账号会话保持在线）；与 `/city/join` 兑换码共用全城每日新外来身份配额（`maxDailyRedemptions`，默认 10）以及 §4.5 ①② 新居民 24 小时流转锁和每日转出/收款限额。不新增任何 MCP 工具，账号运维（列表、停用/启用、重置密码）仅通过宿主机 CLI `owner-accounts` 完成。
+
 ## 附录 A：V2.0 顺手修的文档债
 
 调查里发现文档和代码对不上的地方，以代码为准：

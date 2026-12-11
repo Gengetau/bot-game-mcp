@@ -277,7 +277,7 @@ export interface CityClaimResult {
   control: CityControlState;
 }
 
-export type CityQueryWhat = 'public' | 'residents' | 'history' | 'route' | 'stamps' | 'guide';
+export type CityQueryWhat = 'public' | 'residents' | 'history' | 'route' | 'stamps' | 'guide' | 'laws';
 
 export interface CityItemSelector {
   /** 指定具名实例件 ID（优先） */
@@ -880,10 +880,18 @@ export class CityClient {
     return this.leaveWorld(opts);
   }
 
-  /** 查询公开城市视图、在场居民、聊天历史、路线票价预览、印章帐或指南。 */
+  /** 查询公开城市视图、在场居民、聊天历史、路线票价预览、印章帐、指南或城规。 */
   query<T = any>(
     what: CityQueryWhat,
-    opts: { before?: number | string; limit?: number; from?: string; to?: string; section?: string; signal?: AbortSignal } = {},
+    opts: {
+      before?: number | string;
+      limit?: number;
+      from?: string;
+      to?: string;
+      section?: string;
+      format?: 'text' | 'json' | 'both';
+      signal?: AbortSignal;
+    } = {},
   ): Promise<T> {
     return this.raw<T>(
       'world_query',
@@ -895,6 +903,7 @@ export class CityClient {
         ...(opts.from !== undefined ? { from: opts.from } : {}),
         ...(opts.to !== undefined ? { to: opts.to } : {}),
         ...(opts.section !== undefined ? { section: opts.section } : {}),
+        ...(opts.format !== undefined ? { format: opts.format } : {}),
       },
       { ...(opts.signal ? { signal: opts.signal } : {}) },
     );

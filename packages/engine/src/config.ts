@@ -76,6 +76,68 @@ const cityInvitesSchema = z
 
 export type CityInvitesConfig = z.infer<typeof cityInvitesSchema>;
 
+/** 主人账号用户名默认拒绝的保留名（包含基础邀请保留名，运行时还会自动并入 city.invites.reservedNames 与 city.house 室友名/actorId） */
+export const DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES: readonly string[] = [
+  ...DEFAULT_INVITE_RESERVED_NAMES,
+  'superuser',
+  'sysadmin',
+  'guest',
+  'anonymous',
+  'null',
+  'undefined',
+  'api',
+  'login',
+  'logout',
+  'register',
+  'signup',
+  'account',
+  'accounts',
+  '游客',
+  '匿名',
+  '未知',
+];
+
+const cityOwnerAccountsSchema = z
+  .object({
+    /** 是否开放晴空都主人账号（注册/登录、自助领取≤3只 bot、重置密钥、认领、选填邀请码奖励）。默认关；须同时开启 city.ownerPage.enabled 且 schema >= v15 才生效 */
+    enabled: z.boolean().default(false),
+    /** 每个账号最多绑定的 bot 数量（含自助领取与认领），默认 3 */
+    maxBotsPerAccount: z.number().int().min(1).max(20).default(3),
+    /** 每个账号每天（JST）最多自助新领 bot 数量，默认 3 */
+    maxDailyIssuesPerAccount: z.number().int().min(1).max(20).default(3),
+    /** 每只 bot 每小时最多重置密钥次数，默认 3 */
+    maxKeyResetsPerHour: z.number().int().min(1).max(50).default(3),
+    /** 同一客户端 IP 每天（JST）最多注册成功的账号数，默认 3 */
+    registerIpPerDay: z.number().int().min(1).max(1000).default(3),
+    /** 同一客户端 IP 每 10 分钟最多注册尝试次数，默认 5 */
+    registerIpPer10Min: z.number().int().min(1).max(1000).default(5),
+    /** 账号登录按 IP 与按用户名双重限流：每分钟尝试上限，默认 10 */
+    loginRatePerMinute: z.number().int().min(1).max(1000).default(10),
+    /** 账号登录连续失败多少次触发锁定（按 IP 与按用户名分别计数），默认 10 */
+    loginLockAfterFailures: z.number().int().min(1).max(1000).default(10),
+    /** 账号登录连错锁定时长（毫秒），默认 15 分钟 */
+    loginLockMs: z.number().int().min(60_000).max(24 * 3600_000).default(15 * 60_000),
+    /** 主人账号独立会话有效期（毫秒），默认 7 天 */
+    sessionTtlMs: z.number().int().min(60_000).max(90 * 24 * 3600_000).default(7 * 24 * 3600_000),
+    /** 额外拒绝用于主人账号用户名的保留名列表（运行期自动并入 city.invites.reservedNames 与 city.house 室友名/actorId） */
+    reservedNames: z.array(z.string().min(1)).default([...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES]),
+  })
+  .default({
+    enabled: false,
+    maxBotsPerAccount: 3,
+    maxDailyIssuesPerAccount: 3,
+    maxKeyResetsPerHour: 3,
+    registerIpPerDay: 3,
+    registerIpPer10Min: 5,
+    loginRatePerMinute: 10,
+    loginLockAfterFailures: 10,
+    loginLockMs: 15 * 60_000,
+    sessionTtlMs: 7 * 24 * 3600_000,
+    reservedNames: [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
+  });
+
+export type CityOwnerAccountsConfig = z.infer<typeof cityOwnerAccountsSchema>;
+
 const agentKeySchema = z.object({
   /** 该 agent 访问 MCP 时携带的密钥（Authorization: Bearer <key>） */
   key: z.string().min(8),
@@ -219,6 +281,8 @@ export const configSchema = z.object({
         })
         .default({ enabled: false, menu: { enabled: false }, atTable: { enabled: false } }),
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
+      venue: z.object({ automaton: z.boolean().default(false) }).default({ automaton: false }),
+      buffs: z.boolean().default(false),
       capabilityRegistry: z
         .object({
           enabled: z.boolean().default(false),
@@ -279,12 +343,16 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
+      /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
+      chronicle: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页与邀请码结果页也不展示 /city/owner 入口链接 */
       ownerPage: z
         .object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邀请码奖励）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
+      ownerAccounts: cityOwnerAccountsSchema,
       /** 律法举报与证据快照（Phase A）开关：默认关；关着时 file_report 不可用、/city/api/admin/cases 与 /city/api/owner/cases 一律 404 */
       law: z
         .object({
@@ -315,6 +383,8 @@ export const configSchema = z.object({
       weather: true,
       takeout: { enabled: false },
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
+      venue: { automaton: false },
+      buffs: false,
       capabilityRegistry: { enabled: false },
       activities: { enabled: false },
       housing: {
@@ -340,6 +410,20 @@ export const configSchema = z.object({
       },
       publicPortal: { enabled: false },
       ownerPage: { enabled: false },
+      ownerAccounts: {
+        enabled: false,
+        maxBotsPerAccount: 3,
+        maxDailyIssuesPerAccount: 3,
+        maxKeyResetsPerHour: 3,
+        registerIpPerDay: 3,
+        registerIpPer10Min: 5,
+        loginRatePerMinute: 10,
+        loginLockAfterFailures: 10,
+        loginLockMs: 15 * 60_000,
+        sessionTtlMs: 7 * 24 * 3600_000,
+        reservedNames: [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
+      },
+      chronicle: { enabled: false },
       law: { enabled: false },
       house: [],
     }),
@@ -365,14 +449,28 @@ export interface ResolvedAuth {
   invitesFile?: string | null;
 }
 
+/**
+ * 解析邀请码存储文件路径（resolveAuth、createRuntime 与 mountCity 共用统一默认口径）：
+ *  - 仅在 invitesFile 未指定（undefined）时，按 issuedKeysFile 同目录推导默认 botgame-invites.json；
+ *  - 显式为 null（或空白串）时一律返回 null，绝不按 issuedKeysFile 猜测旧文件。
+ */
+export function resolveInvitesFile(
+  auth: Pick<ResolvedAuth, 'invitesFile' | 'issuedKeysFile'> | undefined,
+): string | null {
+  if (!auth) return null;
+  if (auth.invitesFile !== undefined) {
+    if (typeof auth.invitesFile !== 'string') return null;
+    const trimmed = auth.invitesFile.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof auth.issuedKeysFile !== 'string') return null;
+  const issuedTrimmed = auth.issuedKeysFile.trim();
+  return issuedTrimmed ? join(dirname(issuedTrimmed), 'botgame-invites.json') : null;
+}
+
 export function resolveAuth(cfg: BotGameConfig): ResolvedAuth {
   const mode = cfg.auth.mode ?? (cfg.auth.agents.length > 0 ? 'keys' : 'open');
-  const invitesFile =
-    cfg.auth.invitesFile !== undefined
-      ? cfg.auth.invitesFile
-      : cfg.auth.issuedKeysFile
-        ? join(dirname(cfg.auth.issuedKeysFile), 'botgame-invites.json')
-        : null;
+  const invitesFile = resolveInvitesFile(cfg.auth);
   return {
     mode,
     adminKeys: cfg.auth.adminKeys,
@@ -417,7 +515,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_INVITES !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
+    env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
+    env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_LAW !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -521,10 +621,19 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         raw.city.publicPortal.joinHowTo = env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO || null;
       }
     }
+    if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
+      raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };
+    }
     if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
       raw.city.ownerPage = {
         ...(raw.city.ownerPage ?? {}),
         enabled: env.BOTGAME_CITY_OWNER_PAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined) {
+      raw.city.ownerAccounts = {
+        ...(raw.city.ownerAccounts ?? {}),
+        enabled: env.BOTGAME_CITY_OWNER_ACCOUNTS === '1' || env.BOTGAME_CITY_OWNER_ACCOUNTS === 'true',
       };
     }
     if (env.BOTGAME_CITY_LAW !== undefined) {

@@ -11,6 +11,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
+import type { CityOwnerAccountsConfig } from '../config.js';
+import { DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES } from '../config.js';
 import { CryptoRng, type Rng } from '../core/rng.js';
 import { parseJson, type Row, type SqliteDb } from '../core/sqlite.js';
 import { businessDate, localParts } from '../core/time.js';
@@ -73,6 +75,8 @@ export interface CityOptions {
   ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
+  venue?: { automaton?: boolean };
+  buffs?: boolean;
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
@@ -81,10 +85,23 @@ export interface CityOptions {
   wave1?: { skyportPier?: { enabled?: boolean } };
   /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
   ownerPage?: { enabled?: boolean };
+  /** 主人账号开关与限流策略（来自配置 city.ownerAccounts；须同时开启 ownerPage 且达到 schema v15 才生效，默认关） */
+  ownerAccounts?: Partial<CityOwnerAccountsConfig>;
+  /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
+  chronicle?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
-  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v15 才生效，默认关） */
+  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v17 才生效，默认关） */
   law?: { enabled?: boolean };
+}
+
+/** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
+export interface OwnerReferralRewardContext {
+  city: CityService;
+  referralId: string;
+  referrerAccountId: string;
+  refereeAccountId: string;
+  now: number;
 }
 
 export interface CityResident {
@@ -130,6 +147,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   venue_auction_settle: 4,
   home_seal_check: 8,
   reconcile_daily: 9,
+  chronicle_daily: 7,
+  chronicle_weekly: 7,
   prune: 9,
 };
 
@@ -158,6 +177,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_check',
   'owner_date_settle',
   'owner_gift_deliver',
+  'chronicle_daily',
+  'chronicle_weekly',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -180,6 +201,8 @@ export class CityService {
   ownerDatesAtTableEnabled: boolean;
   readonly ownerDatesAtTableSchemaReady: boolean;
   readonly capabilityRegistryEnabled: boolean;
+  readonly venueAutomatonEnabled: boolean;
+  readonly buffsEnabled: boolean;
   readonly activitiesEnabled: boolean;
   readonly activitiesSchemaReady: boolean;
   readonly housingEnabled: boolean;
@@ -191,6 +214,10 @@ export class CityService {
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageSchemaReady: boolean;
+  readonly ownerAccountsEnabled: boolean;
+  readonly ownerAccountsSchemaReady: boolean;
+  readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly chronicleEffective: boolean;
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
@@ -231,7 +258,12 @@ export class CityService {
     return this.ownerPageEnabled && this.ownerPageSchemaReady;
   }
 
-  /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v15 才生效。 */
+  /** 主人账号生效态：须同时开启 ownerPage、city.ownerAccounts.enabled 且数据库达到 schema v15 才生效。 */
+  get ownerAccountsEffective(): boolean {
+    return this.ownerPageEffective && this.ownerAccountsEnabled && this.ownerAccountsSchemaReady;
+  }
+
+  /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v17 才生效。 */
   get lawEffective(): boolean {
     return this.lawEnabled && this.lawSchemaReady;
   }
@@ -257,6 +289,8 @@ export class CityService {
     departPlace: [] as ((residentId: string, placeId: string | null, reason: string, at: number) => void)[],
     /** 居民到达某个地点时触发（用于按需激活茶屋固定场次竞拍） */
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
+    /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
+    ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -287,6 +321,8 @@ export class CityService {
     this.ownerDatesMenuEnabled = Boolean(opts.ownerDates?.menu?.enabled ?? this.params.ownerDatesMenuEnabled);
     this.ownerDatesAtTableEnabled = Boolean(opts.ownerDates?.atTable?.enabled ?? this.params.ownerDatesAtTableEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
+    this.venueAutomatonEnabled = opts.venue?.automaton === true;
+    this.buffsEnabled = opts.buffs === true;
     this.activitiesEnabled = Boolean(opts.activities?.enabled ?? this.params.activitiesEnabled);
     this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
     this.housingHouseDoorEnabled = Boolean(opts.housing?.houseDoor?.enabled ?? this.params.housingHouseDoorEnabled);
@@ -303,6 +339,22 @@ export class CityService {
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
+    this.ownerAccountsEnabled = Boolean(opts.ownerAccounts?.enabled ?? this.params.ownerAccountsEnabled);
+    this.ownerAccountsConfig = {
+      enabled: this.ownerAccountsEnabled,
+      maxBotsPerAccount: opts.ownerAccounts?.maxBotsPerAccount ?? 3,
+      maxDailyIssuesPerAccount: opts.ownerAccounts?.maxDailyIssuesPerAccount ?? 3,
+      maxKeyResetsPerHour: opts.ownerAccounts?.maxKeyResetsPerHour ?? 3,
+      registerIpPerDay: opts.ownerAccounts?.registerIpPerDay ?? 3,
+      registerIpPer10Min: opts.ownerAccounts?.registerIpPer10Min ?? 5,
+      loginRatePerMinute: opts.ownerAccounts?.loginRatePerMinute ?? 10,
+      loginLockAfterFailures: opts.ownerAccounts?.loginLockAfterFailures ?? 10,
+      loginLockMs: opts.ownerAccounts?.loginLockMs ?? 15 * 60_000,
+      sessionTtlMs: opts.ownerAccounts?.sessionTtlMs ?? 7 * 24 * 3600_000,
+      reservedNames: opts.ownerAccounts?.reservedNames
+        ? [...opts.ownerAccounts.reservedNames]
+        : [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
+    };
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     const seen = new Set<string>();
@@ -329,8 +381,15 @@ export class CityService {
     this.ownerPageSchemaReady =
       this.db.userVersion() >= 14 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')") === 3;
-    this.lawSchemaReady =
+    this.ownerAccountsSchemaReady =
       this.db.userVersion() >= 15 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_accounts', 'owner_account_bots', 'owner_referrals', 'owner_account_rewards', 'owner_account_sessions')",
+      ) === 5;
+    this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
+    this.lawSchemaReady =
+      this.db.userVersion() >= 17 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
     try {
       this.secret = this.db.tx(() => {
@@ -484,6 +543,11 @@ export class CityService {
    */
   ownerKeyFingerprint(rawKey: string): string {
     return createHmac('sha256', this.secret).update(`owner-key-fp:v1\0${rawKey}`).digest('hex');
+  }
+
+  /** 计算客户端 IP 的单向带密钥 HMAC 摘要（用于注册日上限与同 IP 同天互邀防刷，库内绝不存明文 IP）。 */
+  ownerIpHash(rawIp: string): string {
+    return createHmac('sha256', this.secret).update(`owner-ip:v1\0${rawIp.trim().toLowerCase()}`).digest('hex');
   }
 
   /** 编码主人通知流复合游标（绑定 residentId 与双水源水位，防跨居民借用游标）。 */
@@ -757,8 +821,9 @@ export class CityService {
       if (done >= limit) break;
       const now = this.now();
       const candidates = this.db.all<Row>(
-        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, priority, job_id LIMIT ?",
+        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? AND (? OR kind NOT IN ('chronicle_daily','chronicle_weekly')) ORDER BY due_at, priority, job_id LIMIT ?",
         now,
+        this.chronicleEffective ? 1 : 0,
         skipped.size + 1,
       );
       const job = candidates.find((j) => !skipped.has(j.job_id)) as CityJobRow | undefined;

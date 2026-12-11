@@ -13,6 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { loadConfig, resolveAuth } from './config.js';
+import { openCityDb } from './city/db.js';
+import {
+  assertOwnerAccountsDbFileReady,
+  cliListOwnerAccounts,
+  cliResetOwnerAccountPassword,
+  cliSetOwnerAccountDisabled,
+} from './city/owner-accounts.js';
 import { InviteStore, invitePolicyFromConfig, type InviteStatus } from './mcp/invites.js';
 import { startAdminServer } from './server/admin.js';
 import { startBridge } from './server/bridge.js';
@@ -41,11 +48,20 @@ const HELP = `bot-game-mcp ${VERSION} —— QQ 群桌游引擎（MCP 服务器�
                        查看邀请码状态统计与列表（不含明文码）
   bot-game-mcp invites revoke <batch_id|code> [--config 文件] [--json]
                        按批次号或单个邀请码作废未使用的邀请码
+  bot-game-mcp owner-accounts list [--config 文件 | --db city.db] [--json]
+                       列出晴空都主人账号（不含密码哈希）
+  bot-game-mcp owner-accounts disable <username> [--config 文件 | --db city.db] [--json]
+                       禁用主人账号并立即撤销其账号会话（名下 bot 密钥不动）
+  bot-game-mcp owner-accounts enable <username> [--config 文件 | --db city.db] [--json]
+                       重新启用已禁用的主人账号
+  bot-game-mcp owner-accounts reset-password <username> [--config 文件 | --db city.db] [--json]
+                       重置主人账号密码为一次性临时密码（登录后必须修改）
   bot-game-mcp gen-key [-n 3]
   bot-game-mcp init-config [--force]
 
 环境变量：BOTGAME_CONFIG BOTGAME_HOST BOTGAME_PORT BOTGAME_STATE_FILE BOTGAME_AUTH_MODE
           BOTGAME_ADMIN_KEY BOTGAME_AGENT_ID BOTGAME_AGENT_NAME（stdio 身份） BOTGAME_CITY_INVITES
+          BOTGAME_CITY_OWNER_PAGE BOTGAME_CITY_OWNER_ACCOUNTS
 代码裁判（OneBot v11）在另一个包：bot-game-mcp-referee-onebot（命令 bot-game-referee）
 文档：README.md / docs/`;
 
@@ -96,6 +112,7 @@ async function main(argv: string[]): Promise<void> {
       label: { type: 'string' },
       batch: { type: 'string' },
       status: { type: 'string' },
+      db: { type: 'string' },
       json: { type: 'boolean' },
       force: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -295,6 +312,74 @@ async function main(argv: string[]): Promise<void> {
       throw new Error(
         '用法：\n  bot-game-mcp invites create --count N [--days D] [--label 文本]\n  bot-game-mcp invites list [--batch ID] [--status all|active|used|expired|revoked]\n  bot-game-mcp invites revoke <batch_id|code>',
       );
+    }
+    case 'owner-accounts': {
+      const sub = positionals[1];
+      const dbPath = str('db') ?? configFor().city.dbFile;
+      const asJson = Boolean(values.json);
+      if (!sub || !['list', 'disable', 'enable', 'reset-password'].includes(sub)) {
+        throw new Error(
+          '用法：\n  bot-game-mcp owner-accounts list [--config 文件 | --db city.db] [--json]\n  bot-game-mcp owner-accounts disable <username> [--config 文件 | --db city.db] [--json]\n  bot-game-mcp owner-accounts enable <username> [--config 文件 | --db city.db] [--json]\n  bot-game-mcp owner-accounts reset-password <username> [--config 文件 | --db city.db] [--json]',
+        );
+      }
+      if (!existsSync(dbPath)) {
+        throw new Error(`城市数据库不存在：${dbPath}`);
+      }
+      // 打开前先只读核对 schema >= v15，避免对未升级的旧库误跑 CLI 时被 openCityDb 自动迁移
+      assertOwnerAccountsDbFileReady(dbPath);
+      const db = openCityDb(dbPath);
+      try {
+        if (sub === 'list') {
+          const accounts = cliListOwnerAccounts(db);
+          if (asJson) {
+            console.log(JSON.stringify({ total: accounts.length, accounts }, null, 2));
+          } else {
+            console.log(`主人账号：共 ${accounts.length} 个`);
+            for (const a of accounts) {
+              const status = a.disabled ? '已禁用' : a.must_change_password ? '待改密' : '正常';
+              const parts = [
+                a.account_id,
+                a.username,
+                status,
+                `bot=${a.bot_count}`,
+                `邀请=${a.referred_count}`,
+                `邀请码=${a.referral_code}`,
+                `创建=${new Date(a.created_at).toISOString()}`,
+              ];
+              console.log(`  ${parts.join('  ')}`);
+            }
+          }
+          return;
+        }
+        const username = positionals[2];
+        if (!username) {
+          throw new Error(`用法：bot-game-mcp owner-accounts ${sub} <username> [--config 文件 | --db city.db]`);
+        }
+        if (sub === 'disable' || sub === 'enable') {
+          const res = cliSetOwnerAccountDisabled(db, username, sub === 'disable');
+          if (asJson) {
+            console.log(JSON.stringify(res, null, 2));
+          } else if (sub === 'disable') {
+            console.log(
+              `已禁用账号 ${res.username}（${res.account_id}），已撤销 ${res.revoked_sessions} 个账号会话（名下 bot 的密钥未改动）。`,
+            );
+          } else {
+            console.log(`已重新启用账号 ${res.username}（${res.account_id}）。`);
+          }
+          return;
+        }
+        const res = await cliResetOwnerAccountPassword(db, username);
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(`已重置账号 ${res.username}（${res.account_id}）的密码（已撤销 ${res.revoked_sessions} 个既有会话）。`);
+          console.log(`一次性临时密码：${res.temporary_password}`);
+          console.error('提示：临时密码仅打印这一次，请私下转交主人；登录后系统会强制要求立即修改密码。');
+        }
+        return;
+      } finally {
+        db.close();
+      }
     }
     case 'gen-key': {
       const n = Math.max(1, Math.min(50, Number(str('n') ?? 1)));

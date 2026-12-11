@@ -69,6 +69,19 @@ export type OwnerNotifyKind = (typeof OWNER_NOTIFY_KINDS)[number];
 export interface OwnerKeyVerifier {
   verifyBotKey(key: string | undefined | null): VerifiedBotKey | null;
   verifyActiveBotKey(identityId: string, predicate: (activeKey: string) => boolean): VerifiedBotKey | null;
+  deriveActiveBotKeyFingerprint?(
+    identityId: string,
+    derive: (activeKey: string) => string,
+  ): { verified: VerifiedBotKey; fingerprint: string } | null;
+  getIssuedKeyMeta?(identityId: string): {
+    id: string;
+    name: string;
+    owner?: string;
+    scope?: 'all' | 'city';
+    bio?: string;
+    issuedBy: string;
+    issuedAt: number;
+  } | null;
 }
 
 export interface OwnerAuthContext {
