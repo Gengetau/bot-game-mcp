@@ -36,6 +36,7 @@ import { activeResidenceOf } from './housing.js';
 import { SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { noteBuffCompletion, noteSoakComplete, resetBuffCompletion, useBuffHint } from './buffs.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip, spendable } from './trips.js';
 import { getActiveVenueSeat } from './venue-games.js';
 import {
@@ -771,6 +772,7 @@ export function interruptRunningActivity(
     act.activity_id,
   );
   c.cancelJob(`act:${act.activity_id}`);
+  resetBuffCompletion(c, residentId);
   c.emitTo(
     [residentId],
     'activity_interrupted',
@@ -918,6 +920,11 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     JSON.stringify(resultPayload),
     row.activity_id,
   );
+
+  // 手作先领取既有状态的提示，完成本身随后才计入下一轮灵感。
+  if (row.kind === 'craft') useBuffHint(c, who.resident_id, evalAt);
+  if (row.def_id === 'hiyoriyu:soak') noteSoakComplete(c, who.resident_id, evalAt);
+  noteBuffCompletion(c, who.resident_id, evalAt);
 
   // 记录当日次数（供 V2.5 与统计复用）
   const bizDate = c.today(evalAt);
