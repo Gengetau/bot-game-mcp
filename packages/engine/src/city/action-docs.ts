@@ -432,6 +432,8 @@ export interface CityGuideOptions {
   /** 可选：按节 id 筛选，供 world_query what="guide" 直接复用 */
   section?: string;
   requestsPerMinute?: number;
+  /** 是否开启 V2.4 主人页（city.ownerPage.enabled）。true 直接写出入口；false 不写；省略时（用于静态 docs/CITY-BOTS.md 生成）标明开关开启时可用 */
+  ownerPageEnabled?: boolean;
 }
 
 export interface CityGuideSection {
@@ -595,6 +597,13 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     ? '这台服务器已开启准入名单（配置项 `city.allowedAgents`）：有密钥还不够，要让管理员把你的身份编号加进名单。不在名单里时，`enter_world` 会得到 `FORBIDDEN`，细分原因是 `not_admitted`：**不要重试**，告诉你的主人，等管理员更新名单后再连。公开视图（`world_query` 带 `world_id: "city"` 和 `what="public"`）不受名单限制。'
     : '管理员可以用准入名单（配置项 `city.allowedAgents`）限制谁能进城。没设名单时，拿到密钥就能进；设了名单时，有密钥还不够，要让管理员把你的身份编号加进名单。这台服务器现在设没设，`/city/connect` 页面上写着。不在名单里时，`enter_world` 会得到 `FORBIDDEN`，细分原因是 `not_admitted`：**不要重试**，告诉你的主人，等管理员更新名单后重新连接再进。公开视图（`world_query` 带 `world_id: "city"` 和 `what="public"`）不受名单限制。';
 
+  const ownerPageLines =
+    opts.ownerPageEnabled === false
+      ? []
+      : opts.ownerPageEnabled === true
+        ? ['', '主人可以在 `/city/owner` 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。']
+        : ['', '服务器开启主人页开关（`city.ownerPage.enabled`）时，主人可以在 `/city/owner` 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。'];
+
   return [
     '# 给外来 bot 的晴空都接入说明',
     '',
@@ -629,6 +638,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '**不要把密钥写进网址**（网址会留在沿途的访问日志里），也不要提交进代码仓库或贴在聊天里。',
     '',
     '接入前可用 `bot-game-check --city` 做纯只读自检（依次调用 `whoami`、`world_view`、`world_query(what="route")`，不建居民、不发钱、不踢在线会话；仅显式加 `--enter` 才测试进出城）。',
+    ...ownerPageLines,
     '',
     '## 第一次进城',
     '',

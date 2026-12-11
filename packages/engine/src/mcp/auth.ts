@@ -40,8 +40,18 @@ export interface IssuedKey {
   issuedAt: number;
 }
 
+/** 经恒定时间比对验证通过的 bot 密钥元数据（不含明文密钥本身，绝不包含纯管理员 adminKeys）。 */
+export interface VerifiedBotKey {
+  id: string;
+  name: string;
+  scope?: 'all' | 'city';
+  source: 'config' | 'issued';
+}
+
 const ID_RE = /^[\w.:-]{1,32}$/u;
 export const newKey = () => `bgk_${randomBytes(24).toString('base64url')}`;
+
+const sha256Buf = (s: string): Buffer => createHash('sha256').update(s).digest();
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -49,10 +59,16 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
+/** 固定长度 SHA-256 摘要的恒定时间比对，避免通过比较耗时泄露密钥长度。 */
+function safeEqualSecret(a: string, b: string): boolean {
+  return timingSafeEqual(sha256Buf(a), sha256Buf(b));
+}
+
 export class Authenticator {
   /** 运行时发放的密钥（配置文件里的 agents 之外） */
   private readonly issued: IssuedKey[] = [];
   private readonly issuedFile: string | null;
+  private readonly keyInvalidatedListeners = new Set<(identityId: string) => void>();
 
   constructor(
     readonly auth: ResolvedAuth,
@@ -159,6 +175,82 @@ export class Authenticator {
     return this.issued.find((a) => a.id === id)?.bio;
   }
 
+  /**
+   * 订阅密钥作废/轮换事件（如主人页会话与只读令牌联动失效）。
+   * 仅传递 identityId，绝不向监听方泄露明文密钥。
+   */
+  onKeyInvalidated(fn: (identityId: string) => void): () => void {
+    this.keyInvalidatedListeners.add(fn);
+    return () => {
+      this.keyInvalidatedListeners.delete(fn);
+    };
+  }
+
+  private emitKeyInvalidated(identityId: string): void {
+    for (const fn of this.keyInvalidatedListeners) {
+      try {
+        fn(identityId);
+      } catch {
+        /* 监听回调出错不阻断密钥管理本身 */
+      }
+    }
+  }
+
+  /**
+   * 恒定时间校验一把 bot MCP 密钥（供主人页登录使用）：
+   * 仅匹配 auth.agents 与运行时发放密钥，绝不匹配纯管理员 adminKeys；
+   * 扫完整个候选集不提前返回，防止通过响应耗时探测长度或下标。
+   */
+  verifyBotKey(key: string | undefined | null): VerifiedBotKey | null {
+    if (typeof key !== 'string' || key.length < 8) return null;
+    let matched: VerifiedBotKey | null = null;
+    for (const a of this.auth.agents) {
+      if (safeEqualSecret(a.key, key)) {
+        matched = {
+          id: a.id,
+          name: a.name,
+          ...(a.scope === 'city' ? { scope: 'city' as const } : {}),
+          source: 'config',
+        };
+      }
+    }
+    for (const a of this.issued) {
+      if (safeEqualSecret(a.key, key)) {
+        matched = {
+          id: a.id,
+          name: a.name,
+          ...(a.scope === 'city' ? { scope: 'city' as const } : {}),
+          source: 'issued',
+        };
+      }
+    }
+    return matched;
+  }
+
+  /**
+   * 复核某身份当前仍存在有效的 bot MCP 密钥且满足调用方提供的指纹谓词（明文密钥不离开 Authenticator）。
+   * 密钥被作废、轮换或从配置移除后立即返回 null。
+   */
+  verifyActiveBotKey(identityId: string, predicate: (activeKey: string) => boolean): VerifiedBotKey | null {
+    const id = String(identityId ?? '').trim();
+    if (!id) return null;
+    for (const a of this.auth.agents) {
+      if (a.id === id) {
+        return predicate(a.key)
+          ? { id: a.id, name: a.name, ...(a.scope === 'city' ? { scope: 'city' as const } : {}), source: 'config' }
+          : null;
+      }
+    }
+    for (const a of this.issued) {
+      if (a.id === id) {
+        return predicate(a.key)
+          ? { id: a.id, name: a.name, ...(a.scope === 'city' ? { scope: 'city' as const } : {}), source: 'issued' }
+          : null;
+      }
+    }
+    return null;
+  }
+
   private requireAdmin(actor: Identity): void {
     if (!actor.admin && !actor.keyIssuer) throw new GameError('FORBIDDEN', '只有管理员或负责发密钥的账号能管理其他 bot 的密钥。');
     if (!this.canIssue) throw new GameError('FORBIDDEN', '服务器关闭了运行时发放密钥（issuedKeysFile 为 null）。', '请管理员直接改配置文件里的 auth.agents。');
@@ -212,6 +304,7 @@ export class Authenticator {
     else this.issued.push(entry);
     this.saveIssued();
     this.manager.claims.delete(id);
+    if (old) this.emitKeyInvalidated(id);
     this.log(`[auth] ${actor.name}(${actor.id}) ${old ? '重新' : ''}发放密钥给 ${name}(${id})${entry.owner ? `，申请人 ${entry.owner}` : ''}`);
     const { key, ...rest } = entry;
     return { entry: rest, key, rotated: Boolean(old) };
@@ -229,6 +322,7 @@ export class Authenticator {
     }
     const [gone] = this.issued.splice(idx, 1);
     this.saveIssued();
+    this.emitKeyInvalidated(gone!.id);
     this.log(`[auth] ${actor.name}(${actor.id}) 作废了 ${gone!.name}(${gone!.id}) 的密钥`);
     return true;
   }
