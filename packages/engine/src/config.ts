@@ -196,7 +196,15 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
-      /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，其他行为不变 */
+      /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
+      publicPortal: z
+        .object({
+          enabled: z.boolean().default(false),
+          /** 门户页「怎么拿到密钥」说明（纯文本，渲染时转义；留空时使用默认文案） */
+          joinHowTo: z.string().max(1000).nullable().optional(),
+        })
+        .default({ enabled: false }),
+      /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页也不展示 /city/owner 入口链接 */
       ownerPage: z
         .object({
           enabled: z.boolean().default(false),
@@ -236,6 +244,7 @@ export const configSchema = z.object({
         houseDoor: { enabled: false },
       },
       wave1: { skyportPier: { enabled: false } },
+      publicPortal: { enabled: false },
       ownerPage: { enabled: false },
       house: [],
     }),
@@ -296,6 +305,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -379,6 +390,19 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
           enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
         },
       };
+    }
+    if (
+      env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined
+    ) {
+      raw.city.publicPortal = { ...(raw.city.publicPortal ?? {}) };
+      if (env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined) {
+        raw.city.publicPortal.enabled =
+          env.BOTGAME_CITY_PUBLIC_PORTAL === '1' || env.BOTGAME_CITY_PUBLIC_PORTAL === 'true';
+      }
+      if (env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined) {
+        raw.city.publicPortal.joinHowTo = env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO || null;
+      }
     }
     if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
       raw.city.ownerPage = {
