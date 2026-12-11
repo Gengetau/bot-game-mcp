@@ -3,6 +3,9 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 14：仅 v15 -> v14（律法举报 law_cases 回退）。
+ *    1) 门禁：PRAGMA user_version === 15，且 law_cases 表存在；
+ *    2) 保留：law_cases 属永久证据快照，降级仅回拨 PRAGMA user_version = 14 而不删表，外键与完整性校验通过，重升 v15 无损衔接。
  *  - --to 13：仅 v14 -> v13（V2.4 主人页回退）。
  *    1) 门禁：PRAGMA user_version === 14，且 v14 三表（owner_sessions、owner_tokens、owner_action_log）完整存在；
  *    2) 清理：删除 v14 三表并回拨 PRAGMA user_version = 13，外键与完整性校验通过；既有账本/居民/活动完整无损，重升 v14 无损重建。
@@ -70,6 +73,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [14, 15],
   [13, 14],
   [12, 13],
   [11, 12],
@@ -175,7 +179,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -258,6 +262,39 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v15 -> v14 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 15 且 law_cases 表存在；
+ *  2) 统计当前案件总数与待处理数供运维确认。
+ */
+function inspectV15ToV14Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 15) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const hasTable = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'").get()?.n ?? 0,
+  );
+  if (hasTable !== 1) {
+    throw new Error('v15 律法举报表（law_cases）缺失，拒绝降级');
+  }
+  const total = Number(db.prepare('SELECT count(*) AS n FROM law_cases').get()?.n ?? 0);
+  const open = Number(db.prepare("SELECT count(*) AS n FROM law_cases WHERE status = 'open'").get()?.n ?? 0);
+  return {
+    law_cases_total: total,
+    open_law_cases: open,
+  };
+}
+
+/**
+ * 执行 v15 -> v14 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - v15 为纯增量证据快照表，降级保留 law_cases 表与全部快照不删除，仅回拨 PRAGMA user_version = 14；
+ *  - v14 引擎忽略 law_cases，再次升级 v15 无损复用原表与历史证据。
+ */
+function executeV15ToV14Downgrade(db) {
+  const gate = inspectV15ToV14Gates(db);
+  db.exec('PRAGMA user_version = 14');
+  return { law_cases_preserved: true, ...gate };
 }
 
 /**
@@ -1528,8 +1565,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 13
-        ? inspectV14ToV13Gates(db)
+      args.to === 14
+        ? inspectV15ToV14Gates(db)
+        : args.to === 13
+          ? inspectV14ToV13Gates(db)
         : args.to === 12
           ? inspectV13ToV12Gates(db)
           : args.to === 11
@@ -1558,7 +1597,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 13) {
+      if (args.to === 14) {
+        extraOut = executeV15ToV14Downgrade(db);
+      } else if (args.to === 13) {
         extraOut = executeV14ToV13Downgrade(db);
       } else if (args.to === 12) {
         extraOut = executeV13ToV12Downgrade(db);

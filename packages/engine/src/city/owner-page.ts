@@ -853,6 +853,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
       recent_chat: [],
       missed_wakes: 0,
       stamps: null,
+      ...(c.lawEffective ? { law_enabled: true } : {}),
     };
   }
   const held = heldItems(c, r.resident_id).map((i) => formatHeldItemSummary(i, r));
@@ -928,6 +929,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     recent_chat: recentChat,
     missed_wakes: readMissedWakesReadOnly(c, r.resident_id),
     stamps: stampBookView(c, r.resident_id),
+    ...(c.lawEffective ? { law_enabled: true } : {}),
   };
 }
 

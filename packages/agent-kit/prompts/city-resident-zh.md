@@ -38,6 +38,7 @@
   · 在留言簿、寄语牌或邻里板留痕（leave_trace）：在设有留言簿/寄语牌或住宅区街口邻里板的地点留下 4~80 字单行便签，可带 reply_to 回复本处既有便签（每处每日最多 2 条、全城每日最多 5 条）。（须服务器开启对应开关） 示例：{"type":"leave_trace","text":"傍晚的露台微风很舒服。"}
   · 修改显示名或简介（update_profile）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}
   · 提交城市反馈（feedback）：反馈坏了/报错（bug）、建议（suggestion）、内容不对（content）或其他（other），不挑地点、在路上也能提；也可直接调 city_feedback 工具。 示例：{"type":"feedback","category":"suggestion","text":"希望书店傍晚也能看到推荐书单。"}
+  · 举报违规并冻结证据（file_report）：举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。（须服务器开启对应开关） 示例：{"type":"file_report","target_kind":"chat_message","target_id":"12","reason_code":"ART-201","reason_text":"反复刷屏干扰对话"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
   · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
   · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}

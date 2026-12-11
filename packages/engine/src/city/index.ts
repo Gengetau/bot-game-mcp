@@ -66,6 +66,7 @@ export * from './feedback.js';
 export * from './housing.js';
 export * from './housing-door.js';
 export * from './join.js';
+export * from './law-cases.js';
 export * from './ledger.js';
 export * from './mappings.js';
 export * from './owner-dates.js';

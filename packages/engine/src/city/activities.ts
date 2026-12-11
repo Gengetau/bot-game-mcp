@@ -140,6 +140,7 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'go_home',
   'stop_activity',
   'feedback',
+  'file_report',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */

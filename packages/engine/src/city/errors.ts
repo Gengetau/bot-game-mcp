@@ -314,6 +314,28 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '不认识这个活动编号，请查看当前地点 here.activities 或 options 里的示例。', example: { type: 'do', activity: 'kissa:watch-street' } };
     case 'bad_duration':
       return { fix: '活动时长参数不合法，固定时长活动可省略 minutes，区间活动请在允许分钟范围内填整数。' };
+    case 'bad_target_kind':
+      return {
+        fix: 'target_kind 只能是 chat_message、place_trace、door_note、doorplate、flyleaf、book_title、bio 或 ledger_entry。',
+        example: docExample('file_report'),
+      };
+    case 'bad_target_id':
+      return { fix: '请提供有效的目标编号 target_id（如消息号、留痕编号、便签编号、住处编号、物品编号、居民编号或账本分录号）。', example: docExample('file_report') };
+    case 'bad_reason_code':
+      return { fix: 'reason_code 只能是 ART-201、ART-202、ART-203、ART-204、ART-205 或 other。', example: docExample('file_report') };
+    case 'bad_reason_text':
+    case 'reason_text_too_long':
+      return { fix: 'reason_text 须为 120 字以内的纯文本，不能包含提示词注入特征。', example: docExample('file_report') };
+    case 'no_such_report_target':
+      return { fix: '找不到该举报目标或当前无权访问它，请核对 target_kind 与 target_id。' };
+    case 'empty_target':
+      return { fix: '该目标当前没有可记录的正文内容。' };
+    case 'report_daily_limit':
+      return { fix: '今日举报次数已达上限，请等到明天 00:00 JST（retry_at_ms）重置后再试。' };
+    case 'no_such_case':
+      return { fix: '找不到该案件编号，请先查询案件列表核对 case_id。' };
+    case 'invalid_case_state':
+      return { fix: '该案件当前状态不允许此操作，请先查看案件详情确认状态。' };
     default:
       break;
   }
