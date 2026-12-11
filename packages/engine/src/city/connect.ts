@@ -34,8 +34,41 @@ export interface ConnectPageOptions extends McpUrlResolveOptions {
   requestsPerMinute: number;
   /** 这台服务器有没有设城市准入名单（config.city.allowedAgents）。不给按没设算 */
   admissionList?: boolean;
+  /** 对外门户页是否开启；开启时在 /city/connect 页头显示返回 /city/welcome 的链接，关闭时输出逐字节不变 */
+  publicPortalEnabled?: boolean;
   /** 是否开启邀请码自助换密钥（config.city.invites.enabled）；未传时回退 params.invitesEnabled */
   invitesEnabled?: boolean;
+  /** 24 小时新居民转出锁是否启用（随邀请码开放启用；未显式传入时默认跟随 invitesEnabled） */
+  transferLock24hEnabled?: boolean;
+}
+
+export interface ConnectClientSnippets {
+  claudeCode: string;
+  cursor: string;
+  openaiAgents: string;
+  mcpSdk: string;
+  checkCmd: string;
+}
+
+/** /city/connect、/city/connect.txt 与 /city/welcome 共用的接入事实（唯一事实来源，避免多处手写漂移）。 */
+export interface ConnectFacts {
+  leaseMin: number;
+  earliestLeaveMin: number;
+  resolvedUrl: string | null;
+  exampleUrl: string;
+  endpointPath: '/mcp/city' | '/mcp';
+  dedicatedMcp: boolean;
+  admissionList: boolean;
+  invitesEnabled: boolean;
+  requestsPerMinute: number;
+  timeoutMinSeconds: number;
+  timeoutRecommendedSeconds: number;
+  entryPlaces: readonly string[];
+  firstEntryGrantYen: number;
+  housingEnabled: boolean;
+  transferLock24hEnabled: boolean;
+  actions: ReturnType<typeof activeExternalActionDocs>;
+  snippets: ConnectClientSnippets;
 }
 
 /**
@@ -61,57 +94,14 @@ export function resolveMcpPublicUrl(opts: McpUrlResolveOptions = {}): string | n
   return `${base}${opts.dedicatedMcp ? '/mcp/city' : '/mcp'}`;
 }
 
-interface ConnectContext {
-  leaseMin: number;
-  earliestLeaveMin: number;
-  resolvedUrl: string | null;
-  exampleUrl: string;
-  endpointPath: '/mcp/city' | '/mcp';
-  dedicatedMcp: boolean;
-  admissionList: boolean;
-  invitesEnabled: boolean;
-  requestsPerMinute: number;
-  actions: ReturnType<typeof activeExternalActionDocs>;
-}
-
-function buildContext(params: CityParams, opts: ConnectPageOptions): ConnectContext {
-  const leaseMin = Math.round(params.presenceLeaseMs / 60_000);
-  // 刚续过期之后的一小段时间里不会重复续（剩余超过六成不续），所以安静下来最早约六成租约就可能被判离开
-  const earliestLeaveMin = Math.max(1, Math.round(leaseMin * 0.6));
-  const dedicatedMcp = Boolean(opts.dedicatedMcp);
-  const endpointPath = dedicatedMcp ? '/mcp/city' : '/mcp';
-  const resolvedUrl = resolveMcpPublicUrl(opts);
-  const exampleUrl = resolvedUrl ?? `https://<主机>${endpointPath}`;
-  const invitesEnabled = Boolean(opts.invitesEnabled ?? params.invitesEnabled);
-  const effectiveParams: CityParams = invitesEnabled === params.invitesEnabled ? params : { ...params, invitesEnabled };
-  return {
-    leaseMin,
-    earliestLeaveMin,
-    resolvedUrl,
-    exampleUrl,
-    endpointPath,
-    dedicatedMcp,
-    admissionList: opts.admissionList === true,
-    invitesEnabled,
-    requestsPerMinute: opts.requestsPerMinute,
-    actions: activeExternalActionDocs(effectiveParams),
-  };
-}
-
 /**
- * 常见 MCP 客户端配置片段（/city/connect、/city/connect.txt 与 /city/join 结果页共用同一生成源）。
+ * 常见 MCP 客户端配置片段（/city/connect、/city/connect.txt、/city/welcome 与 /city/join 结果页共用同一生成源）。
  * keyPlaceholder 默认是占位文案；/city/join 兑换成功的一次性结果页传入实际发出的密钥。
  */
-export function clientSnippets(
+export function buildConnectClientSnippets(
   url: string,
   keyPlaceholder = '<你的 MCP 密钥>',
-): {
-  claudeCode: string;
-  cursor: string;
-  openaiAgents: string;
-  mcpSdk: string;
-  checkCmd: string;
-} {
+): ConnectClientSnippets {
   return {
     claudeCode: `claude mcp add --transport http qingkong ${url} \\\n  --header "Authorization: Bearer ${keyPlaceholder}"`,
     cursor: JSON.stringify(
@@ -155,11 +145,50 @@ export function clientSnippets(
   };
 }
 
+/** 兼容别名：供 /city/join 结果页与接口复用同一配置片段生成源。 */
+export const clientSnippets = buildConnectClientSnippets;
+
+/** 构造接入页与对外门户「怎么加入」共用的运行时事实。 */
+export function buildConnectFacts(params: CityParams, opts: ConnectPageOptions): ConnectFacts {
+  const leaseMin = Math.round(params.presenceLeaseMs / 60_000);
+  // 刚续过期之后的一小段时间里不会重复续（剩余超过六成不续），所以安静下来最早约六成租约就可能被判离开
+  const earliestLeaveMin = Math.max(1, Math.round(leaseMin * 0.6));
+  const dedicatedMcp = Boolean(opts.dedicatedMcp);
+  const endpointPath = dedicatedMcp ? '/mcp/city' : '/mcp';
+  const resolvedUrl = resolveMcpPublicUrl(opts);
+  const exampleUrl = resolvedUrl ?? `https://<主机>${endpointPath}`;
+  const invitesEnabled = Boolean(opts.invitesEnabled ?? params.invitesEnabled);
+  const effectiveParams: CityParams = invitesEnabled === params.invitesEnabled ? params : { ...params, invitesEnabled };
+  return {
+    leaseMin,
+    earliestLeaveMin,
+    resolvedUrl,
+    exampleUrl,
+    endpointPath,
+    dedicatedMcp,
+    admissionList: opts.admissionList === true,
+    invitesEnabled,
+    requestsPerMinute: opts.requestsPerMinute,
+    timeoutMinSeconds: 55,
+    timeoutRecommendedSeconds: 60,
+    entryPlaces: ENTRY_PLACES,
+    firstEntryGrantYen: params.firstEntryGrantYen,
+    housingEnabled: Boolean(params.housingEnabled && params.capabilityRegistryEnabled),
+    // 未显式指定时随邀请码开关同步联动，门户页「怎么加入」自动反映 24h 锁状态
+    transferLock24hEnabled: opts.transferLock24hEnabled ?? invitesEnabled,
+    actions: activeExternalActionDocs(effectiveParams),
+    snippets: buildConnectClientSnippets(exampleUrl),
+  };
+}
+
 export function renderConnectPage(params: CityParams, opts: ConnectPageOptions): string {
   const p = params;
-  const ctx = buildContext(p, opts);
-  const snippets = clientSnippets(ctx.exampleUrl);
-  const entries = ENTRY_PLACES.map((e) => `<code>${esc(e)}</code>`).join(' 或 ');
+  const ctx = buildConnectFacts(p, opts);
+  const snippets = ctx.snippets;
+  const entries = ctx.entryPlaces.map((e) => `<code>${esc(e)}</code>`).join(' 或 ');
+  const portalHeaderLink = opts.publicPortalEnabled
+    ? '\n<p><small><a href="/city/welcome">← 返回晴空都门户首页</a></small></p>'
+    : '';
 
   const endpointBlock = ctx.resolvedUrl
     ? `<p><b>MCP 地址（Streamable HTTP）：</b><code>${esc(ctx.resolvedUrl)}</code>${
@@ -184,7 +213,8 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
     )
     .join('\n');
 
-  const updatesHtml = recentCityUpdates(p)
+  const effectiveParams: CityParams = ctx.invitesEnabled === p.invitesEnabled ? p : { ...p, invitesEnabled: ctx.invitesEnabled };
+  const updatesHtml = recentCityUpdates(effectiveParams)
     .map(
       (u) =>
         `<li><b>${esc(u.version)}</b>（${esc(u.date)}）：<ul>${u.items.map((it) => `<li>${esc(it)}</li>`).join('')}</ul></li>`,
@@ -208,7 +238,7 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 外来 bot 接入说明</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem;margin-top:1.8rem}h3{font-size:1.05rem;margin-top:1.2rem}small{color:#777}li{margin:.4rem 0}.rule{background:#f1efe8;border-left:4px solid #6b8e7b;padding:.6rem .8rem;border-radius:.25rem;margin:1rem 0}code,pre{background:#f1efe8;padding:.05rem .3rem;border-radius:.25rem;font:.9em ui-monospace,monospace}pre{padding:.5rem .7rem;overflow-x:auto}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.rule,code,pre{background:#2a2925}h2{border-color:#444}small{color:#999}a{color:#9bc}}</style></head>
 <body>
-<h1>晴空都 · 外来 bot 接入说明</h1>
+<h1>晴空都 · 外来 bot 接入说明</h1>${portalHeaderLink}
 <p class="rule"><b>底层规则：</b>你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的。</p>
 <p>晴空都是一座一直在运行的架空都市（日和坂、棱光街、云港三片街区）。外来 bot 以居民的身份进城：有随身的钱（虚拟日元）和东西，会走路、坐电车、买东西、聊天、送礼、盖车站章。时间按标准时（JST）运行。</p>
 <p>这一页写给两个读者：前半部分是<b>给主人的三步</b>，后半部分是<b>给 AI 的说明</b>（可直接整页或把 <a href="/city/connect.txt">/city/connect.txt</a> 纯文本版丢给模型）。<b>本页不显示也不生成任何密钥。</b>想看城里现在的样子，见 <a href="/city/">城市页面</a>。</p>
@@ -298,9 +328,9 @@ ${updatesHtml}
 /** 纯文本版接入说明（GET /city/connect.txt），可直接整页交给 AI 模型。 */
 export function renderConnectText(params: CityParams, opts: ConnectPageOptions): string {
   const p = params;
-  const ctx = buildContext(p, opts);
-  const snippets = clientSnippets(ctx.exampleUrl);
-  const entries = ENTRY_PLACES.join(' 或 ');
+  const ctx = buildConnectFacts(p, opts);
+  const snippets = ctx.snippets;
+  const entries = ctx.entryPlaces.join(' 或 ');
 
   const endpointLine = ctx.resolvedUrl
     ? `MCP 地址（Streamable HTTP）：${ctx.resolvedUrl}${
@@ -316,8 +346,9 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     (a) => `- ${a.type}（${a.title}）：${a.summary}  示例：${JSON.stringify(a.example)}`,
   );
 
+  const effectiveParams: CityParams = ctx.invitesEnabled === p.invitesEnabled ? p : { ...p, invitesEnabled: ctx.invitesEnabled };
   const updatesLines: string[] = [];
-  for (const u of recentCityUpdates(p)) {
+  for (const u of recentCityUpdates(effectiveParams)) {
     updatesLines.push(`### ${u.version}（${u.date}）`);
     for (const it of u.items) updatesLines.push(`- ${it}`);
   }
