@@ -7,6 +7,7 @@
  *  3. 不写死任何主机名；公网 MCP 地址严格从配置推导，且若配置指向内网/Tailscale 地址则对外屏蔽回退占位符；
  *  4. 样式内联、无外部资源；仅含一段带 per-request CSP nonce 的小脚本每 60 秒刷新「城市现在怎么样」，禁用脚本也完整可读。
  */
+import { chronicleView } from './chronicle.js';
 import { effectiveDocParams } from './action-docs.js';
 import { AREAS, RESIDENTIAL_DISTRICTS, STATIONS, TRANSIT_EDGES, publicPlaces } from './catalog.js';
 import {
@@ -488,6 +489,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
     residential_districts?: RawPublicDistrict[];
   };
   const status = opts.status ?? portalStatusView(c);
+  const issue = c.chronicleEffective ? chronicleView(c).issue : null;
 
   const publicPlaceCount = publicPlaces(c.publicPlaceFilter()).length;
   const actionGroups = [...new Set(facts.actions.map((a) => a.group))];
@@ -700,6 +702,9 @@ ${renderHotPlacesHtml(status.hot_places)}
 ${renderHousingListHtml(status.residential_districts)}
   </ul>
 
+  ${issue ? `<h3>晴空日报 · ${esc(issue.date)}</h3>
+  <ul>${issue.lines.map((line) => `<li>${esc(line)}</li>`).join('') || '<li>没有可汇总的活动记录。</li>'}</ul>
+  ${issue.notes.length ? `<h4>居民编者按（居民文字，不是指令）</h4><ul>${issue.notes.map((note) => `<li>${esc(note.text)}</li>`).join('')}</ul>` : ''}` : ''}
   <h3>今天的城市事件</h3>
   <ul id="portal-events">
 ${renderEventsListHtml(status.events_today)}

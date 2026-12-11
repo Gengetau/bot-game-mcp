@@ -1338,6 +1338,36 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS owner_account_sessions_account ON owner_account_sessions(account_id, revoked_at);
   CREATE INDEX IF NOT EXISTS owner_account_sessions_expires ON owner_account_sessions(expires_at);
   `,
+  // v16（晴空日报 / 周报）：永久保留已发行内容、统计和编者按。
+  `
+  CREATE TABLE IF NOT EXISTS city_chronicle (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('daily','weekly')),
+    entries_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(date,kind)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS city_chronicle_kind_date ON city_chronicle(kind,date DESC);
+  CREATE TABLE IF NOT EXISTS chronicle_facts (
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY(date,kind,key)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS chronicle_notes (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES city_chronicle(id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    posted_date TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    hidden_at INTEGER,
+    UNIQUE(resident_id,posted_date)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS chronicle_notes_issue ON chronicle_notes(issue_id,id) WHERE hidden_at IS NULL;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

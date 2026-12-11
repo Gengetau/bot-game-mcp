@@ -8,6 +8,7 @@
  *  - 屋内储物箱与陈设位复用 `items.state = 'space'`；查询与核对时一律显式排除 `venue_auctions` 占用的拍品行。
  *  - 连续 30 天未进城自动封存：`status = 'sealed'`、`home_id = NULL`（释放房源唯一约束）、陈设归箱、原离线停在屋内的 `place_id` 迁至街口、保留持久提示。
  */
+import { chronicleFact } from './chronicle.js';
 import type { Row } from '../core/sqlite.js';
 import {
   RESIDENTIAL_DISTRICTS,
@@ -597,6 +598,7 @@ export function executeMoveIn(c: CityService, r: CityResident, homeInput: unknow
     );
   }
 
+  chronicleFact(c, at, 'move_in');
   const carriedItemsCount = countHomeBoxItems(c, r.resident_id);
   refreshSealCheckSchedule(c, at);
   c.emitTo(
