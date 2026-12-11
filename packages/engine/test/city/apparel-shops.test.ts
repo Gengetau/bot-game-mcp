@@ -27,7 +27,7 @@ describe('晴空都服饰买手店与 mappings v3 返家入柜闭环 (#260)', ()
   });
 
   it('室友自购服饰 + 收到外部 Bot 买衣送礼（含私密店礼盒）-> 返家 Settlement 标 fate=back 携带可信 asset_id，防 meta 伪造', () => {
-    const t = makeCity();
+    const t = makeCity({ params: { transferLock24hEnabled: false } });
     const nia = t.kernel('nia');
     const niaResId = t.residentOf('nia');
     const bot = t.bot('送礼友人', { entry: 'kumominato:station', stay: true });

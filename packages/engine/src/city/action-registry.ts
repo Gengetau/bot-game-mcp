@@ -2125,7 +2125,7 @@ const leaveTraceDef: ActionDef<LeaveTraceInput> = {
     const out: Record<string, unknown>[] = [{ text: '路过留念。' }];
     const cut = c.at - c.city.params.eventRetentionMs;
     const recent = c.city.db.all<{ trace_id: string } & Row>(
-      'SELECT trace_id FROM place_traces WHERE place_id = ? AND created_at_ms > ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 3',
+      'SELECT trace_id FROM place_traces WHERE length(body) > 0 AND place_id = ? AND created_at_ms > ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 3',
       p.id,
       cut,
     );

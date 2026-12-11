@@ -794,7 +794,7 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     expect(revivedGenTools.tools.length).toBeGreaterThan(25);
   });
 
-  it('城市 SSE 消息分发复核凭据与撤销状态：缺/错密钥 403，撤销密钥后立即 401 并关闭会话', async () => {
+  it.each(['revoke', 'ban'])('城市 SSE 消息分发复核凭据，处置后关闭连接（%s）', async (operation) => {
     const dir = makeTempDir('v2-sse-revoke-');
     const dbFile = join(dir, 'city.db');
     const issuedFile = join(dir, 'issued.json');
@@ -858,8 +858,17 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     expect(http.sessions()).toBe(1);
 
     // 管理员撤销密钥：已打开的标准 SSE 客户端再调工具必须立刻被 401 拒绝并关闭会话
-    expect(rt.auth.revokeKey(admin, '8899')).toBe(true);
-    await expect(sseClient.callTool({ name: 'whoami', arguments: {} })).rejects.toThrow(/HTTP 401/);
+    if (operation === 'ban') {
+      await callJson(sseClient, 'enter_world', { world_id: 'city', format: 'json' });
+      const id = rt.city!.db.get<{ resident_id: string }>("SELECT resident_id FROM residents WHERE origin = 'external' AND name = ?", '临时SSE旅人')!.resident_id;
+      const response = await fetch(`${baseUrl}/city/api/admin/residents/${id}/ban`, {
+        method: 'POST', headers: { authorization: `Bearer ${KEY_ADMIN}`, 'content-type': 'application/json' }, body: '{}',
+      });
+      expect(response.status).toBe(200);
+    } else {
+      expect(rt.auth.revokeKey(admin, '8899')).toBe(true);
+      await expect(sseClient.callTool({ name: 'whoami', arguments: {} })).rejects.toThrow(/HTTP 401/);
+    }
     expect(http.sessions()).toBe(0);
 
     // 会话已被销毁，后续再发返回 404

@@ -43,6 +43,15 @@
         <p class="hint">运行时发给 bot 的引擎密钥（写在配置文件里的不在这里）。作废后，那个 bot 要重新申请才能玩。</p>
         <div class="list" id="keys"></div>
       </section>
+      <section>
+        <h2>城市管理</h2>
+        <form id="city-moderation">
+          <label>对象 <select name="kind"><option value="resident">居民</option><option value="trace">留痕</option><option value="door_note">便签</option><option value="doorplate">门牌留言</option><option value="bio">简介</option><option value="flyleaf">扉页</option><option value="book_title">书名</option></select></label>
+          <label>编号 <input name="id" required placeholder="居民、留痕、便签或物品 ID"></label>
+          <label>操作 <select name="op"><option value="mute">禁言</option><option value="unmute">解除禁言</option><option value="suspend">暂停</option><option value="ban">封禁并撤销已发密钥</option><option value="hide">下架</option><option value="restore">恢复</option></select></label>
+          <button type="submit">执行</button>
+        </form>
+      </section>
     </main>
   </div>
   <noscript><p class="noscript">管理页需要启用 JavaScript。</p></noscript>

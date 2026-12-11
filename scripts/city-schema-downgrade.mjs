@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 14：仅 v15 -> v14。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
  *  - --to 13：仅 v14 -> v13（V2.4 主人页回退）。
  *    1) 门禁：PRAGMA user_version === 14，且 v14 三表（owner_sessions、owner_tokens、owner_action_log）完整存在；
  *    2) 清理：删除 v14 三表并回拨 PRAGMA user_version = 13，外键与完整性校验通过；既有账本/居民/活动完整无损，重升 v14 无损重建。
@@ -70,6 +71,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [14, 15],
   [13, 14],
   [12, 13],
   [11, 12],
@@ -175,7 +177,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -258,6 +260,16 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** 旧引擎不会执行处置规则，只有全部处置解除才可回退。审计表冻结保留。 */
+function inspectV15ToV14Gates(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version !== 15) throw new Error('当前不是 v15。');
+  if (db.prepare("SELECT 1 FROM residents WHERE status <> 'active' LIMIT 1").get() ||
+      db.prepare("SELECT 1 FROM content_moderation WHERE operation = 'hide' AND seq IN (SELECT MAX(seq) FROM content_moderation GROUP BY kind, target_id) LIMIT 1").get()) {
+    throw new Error('仍有居民或内容处置，旧引擎无法执行这些限制。');
+  }
+  return { moderation_audit_preserved: true };
 }
 
 /**
@@ -1528,7 +1540,7 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 13
+      args.to === 14 ? inspectV15ToV14Gates(db) : args.to === 13
         ? inspectV14ToV13Gates(db)
         : args.to === 12
           ? inspectV13ToV12Gates(db)
@@ -1558,7 +1570,10 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 13) {
+      if (args.to === 14) {
+        extraOut = inspectV15ToV14Gates(db);
+        db.exec("ALTER TABLE residents DROP COLUMN muted_until; ALTER TABLE residents DROP COLUMN status; PRAGMA user_version = 14;");
+      } else if (args.to === 13) {
         extraOut = executeV14ToV13Downgrade(db);
       } else if (args.to === 12) {
         extraOut = executeV13ToV12Downgrade(db);
