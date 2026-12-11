@@ -196,6 +196,12 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
+      /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，其他行为不变 */
+      ownerPage: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -230,6 +236,7 @@ export const configSchema = z.object({
         houseDoor: { enabled: false },
       },
       wave1: { skyportPier: { enabled: false } },
+      ownerPage: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -288,7 +295,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
-    env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined
+    env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_OWNER_PAGE !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -370,6 +378,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
           ...(raw.city.wave1?.skyportPier ?? {}),
           enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
         },
+      };
+    }
+    if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
+      raw.city.ownerPage = {
+        ...(raw.city.ownerPage ?? {}),
+        enabled: env.BOTGAME_CITY_OWNER_PAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE === 'true',
       };
     }
   }

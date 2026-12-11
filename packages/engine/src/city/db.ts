@@ -1222,6 +1222,51 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (resident_id, place_id)
   ) STRICT, WITHOUT ROWID;
   `,
+  // v14（V2.4 主人页）：主人独立网页会话（owner_sessions）、只读令牌（owner_tokens）与外来居民近期动作记录（owner_action_log）。
+  // 会话与令牌表只存 SHA-256 哈希与 HMAC 密钥指纹，绝不落库任何明文 MCP 密钥或只读令牌。
+  `
+  CREATE TABLE IF NOT EXISTS owner_sessions (
+    token_hash TEXT PRIMARY KEY,
+    identity_id TEXT NOT NULL,
+    key_fingerprint TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS owner_sessions_identity ON owner_sessions(identity_id, revoked_at);
+  CREATE INDEX IF NOT EXISTS owner_sessions_expires ON owner_sessions(expires_at);
+
+  CREATE TABLE IF NOT EXISTS owner_tokens (
+    token_hash TEXT PRIMARY KEY,
+    identity_id TEXT NOT NULL,
+    key_fingerprint TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS owner_tokens_identity ON owner_tokens(identity_id, revoked_at);
+  -- 每个外来 bot 身份同一时刻最多一把生效中的只读令牌（轮换时在单事务内先作废旧令牌再签发新令牌）
+  CREATE UNIQUE INDEX IF NOT EXISTS owner_tokens_one_active
+    ON owner_tokens(identity_id) WHERE revoked_at IS NULL;
+
+  CREATE TABLE IF NOT EXISTS owner_action_log (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    request_id TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    action_summary TEXT NOT NULL DEFAULT '',
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    status TEXT,
+    error_code TEXT,
+    reason TEXT,
+    say TEXT,
+    fix TEXT,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_action_log_resident ON owner_action_log(resident_id, log_id DESC);
+  CREATE INDEX IF NOT EXISTS owner_action_log_time ON owner_action_log(at);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

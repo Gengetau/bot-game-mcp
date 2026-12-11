@@ -456,6 +456,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
     ? mountCity(app, rt.city, log, {
         bridgeKey: config.city.bridgeKey,
         adminKeys: config.auth.adminKeys,
+        ownerAuth: auth,
         admissionList: config.city.allowedAgents !== undefined,
         mcpPublicUrl: config.city.mcpPublicUrl,
         dedicatedMcp: config.city.dedicatedMcp,
