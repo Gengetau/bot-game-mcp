@@ -117,6 +117,7 @@ interface TextDraft {
   coreLines: string[];
   ambianceLine?: string | null;
   noticeLines?: string[];
+  newsLines?: string[];
   welcomeLine: string | null;
   canLines: string[];
   blockedLines: string[];
@@ -137,6 +138,7 @@ function assembleDraft(d: TextDraft): string {
     ...restCore,
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
+  if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
   if (d.welcomeLine) blocks.push(d.welcomeLine);
   if (d.canLines.length > 0) blocks.push('', '这里可以：', ...d.canLines);
   if (d.blockedLines.length > 0) blocks.push('', '现在不行：', ...d.blockedLines);
@@ -154,6 +156,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
     ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
+    ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
     welcomeLine: draft.welcomeLine,
     canLines: [...draft.canLines],
     blockedLines: [...draft.blockedLines],
@@ -165,6 +168,9 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     footer: draft.footer,
   };
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
+  if (fits()) return assembleDraft(d);
+
+  while (d.newsLines?.length && !fits()) d.newsLines.pop();
   if (fits()) return assembleDraft(d);
 
   // 裁剪优先级：留痕 → 门前便签 → 门牌一览 → 最近对话 → 欢迎提示 → 受阻项 → 可做动作 → 兜底按字符硬截断正文（绝不破坏末尾 JSON 元数据行）
@@ -263,6 +269,12 @@ function buildMissedWakesLine(view: Record<string, unknown>): string | null {
   const n = asNum(view.missed_wakes);
   if (!n || n <= 0) return null;
   return `提醒：有 ${Math.floor(n)} 句话你没被叫醒，可用 world_query(what="history") 查看。`;
+}
+
+function buildBuffLines(view: Record<string, unknown>): string[] {
+  const kinds = new Set(asArr(view.buffs).map((x) => asRec(x)?.kind));
+  const labels = [kinds.has('refreshed') ? '神清气爽' : '', kinds.has('inspired') ? '灵感充盈' : ''].filter(Boolean);
+  return labels.length > 0 ? [`状态：${labels.join('、')}`] : [];
 }
 
 function buildActivityLines(view: Record<string, unknown>): string[] {
@@ -589,7 +601,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
-    coreLines.push(...buildActivityLines(view));
+    coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -628,7 +640,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
-    coreLines.push(...buildActivityLines(view));
+    coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
     if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -723,7 +735,7 @@ export function renderSelfText(
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
-  coreLines.push(...buildActivityLines(view));
+  coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
   if (isPrivateRes) {
     const boxCount = asNum(here?.home_box_count) ?? asArr(here?.home_items).length;
@@ -769,6 +781,7 @@ export function renderSelfText(
   if (vt) {
     const todo = asRec(vt.todo);
     const prompt = sanitizeSingleLineText(todo?.prompt);
+    if (asRec(vt.automaton)?.is_automaton === true) coreLines.push('茶屋的木偶（规则陪练，不是居民）');
     coreLines.push(`牌桌中：${sanitizeSingleLineText(vt.game)}（${sanitizeSingleLineText(vt.status)}）${prompt ? ` · ${truncateChars(prompt, 40)}` : ''}`);
   }
 
@@ -912,6 +925,7 @@ export function renderSelfText(
       welcomeLine: buildWelcomeLine(view),
       canLines,
       blockedLines: buildBlockedLines(view, placeId),
+      newsLines: asArr(asRec(here?.yesterday_news)?.lines).slice(0, 3).map((line) => '- ' + sanitizeSingleLineText(line)),
       chatLines,
       ...(doorplateLines.length > 0 ? { doorplateLines } : {}),
       ...(doorNoteLines.length > 0 ? { doorNoteLines } : {}),

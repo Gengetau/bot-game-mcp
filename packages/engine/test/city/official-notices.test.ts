@@ -183,8 +183,8 @@ async function connectMcp(
 }
 
 describe('晴空都律法 A3：开关默认关闭与配置解析', () => {
-  it('Schema 升至 v15；city.notices.enabled 默认关闭且支持配置文件与 BOTGAME_CITY_NOTICES 环境变量', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(15);
+  it('Schema 升至 v17；city.notices.enabled 默认关闭且支持配置文件与 BOTGAME_CITY_NOTICES 环境变量', () => {
+    expect(CITY_SCHEMA_VERSION).toBe(17);
     const defCfg = configSchema.parse({});
     expect(defCfg.city.notices.enabled).toBe(false);
 
@@ -798,59 +798,71 @@ describe('晴空都律法 A3：对外事件流输出（public_events + bridge /h
     }
   });
 
-  it('Schema v15 --to 14 受控降级与重升 v15 闭环（临时库放 .tmp/，保留 house_inbox 与对账全绿）', () => {
+  it('Schema v17 --to 16 受控降级与重升 v17 闭环（临时库放 .tmp/，保留 house_inbox、v15 主人账号与 v16 编年史数据且对账全绿）', () => {
     const tmpRoot = fileURLToPath(new URL('../../../../.tmp', import.meta.url));
     const downgradeScript = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
     mkdirSync(tmpRoot, { recursive: true });
-    const dir = mkdtempSync(join(tmpRoot, 'notices-v15-dg-'));
+    const dir = mkdtempSync(join(tmpRoot, 'notices-v17-dg-'));
     try {
       const dbFile = join(dir, 'city.db');
       const t1 = makeCity({ dbPath: dbFile, at: T0, notices: { enabled: true } });
-      expect(t1.c.db.userVersion()).toBe(15);
+      expect(t1.c.db.userVersion()).toBe(17);
       const n1 = adminIssueNotice(t1.c, { kind: 'law', title: '降级前公告一', body: '正文一' }).notice;
       adminRevokeNotice(t1.c, n1.notice_id, { reason: '测试吊销' });
-      expect(runReconcile(t1.c, 'v15_before_dg').ok).toBe(true);
+      // 写入一条 v16 编年史测试记录，验证 --to 16 降级不破坏已有 v15/v16 表及数据
+      t1.c.commit(() => {
+        t1.c.db.run(
+          "INSERT INTO city_chronicle(date, kind, entries_json, created_at) VALUES ('2026-12-11', 'daily', '[]', ?)",
+          T0,
+        );
+      });
+      expect(runReconcile(t1.c, 'v17_before_dg').ok).toBe(true);
       t1.c.close();
 
       // dry-run 预检统计准确
       const dry = JSON.parse(
-        execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '14', '--dry-run'], { encoding: 'utf8' }).trim(),
+        execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '16', '--dry-run'], { encoding: 'utf8' }).trim(),
       );
       expect(dry).toMatchObject({
         ok: true,
         dry_run: true,
-        from_version: 15,
-        to_version: 14,
+        from_version: 17,
+        to_version: 16,
         official_notices_total: 1,
         official_notices_active: 0,
         official_notices_revoked: 1,
       });
 
-      // 正式 --to 14 降级：自动备份、删 official_notices、保留 house_inbox、回拨 user_version=14
+      // 正式 --to 16 降级：自动备份、删 official_notices、保留 house_inbox / v15 / v16 表与数据、回拨 user_version=16
       const res = JSON.parse(
-        execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '14'], { encoding: 'utf8' }).trim(),
+        execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '16'], { encoding: 'utf8' }).trim(),
       );
-      expect(res).toMatchObject({ ok: true, from_version: 15, to_version: 14, official_notices_total: 1 });
+      expect(res).toMatchObject({ ok: true, from_version: 17, to_version: 16, official_notices_total: 1 });
       expect(existsSync(res.backup)).toBe(true);
 
-      const rawV14 = new DatabaseSync(dbFile, { readOnly: true });
+      const rawV16 = new DatabaseSync(dbFile, { readOnly: true });
       try {
-        expect(rawV14.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
+        expect(rawV16.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 });
         expect(
-          rawV14.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'official_notices'").get(),
+          rawV16.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'official_notices'").get(),
         ).toEqual({ n: 0 });
-        expect(rawV14.prepare("SELECT COUNT(*) AS n FROM house_inbox WHERE kind = 'official_notice'").get()).toEqual({ n: 2 });
+        expect(rawV16.prepare("SELECT COUNT(*) AS n FROM house_inbox WHERE kind = 'official_notice'").get()).toEqual({ n: 2 });
+        expect(
+          rawV16.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'owner_accounts'").get(),
+        ).toEqual({ n: 1 });
+        expect(rawV16.prepare('SELECT COUNT(*) AS n FROM city_chronicle').get()).toEqual({ n: 1 });
       } finally {
-        rawV14.close();
+        rawV16.close();
       }
 
-      // 重升 v15：自动重建 official_notices，对账全绿，可正常发布新公告
+      // 重升 v17：自动重建 official_notices，保留 v16 编年史数据，对账全绿，可正常发布新公告
       const t2 = makeCity({ dbPath: dbFile, at: T0 + HOUR, notices: { enabled: true } });
-      expect(t2.c.db.userVersion()).toBe(15);
+      expect(t2.c.db.userVersion()).toBe(17);
       expect(t2.c.noticesEffective).toBe(true);
+      expect(t2.c.db.scalar('SELECT COUNT(*) FROM city_chronicle')).toBe(1);
       const n2 = issueEngineNotice(t2.c, { kind: 'disaster', title: '重升后公告', body: '一切正常' });
       expect(n2.authority).toBe('municipal');
-      expect(runReconcile(t2.c, 'v15_reupgrade').ok).toBe(true);
+      expect(runReconcile(t2.c, 'v17_reupgrade').ok).toBe(true);
       t2.c.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

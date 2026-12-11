@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
@@ -51,6 +52,7 @@ import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { doLeaveTrace, pruneTraces } from './traces.js';
@@ -98,6 +100,7 @@ export const CITY_ACTIONS = [
   'leave_trace',
   'update_profile',
   'feedback',
+  'chronicle_note',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -297,6 +300,7 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
       },
     });
   }
+  noteHandDripPurchase(c, r.resident_id, placeId, good.sku, at);
   const receiptItem = {
     ...(receiptId ? { receipt_id: receiptId } : {}),
     order_id: orderId,
@@ -795,6 +799,8 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
       detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
     });
   }
+  if (spec.id === 'onsen' || spec.id === 'bath') noteSoakComplete(c, r.resident_id, at);
+  noteBuffCompletion(c, r.resident_id, at);
   outboxActivityDone(c, visit, at, {
     activity_id: activityId,
     activity: spec.id,
@@ -853,6 +859,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return doLeaveTrace(c, r, a, at, visit);
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
+    case 'chronicle_note':
+      if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
+      return writeChronicleNote(c, r.resident_id, a.text, at);
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
@@ -880,6 +889,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     return true;
@@ -1098,6 +1108,7 @@ export function resolvePendingOrder(
     unhold(c, r.resident_id, yen);
     c.db.run('UPDATE orders SET status = ?, resolved_at = ? WHERE order_id = ?', outcome, now, orderId);
     if (outcome === 'completed') {
+      noteHandDripPurchase(c, r.resident_id, String(o.place_id), String(o.sku), now);
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
       ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
@@ -1250,6 +1261,9 @@ export function installActions(c: CityService): void {
       c.db.run('DELETE FROM owner_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
       c.db.run('DELETE FROM owner_tokens WHERE revoked_at IS NOT NULL AND revoked_at <= ?', now - 7 * 86_400_000);
       c.db.run('DELETE FROM owner_action_log WHERE at <= ?', now - c.params.eventRetentionMs);
+    }
+    if (c.ownerAccountsSchemaReady) {
+      c.db.run('DELETE FROM owner_account_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
     }
     const cut = now - c.params.eventRetentionMs;
     for (const row of c.db.all<{ resident_id: string; cut: number }>('SELECT resident_id, MAX(cursor) AS cut FROM resident_events WHERE created_at <= ? GROUP BY resident_id', cut)) {

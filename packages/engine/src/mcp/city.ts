@@ -7,6 +7,7 @@
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
+import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -15,6 +16,7 @@ import {
   ENTRY_PLACES,
   FEEDBACK_CATEGORIES,
   FEEDBACK_CATEGORY_LABELS,
+  LAWS_TEXT_MAX_BYTES,
   SELF_TEXT_MAX_BYTES,
   SELF_VIEW_MAX_BYTES,
   buildFirstEntryWelcome,
@@ -24,6 +26,7 @@ import {
   cityDirectory,
   cityGuideSections,
   cityHeartbeat,
+  cityLawsView,
   cityPrincipal,
   claimCityControl,
   clearMissedWakes,
@@ -41,12 +44,14 @@ import {
   leaveCity,
   listFeedback,
   normalizeClientId,
+  parseLawSection,
   publicCityView,
   publicPlace,
   queryHomes,
   queryOfficialNotices,
   recentCityUpdates,
   renderCityGuide,
+  renderLawsText,
   renderSelfText,
   renderWorldActDescription,
   residenceViewFor,
@@ -1051,23 +1056,39 @@ function query(
       'route',
       'stamps',
       ...(c.housingEffective ? ['homes'] : []),
+      ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.noticesEffective ? ['notices'] : []),
       'guide',
+      'laws',
     ].join(' / ');
     if (!what) {
       throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supportedList}）。`, 'bad_query_what', {
-        fix: '指定要查询的 what 类型，例如 what="public" 或 what="guide"。',
+        fix: '指定要查询的 what 类型，例如 what="public"、what="guide" 或 what="laws"。',
         example: { what: 'public' },
       });
     }
-    // 公开视图、看房、市政公告与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
+    // 公开视图、编年史、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
     if (what === 'public') return publicCityView(c);
+    if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'notices' && c.noticesEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
       return queryOfficialNotices(c, {
         ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
+    }
+    if (what === 'laws') {
+      const section = parseLawSection(rawArgs.section);
+      const format = parseViewFormat(rawArgs.format, 'json');
+      const view = cityLawsView({
+        worldId: c.worldId,
+        ...(section ? { section } : {}),
+      });
+      if (format === 'json') return view;
+      const text = renderLawsText(view, LAWS_TEXT_MAX_BYTES);
+      if (format === 'text') return rawToolResult([text]);
+      // format === 'both'：JSON 结构与 <=1536 字节文字版分块返回
+      return rawToolResult([JSON.stringify(view, null, 2), text]);
     }
     if (what === 'homes' && c.housingEffective) {
       // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
@@ -1422,8 +1443,10 @@ export function registerCityTools(
     'route',
     'stamps',
     ...(deps.city.housingEffective ? ['homes'] : []),
+    ...(deps.city.chronicleEffective ? ['chronicle'] : []),
     ...(deps.city.noticesEffective ? ['notices'] : []),
     'guide',
+    'laws',
   ].join(' / ');
   const queryDescriptionParts = [
     'public=公开的城市数据（不用进城也能看）',
@@ -1438,13 +1461,16 @@ export function registerCityTools(
       ? ['notices=查看官方签名市政公告（有效公告与近 7 天已作废吊销记录，可选 kind 筛选，不用进城也能看）']
       : []),
     'guide=分节城市指南与最近更新（可选 section）',
+    'laws=晴空都成文城规第 0/1/2 层（不用进城也能看，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"，文字版 <=1.5KB）',
   ];
 
   tool(
     'world_query',
     {
       title: '查城里的资料',
-      description: `${queryDescriptionParts.join('；')}。`,
+      description:
+        `${queryDescriptionParts.join('；')}。` +
+        (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
       inputSchema: {
         what: z
           .any()
@@ -1464,10 +1490,26 @@ export function registerCityTools(
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
-        ...(deps.city.noticesEffective
-          ? { kind: z.any().optional().describe('notices：可选公告类别筛选（law / disaster / fund_report / rumor_correction / enforcement / civic_result）') }
+        ...(deps.city.chronicleEffective
+          ? { date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期') }
           : {}),
-        section: z.any().optional().describe('guide：可选章节编号，不传返回全部章节与最近更新'),
+        ...(deps.city.chronicleEffective || deps.city.noticesEffective
+          ? {
+              kind: z
+                .any()
+                .optional()
+                .describe(
+                  [
+                    ...(deps.city.chronicleEffective ? ['chronicle：daily 或 weekly，默认 daily'] : []),
+                    ...(deps.city.noticesEffective
+                      ? ['notices：可选公告类别筛选（law / disaster / fund_report / rumor_correction / enforcement / civic_result）']
+                      : []),
+                  ].join('；'),
+                ),
+            }
+          : {}),
+        section: z.any().optional().describe('guide：可选指南章节编号；laws：可选 tier0 / tier1 / tier2 分节查看全文'),
+        format: z.any().optional().describe('laws：返回格式 text（<=1.5KB 排版文字）/ json（默认）/ both'),
       },
       readOnly: true,
     },

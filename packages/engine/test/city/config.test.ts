@@ -241,6 +241,32 @@ describe('city 配置', () => {
     });
   });
 
+  it('主人账号开关 city.ownerAccounts 默认关，支持配置与 BOTGAME_CITY_OWNER_ACCOUNTS 覆盖', () => {
+    const def = load({}).city.ownerAccounts;
+    expect(def).toMatchObject({
+      enabled: false,
+      maxBotsPerAccount: 3,
+      maxDailyIssuesPerAccount: 3,
+      maxKeyResetsPerHour: 3,
+      registerIpPerDay: 3,
+      registerIpPer10Min: 5,
+      loginRatePerMinute: 10,
+      loginLockAfterFailures: 10,
+      loginLockMs: 900_000,
+      sessionTtlMs: 7 * 24 * 60 * 60 * 1000,
+    });
+    expect(def.reservedNames).toContain('admin');
+    expect(def.reservedNames).toContain('管理员');
+    expect(load({}, { BOTGAME_CITY_OWNER_ACCOUNTS: '1' }).city.ownerAccounts.enabled).toBe(true);
+    expect(load({ city: { ownerAccounts: { enabled: true } } }, { BOTGAME_CITY_OWNER_ACCOUNTS: 'false' }).city.ownerAccounts.enabled).toBe(
+      false,
+    );
+    expect(load({ city: { ownerAccounts: { enabled: true, maxBotsPerAccount: 2 } } }).city.ownerAccounts).toMatchObject({
+      enabled: true,
+      maxBotsPerAccount: 2,
+    });
+  });
+
   it('密钥范围 scope 支持 city / all，缺省合法，非法值拒绝', () => {
     const cfg = load({
       auth: {

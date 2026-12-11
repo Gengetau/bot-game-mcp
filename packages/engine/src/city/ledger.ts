@@ -5,6 +5,7 @@
  * 同一个原因键第二次调用什么都不做（返回 false）。居民账户不能为负、不能动用被锁住的钱；系统账户可以为负。
  * 物品只通过这里的函数变动；带出门的物品每件资源一行（带着 origin_ref），不和城里得到的同类物品合并。
  */
+import { chronicleFact } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
@@ -908,6 +909,7 @@ export function driftBookToCorner(
   );
   logItem(c, row, visitId, 1, mode === 'shelf' ? 'sold' : 'placed', { counterparty: placeId });
   const count = Array.isArray(meta.flyleaf) ? meta.flyleaf.length : 0;
+  if (mode === 'drift') chronicleFact(c, at, 'book');
   return {
     item_id: row.item_id,
     type: row.type,
@@ -943,6 +945,7 @@ export function takeBookFromCorner(
   );
   logItem(c, { ...row, owner_id: residentId }, visitId, 1, 'acquired', { counterparty: placeId });
   const fresh = c.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ?', row.item_id)!;
+  if (mode === 'drift') chronicleFact(c, at, 'book');
   return { row: fresh, priceYen };
 }
 

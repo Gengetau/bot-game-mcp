@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -120,6 +121,7 @@ import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
@@ -248,6 +250,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'leave_trace',
   'update_profile',
   'feedback',
+  'chronicle_note',
   'go_home',
   'move_in',
   'move_home',
@@ -297,6 +300,7 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
       (x === 'update_profile' ||
@@ -1303,6 +1307,7 @@ const buyDef: ActionDef<BuyInput> = {
         },
       });
     }
+    noteHandDripPurchase(c.city, who.resident_id, placeId, good.sku, c.at);
     const receiptItem = {
       ...(c.receiptId ? { receipt_id: c.receiptId } : {}),
       order_id: orderId,
@@ -2203,6 +2208,19 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
   },
 };
 
+const chronicleNoteDef: ActionDef<{ text: unknown }> = {
+  type: 'chronicle_note',
+  audience: 'both',
+  enabled: (c) => c.chronicleEffective,
+  doc: docFor('chronicle_note', { summary: '给今日发布的晴空日报写一条不超过 100 字的编者按。', example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' } }),
+  input: { parse: (raw) => ({ text: raw.text }) },
+  preflight(c, who, input) {
+    const check = checkChronicleNote(c.city, who.resident_id, c.at, input ? { text: input.text } : undefined);
+    return check ? [blocker(check.reason, check.say, { code: check.code })] : [];
+  },
+  execute: (c, who, input) => writeChronicleNote(c.city, who.resident_id, input.text, c.at),
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -2366,6 +2384,8 @@ const doDef: ActionDef<BridgeDoInput> = {
         detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
       });
     }
+    if (spec.id === 'onsen' || spec.id === 'bath') noteSoakComplete(c.city, who.resident_id, c.at);
+    noteBuffCompletion(c.city, who.resident_id, c.at);
     outboxActivityDone(c.city, visit, c.at, {
       activity_id: activityId,
       activity: spec.id,
@@ -3247,7 +3267,7 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 33 个动作定义清单。 */
+/** 全量 34 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3264,6 +3284,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   leaveTraceDef,
   updateProfileDef,
   feedbackDef,
+  chronicleNoteDef,
   doDef,
   stopActivityDef,
   goHomeDef,
