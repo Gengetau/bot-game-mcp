@@ -76,6 +76,7 @@ import {
   ownerDatesReconcileSummary,
   topupOwnerWallet,
 } from './owner-dates.js';
+import { adminIssueNotice, adminListNotices, adminRevokeNotice } from './notices.js';
 import {
   OWNER_SESSION_COOKIE,
   OwnerLoginGuard,
@@ -1603,6 +1604,37 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     apiSync((req) => {
       const rawKey = requireAdminKey(req);
       return adminClearWeatherOverride(c, requireAdminPostJson(req), rawKey);
+    }),
+  );
+  // 律法 A3：官方签名市政公告管理接口（仅管理员可发布与吊销，开关关闭时鉴权后返回 409 disabled）
+  api.get(
+    '/admin/notices',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const status = q.status === 'active' || q.status === 'revoked' ? q.status : 'all';
+      const limit = Number(q.limit ?? 50);
+      return adminListNotices(c, {
+        status,
+        ...(q.kind !== undefined ? { kind: q.kind } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/notices',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, ...adminIssueNotice(c, b) };
+    }),
+  );
+  api.post(
+    '/admin/notices/:id/revoke',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, ...adminRevokeNotice(c, String(req.params.id ?? ''), b) };
     }),
   );
 

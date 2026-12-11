@@ -1267,6 +1267,24 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS owner_action_log_resident ON owner_action_log(resident_id, log_id DESC);
   CREATE INDEX IF NOT EXISTS owner_action_log_time ON owner_action_log(at);
   `,
+  // v15（律法 A3）：官方签名市政公告与吊销链（official_notices，永不被 prune 清理）。
+  `
+  CREATE TABLE IF NOT EXISTS official_notices (
+    notice_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('law','disaster','fund_report','rumor_correction','enforcement','civic_result')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    authority TEXT NOT NULL DEFAULT 'municipal' CHECK (authority = 'municipal'),
+    issued_by TEXT NOT NULL CHECK (issued_by IN ('admin','engine')),
+    issued_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    supersedes_id TEXT REFERENCES official_notices(notice_id),
+    revoke_reason TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS official_notices_issued ON official_notices(issued_at DESC, notice_id DESC);
+  CREATE INDEX IF NOT EXISTS official_notices_active ON official_notices(revoked_at, issued_at DESC, notice_id DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS official_notices_supersedes ON official_notices(supersedes_id) WHERE supersedes_id IS NOT NULL;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

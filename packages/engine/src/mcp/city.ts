@@ -44,6 +44,7 @@ import {
   publicCityView,
   publicPlace,
   queryHomes,
+  queryOfficialNotices,
   recentCityUpdates,
   renderCityGuide,
   renderSelfText,
@@ -1043,17 +1044,31 @@ function query(
     const c = deps.city;
     assertCityWorldId(rawArgs.world_id);
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
+    const supportedList = [
+      'public',
+      'residents',
+      'history',
+      'route',
+      'stamps',
+      ...(c.housingEffective ? ['homes'] : []),
+      ...(c.noticesEffective ? ['notices'] : []),
+      'guide',
+    ].join(' / ');
     if (!what) {
-      const supported = c.housingEffective
-        ? 'public / residents / history / route / stamps / homes / guide'
-        : 'public / residents / history / route / stamps / guide';
-      throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supported}）。`, 'bad_query_what', {
+      throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supportedList}）。`, 'bad_query_what', {
         fix: '指定要查询的 what 类型，例如 what="public" 或 what="guide"。',
         example: { what: 'public' },
       });
     }
-    // 公开视图与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
+    // 公开视图、看房、市政公告与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
     if (what === 'public') return publicCityView(c);
+    if (what === 'notices' && c.noticesEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
+      return queryOfficialNotices(c, {
+        ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+    }
     if (what === 'homes' && c.housingEffective) {
       // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
       const district = parseOptionalString(rawArgs.district, 'district', 64, { what: 'homes', district: 'south-alley' }, 'bad_district');
@@ -1130,11 +1145,8 @@ function query(
       return hist;
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
-    const supported = c.housingEffective
-      ? 'public / residents / history / route / stamps / homes / guide'
-      : 'public / residents / history / route / stamps / guide';
-    throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supported}。`, 'not_available', {
-      fix: `把 what 改成 ${supported} 之一。`,
+    throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supportedList}。`, 'not_available', {
+      fix: `把 what 改成 ${supportedList} 之一。`,
       example: { what: 'public' },
     });
   });
@@ -1403,29 +1415,58 @@ export function registerCityTools(
     () => leave(deps, ctx, me()),
   );
 
+  const queryWhatList = [
+    'public',
+    'residents',
+    'history',
+    'route',
+    'stamps',
+    ...(deps.city.housingEffective ? ['homes'] : []),
+    ...(deps.city.noticesEffective ? ['notices'] : []),
+    'guide',
+  ].join(' / ');
+  const queryDescriptionParts = [
+    'public=公开的城市数据（不用进城也能看）',
+    'residents=此刻在公开地点的人',
+    'history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）',
+    'route=试算 from 到 to 的路线、耗时与票价（支持地点名）',
+    'stamps=本人车站印章帐明细',
+    ...(deps.city.housingEffective
+      ? ['homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）']
+      : []),
+    ...(deps.city.noticesEffective
+      ? ['notices=查看官方签名市政公告（有效公告与近 7 天已作废吊销记录，可选 kind 筛选，不用进城也能看）']
+      : []),
+    'guide=分节城市指南与最近更新（可选 section）',
+  ];
+
   tool(
     'world_query',
     {
       title: '查城里的资料',
-      description: deps.city.housingEffective
-        ? 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）；guide=分节城市指南与最近更新（可选 section）。'
-        : 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；guide=分节城市指南与最近更新（可选 section）。',
+      description: `${queryDescriptionParts.join('；')}。`,
       inputSchema: {
         what: z
           .any()
           .optional()
-          .describe(
-            deps.city.housingEffective
-              ? '查询类型：public / residents / history / route / stamps / homes / guide'
-              : '查询类型：public / residents / history / route / stamps / guide',
-          ),
+          .describe(`查询类型：${queryWhatList}`),
         world_id: z.any().optional().describe('世界编号（可省略，默认 city）'),
         before: z.any().optional().describe('history 翻页：上一页返回的 next（支持数字或数字字符串）'),
-        limit: z.any().optional().describe('history 返回条数（1~50，默认 30）'),
+        limit: z
+          .any()
+          .optional()
+          .describe(
+            deps.city.noticesEffective
+              ? 'history / notices 返回条数（1~50，history 默认 30、notices 默认 20）'
+              : 'history 返回条数（1~50，默认 30）',
+          ),
         from: z.any().optional().describe('route：起点地点编号或地点名'),
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
+        ...(deps.city.noticesEffective
+          ? { kind: z.any().optional().describe('notices：可选公告类别筛选（law / disaster / fund_report / rumor_correction / enforcement / civic_result）') }
+          : {}),
         section: z.any().optional().describe('guide：可选章节编号，不传返回全部章节与最近更新'),
       },
       readOnly: true,

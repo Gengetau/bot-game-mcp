@@ -54,6 +54,7 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
+import { activeNoticesForPlace, isNoticeBoardPlace } from './notices.js';
 import { REGULAR_VISIT_THRESHOLD, regularBlurbForPlace } from './place-atmosphere.js';
 import {
   activeResidenceOf,
@@ -593,6 +594,7 @@ export function sceneView(
     blockedIdsCap?: number;
     doorplatesCap?: number;
     dateOrdersCap?: number;
+    noticesCap?: number;
   } = {},
 ): Record<string, unknown> {
   const p = place(placeId)!;
@@ -769,6 +771,11 @@ export function sceneView(
       ? projectHubDoorplates(c, p.residentialDistrict, opts.doorplatesCap ?? 8)
       : null;
   const houseDoorBoard = p.houseDoor && c.houseDoorEffective ? projectHouseDoorBoard(c, at) : null;
+  // 律法 A3：车站/广场展示最近 1-2 条官方签名有效公告标题（关开关或非公告栏地点零投影）
+  const officialNotices =
+    c.noticesEffective && (opts.noticesCap ?? 2) > 0
+      ? activeNoticesForPlace(c, placeId, opts.noticesCap ?? 2)
+      : { notices: [], total: 0 };
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
@@ -801,6 +808,14 @@ export function sceneView(
         }
       : {}),
     ...(houseDoorBoard ? { house_door: houseDoorBoard } : {}),
+    ...(officialNotices.notices.length > 0
+      ? {
+          official_notices: officialNotices.notices,
+          ...(officialNotices.total > officialNotices.notices.length
+            ? { official_notices_total: officialNotices.total }
+            : {}),
+        }
+      : {}),
     exits,
     ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
     recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
@@ -1155,6 +1170,7 @@ export function selfView(
   const atPrivateHome = Boolean(herePlaceObj?.homeSpec);
   const atPrivateRoom = Boolean(herePlaceObj?.privateRoomOf);
   const atResHub = Boolean(herePlaceObj?.residentialDistrict && c.housingEffective);
+  const atNoticeBoard = Boolean(c.noticesEffective && isNoticeBoardPlace(herePlaceObj));
   let doorKnocksCap = 3;
   let doorNotesCap = 5;
   let doorplatesCap = 8;
@@ -1162,6 +1178,7 @@ export function selfView(
   let homeDisplaysCap = 5;
   let blockedIdsCap = 10;
   let dateOrdersCap = 20;
+  let noticesCap = 2;
 
   const build = (): Record<string, unknown> => {
     const rawItems = allItems.slice(itemOffset, itemOffset + itemCap);
@@ -1265,6 +1282,7 @@ export function selfView(
                 : {}),
               ...(atPrivateRoom ? { dateOrdersCap } : {}),
               ...(atResHub ? { doorplatesCap } : {}),
+              ...(atNoticeBoard ? { noticesCap } : {}),
             })
           : null,
       ...(visit ? { visit: visitBrief(c, visit, r) } : {}),
@@ -1338,6 +1356,9 @@ export function selfView(
       dropHereActivities = true;
     } else if (c.activitiesEffective && !dropHereFamiliarity && herePlaceObj && !herePlaceObj.hidden) {
       dropHereFamiliarity = true;
+    } else if (atNoticeBoard && noticesCap > 1) {
+      // 预算紧张时先保留最近 1 条官方市政公告标题，极端紧预算下再降为 0
+      noticesCap = 1;
     } else if (useCapRegistry && blockedCap > 2) {
       // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
       blockedCap = Math.max(2, blockedCap - 2);
@@ -1418,6 +1439,8 @@ export function selfView(
       booksCap = 0;
     } else if (tracesCap > 0) {
       tracesCap--;
+    } else if (atNoticeBoard && noticesCap > 0) {
+      noticesCap = 0;
     } else if ((depositCap ?? Math.max(lockerPickups.length, lockerDeposits.length)) > 0) {
       depositCap = Math.max(0, (depositCap ?? Math.max(lockerPickups.length, lockerDeposits.length)) - 1);
     } else if ((goodsCap ?? hereGoodsTotal) > 0) {
@@ -1595,6 +1618,22 @@ export function enforceSelfViewBudget(
     }
     if ('ambiance' in here) {
       delete here.ambiance;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.official_notices) && here.official_notices.length > 0) {
+      while ((here.official_notices as unknown[]).length > 1 && bytes(out) > maxBytes) {
+        (here.official_notices as unknown[]).pop();
+      }
+      if (bytes(out) <= maxBytes) return out;
+      here.official_notices = (here.official_notices as Array<Record<string, unknown>>).map((n) => {
+        if (!n || typeof n !== 'object') return n;
+        const copy: Record<string, unknown> = { ...n };
+        if (typeof copy.title === 'string') copy.title = truncateBudgetChars(copy.title, 20);
+        return copy;
+      });
+      if (bytes(out) <= maxBytes) return out;
+      delete here.official_notices;
+      delete here.official_notices_total;
       if (bytes(out) <= maxBytes) return out;
     }
     if (Array.isArray(here.home_items) && here.home_items.length > 0) {

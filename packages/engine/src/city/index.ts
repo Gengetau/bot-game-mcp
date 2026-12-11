@@ -68,6 +68,7 @@ export * from './housing-door.js';
 export * from './join.js';
 export * from './ledger.js';
 export * from './mappings.js';
+export * from './notices.js';
 export * from './owner-dates.js';
 export * from './owner-page.js';
 export * from './packs/index.js';

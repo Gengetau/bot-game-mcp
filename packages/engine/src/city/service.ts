@@ -81,6 +81,8 @@ export interface CityOptions {
   wave1?: { skyportPier?: { enabled?: boolean } };
   /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
   ownerPage?: { enabled?: boolean };
+  /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v15 才生效，默认关） */
+  notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
 }
@@ -189,6 +191,8 @@ export class CityService {
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageSchemaReady: boolean;
+  readonly noticesEnabled: boolean;
+  readonly noticesSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -225,6 +229,11 @@ export class CityService {
   /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
   get ownerPageEffective(): boolean {
     return this.ownerPageEnabled && this.ownerPageSchemaReady;
+  }
+
+  /** 律法 A3 官方签名市政公告生效态：须打开 city.notices.enabled 且数据库达到 schema v15 才生效。 */
+  get noticesEffective(): boolean {
+    return this.noticesEnabled && this.noticesSchemaReady;
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -294,6 +303,7 @@ export class CityService {
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
+    this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
@@ -319,6 +329,9 @@ export class CityService {
     this.ownerPageSchemaReady =
       this.db.userVersion() >= 14 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')") === 3;
+    this.noticesSchemaReady =
+      this.db.userVersion() >= 15 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'official_notices'") === 1;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
