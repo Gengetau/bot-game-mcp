@@ -40,6 +40,16 @@ import { InviteIpLimiter, InviteStore, validateInviteBio, validateInviteBotName 
 import { cityCommand, inspectSingleItem, requireActingVisit, resolvePendingOrder, visitAct } from './actions.js';
 import { listFeedback, setFeedbackStatus, showFeedback } from './feedback.js';
 import {
+  closeLawCase,
+  createAdminLawCase,
+  createOwnerLawCase,
+  dismissLawCase,
+  listLawCases,
+  parseLawCaseStatusFilter,
+  parseLawTargetKindFilter,
+  showLawCase,
+} from './law-cases.js';
+import {
   CITY_CATALOG_VERSION,
   CITY_TEXT_VERSION,
   FARE_RULE_VERSION,
@@ -1511,6 +1521,29 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }),
   );
 
+  // 主人页举报入口（受 city.law.enabled 与 city.ownerPage.enabled 双控，严格要求主人会话与同源，拒绝只读令牌）
+  ownerApi.post(
+    '/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      if (!sess.resident) {
+        throw new CityError('PRECONDITION_FAILED', '你的 bot 尚未入城，暂无可举报的城内记录。', 'no_resident');
+      }
+      const b = jsonObj(req);
+      return createOwnerLawCase(c, sess.identity.id, sess.resident, {
+        target_kind: b.target_kind,
+        target_id: b.target_id,
+        reason_code: b.reason_code,
+        reason_text: b.reason_text,
+        entry_index: b.entry_index,
+      });
+    }),
+  );
+
   api.use('/owner', ownerApi);
 
   const adminDigests = (opts.adminKeys ?? []).map((k) => digest(k));
@@ -1603,6 +1636,68 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     apiSync((req) => {
       const rawKey = requireAdminKey(req);
       return adminClearWeatherOverride(c, requireAdminPostJson(req), rawKey);
+    }),
+  );
+
+  // 律法举报案件（law-cases.ts，受 city.law.enabled 开关门控）：列表、新建、详情、驳回、结案
+  api.get(
+    '/admin/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const status = parseLawCaseStatusFilter(q.status);
+      const targetKind = parseLawTargetKindFilter(q.target_kind);
+      const targetResidentId =
+        typeof q.target_resident_id === 'string' && q.target_resident_id.trim() ? q.target_resident_id.trim() : undefined;
+      const limit = Number(q.limit ?? 50);
+      return listLawCases(c, {
+        status,
+        ...(targetKind ? { targetKind } : {}),
+        ...(targetResidentId ? { targetResidentId } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return createAdminLawCase(c, {
+        target_kind: b.target_kind,
+        target_id: b.target_id,
+        reason_code: b.reason_code,
+        reason_text: b.reason_text,
+        entry_index: b.entry_index,
+      });
+    }),
+  );
+  api.get(
+    '/admin/cases/:id',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      return showLawCase(c, String(req.params.id ?? ''));
+    }),
+  );
+  api.post(
+    '/admin/cases/:id/dismiss',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, case: dismissLawCase(c, String(req.params.id ?? ''), b.note) };
+    }),
+  );
+  api.post(
+    '/admin/cases/:id/close',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, case: closeLawCase(c, String(req.params.id ?? ''), b.note) };
     }),
   );
 

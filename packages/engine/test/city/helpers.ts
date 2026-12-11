@@ -61,6 +61,7 @@ export interface CityTestOpts {
   wave1?: CityOptions['wave1'];
   ownerPage?: CityOptions['ownerPage'];
   invites?: CityOptions['invites'];
+  law?: CityOptions['law'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -167,6 +168,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitOwnerPage =
     opts.ownerPage !== undefined ||
     (opts.params !== undefined && 'ownerPageEnabled' in opts.params);
+  const envLaw =
+    process.env.BOTGAME_CITY_LAW === '1' || process.env.BOTGAME_CITY_LAW === 'true';
+  const hasExplicitLaw =
+    opts.law !== undefined ||
+    (opts.params !== undefined && 'lawEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -214,6 +220,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         ? { ownerPage: { enabled: true } }
         : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
+    ...(opts.law
+      ? { law: opts.law }
+      : !hasExplicitLaw && envLaw
+        ? { law: { enabled: true } }
+        : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);

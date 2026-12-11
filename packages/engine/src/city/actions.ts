@@ -14,6 +14,7 @@ import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, find
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
+import { recordLawCase } from './law-cases.js';
 import {
   BRIDGE,
   SHOPS,
@@ -98,6 +99,7 @@ export const CITY_ACTIONS = [
   'leave_trace',
   'update_profile',
   'feedback',
+  'file_report',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -856,6 +858,23 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
+    case 'file_report':
+      // 律法举报（开关门控）：不挑地点、路上也能提，在同一事务内深拷贝目标证据快照
+      if (!c.lawEffective) throw unknownAction(c, visit !== null);
+      return {
+        ...recordLawCase(
+          c,
+          { reporter: r.resident_id, viewerResident: r, isAdmin: false },
+          {
+            target_kind: a.target_kind,
+            target_id: a.target_id,
+            reason_code: a.reason_code,
+            reason_text: a.reason_text,
+            entry_index: a.entry_index,
+          },
+          at,
+        ),
+      };
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -882,6 +901,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
+    if (x === 'file_report' && !c.lawEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -1011,6 +1031,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
         type === 'say' ||
         type === 'go_home' ||
         type === 'feedback' ||
+        (type === 'file_report' && c.lawEffective) ||
         (c.activitiesEffective &&
           (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
       if (visit.state === 'returning' && !allowedWhileReturning) {
@@ -1266,6 +1287,7 @@ export function installActions(c: CityService): void {
     pruneTraces(c, now);
     // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
     if (c.housingEffective) pruneHousingDoorData(c, now);
+    // 律法证据快照（law_cases）永久留存，绝不在此清理。
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));
