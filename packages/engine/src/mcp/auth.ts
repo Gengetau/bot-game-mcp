@@ -175,6 +175,16 @@ export class Authenticator {
     return this.issued.find((a) => a.id === id)?.bio;
   }
 
+  /** 读取单条运行时发放密钥的元数据（绝不含明文密钥本身），供主人账号列表与重置校验使用。 */
+  getIssuedKeyMeta(identityId: string): Omit<IssuedKey, 'key'> | null {
+    const id = String(identityId ?? '').trim();
+    if (!id) return null;
+    const hit = this.issued.find((a) => a.id === id);
+    if (!hit) return null;
+    const { key: _key, ...rest } = hit;
+    return { ...rest };
+  }
+
   /**
    * 订阅密钥作废/轮换事件（如主人页会话与只读令牌联动失效）。
    * 仅传递 identityId，绝不向监听方泄露明文密钥。
@@ -246,6 +256,36 @@ export class Authenticator {
         return predicate(a.key)
           ? { id: a.id, name: a.name, ...(a.scope === 'city' ? { scope: 'city' as const } : {}), source: 'issued' }
           : null;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 对某身份当前生效的 bot MCP 密钥计算单向指纹（明文密钥不离开 Authenticator）：
+   * 供主人账号为名下已绑定 bot 生成只读 owner_token 时写入一致的 key_fingerprint，
+   * 确保该 bot 的 MCP 密钥被重置或作废后只读令牌同步失效。
+   */
+  deriveActiveBotKeyFingerprint(
+    identityId: string,
+    derive: (activeKey: string) => string,
+  ): { verified: VerifiedBotKey; fingerprint: string } | null {
+    const id = String(identityId ?? '').trim();
+    if (!id) return null;
+    for (const a of this.auth.agents) {
+      if (a.id === id) {
+        return {
+          verified: { id: a.id, name: a.name, ...(a.scope === 'city' ? { scope: 'city' as const } : {}), source: 'config' },
+          fingerprint: derive(a.key),
+        };
+      }
+    }
+    for (const a of this.issued) {
+      if (a.id === id) {
+        return {
+          verified: { id: a.id, name: a.name, ...(a.scope === 'city' ? { scope: 'city' as const } : {}), source: 'issued' },
+          fingerprint: derive(a.key),
+        };
       }
     }
     return null;
