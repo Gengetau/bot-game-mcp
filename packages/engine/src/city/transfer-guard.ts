@@ -5,7 +5,7 @@
  *  - 当前城内跨居民价值流转包括当面赠送（give）与车站储物柜指定/凭条代取（store_locker / take_locker）；
  *  - 后续任何新增的跨居民流转动作（如 V2.5 的当面交易 offer / accept_offer、寄售成交 take_shelf、对人付现金等）
  *    都必须统一调用本模块的 checkCrossResidentTransfer / assertCrossResidentTransfer，不得另写分支或绕过。
- *  - 全部规则随 city.invites.enabled 开关一并生效；开关关闭时直接放行，行为与既有一致。
+ *  - 新居民冷却期由 city.params.transferLock24hEnabled 控制；日限额沿用邀请码开关。
  *  - 小屋室友（origin === 'house'）完全不受影响：作为转出方直接放行，且其转出不计入接收方的「来自外来居民」日收额；
  *    同时室友作为接收方也不受外来接收上限拦截（外来发送方自身的 24 小时锁与日转出上限仍照常生效）。
  */
@@ -264,8 +264,6 @@ export function checkCrossResidentTransfer(
   c: CityService,
   input: CrossResidentTransferCheckInput,
 ): TransferGuardIssue | null {
-  // 开关关闭时完全不生效，行为与既有一致
-  if (!c.invitesEnabled) return null;
   // 小屋室友与非外部居民不受转出限制
   if (input.from.origin !== 'external') return null;
 
@@ -277,7 +275,7 @@ export function checkCrossResidentTransfer(
   const unlockAt = input.from.created_at + lockMs;
 
   // ① 新居民 24 小时锁：不满 24 小时禁止转出现金与原价 >= ¥1,000 的物品；低于 ¥1,000 的小东西照常可送
-  if (at < unlockAt && (cashYen > 0 || valueYen >= minItemYen)) {
+  if (c.params.transferLock24hEnabled && at < unlockAt && (cashYen > 0 || valueYen >= minItemYen)) {
     const remainingMs = unlockAt - at;
     const waitText = formatWaitDurationZh(remainingMs);
     const lockHours = Math.round(lockMs / 3_600_000);
@@ -298,7 +296,7 @@ export function checkCrossResidentTransfer(
     };
   }
 
-  if (valueYen <= 0) return null;
+  if (!c.invitesEnabled || valueYen <= 0) return null;
 
   const { dayEndMs } = jstDayBounds(c.params.timezone, at);
   const waitResetText = formatWaitDurationZh(dayEndMs - at);

@@ -29,6 +29,7 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { moderateContent, moderateResident } from './moderation.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -137,6 +138,7 @@ export interface CityHttpOptions {
   bridgeKey?: string | undefined;
   /** 管理员密钥列表（用于 /city/api/admin/* 运维入口） */
   adminKeys?: readonly string[] | undefined;
+  revokeIssued?: (id: string) => void;
   /** 外来 bot 密钥验证器（用于 V2.4 主人页 /city/owner 登录与实时作废复核；由 server/http.ts 注入 Authenticator） */
   ownerAuth?: OwnerKeyVerifier | undefined;
   /** 人类网页端静态文件目录（默认 packages/engine/city） */
@@ -1536,6 +1538,17 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
     return jsonObj(req);
   };
+
+  api.post('/admin/residents/:id/:op', apiSync((req) => {
+    requireAdminKey(req);
+    const body = requireAdminPostJson(req);
+    return moderateResident(c, String(req.params.id), String(req.params.op), body.muted_until, opts.revokeIssued);
+  }));
+  api.post('/admin/content/:kind/:id/:op', apiSync((req) => {
+    const actor = c.ownerKeyFingerprint(requireAdminKey(req));
+    requireAdminPostJson(req);
+    return moderateContent(c, String(req.params.kind), String(req.params.id), String(req.params.op), actor);
+  }));
 
   // 反馈（feedback.ts）：列表、单条、开关。正文是别人写的内容，带 untrusted
   api.get(

@@ -1267,6 +1267,16 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS owner_action_log_resident ON owner_action_log(resident_id, log_id DESC);
   CREATE INDEX IF NOT EXISTS owner_action_log_time ON owner_action_log(at);
   `,
+  // 居民处置与内容下架；审计快照独立于内容自身的保留期。
+  `
+  ALTER TABLE residents ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted','suspended','banned'));
+  ALTER TABLE residents ADD COLUMN muted_until INTEGER;
+  CREATE TABLE IF NOT EXISTS content_moderation (
+    seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+    operation TEXT NOT NULL, snapshot TEXT NOT NULL, actor TEXT NOT NULL, at_ms INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS moderation_target ON content_moderation(kind, target_id, seq DESC);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

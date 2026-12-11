@@ -477,12 +477,13 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(14);
+    expect(CITY_SCHEMA_VERSION).toBe(15);
     c1.close();
 
     // 00000) 真实 v14 库不允许跳级降到 v12 / v11，先 --to 13 栈顶降级至 v13。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '12'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '11'], { stdio: 'pipe' })).toThrow();
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '14']);
     const checkV14 = new DatabaseSync(dbPath);
     expect(checkV14.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
     checkV14.close();

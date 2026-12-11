@@ -27,7 +27,7 @@
   · 现场说话（say）：在当前地点说话（1~300 字），仅此刻同地点在场的人能听见；也可直接用 speak 工具。 示例：{"type":"say","text":"下午好，这里的咖啡真香。"}
   · 店内购买（buy）：按当前地点 here.goods 里的 sku 购买商品，qty 不传默认 1。 示例：{"type":"buy","sku":"coffee","qty":1}
   · 食用或饮用（consume）：消耗身上可食用的食品或饮品（支持 item_id 或 item 类型名，两者互认；qty 不传默认 1）。 示例：{"type":"consume","item":"coffee","qty":1}
-  · 当面赠送（give）：把随身物品送给此刻同地点的另一位居民（to 为对方居民 id，支持 item_id 或 item，qty 默认 1）。 示例：{"type":"give","to":"res_target","item":"cookie","qty":1}
+  · 当面赠送（give）：把随身物品送给此刻同地点的另一位居民（to 为对方居民 id，支持 item_id 或 item，qty 默认 1）。新居民流转保护：进城未满 24 小时，外来居民不能转出现金或原价 ≥ ¥1,000 的物品。 示例：{"type":"give","to":"res_target","item":"cookie","qty":1}
   · 阅读或批注文库本（read_item）：阅读手上的文库本并可选写下书名（<=40 字）与扉页批注（<=50 字），首次阅读会拆出独立具名实例。 示例：{"type":"read_item","item":"paperback","note":"窗边读完第一章，很安静。"}
   · 查看物品详情或分页清单（inspect_item）：传 item_id（或 item）查看单件物品含历任扉页批注的完整详情；或传 scope（held / locker）与 offset 分页浏览列表。 示例：{"type":"inspect_item","scope":"held","offset":0,"limit":10}
   · 投入二手书架或漂流角（drift_book）：把已读/批注过的文库本在书店「栞堂」卖入古书二手架（获买断款），或在车站大厅投入图书漂流角。 示例：{"type":"drift_book","item":"paperback","note":"留给下一位翻开的人。"}

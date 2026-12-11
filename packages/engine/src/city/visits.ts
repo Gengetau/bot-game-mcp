@@ -8,6 +8,7 @@
  * 引擎不替她算身体：吃了什么、走了多久只写成 body_effect 记录，由内核按自己的规则结算。
  * 引擎不主动调内核：内核需要知道的事都写进 bridge_outbox（带递增 seq），和对应的状态变化同一事务提交。
  */
+import { assertResidentAction, projectModeratedEvent } from './moderation.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sha256, stableStringify } from '../core/ids.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
@@ -1146,6 +1147,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       throw new CityError('VERSION_MISMATCH', '物品与效果映射表的版本不一致。', 'mappings_version', { mappings_version: MAPPINGS.version, city_catalog_version: CITY_CATALOG_VERSION });
     }
     const member = memberOf(c, body.actor_id);
+    assertResidentAction(c, c.mustResident(member.resident_id));
     const carry = (body.carry ?? {}) as { yen?: unknown; items?: unknown };
     if (!isInt(carry.yen) || carry.yen < 0 || carry.yen > 10_000_000) throw cityBadRequest('carry.yen 要是 0 到一千万之间的整数日元。');
     const rawItems = carry.items ?? [];
@@ -1326,6 +1328,7 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     }
     if (c.db.get('SELECT 1 AS x FROM visits WHERE transfer_id = ?', transferId)) throw cityConflict('这个 transfer_id 已经用于另一次访问。', 'transfer_conflict');
     const member = memberOf(c, visit.actor_id);
+    assertResidentAction(c, c.mustResident(member.resident_id));
     if (body.domain_epoch <= member.last_epoch) {
       throw new CityError('STALE_DOMAIN_EPOCH', '动作权代次是旧的。', undefined, { last_epoch: member.last_epoch });
     }
@@ -1506,7 +1509,7 @@ export function readOutbox(c: CityService, after: number, limit: number): { reco
     kind: String(row.kind),
     record_id: String(row.record_id),
     occurred_at_ms: Number(row.occurred_at_ms),
-    payload: parseJson<Record<string, unknown>>(row.payload as string, {}),
+    payload: projectModeratedEvent(c, parseJson<Record<string, unknown>>(row.payload as string, {})),
   }));
   return { records, next_after: records.length ? Number(records[records.length - 1]!.seq) : after, more };
 }

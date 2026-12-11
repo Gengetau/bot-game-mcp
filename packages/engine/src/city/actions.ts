@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { assertResidentAction } from './moderation.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
@@ -911,6 +912,8 @@ export function cityCommand(
   try {
     return c.commit(() => {
       const now = c.now();
+      const r = c.mustResident(residentId);
+      assertResidentAction(c, r, action);
       const existing = c.db.get<Row>('SELECT payload_hash, response FROM request_receipts WHERE resident_id = ? AND request_id = ? AND expires_at > ?', residentId, requestId, now);
       if (existing) {
         if (existing.payload_hash !== hash) throw cityConflict('这个 request_id 已经用于另一个不同的动作。', 'request_conflict');
@@ -922,7 +925,6 @@ export function cityCommand(
         };
       }
       c.assertRunning();
-      const r = c.mustResident(residentId);
       if (isOwnerBridgeResident(c, r.resident_id)) {
         throw new CityError('FORBIDDEN', '主人桥接身份不能通过公开动作接口行动。', 'owner_principal_restricted');
       }
@@ -999,6 +1001,8 @@ export function requireActingVisit(c: CityService, visitId: string, epoch: unkno
 export function visitAct(c: CityService, visitId: string, body: Record<string, unknown>): BridgeReceipt {
   c.metrics.commands++;
   try {
+    const current = visitById(c, visitId);
+    if (current) assertResidentAction(c, c.mustResident(current.resident_id), body.action);
     return withReceipt(c, 'act', visitId, body, (receiptId) => {
       const now = c.now();
       const visit = requireActingVisit(c, visitId, body.domain_epoch);

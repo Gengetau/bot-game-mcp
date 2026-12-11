@@ -91,7 +91,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     if (config.city.adminOnlyTickets) log('晴空都城市世界的真人登录票据只有管理员能签');
     if (config.city.devLogin) log('⚠️  晴空都城市世界开了本机试玩登录（city.devLogin）：只应用于本机或隔离测试！');
     if (!config.city.bridgeKey) log('晴空都城市世界没有配置桥接密钥（city.bridgeKey）：桥接接口不开放，小屋的室友进不了城');
-    if (config.city.invites.enabled) log('晴空都邀请码自助换密钥（/city/join）与新居民 24 小时流转保护已启用');
+    if (config.city.invites.enabled) log('晴空都邀请码自助换密钥（/city/join）已启用');
     void city.start().then(
       () => log(`晴空都城市世界已就绪：${config.city.dbFile}（室友 ${config.city.house.length} 位）`),
       (e) => log(`[city] 启动恢复失败：${e instanceof Error ? e.stack : String(e)}`),
