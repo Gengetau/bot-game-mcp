@@ -1596,7 +1596,8 @@ describe('V2.0b 6：公开隐私白名单（外部 bot 旁观买菜、泡澡、�
     for (const sc of [sceneAtShop, sceneAtSento, sceneAtStation] as any[]) {
       const niaCard = sc.people.find((p: any) => p.name === '妮娅');
       expect(niaCard).toBeDefined();
-      expect(Object.keys(niaCard).sort()).toEqual(['bio', 'id', 'name']);
+      expect(niaCard.untrusted).toBe(true);
+      expect(Object.keys(niaCard).sort()).toEqual(['bio', 'id', 'name', 'untrusted']);
     }
 
     expect(ledgerImbalance(t.c)).toBe(0);

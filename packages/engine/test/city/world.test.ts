@@ -212,7 +212,7 @@ describe('小屋门口不公开', () => {
     expect(JSON.stringify(v1.areas)).not.toContain('妮娅');
     t.run(31 * MIN);
     const v2: any = publicCityView(t.c);
-    expect(v2.areas.find((a: any) => a.id === 'ryokogai').places.find((p: any) => p.id === KISSA).here).toEqual([{ id: t.residentOf('nia'), name: '妮娅' }]);
+    expect(v2.areas.find((a: any) => a.id === 'ryokogai').places.find((p: any) => p.id === KISSA).here).toEqual([{ id: t.residentOf('nia'), name: '妮娅', untrusted: true }]);
   });
 });
 
