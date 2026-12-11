@@ -171,6 +171,11 @@ export abstract class BaseGame<S = any, O = any> {
     return null;
   }
 
+  /** 可选的确定性陪练动作；仅茶屋接入方调用，不用于独立对局。 */
+  practiceAction(_seat: Seat): ActionInput | null {
+    return null;
+  }
+
   // ───────────────────────── 框架调用 ─────────────────────────
 
   /** 当前阶段到期：给未行动者套用默认动作并标记完成，随后由管理器调用 advance()。 */
