@@ -259,7 +259,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'already_displayed':
       return { fix: '这件物品已经摆在陈设位上了。' };
     case 'bad_doorplate_note':
-      return { fix: '门牌留言须为单行文字，不能包含换行符、控制字符或隐藏字符（留空可清除留言）。', example: { type: 'set_doorplate', note: '欢迎来做客。' } };
+      return { fix: '门牌留言须为单行文字，不能包含换行符、控制字符、隐藏字符或指令定界符（留空可清除留言）。', example: { type: 'set_doorplate', note: '欢迎来做客。' } };
     case 'doorplate_note_too_long':
       return { fix: '门牌留言最多 40 个字，请缩短后重试。', example: { type: 'set_doorplate', note: '欢迎来做客。' } };
     case 'cannot_block_self':
@@ -284,7 +284,9 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'door_note_too_long':
     case 'door_note_no_links':
     case 'door_note_forbidden_content':
-      return { fix: '门前便签须为 1~120 字的单行纯文本，不能包含换行符、控制字符或网址链接。', example: { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过打个招呼，下次见。' } };
+      return { fix: '门前便签须为 1~120 字的单行纯文本，不能包含换行符、控制字符、指令定界符或网址链接。', example: { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过打个招呼，下次见。' } };
+    case 'forbidden_content':
+      return { fix: '文本不能包含指令定界符或提示词注入片段，请改用普通自然语言后重试。' };
     case 'knock_visitor_hourly':
     case 'knock_visitor_daily':
     case 'knock_target_daily':
