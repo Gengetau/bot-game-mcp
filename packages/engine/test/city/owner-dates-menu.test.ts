@@ -1114,7 +1114,6 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     }
     t.c.close();
 
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '18']);
     expect(
       JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '17'], { encoding: 'utf8' }).trim()),
