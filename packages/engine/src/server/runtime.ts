@@ -13,6 +13,7 @@ import { createRegistry } from '../games/index.js';
 import { driveAssets, localAssets, type AssetStore, type ServiceAccount } from '../core/assets.js';
 import { directoryLibrary, type ScriptLibrary } from '../games/jubensha/index.js';
 import { Authenticator } from '../mcp/auth.js';
+import { InviteStore, invitePolicyFromConfig } from '../mcp/invites.js';
 import { VERSION } from '../version.js';
 import { createCity, revokeOwnerCredentialsForIdentity, type CityService } from '../city/index.js';
 import { stderrLog } from './log.js';
@@ -21,6 +22,8 @@ export interface Runtime {
   config: BotGameConfig;
   manager: GameManager;
   auth: Authenticator;
+  /** 邀请码存储（引擎鉴权层，独立于 city.db） */
+  invites: InviteStore;
   /** 管理页改的设置 */
   settings: Settings;
   /** 剧本杀的剧本库（没配 scriptsDir 时为空） */
@@ -76,6 +79,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         housing: config.city.housing,
         wave1: config.city.wave1,
         ownerPage: config.city.ownerPage,
+        invites: { enabled: config.city.invites.enabled },
         house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),
         log,
         ...(config.seed ? { rng: new SeededRng(`${config.seed}:city`) } : {}),
@@ -87,12 +91,15 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     if (config.city.adminOnlyTickets) log('晴空都城市世界的真人登录票据只有管理员能签');
     if (config.city.devLogin) log('⚠️  晴空都城市世界开了本机试玩登录（city.devLogin）：只应用于本机或隔离测试！');
     if (!config.city.bridgeKey) log('晴空都城市世界没有配置桥接密钥（city.bridgeKey）：桥接接口不开放，小屋的室友进不了城');
+    if (config.city.invites.enabled) log('晴空都邀请码自助换密钥（/city/join）与新居民 24 小时流转保护已启用');
     void city.start().then(
       () => log(`晴空都城市世界已就绪：${config.city.dbFile}（室友 ${config.city.house.length} 位）`),
       (e) => log(`[city] 启动恢复失败：${e instanceof Error ? e.stack : String(e)}`),
     );
   }
-  const auth = new Authenticator(resolveAuth(config), manager, log);
+  const resolvedAuth = resolveAuth(config);
+  const auth = new Authenticator(resolvedAuth, manager, log);
+  const invites = new InviteStore(resolvedAuth.invitesFile, invitePolicyFromConfig(config), () => city?.now() ?? manager.now(), log);
   manager.isKeyedAgent = (id) => auth.hasKeyFor(id);
   // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌
   if (city) {
@@ -123,6 +130,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     config,
     manager,
     auth,
+    invites,
     settings,
     ...(scripts ? { scripts } : {}),
     ...(city ? { city } : {}),
