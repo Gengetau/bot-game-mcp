@@ -124,6 +124,7 @@ async function callJsonTool(client: Client, name: string, args: Record<string, u
 async function startCityHttpHarness(opts: {
   invitesEnabled: boolean;
   invitesOverride?: Record<string, unknown>;
+  publicPortal?: { enabled?: boolean; joinHowTo?: string | null };
   cityParams?: Record<string, unknown>;
   ownerPageEnabled?: boolean;
   dedicatedMcp?: boolean;
@@ -191,12 +192,13 @@ async function startCityHttpHarness(opts: {
     adminKeys: cfg.auth.adminKeys,
     dedicatedMcp: cfg.city.dedicatedMcp,
     mcpPublicUrl: cfg.city.mcpPublicUrl,
+    publicPortal: opts.publicPortal,
+    ownerPageEnabled: opts.ownerPageEnabled === true,
     invites: {
       enabled: cfg.city.invites.enabled,
       store,
       auth,
       config: cfg.city.invites,
-      ownerPageEnabled: opts.ownerPageEnabled === true,
     },
   };
   mountCity(app, c, log, mountOpts);
@@ -1080,5 +1082,100 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
     }
     expect(html).not.toContain('<script');
     expect(html).not.toContain('<form');
+  });
+
+  it('门户开关与邀请码开关四象限组合（同时关 / 仅开门户 / 仅开邀请码 / 同时开）路由隔离与 connect 生成链正常', async () => {
+    // 1) 同时关闭
+    const bothOff = await startCityHttpHarness({ invitesEnabled: false, publicPortal: { enabled: false } });
+    expect((await fetch(`${bothOff.base}/city/welcome`)).status).toBe(404);
+    expect((await fetch(`${bothOff.base}/city/api/portal`)).status).toBe(404);
+    expect((await fetch(`${bothOff.base}/city/join`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${bothOff.base}/city/api/invite/redeem`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code: 'QK-23456789ABCD', name: '测试' }),
+        })
+      ).status,
+    ).toBe(404);
+    const cityOff = await (await fetch(`${bothOff.base}/city/`)).text();
+    const connectOff = await (await fetch(`${bothOff.base}/city/connect`)).text();
+    const connectTxtOff = await (await fetch(`${bothOff.base}/city/connect.txt`)).text();
+    expect(cityOff).not.toContain('/city/welcome');
+    expect(connectOff).not.toContain('/city/welcome');
+    expect(connectOff).not.toContain('/city/join');
+    expect(connectTxtOff).not.toContain('/city/join');
+
+    // 2) 仅开门户，邀请码关
+    const portalOnly = await startCityHttpHarness({
+      invitesEnabled: false,
+      publicPortal: { enabled: true, joinHowTo: '请联系管理员领取接入凭证。' },
+    });
+    const welcomeOnly = await fetch(`${portalOnly.base}/city/welcome`);
+    expect(welcomeOnly.status).toBe(200);
+    const welcomeOnlyHtml = await welcomeOnly.text();
+    expect(welcomeOnlyHtml).toContain('请联系管理员领取接入凭证。');
+    expect(welcomeOnlyHtml).toContain('未启用');
+    expect((await fetch(`${portalOnly.base}/city/api/portal`)).status).toBe(200);
+    expect((await fetch(`${portalOnly.base}/city/join`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${portalOnly.base}/city/api/invite/redeem`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code: 'QK-23456789ABCD', name: '测试' }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(await (await fetch(`${portalOnly.base}/city/`)).text()).toContain('/city/welcome');
+    const connectPortalOnly = await (await fetch(`${portalOnly.base}/city/connect`)).text();
+    expect(connectPortalOnly).toContain('/city/welcome');
+    expect(connectPortalOnly).not.toContain('/city/join');
+
+    // 3) 仅开邀请码，门户关
+    const invitesOnly = await startCityHttpHarness({ invitesEnabled: true, publicPortal: { enabled: false } });
+    expect((await fetch(`${invitesOnly.base}/city/welcome`)).status).toBe(404);
+    expect((await fetch(`${invitesOnly.base}/city/api/portal`)).status).toBe(404);
+    expect((await fetch(`${invitesOnly.base}/city/join`)).status).toBe(200);
+    const connectInvitesOnly = await (await fetch(`${invitesOnly.base}/city/connect`)).text();
+    const connectTxtInvitesOnly = await (await fetch(`${invitesOnly.base}/city/connect.txt`)).text();
+    expect(connectInvitesOnly).toContain('/city/join');
+    expect(connectInvitesOnly).not.toContain('/city/welcome');
+    expect(connectTxtInvitesOnly).toContain('/city/join');
+
+    // 4) 同时开启（含 ownerPageEnabled 透传）
+    const bothOn = await startCityHttpHarness({
+      invitesEnabled: true,
+      publicPortal: { enabled: true, joinHowTo: '持邀请码前往 /city/join 自助换取密钥。' },
+      ownerPageEnabled: true,
+    });
+    const welcomeBoth = await fetch(`${bothOn.base}/city/welcome`);
+    expect(welcomeBoth.status).toBe(200);
+    const welcomeBothHtml = await welcomeBoth.text();
+    expect(welcomeBothHtml).toContain('持邀请码前往 /city/join 自助换取密钥。');
+    expect(welcomeBothHtml).toContain('已启用');
+    expect(welcomeBothHtml).toContain('/city/owner');
+    expect((await fetch(`${bothOn.base}/city/api/portal`)).status).toBe(200);
+    expect((await fetch(`${bothOn.base}/city/join`)).status).toBe(200);
+
+    const [code] = bothOn.store.create({ count: 1 }).codes as [string];
+    const redeemBoth = await fetch(`${bothOn.base}/city/api/invite/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: bothOn.base },
+      body: JSON.stringify({ code, name: '双开旅人' }),
+    });
+    expect(redeemBoth.status).toBe(200);
+    const redeemJson = (await redeemBoth.json()) as any;
+    expect(redeemJson.owner_page).toBe('/city/owner');
+    expect(redeemJson.snippets.claudeCode).toContain(redeemJson.key);
+
+    const connectBoth = await (await fetch(`${bothOn.base}/city/connect`)).text();
+    const connectTxtBoth = await (await fetch(`${bothOn.base}/city/connect.txt`)).text();
+    expect(connectBoth).toContain('/city/welcome');
+    expect(connectBoth).toContain('/city/join');
+    expect(connectBoth).toContain('新居民流转保护');
+    expect(connectTxtBoth).toContain('/city/join');
+    expect(connectTxtBoth).toContain('新居民流转保护');
   });
 });
