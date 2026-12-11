@@ -7,6 +7,7 @@
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
+import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -1045,8 +1046,8 @@ function query(
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
     if (!what) {
       const supported = c.housingEffective
-        ? 'public / residents / history / route / stamps / homes / guide'
-        : 'public / residents / history / route / stamps / guide';
+        ? 'public / residents / history / route / stamps / homes / chronicle / guide'
+        : 'public / residents / history / route / stamps / chronicle / guide';
       throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supported}）。`, 'bad_query_what', {
         fix: '指定要查询的 what 类型，例如 what="public" 或 what="guide"。',
         example: { what: 'public' },
@@ -1054,6 +1055,7 @@ function query(
     }
     // 公开视图与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
     if (what === 'public') return publicCityView(c);
+    if (what === 'chronicle') return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'homes' && c.housingEffective) {
       // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
       const district = parseOptionalString(rawArgs.district, 'district', 64, { what: 'homes', district: 'south-alley' }, 'bad_district');
@@ -1131,8 +1133,8 @@ function query(
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
     const supported = c.housingEffective
-      ? 'public / residents / history / route / stamps / homes / guide'
-      : 'public / residents / history / route / stamps / guide';
+      ? 'public / residents / history / route / stamps / homes / chronicle / guide'
+      : 'public / residents / history / route / stamps / chronicle / guide';
     throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supported}。`, 'not_available', {
       fix: `把 what 改成 ${supported} 之一。`,
       example: { what: 'public' },
@@ -1416,8 +1418,8 @@ export function registerCityTools(
           .optional()
           .describe(
             deps.city.housingEffective
-              ? '查询类型：public / residents / history / route / stamps / homes / guide'
-              : '查询类型：public / residents / history / route / stamps / guide',
+              ? '查询类型：public / residents / history / route / stamps / homes / chronicle / guide'
+              : '查询类型：public / residents / history / route / stamps / chronicle / guide',
           ),
         world_id: z.any().optional().describe('世界编号（可省略，默认 city）'),
         before: z.any().optional().describe('history 翻页：上一页返回的 next（支持数字或数字字符串）'),
@@ -1426,6 +1428,8 @@ export function registerCityTools(
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
+        date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期'),
+        kind: z.any().optional().describe('chronicle：daily 或 weekly，默认 daily'),
         section: z.any().optional().describe('guide：可选章节编号，不传返回全部章节与最近更新'),
       },
       readOnly: true,
