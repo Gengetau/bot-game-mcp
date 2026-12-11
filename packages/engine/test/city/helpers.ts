@@ -59,6 +59,7 @@ export interface CityTestOpts {
   activities?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
+  invites?: CityOptions['invites'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
   start?: boolean;
@@ -201,6 +202,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitWave1SkyportPier && envWave1SkyportPier
         ? { wave1: { skyportPier: { enabled: true } } }
         : {}),
+    ...(opts.invites ? { invites: opts.invites } : {}),
   });
   if (opts.start !== false) c.startSync();
   return new CityTest(c, clock);

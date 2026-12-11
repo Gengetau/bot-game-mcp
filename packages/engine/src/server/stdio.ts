@@ -22,7 +22,12 @@ export async function startStdioServer(rt: Runtime, env: NodeJS.ProcessEnv = pro
       manager: rt.manager,
       auth: rt.auth,
       version: rt.version,
-      ...(rt.city ? { city: { city: rt.city, auth: rt.auth, trustedIds: rt.config.refereeIds, ...cityPolicy(rt.config.city) } } : {}),
+      ...(rt.city
+        ? {
+            city: { city: rt.city, auth: rt.auth, trustedIds: rt.config.refereeIds, ...cityPolicy(rt.config.city) },
+            invites: { store: rt.invites, enabled: rt.config.city.invites.enabled },
+          }
+        : {}),
     },
     ctx,
   );

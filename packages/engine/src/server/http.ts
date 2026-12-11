@@ -199,7 +199,12 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
     auth,
     version: rt.version,
     log,
-    ...(rt.city ? { city: { city: rt.city, auth, trustedIds: config.refereeIds, ...cityPolicy(config.city) } } : {}),
+    ...(rt.city
+      ? {
+          city: { city: rt.city, auth, trustedIds: config.refereeIds, ...cityPolicy(config.city) },
+          invites: { store: rt.invites, enabled: config.city.invites.enabled },
+        }
+      : {}),
   };
 
   /**
@@ -459,6 +464,12 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
         admissionList: config.city.allowedAgents !== undefined,
         mcpPublicUrl: config.city.mcpPublicUrl,
         dedicatedMcp: config.city.dedicatedMcp,
+        invites: {
+          enabled: config.city.invites.enabled,
+          store: rt.invites,
+          auth: rt.auth,
+          config: config.city.invites,
+        },
       })
     : () => undefined;
 
