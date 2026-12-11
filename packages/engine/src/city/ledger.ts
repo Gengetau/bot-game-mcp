@@ -11,6 +11,7 @@ import { sha256 } from '../core/ids.js';
 import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isStorable, itemName, itemType } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import type { CityService } from './service.js';
+import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
 /** 外部 bot 首次进城的发放来源 */
@@ -758,6 +759,23 @@ export function cleanFlyleafInput(rawNote: unknown): string {
   if ([...cleaned].length > MAX_FLYLEAF_NOTE_CHARS) {
     throw cityBadRequest(`扉页批注最多 ${MAX_FLYLEAF_NOTE_CHARS} 个字。`, 'text_too_long');
   }
+  if (cleaned && hasPromptInjection(cleaned)) {
+    throw cityBadRequest('扉页批注包含不允许的符号或指令定界符。', 'forbidden_content');
+  }
+  return cleaned;
+}
+
+/** 校验并清洗文库本自定书名（最多 40 字），复用公共 INJECTION_RE 拦截提示词注入。 */
+export function cleanBookTitleInput(rawTitle: unknown): string {
+  if (rawTitle === undefined || rawTitle === null) return '';
+  if (typeof rawTitle !== 'string') throw cityBadRequest('title 必须是字符串。', 'bad_title');
+  const cleaned = sanitizeSingleLineText(sanitizeUserText(rawTitle));
+  if ([...cleaned].length > 40) {
+    throw cityBadRequest('书名最多 40 个字。', 'text_too_long');
+  }
+  if (cleaned && hasPromptInjection(cleaned)) {
+    throw cityBadRequest('书名包含不允许的符号或指令定界符。', 'forbidden_content');
+  }
   return cleaned;
 }
 
@@ -785,11 +803,7 @@ export function annotatePaperback(
     throw cityPrecondition(`${itemName(row.type)}不支持写读书扉页批注，当前仅支持文库本。`, 'not_readable');
   }
   const cleanNote = cleanFlyleafInput(opts.note);
-  let cleanTitle = '';
-  if (opts.title !== undefined) {
-    cleanTitle = sanitizeSingleLineText(sanitizeUserText(opts.title));
-    if ([...cleanTitle].length > 40) throw cityBadRequest('书名最多 40 个字。', 'text_too_long');
-  }
+  const cleanTitle = opts.title !== undefined ? cleanBookTitleInput(opts.title) : '';
   const locationOpt = {
     ...(opts.placeId ? { placeId: opts.placeId } : {}),
     ...(opts.transit ? { transit: opts.transit } : {}),

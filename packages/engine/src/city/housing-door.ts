@@ -38,6 +38,7 @@ import {
 import { heldItems, logItem, type ItemRow } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
+import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { nextDayStartMs, runningTrip } from './trips.js';
 import { openVisitOf } from './visits.js';
@@ -822,7 +823,7 @@ export function executeRemoveItem(c: CityService, who: CityResident, input: Remo
 
 // ───────────────────────── 门牌留言与隐私设置（set_doorplate） ─────────────────────────
 
-/** 校验门牌留言：单行 40 字以内，严禁换行符、控制字符与零宽/Bidi 字符（空串合法，用于清空）。 */
+/** 校验门牌留言：单行 40 字以内，严禁换行符、控制字符、隐藏字符与提示词注入（空串合法，用于清空）。 */
 export function validateDoorplateNote(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw cityBadRequest('门牌留言必须是字符串。', 'bad_doorplate_note');
@@ -831,6 +832,9 @@ export function validateDoorplateNote(raw: unknown): string {
     throw cityBadRequest('门牌留言不能包含换行符、控制字符或隐藏字符。', 'bad_doorplate_note');
   }
   const cleaned = raw.replace(/ {2,}/g, ' ').trim();
+  if (cleaned && hasPromptInjection(cleaned)) {
+    throw cityBadRequest('门牌留言包含不允许的符号或指令定界符。', 'bad_doorplate_note');
+  }
   if ([...cleaned].length > MAX_DOORPLATE_NOTE_CHARS) {
     throw cityBadRequest(`门牌留言最多 ${MAX_DOORPLATE_NOTE_CHARS} 个字。`, 'doorplate_note_too_long');
   }
@@ -1281,6 +1285,9 @@ export function validateDoorNoteBody(raw: unknown): string {
     throw cityBadRequest(`门前便签最多 ${MAX_DOOR_NOTE_CHARS} 个字。`, 'door_note_too_long');
   }
   const nfkc = cleaned.normalize('NFKC');
+  if (hasPromptInjection(cleaned)) {
+    throw cityBadRequest('门前便签包含不允许的符号或指令定界符。', 'door_note_forbidden_content');
+  }
   const compact = nfkc.toLowerCase().replace(/\s+/gu, '');
   if (DOOR_NOTE_URL_RE.test(nfkc) || DOOR_NOTE_URL_RE.test(compact)) {
     throw cityBadRequest('门前便签不能包含网址或链接。', 'door_note_no_links');
