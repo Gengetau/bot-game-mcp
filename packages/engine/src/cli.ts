@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { loadConfig, resolveAuth } from './config.js';
 import { openCityDb } from './city/db.js';
 import {
+  assertOwnerAccountsDbFileReady,
   cliListOwnerAccounts,
   cliResetOwnerAccountPassword,
   cliSetOwnerAccountDisabled,
@@ -324,6 +325,8 @@ async function main(argv: string[]): Promise<void> {
       if (!existsSync(dbPath)) {
         throw new Error(`城市数据库不存在：${dbPath}`);
       }
+      // 打开前先只读核对 schema >= v15，避免对未升级的旧库误跑 CLI 时被 openCityDb 自动迁移
+      assertOwnerAccountsDbFileReady(dbPath);
       const db = openCityDb(dbPath);
       try {
         if (sub === 'list') {

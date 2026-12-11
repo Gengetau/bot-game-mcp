@@ -46,6 +46,7 @@ vi.mock('../../src/city/db.js', async (importOriginal) => {
 });
 
 const DOWNGRADE_SCRIPT = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
+const ENGINE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const TMP_ROOT = fileURLToPath(new URL('../../../../.tmp', import.meta.url));
 const jst = (date: string, h: number, m: number): number => localToUtc('Asia/Tokyo', date, h, m);
 
@@ -105,6 +106,18 @@ describe('晴空都主人账号 Schema v14 ↔ v15 升降级与 --to 14 真实 v
     expect(runReconcile(t14.c, 'v14_init').ok).toBe(true);
     const balanceBefore = t14.balance(purseOf(botA.id));
     t14.c.close();
+
+    // 1b. 对真实 v14 库误执行宿主机 CLI owner-accounts list 必须安全报错且绝不静默把库迁到 v15
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', join(ENGINE_ROOT, 'src/cli.ts'), 'owner-accounts', 'list', '--db', file],
+        { cwd: ENGINE_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ),
+    ).toThrow(/v15/);
+    const stillV14 = new DatabaseSync(file, { readOnly: true });
+    expect(stillV14.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
+    stillV14.close();
 
     // 2. 升级到 v15 并写入五张主人账号表 + rate_log 重置记录
     activeSchemaVersion = 15;

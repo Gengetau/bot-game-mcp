@@ -307,13 +307,36 @@ describe('主人账号 1：开关门控（默认关、依赖 ownerPage.enabled�
       expect(hOff.t.c.db.scalar(`SELECT COUNT(*) FROM ${table}`)).toBe(0);
     }
 
-    // 门户、接入页不含「注册账号自助领取」文案
+    // 门户、接入页不含「注册账号自助领取」文案；?key= 报错保持 #913 原文案
     const welcomeOff = await (await fetch(`${hOff.base}/city/welcome`)).text();
     const connectOff = await (await fetch(`${hOff.base}/city/connect`)).text();
     const connectTxtOff = await (await fetch(`${hOff.base}/city/connect.txt`)).text();
     expect(welcomeOff).not.toContain('注册账号自助领取');
     expect(connectOff).not.toContain('注册账号自助领取');
     expect(connectTxtOff).not.toContain('注册账号自助领取');
+
+    const pageKeyErr = await fetch(`${hOff.base}/city/owner?key=dummy`);
+    expect(pageKeyErr.status).toBe(400);
+    expect(await pageKeyErr.text()).toBe('请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。');
+    const apiKeyErr = await fetch(`${hOff.base}/city/api/owner/session?key=dummy`);
+    expect(apiKeyErr.status).toBe(400);
+    expect((await apiKeyErr.json() as any).message).toBe('不要把密钥写进网址，请通过请求体提交。');
+
+    // /city/join 兑换结果页在开关关时不出现「认领」提示
+    const offBatch = hOff.inviteStore.create({ count: 1, days: 14 });
+    const offJoin = await fetch(`${hOff.base}/city/api/invite/redeem`, {
+      method: 'POST',
+      headers: {
+        origin: hOff.base,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ code: offBatch.codes[0]!, name: '关开关旅人' }).toString(),
+    });
+    expect(offJoin.status).toBe(200);
+    const offJoinHtml = await offJoin.text();
+    expect(offJoinHtml).toContain('/city/owner');
+    expect(offJoinHtml).not.toContain('认领这只 bot');
   });
 
   it('仅开 ownerAccounts 不开 ownerPage 时不生效，所有 /city/owner* 与 /city/api/owner/* 均返回 404', async () => {
@@ -401,8 +424,8 @@ describe('主人账号 2：注册校验、scrypt 存储、Cookie 安全属性与
     });
     expect(noOrigin.status).toBe(403);
 
-    // 用户名过短 / 过长 / 含空白 / 控制字符 / 保留名 / 室友名
-    for (const badName of ['a', 'x'.repeat(25), 'foo bar', 'foo\tbar', 'foo\u0007bar', 'admin', 'ROOT', '管理员', '主人', '妮娅', 'nia']) {
+    // 用户名过短 / 过长 / 含空白 / NFKC 展开后含空白 / 控制字符 / 保留名 / 室友名
+    for (const badName of ['a', 'x'.repeat(25), 'foo bar', 'foo\tbar', 'ab\u00A8cd', 'foo\u0007bar', 'admin', 'ROOT', '管理员', '主人', '妮娅', 'nia']) {
       const r = await h.registerAccount(badName, 'Password123', { ip: `198.51.100.${Math.floor(Math.random() * 200) + 1}` });
       expect(r.status, `badName=${JSON.stringify(badName)}`).toBe(400);
     }
@@ -1005,6 +1028,10 @@ describe('主人账号 6–8：重置密钥联动失效与频控、认领边界�
     const resetClaimedBody = await resetClaimed.json() as any;
     expect(h.auth.identityFromKey(externalKey)).toBeNull();
     expect(h.auth.identityFromKey(resetClaimedBody.key)?.id).toBe(externalId);
+    // 重置后通过账号为该 bot 生成的只读 owner_token 也必须立刻失效
+    expect(
+      (await fetch(`${h.base}/city/api/owner/now`, { headers: { authorization: `Bearer ${botReadToken}` } })).status,
+    ).toBe(401);
 
     // 跨账号零越权：账号 B 访问账号 A 的 bot（view/now/notify/token/reset-key）一律 404
     for (const [method, path] of [

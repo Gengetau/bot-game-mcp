@@ -85,6 +85,7 @@ export {};
  *   selectedBotId: string | null;
  *   confirmingResetBotId: string | null;
  *   hasAccountUi: boolean;
+ *   quotaFull: boolean;
  * }} */
 const state = {
   notifyCursor: null,
@@ -92,6 +93,7 @@ const state = {
   selectedBotId: null,
   confirmingResetBotId: null,
   hasAccountUi: false,
+  quotaFull: false,
 };
 
 /**
@@ -573,6 +575,7 @@ function showLoginView() {
   state.selectedBotId = null;
   state.confirmingResetBotId = null;
   state.notifyCursor = null;
+  state.quotaFull = false;
   byId('login-section').hidden = false;
   byId('dashboard-section').hidden = true;
   const acctSec = maybeById('account-section');
@@ -612,15 +615,16 @@ async function loadDashboard() {
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
-      return;
+      return false;
     }
     showError(String(res.data.message || '读取主人页失败。'));
-    return;
+    return false;
   }
   byId('token-once-box').hidden = true;
   byId('token-once-value').textContent = '';
   renderDashboard(res.data, isAccountBot);
   await loadNotify(false);
+  return true;
 }
 
 /**
@@ -662,6 +666,7 @@ function renderAccountOverview(data) {
   const issueBtn = /** @type {HTMLButtonElement} */ (byId('issue-bot-submit-btn'));
   const claimBtn = /** @type {HTMLButtonElement} */ (byId('claim-bot-submit-btn'));
   const quotaFull = botCount >= maxBots;
+  state.quotaFull = quotaFull;
   issueBtn.disabled = quotaFull;
   claimBtn.disabled = quotaFull;
 
@@ -792,12 +797,13 @@ async function loadAccountOverview() {
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
-      return;
+      return false;
     }
     showError(String(res.data.message || '读取主人账号信息失败。'));
-    return;
+    return false;
   }
   renderAccountOverview(res.data);
+  return true;
 }
 
 /**
@@ -953,7 +959,8 @@ function bindAccountUiHandlers() {
       showStatus('已领取新 bot，请马上复制保存密钥！');
       await loadAccountOverview();
     } finally {
-      submitBtn.disabled = false;
+      // 领满 3 只后保持按钮禁用，不被 finally 误恢复
+      submitBtn.disabled = state.quotaFull;
     }
   });
 
@@ -978,8 +985,8 @@ function bindAccountUiHandlers() {
         body: JSON.stringify({ key }),
       });
       if (!res.ok) {
-        if (res.status === 401) {
-          showError(String(res.data.message || '密钥无效或会话已过期。'));
+        if (res.status === 401 && res.data.reason === 'owner_session_expired') {
+          showLoginView();
           return;
         }
         showError(String(res.data.message || '认领失败。'));
@@ -988,7 +995,8 @@ function bindAccountUiHandlers() {
       await loadAccountOverview();
       showStatus(`已成功认领「${res.data.bot?.name || ''}」。`);
     } finally {
-      submitBtn.disabled = false;
+      // 认领满 3 只后保持按钮禁用，不被 finally 误恢复
+      submitBtn.disabled = state.quotaFull;
     }
   });
 
@@ -1137,13 +1145,15 @@ async function init() {
 
   byId('refresh-btn').addEventListener('click', async () => {
     showStatus('正在刷新…');
+    let ok = false;
     if (state.authMode === 'account') {
-      await loadAccountOverview();
-      if (state.selectedBotId) await loadDashboard();
+      ok = await loadAccountOverview();
+      if (ok && state.selectedBotId) ok = await loadDashboard();
     } else {
-      await loadDashboard();
+      ok = await loadDashboard();
     }
-    showStatus('已刷新。');
+    if (ok) showStatus('已刷新。');
+    else showStatus('');
   });
 
   byId('notify-refresh-btn').addEventListener('click', async () => {

@@ -9,7 +9,7 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
 import { sha256 } from '../core/ids.js';
-import type { Row, SqliteDb } from '../core/sqlite.js';
+import { loadSqlite, type Row, type SqliteDb } from '../core/sqlite.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
 import type { Identity } from '../core/types.js';
 import type { Authenticator } from '../mcp/auth.js';
@@ -169,6 +169,15 @@ export function validateOwnerUsername(
     return { ok: false, reason: 'bad_username', message: '用户名长度需要 2 到 24 个字。' };
   }
   const norm = normalizeOwnerUsername(raw);
+  // 防止部分兼容字符（如 \u00A8）经 NFKC 规范化后展开出空白或控制字符绕过前端/后端校验
+  if (
+    USERNAME_WHITESPACE_RE.test(norm) ||
+    USERNAME_CONTROL_RE.test(norm) ||
+    USERNAME_FORMAT_RE.test(norm) ||
+    [...norm].length < 2
+  ) {
+    return { ok: false, reason: 'bad_username', message: '用户名不能包含空白或控制字符。' };
+  }
   const rk = reservedNormKey(raw);
   for (const r of opts.reservedNames) {
     const clean = String(r ?? '').trim();
@@ -272,6 +281,7 @@ interface RateLockState {
   attempts: number[];
   consecutiveFailures: number;
   lockedUntil: number;
+  lastAttemptAt: number;
 }
 
 /**
@@ -330,11 +340,19 @@ export class OwnerAccountLoginGuard {
     private readonly cfg: { ratePerMinute: number; lockAfterFailures: number; lockMs: number },
   ) {}
 
+  private normalizeUserKey(rawKey: string): string {
+    if (!rawKey) return '';
+    // 超长无效用户名输入取摘要作为限流键，避免大字符串占满内存 Map
+    return rawKey.length > 64 ? `h:${sha256(rawKey)}` : rawKey;
+  }
+
   private prune(map: Map<string, RateLockState>, now: number): void {
     if (map.size <= 5000) return;
+    const idleTtlMs = Math.max(this.cfg.lockMs, HOUR_MS);
     for (const [k, st] of map) {
       const recent = st.attempts.filter((t) => t > now - MINUTE_MS);
-      if (recent.length === 0 && st.lockedUntil <= now && st.consecutiveFailures === 0) {
+      const idleExpired = st.lockedUntil <= now && now - st.lastAttemptAt >= idleTtlMs;
+      if (recent.length === 0 && st.lockedUntil <= now && (st.consecutiveFailures === 0 || idleExpired)) {
         map.delete(k);
       } else {
         st.attempts = recent;
@@ -346,7 +364,7 @@ export class OwnerAccountLoginGuard {
     let st = map.get(key);
     if (!st) {
       this.prune(map, now);
-      st = { attempts: [], consecutiveFailures: 0, lockedUntil: 0 };
+      st = { attempts: [], consecutiveFailures: 0, lockedUntil: 0, lastAttemptAt: now };
       map.set(key, st);
     }
     if (st.lockedUntil > 0 && st.lockedUntil <= now) {
@@ -360,6 +378,7 @@ export class OwnerAccountLoginGuard {
   /** 先同时检查 IP 与用户名的锁定与每分钟限流，全部通过后才计入本次尝试。 */
   checkAndConsume(ip: string, usernameNorm: string): void {
     const now = this.now();
+    const userKey = this.normalizeUserKey(usernameNorm);
     const ipSt = this.getOrCreate(this.ipStates, ip, now);
     if (ipSt.lockedUntil > now) {
       const retryAfterMs = Math.max(1000, ipSt.lockedUntil - now);
@@ -368,7 +387,7 @@ export class OwnerAccountLoginGuard {
         retry_at_ms: ipSt.lockedUntil,
       });
     }
-    const userSt = usernameNorm ? this.getOrCreate(this.userStates, usernameNorm, now) : null;
+    const userSt = userKey ? this.getOrCreate(this.userStates, userKey, now) : null;
     if (userSt && userSt.lockedUntil > now) {
       const retryAfterMs = Math.max(1000, userSt.lockedUntil - now);
       throw new CityError(
@@ -393,13 +412,19 @@ export class OwnerAccountLoginGuard {
       });
     }
     ipSt.attempts.push(now);
-    if (userSt) userSt.attempts.push(now);
+    ipSt.lastAttemptAt = now;
+    if (userSt) {
+      userSt.attempts.push(now);
+      userSt.lastAttemptAt = now;
+    }
   }
 
   recordFailure(ip: string, usernameNorm: string): { ipLocked: boolean; usernameLocked: boolean } {
     const now = this.now();
+    const userKey = this.normalizeUserKey(usernameNorm);
     const bump = (map: Map<string, RateLockState>, key: string): boolean => {
       const st = this.getOrCreate(map, key, now);
+      st.lastAttemptAt = now;
       st.consecutiveFailures += 1;
       if (st.consecutiveFailures >= this.cfg.lockAfterFailures) {
         st.lockedUntil = now + this.cfg.lockMs;
@@ -409,7 +434,7 @@ export class OwnerAccountLoginGuard {
       return false;
     };
     const ipLocked = bump(this.ipStates, ip);
-    const usernameLocked = usernameNorm ? bump(this.userStates, usernameNorm) : false;
+    const usernameLocked = userKey ? bump(this.userStates, userKey) : false;
     return { ipLocked, usernameLocked };
   }
 
@@ -419,8 +444,9 @@ export class OwnerAccountLoginGuard {
       ipSt.consecutiveFailures = 0;
       ipSt.lockedUntil = 0;
     }
-    if (usernameNorm) {
-      const userSt = this.userStates.get(usernameNorm);
+    const userKey = this.normalizeUserKey(usernameNorm);
+    if (userKey) {
+      const userSt = this.userStates.get(userKey);
       if (userSt) {
         userSt.consecutiveFailures = 0;
         userSt.lockedUntil = 0;
@@ -1201,6 +1227,7 @@ export function issueBotForOwnerAccount(
   if (!c.ownerAccountsEffective) {
     throw new CityError('NOT_FOUND', '没有这个接口。');
   }
+  c.assertRunning();
   assertAccountPasswordChanged(session);
   if (!auth || !auth.canIssue) {
     throw new CityError('FORBIDDEN', '服务器当前未开启密钥发放功能，请联系管理员。', 'key_issuance_disabled');
@@ -1414,6 +1441,7 @@ export function resetBotKeyForOwnerAccount(
   if (!c.ownerAccountsEffective) {
     throw new CityError('NOT_FOUND', '没有这个接口。');
   }
+  c.assertRunning();
   assertAccountPasswordChanged(session);
   if (!auth || !auth.canIssue) {
     throw new CityError('FORBIDDEN', '服务器当前未开启密钥发放功能，请联系管理员。', 'key_issuance_disabled');
@@ -1498,6 +1526,32 @@ export interface CliOwnerAccountListItem {
   created_at: number;
   last_login_at: number | null;
   password_changed_at: number;
+}
+
+/**
+ * CLI 打开 city.db 前的只读版本预检：
+ * 防止宿主机误对尚未升级的 v14 及更早数据库执行 owner-accounts 命令时被 openCityDb 静默自动迁至 v15。
+ */
+export function assertOwnerAccountsDbFileReady(dbPath: string): void {
+  const { DatabaseSync } = loadSqlite();
+  const ro = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const version = Number((ro.prepare('PRAGMA user_version').get() as Row | undefined)?.user_version ?? 0);
+    const tableCount = Number(
+      (
+        ro
+          .prepare(
+            "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_accounts', 'owner_account_bots', 'owner_referrals', 'owner_account_rewards', 'owner_account_sessions')",
+          )
+          .get() as Row | undefined
+      )?.n ?? 0,
+    );
+    if (version < 15 || tableCount !== 5) {
+      throw new Error(`city.db 尚未迁移到 schema v15（当前 v${version}），不存在主人账号表；请先用新版引擎完成迁移。`);
+    }
+  } finally {
+    ro.close();
+  }
 }
 
 function assertOwnerAccountsTableReady(db: SqliteDb): void {
