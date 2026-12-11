@@ -435,14 +435,28 @@ export interface ResolvedAuth {
   invitesFile?: string | null;
 }
 
+/**
+ * 解析邀请码存储文件路径（resolveAuth、createRuntime 与 mountCity 共用统一默认口径）：
+ *  - 仅在 invitesFile 未指定（undefined）时，按 issuedKeysFile 同目录推导默认 botgame-invites.json；
+ *  - 显式为 null（或空白串）时一律返回 null，绝不按 issuedKeysFile 猜测旧文件。
+ */
+export function resolveInvitesFile(
+  auth: Pick<ResolvedAuth, 'invitesFile' | 'issuedKeysFile'> | undefined,
+): string | null {
+  if (!auth) return null;
+  if (auth.invitesFile !== undefined) {
+    if (typeof auth.invitesFile !== 'string') return null;
+    const trimmed = auth.invitesFile.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof auth.issuedKeysFile !== 'string') return null;
+  const issuedTrimmed = auth.issuedKeysFile.trim();
+  return issuedTrimmed ? join(dirname(issuedTrimmed), 'botgame-invites.json') : null;
+}
+
 export function resolveAuth(cfg: BotGameConfig): ResolvedAuth {
   const mode = cfg.auth.mode ?? (cfg.auth.agents.length > 0 ? 'keys' : 'open');
-  const invitesFile =
-    cfg.auth.invitesFile !== undefined
-      ? cfg.auth.invitesFile
-      : cfg.auth.issuedKeysFile
-        ? join(dirname(cfg.auth.issuedKeysFile), 'botgame-invites.json')
-        : null;
+  const invitesFile = resolveInvitesFile(cfg.auth);
   return {
     mode,
     adminKeys: cfg.auth.adminKeys,
