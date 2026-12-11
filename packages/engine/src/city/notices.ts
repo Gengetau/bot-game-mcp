@@ -2,7 +2,7 @@
  * 晴空都律法 A3：官方签名市政公告（official_notices）与吊销链。
  *
  * 契约要点：
- *  - 开关 city.notices.enabled（须同时满足 schema v15）默认关；关着时管理接口返回 409 disabled，
+ *  - 开关 city.notices.enabled（须同时满足 schema v17）默认关；关着时管理接口返回 409 disabled，
  *    视图与 world_query 行为逐字节不变；
  *  - 只有管理员 HTTP 接口（issued_by='admin'）与引擎内部函数（issued_by='engine'）能签发或吊销公告，
  *    authority 固定为 'municipal'，绝不接受玩家写入；

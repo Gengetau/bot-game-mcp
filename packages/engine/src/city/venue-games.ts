@@ -31,6 +31,58 @@ export const VENUE_ACTIONS = [
 ] as const;
 
 const sharedRunner = new GameRunner(createRegistry());
+const PRACTICE_NAME = '茶屋的木偶';
+const PRACTICE_WAIT_MS = 2 * 60_000;
+const practiceId = (tableId: string) => `venue-practice:${tableId}`;
+const practiceLabel = { name: PRACTICE_NAME, is_automaton: true } as const;
+const practiceJob = (tableId: string) => `venue:table:${tableId}:practice`;
+const practiceKey = (tableId: string) => `venue_practice:${tableId}`;
+const hasPractice = (c: CityService, tableId: string) => c.db.getMeta(practiceKey(tableId)) === '1';
+const clearPractice = (c: CityService, tableId: string) => c.db.run('DELETE FROM meta WHERE key = ?', practiceKey(tableId));
+
+function practiceVisible(c: CityService, table: TableRow): boolean {
+  // 已开局的陪练先打完；关开关只禁止新的补位和开局。
+  return hasPractice(c, table.table_id) && (table.status === 'running' || (table.status === 'forming' && c.venueAutomatonEnabled));
+}
+
+function tableEntries(c: CityService, table: TableRow, seats: readonly SeatRow[]): EmbeddedEntry[] {
+  const entries: EmbeddedEntry[] = seats.map((s) => {
+    const p = c.mustResident(s.resident_id);
+    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
+  });
+  if (entries.length === 1 && practiceVisible(c, table)) {
+    entries.push({ id: practiceId(table.table_id), name: PRACTICE_NAME, kind: 'agent' });
+  }
+  return entries;
+}
+
+function offerPractice(c: CityService, tableId: string, at: number): void {
+  if (!c.venueAutomatonEnabled) return;
+  const table = getVenueTable(c, tableId);
+  if (!table || table.status !== 'forming' || table.place_id !== BOARDGAME_CHAYA_ID ||
+      !VENUE_GAME_TYPES.has(table.game_type) || hasPractice(c, table.table_id) || at - table.created_at < PRACTICE_WAIT_MS) return;
+  // 读全部占座历史：真人曾经入座就不补，即使后来离席。
+  const seats = c.db.all<SeatRow & Row>('SELECT * FROM venue_table_seats WHERE table_id = ?', tableId);
+  if (seats.length !== 1 || seats[0]!.left_at !== null ||
+      !c.presentAt(table.place_id).some((r) => r.resident_id === seats[0]!.resident_id)) return;
+  c.db.setMeta(practiceKey(tableId), '1');
+  c.db.run('UPDATE venue_tables SET revision = revision + 1 WHERE table_id = ?', tableId);
+  notifyTableParticipants(c, tableId, 'venue_table_updated', { table_id: tableId, automaton: practiceLabel }, at);
+}
+
+function playPractice(table: TableRow, rec: GameRecord, env: GameEnv, forfeited?: ReadonlySet<Seat>): boolean {
+  const seat = rec.players.find((p) => p.id === practiceId(table.table_id))?.seat;
+  if (seat === undefined) return false;
+  let changed = false;
+  // 彩牌特殊牌可能让同一座位连续行动；限制单次同步推进，不等待模型或网络。
+  for (let i = 0; i < 24 && todoOf(rec, seat, env.now()); i++) {
+    const action = sharedRunner.inst(rec, env).practiceAction(seat);
+    if (!action) break;
+    sharedRunner.act(rec, env, seat, { ...action }, forfeited);
+    changed = true;
+  }
+  return changed;
+}
 
 function nextWake(rec: GameRecord): number | null {
   const ph = rec.phase;
@@ -205,6 +257,7 @@ function finalizeTableIfDone(c: CityService, table: TableRow, rec: GameRecord, a
     table.table_id,
   );
   c.cancelJob(`venue:table:${table.table_id}:tick`);
+  if (hasPractice(c, table.table_id)) clearPractice(c, table.table_id);
   const remaining = activeSeatsOfTable(c, table.table_id);
   c.db.run(
     'UPDATE venue_table_seats SET left_at = ?, leave_reason = COALESCE(leave_reason, ?) WHERE table_id = ? AND left_at IS NULL',
@@ -237,7 +290,8 @@ function runTableTick(c: CityService, tableId: string, at: number): void {
   const rec = JSON.parse(table.record_json) as GameRecord;
   const forfeited = forfeitedSeatsOfTable(c, tableId);
   const env: GameEnv = { now: () => at, rng: c.rng };
-  const changed = sharedRunner.tick(rec, env, forfeited);
+  const ticked = sharedRunner.tick(rec, env, forfeited);
+  const changed = playPractice(table, rec, env, forfeited) || ticked;
   if (finalizeTableIfDone(c, table, rec, at)) return;
   if (changed) {
     c.db.run('UPDATE venue_tables SET record_json = ?, revision = revision + 1 WHERE table_id = ?', JSON.stringify(rec), tableId);
@@ -278,6 +332,10 @@ function leaveTableCore(c: CityService, residentId: string, reason: string, at: 
       { table_id: table.table_id, resident_id: residentId, reason },
       at,
     );
+    if (remaining.length === 0 && (c.venueAutomatonEnabled || hasPractice(c, table.table_id))) {
+      c.cancelJob(practiceJob(table.table_id));
+      clearPractice(c, table.table_id);
+    }
     return;
   }
   if (table.status === 'running' && table.record_json) {
@@ -290,6 +348,7 @@ function leaveTableCore(c: CityService, residentId: string, reason: string, at: 
     }
     const forfeited = forfeitedSeatsOfTable(c, table.table_id);
     sharedRunner.tick(rec, env, forfeited);
+    playPractice(table, rec, env, forfeited);
     if (finalizeTableIfDone(c, table, rec, at)) return;
     c.db.run('UPDATE venue_tables SET record_json = ?, revision = revision + 1 WHERE table_id = ?', JSON.stringify(rec), table.table_id);
     scheduleTableTick(c, table.table_id, rec);
@@ -330,6 +389,7 @@ function doOpenTable(c: CityService, r: CityResident, a: Record<string, unknown>
     at,
   );
   c.db.run('INSERT INTO venue_table_seats(table_id, resident_id, joined_at) VALUES (?,?,?)', tableId, r.resident_id, at);
+  if (c.venueAutomatonEnabled) c.schedule('venue_table_practice', practiceJob(tableId), at + PRACTICE_WAIT_MS, { tableId });
   c.emitTo(
     c.presentAt(BOARDGAME_CHAYA_ID).map((x) => x.resident_id),
     'venue_table_opened',
@@ -367,6 +427,9 @@ function doJoinTable(c: CityService, r: CityResident, a: Record<string, unknown>
     r.resident_id,
     at,
   );
+  // 真人席优先：开局前入座即替下虚拟席，且不再补位。
+  if (hasPractice(c, table.table_id)) clearPractice(c, table.table_id);
+  c.cancelJob(practiceJob(table.table_id));
   notifyTableAndVenue(
     c,
     table.place_id,
@@ -394,10 +457,7 @@ function doStartTable(c: CityService, r: CityResident, a: Record<string, unknown
       throw cityPrecondition(`${p.name}已经不在茶屋里了。`, 'player_not_at_venue');
     }
   }
-  const entries: EmbeddedEntry[] = seats.map((s) => {
-    const p = c.mustResident(s.resident_id);
-    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
-  });
+  const entries = tableEntries(c, table, seats);
   const gameId = c.id('vg');
   const env: GameEnv = { now: () => at, rng: c.rng };
   let rec: GameRecord;
@@ -417,6 +477,8 @@ function doStartTable(c: CityService, r: CityResident, a: Record<string, unknown
     const msg = e instanceof Error ? e.message : String(e);
     throw cityPrecondition(msg, 'cannot_start_table');
   }
+  c.cancelJob(practiceJob(table.table_id));
+  playPractice(table, rec, env);
   for (const p of rec.players) {
     c.db.run('UPDATE venue_table_seats SET game_seat = ? WHERE table_id = ? AND resident_id = ?', p.seat, table.table_id, p.id);
   }
@@ -456,6 +518,7 @@ function doGameAct(c: CityService, r: CityResident, a: Record<string, unknown>, 
   let message: string;
   try {
     message = sharedRunner.act(rec, env, mySeat.game_seat, { ...rawInput, action: actionName } as never, forfeited);
+    playPractice(table, rec, env, forfeited);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw cityBadRequest(msg, 'invalid_game_action');
@@ -977,10 +1040,7 @@ export function venueGameDef(gameType: string) {
 }
 
 export function checkVenueTableStart(c: CityService, table: TableRow, seats: readonly SeatRow[]): string | null {
-  const entries: EmbeddedEntry[] = seats.map((s) => {
-    const p = c.mustResident(s.resident_id);
-    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
-  });
+  const entries = tableEntries(c, table, seats);
   try {
     sharedRunner.check(table.game_type, parseJson<Record<string, unknown>>(table.options_json, {}), entries);
     return null;
@@ -1095,6 +1155,7 @@ export function executeOpenTableAt(
     at,
   );
   c.db.run('INSERT INTO venue_table_seats(table_id, resident_id, joined_at) VALUES (?,?,?)', tableId, r.resident_id, at);
+  if (c.venueAutomatonEnabled) c.schedule('venue_table_practice', practiceJob(tableId), at + PRACTICE_WAIT_MS, { tableId });
   c.emitTo(
     c.presentAt(placeId).map((x) => x.resident_id),
     'venue_table_opened',
@@ -1113,6 +1174,9 @@ export function executeJoinTableAt(c: CityService, r: CityResident, table: Table
     r.resident_id,
     at,
   );
+  // 真人席优先：开局前入座即替下虚拟席，且不再补位。
+  if (hasPractice(c, table.table_id)) clearPractice(c, table.table_id);
+  c.cancelJob(practiceJob(table.table_id));
   notifyTableAndVenue(
     c,
     table.place_id,
@@ -1127,10 +1191,7 @@ export function executeJoinTableAt(c: CityService, r: CityResident, table: Table
 /** 能力注册表执行：开局指定牌桌。 */
 export function executeStartTableAt(c: CityService, table: TableRow, at: number): Record<string, unknown> {
   const seats = activeSeatsOfTable(c, table.table_id);
-  const entries: EmbeddedEntry[] = seats.map((s) => {
-    const p = c.mustResident(s.resident_id);
-    return { id: p.resident_id, name: p.name, kind: p.origin === 'human' ? 'human' : 'agent' };
-  });
+  const entries = tableEntries(c, table, seats);
   const gameId = c.id('vg');
   const env: GameEnv = { now: () => at, rng: c.rng };
   let rec: GameRecord;
@@ -1150,6 +1211,8 @@ export function executeStartTableAt(c: CityService, table: TableRow, at: number)
     const msg = e instanceof Error ? e.message : String(e);
     throw cityPrecondition(msg, 'cannot_start_table');
   }
+  c.cancelJob(practiceJob(table.table_id));
+  playPractice(table, rec, env);
   for (const p of rec.players) {
     c.db.run('UPDATE venue_table_seats SET game_seat = ? WHERE table_id = ? AND resident_id = ?', p.seat, table.table_id, p.id);
   }
@@ -1187,6 +1250,7 @@ export function executeGameActAt(
   let message: string;
   try {
     message = sharedRunner.act(rec, env, gameSeat, { ...rawInput, action: actionName } as never, forfeited);
+    playPractice(table, rec, env, forfeited);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw cityBadRequest(msg, 'invalid_game_action');
@@ -1332,12 +1396,16 @@ export function venueSceneProjection(c: CityService, placeId: string, viewer: Ci
           "SELECT * FROM venue_tables WHERE place_id = ? AND status IN ('forming','running') ORDER BY created_at DESC LIMIT 4",
           placeId,
         )
-        .map((t) => ({
-          id: t.table_id,
-          game: t.game_type,
-          status: t.status,
-          players: activeSeatsOfTable(c, t.table_id).length,
-        }))
+        .map((t) => {
+          const hasAutomaton = practiceVisible(c, t);
+          return {
+            id: t.table_id,
+            game: t.game_type,
+            status: t.status,
+            players: activeSeatsOfTable(c, t.table_id).length + Number(hasAutomaton),
+            ...(hasAutomaton ? { automaton: practiceLabel } : {}),
+          };
+        })
     : [];
   const auctions = hasAuctions
     ? c.db
@@ -1371,12 +1439,14 @@ export function venueSelfProjection(c: CityService, r: CityResident, at: number)
   const table = c.db.get<TableRow & Row>('SELECT * FROM venue_tables WHERE table_id = ?', seat.table_id);
   if (!table) return {};
   if (table.status === 'forming') {
+    const hasAutomaton = practiceVisible(c, table);
     return {
       venue_table: {
         id: table.table_id,
         game: table.game_type,
         status: 'forming',
-        players: activeSeatsOfTable(c, table.table_id).length,
+        players: activeSeatsOfTable(c, table.table_id).length + Number(hasAutomaton),
+        ...(hasAutomaton ? { automaton: practiceLabel } : {}),
       },
     };
   }
@@ -1393,6 +1463,7 @@ export function venueSelfProjection(c: CityService, r: CityResident, at: number)
         round: rec.round,
         phase: gv.phase?.key ?? null,
         public: gv.public,
+        ...(practiceVisible(c, table) ? { automaton: practiceLabel } : {}),
         ...(gv.you ? { you: gv.you } : {}),
         ...(todo ? { todo: { prompt: todo.prompt, actions: todo.actions.map((x) => x.action), seconds_left: todo.seconds_left } } : {}),
       },
@@ -1421,6 +1492,9 @@ export function installVenueGames(c: CityService): void {
   c.hooks.departPlace.push((residentId, _placeId, reason, at) => {
     leaveTableCore(c, residentId, reason, at);
     withdrawAuctionBids(c, residentId, reason, at);
+  });
+  c.jobHandlers.set('venue_table_practice', (payload, _job, now) => {
+    offerPractice(c, String(payload.tableId), now);
   });
   c.jobHandlers.set('venue_table_tick', (payload, _job, now) => {
     runTableTick(c, String(payload.tableId), now);

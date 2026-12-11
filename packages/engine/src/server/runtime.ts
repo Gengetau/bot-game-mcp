@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BotGameConfig } from '../config.js';
-import { resolveAuth } from '../config.js';
+import { resolveAuth, resolveInvitesFile } from '../config.js';
 import { GameManager } from '../core/manager.js';
 import { CryptoRng, SeededRng } from '../core/rng.js';
 import { FileStateStore } from '../core/store.js';
@@ -74,11 +74,15 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         devLogin: config.city.devLogin,
         takeout: config.city.takeout,
         ownerDates: config.city.ownerDates,
+        venue: config.city.venue,
+        buffs: config.city.buffs,
         capabilityRegistry: config.city.capabilityRegistry,
         activities: config.city.activities,
         housing: config.city.housing,
         wave1: config.city.wave1,
         ownerPage: config.city.ownerPage,
+        ownerAccounts: config.city.ownerAccounts,
+        chronicle: config.city.chronicle,
         notices: config.city.notices,
         invites: { enabled: config.city.invites.enabled },
         house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),
@@ -93,6 +97,9 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     if (config.city.devLogin) log('⚠️  晴空都城市世界开了本机试玩登录（city.devLogin）：只应用于本机或隔离测试！');
     if (!config.city.bridgeKey) log('晴空都城市世界没有配置桥接密钥（city.bridgeKey）：桥接接口不开放，小屋的室友进不了城');
     if (config.city.invites.enabled) log('晴空都邀请码自助换密钥（/city/join）与新居民 24 小时流转保护已启用');
+    if (config.city.ownerAccounts.enabled && config.city.ownerPage.enabled) {
+      log('晴空都主人账号（/city/owner 注册/登录与自助领取/重置 bot 密钥）已启用');
+    }
     void city.start().then(
       () => log(`晴空都城市世界已就绪：${config.city.dbFile}（室友 ${config.city.house.length} 位）`),
       (e) => log(`[city] 启动恢复失败：${e instanceof Error ? e.stack : String(e)}`),
@@ -100,7 +107,14 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
   }
   const resolvedAuth = resolveAuth(config);
   const auth = new Authenticator(resolvedAuth, manager, log);
-  const invites = new InviteStore(resolvedAuth.invitesFile, invitePolicyFromConfig(config), () => city?.now() ?? manager.now(), log);
+  // 仅在 auth.invitesFile 未指定时使用与 mountCity 统一的默认路径；
+  // 即使关闭 /city/join 入口仍保留明确配置的核销库供主人账号只读计数，显式 null 则保持停用不猜文件。
+  const invites = new InviteStore(
+    resolveInvitesFile(resolvedAuth),
+    invitePolicyFromConfig(config),
+    () => city?.now() ?? manager.now(),
+    log,
+  );
   manager.isKeyedAgent = (id) => auth.hasKeyFor(id);
   // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌
   if (city) {
