@@ -353,6 +353,12 @@ export const configSchema = z.object({
         .default({ enabled: false }),
       /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邀请码奖励）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
       ownerAccounts: cityOwnerAccountsSchema,
+      /** 律法 A3 官方签名市政公告开关（默认关；关着时管理公告接口返回 409 disabled，视图与 world_query 行为逐字节不变） */
+      notices: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 律法举报与证据快照（Phase A）开关：默认关；关着时 file_report 不可用、/city/api/admin/cases 与 /city/api/owner/cases 一律 404 */
       law: z
         .object({
@@ -424,6 +430,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
       },
       chronicle: { enabled: false },
+      notices: { enabled: false },
       law: { enabled: false },
       house: [],
     }),
@@ -518,6 +525,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
+    env.BOTGAME_CITY_NOTICES !== undefined ||
     env.BOTGAME_CITY_LAW !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -634,6 +642,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.ownerAccounts = {
         ...(raw.city.ownerAccounts ?? {}),
         enabled: env.BOTGAME_CITY_OWNER_ACCOUNTS === '1' || env.BOTGAME_CITY_OWNER_ACCOUNTS === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_NOTICES !== undefined) {
+      raw.city.notices = {
+        ...(raw.city.notices ?? {}),
+        enabled: env.BOTGAME_CITY_NOTICES === '1' || env.BOTGAME_CITY_NOTICES === 'true',
       };
     }
     if (env.BOTGAME_CITY_LAW !== undefined) {

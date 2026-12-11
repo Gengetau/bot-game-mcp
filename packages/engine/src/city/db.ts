@@ -1368,8 +1368,26 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS chronicle_notes_issue ON chronicle_notes(issue_id,id) WHERE hidden_at IS NULL;
   `,
-  // v17（律法 Phase A）：举报案件与证据快照表（law_cases）。
-  // 永久留存、永不被 prune 清理，确保原记录过期清理或被下架后证据快照仍完整可查；降回 v16 时保留原表不删。
+  // v17（律法 A3）：官方签名市政公告与吊销链（official_notices，永不被 prune 清理）。
+  `
+  CREATE TABLE IF NOT EXISTS official_notices (
+    notice_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('law','disaster','fund_report','rumor_correction','enforcement','civic_result')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    authority TEXT NOT NULL DEFAULT 'municipal' CHECK (authority = 'municipal'),
+    issued_by TEXT NOT NULL CHECK (issued_by IN ('admin','engine')),
+    issued_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    supersedes_id TEXT REFERENCES official_notices(notice_id),
+    revoke_reason TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS official_notices_issued ON official_notices(issued_at DESC, notice_id DESC);
+  CREATE INDEX IF NOT EXISTS official_notices_active ON official_notices(revoked_at, issued_at DESC, notice_id DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS official_notices_supersedes ON official_notices(supersedes_id) WHERE supersedes_id IS NOT NULL;
+  `,
+  // v18（律法 Phase A）：举报案件与证据快照表（law_cases）。
+  // 永久留存、永不被 prune 清理，确保原记录过期清理或被下架后证据快照仍完整可查；降回 v17 时保留原表不删。
   `
   CREATE TABLE IF NOT EXISTS law_cases (
     case_id TEXT PRIMARY KEY,

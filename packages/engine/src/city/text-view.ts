@@ -8,6 +8,11 @@
  */
 import { localClock } from '../core/time.js';
 import { area as areaById, homePlace, publicPlace } from './catalog.js';
+import {
+  OFFICIAL_NOTICE_FRAME_BAR,
+  OFFICIAL_NOTICE_PREFIX,
+  escapeOfficialNoticeMarkup,
+} from './text-guard.js';
 
 export const SELF_TEXT_MAX_BYTES = 1536;
 
@@ -25,7 +30,7 @@ export function sanitizeSingleLineText(raw: unknown): string {
     .trim();
 }
 
-/** 多行不可信文本引用隔离：逐行加 `  │ ` 前缀，转义正文中的 `│`、行首 `【`、行首 `- {`，防止伪造系统段落或动作项。 */
+/** 多行不可信文本引用隔离：逐行加 `  │ ` 前缀，转义正文中的 `│`、`┃`、行首 `【`、官方公告前缀与行首 `- {`，防止伪造系统段落、官方公告或动作项。 */
 export function quoteMultilineUntrusted(raw: unknown): string {
   const normalized = String(raw ?? '')
     .replace(/\r\n?/g, '\n')
@@ -36,10 +41,12 @@ export function quoteMultilineUntrusted(raw: unknown): string {
   return normalized
     .split('\n')
     .map((line) => {
-      const escaped = line
-        .replace(/│/g, '｜')
-        .replace(/^(\s*)【/, '$1〔')
-        .replace(/^(\s*)-\s*\{/, '$1- ｛');
+      const escaped = escapeOfficialNoticeMarkup(
+        line
+          .replace(/│/g, '｜')
+          .replace(/^(\s*)【/, '$1〔')
+          .replace(/^(\s*)-\s*\{/, '$1- ｛'),
+      );
       return `  │ ${escaped}`;
     })
     .join('\n');
@@ -109,6 +116,7 @@ interface TextDraft {
   header: string;
   coreLines: string[];
   ambianceLine?: string | null;
+  noticeLines?: string[];
   newsLines?: string[];
   welcomeLine: string | null;
   canLines: string[];
@@ -129,6 +137,7 @@ function assembleDraft(d: TextDraft): string {
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
   ];
+  if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
   if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
   if (d.welcomeLine) blocks.push(d.welcomeLine);
   if (d.canLines.length > 0) blocks.push('', '这里可以：', ...d.canLines);
@@ -146,6 +155,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     header: draft.header,
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
+    ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
     ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
     welcomeLine: draft.welcomeLine,
     canLines: [...draft.canLines],
@@ -188,6 +198,15 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   if (fits()) return assembleDraft(d);
 
   if (d.ambianceLine && !fits()) d.ambianceLine = null;
+  if (fits()) return assembleDraft(d);
+
+  // 市政公告预算退让：优先保留最近 1 条，极端小预算下截短或移除，绝不截断末尾 JSON
+  while (d.noticeLines && d.noticeLines.length > 1 && !fits()) d.noticeLines.pop();
+  if (fits()) return assembleDraft(d);
+  if (d.noticeLines && d.noticeLines.length > 0 && !fits()) {
+    d.noticeLines = d.noticeLines.map((l) => truncateChars(l, 34));
+  }
+  while (d.noticeLines && d.noticeLines.length > 0 && !fits()) d.noticeLines.pop();
   if (fits()) return assembleDraft(d);
 
   while (d.blockedLines.length > 2 && !fits()) d.blockedLines.pop();
@@ -884,11 +903,25 @@ export function renderSelfText(
     traceLines.push(quoteMultilineUntrusted(`${author}：${truncateChars(body, 50)}`));
   }
 
+  // 律法 A3：仅信任带 authority==='municipal' 与 notice_id 的官方公告，使用专属粗框线渲染
+  const noticeLines: string[] = [];
+  for (const raw of asArr(here?.official_notices).slice(0, 2)) {
+    const n = asRec(raw);
+    if (!n || n.authority !== 'municipal') continue;
+    const nid = sanitizeSingleLineText(n.notice_id);
+    const title = sanitizeSingleLineText(n.title);
+    if (!nid || !title) continue;
+    const kindLabel = sanitizeSingleLineText(n.kind_label ?? n.kind);
+    const tag = kindLabel ? `[${kindLabel}] ` : '';
+    noticeLines.push(`  ${OFFICIAL_NOTICE_FRAME_BAR} ${tag}${truncateChars(title, 40)}（${nid}）`);
+  }
+
   return fitToBudget(
     {
       header,
       coreLines,
       ...(ambianceLine ? { ambianceLine } : {}),
+      ...(noticeLines.length > 0 ? { noticeLines } : {}),
       welcomeLine: buildWelcomeLine(view),
       canLines,
       blockedLines: buildBlockedLines(view, placeId),

@@ -199,14 +199,22 @@ describe('city 配置', () => {
     });
   });
 
-  it('对外门户开关 city.publicPortal 与主人页开关 city.ownerPage 默认关，支持配置与环境变量覆盖', () => {
+  it('对外门户开关 city.publicPortal、主人页开关 city.ownerPage 与市政公告开关 city.notices 默认关，支持配置与环境变量覆盖', () => {
     expect(load({}).city.publicPortal).toEqual({ enabled: false });
     expect(load({}).city.ownerPage).toEqual({ enabled: false });
+    expect(load({}).city.notices).toEqual({ enabled: false });
     expect(
-      load({ city: { publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' }, ownerPage: { enabled: true } } }).city,
+      load({
+        city: {
+          publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' },
+          ownerPage: { enabled: true },
+          notices: { enabled: true },
+        },
+      }).city,
     ).toMatchObject({
       publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' },
       ownerPage: { enabled: true },
+      notices: { enabled: true },
     });
     expect(
       load(
@@ -215,20 +223,29 @@ describe('city 配置', () => {
           BOTGAME_CITY_PUBLIC_PORTAL: '1',
           BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO: '通过值班管理员领取',
           BOTGAME_CITY_OWNER_PAGE: 'true',
+          BOTGAME_CITY_NOTICES: '1',
         },
       ).city,
     ).toMatchObject({
       publicPortal: { enabled: true, joinHowTo: '通过值班管理员领取' },
       ownerPage: { enabled: true },
+      notices: { enabled: true },
     });
     expect(
       load(
-        { city: { publicPortal: { enabled: true, joinHowTo: '旧文案' }, ownerPage: { enabled: true } } },
-        { BOTGAME_CITY_PUBLIC_PORTAL: '0', BOTGAME_CITY_OWNER_PAGE: 'false' },
+        {
+          city: {
+            publicPortal: { enabled: true, joinHowTo: '旧文案' },
+            ownerPage: { enabled: true },
+            notices: { enabled: true },
+          },
+        },
+        { BOTGAME_CITY_PUBLIC_PORTAL: '0', BOTGAME_CITY_OWNER_PAGE: 'false', BOTGAME_CITY_NOTICES: '0' },
       ).city,
     ).toMatchObject({
       publicPortal: { enabled: false, joinHowTo: '旧文案' },
       ownerPage: { enabled: false },
+      notices: { enabled: false },
     });
   });
 
