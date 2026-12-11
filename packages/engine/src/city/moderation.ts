@@ -131,17 +131,23 @@ export function moderateContent(c: CityService, kind: string, id: string, op: st
   });
 }
 
+function snapshotIsHidden(c: CityService, kind: string, id: string, snapshot: unknown): boolean {
+  return c.db.get<{ operation: string }>(
+    'SELECT operation FROM content_moderation WHERE kind = ? AND target_id = ? AND snapshot = ? ORDER BY seq DESC LIMIT 1',
+    kind, id, JSON.stringify(snapshot),
+  )?.operation === 'hide';
+}
+
+function projectCardBio(c: CityService, card: unknown): void {
+  if (fields(card) && typeof card.id === 'string' && typeof card.bio === 'string' &&
+      snapshotIsHidden(c, 'bio', card.id, card.bio)) delete card.bio;
+}
+
 /** 历史事件存有当时的名片与留痕摘要，读取时也遵守下架与恢复。 */
 export function projectModeratedEvent(c: CityService, data: Record<string, unknown>) {
   if (!c.moderationSchemaReady) return data;
   for (const key of ['from', 'who', 'host', 'winner']) {
-    const card = data[key] as Record<string, unknown> | undefined;
-    if (typeof card?.id !== 'string' || typeof card.bio !== 'string') continue;
-    const last = c.db.get<{ operation: string }>(
-      "SELECT operation FROM content_moderation WHERE kind = 'bio' AND target_id = ? AND snapshot = ? ORDER BY seq DESC LIMIT 1",
-      card.id, JSON.stringify(card.bio),
-    );
-    if (last?.operation === 'hide') delete card.bio;
+    projectCardBio(c, data[key]);
   }
   if (Array.isArray(data.traces_summary)) {
     data.traces_summary = data.traces_summary.filter(trace =>
@@ -163,15 +169,63 @@ function fields(value: unknown): value is Fields {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-// 匿名门牌及公开陈设不对访客返回身份。只在落库的回执中保留当时的内容 ID，搬家后仍可准确过滤。
+function isCompactTitle(title: unknown): title is string {
+  return typeof title === 'string' && title.endsWith('…') && [...title].length === 18;
+}
+
+// 匿名门牌只在落库回执内保留归属；缩略书名也在落库时绑定原文，以区分前 17 字相同的版本。
 export function receiptContentRefs(c: CityService, result: Fields) {
-  if (result.target_kind !== 'residence' || !result.occupied || typeof result.home_id !== 'string') return {};
-  const owner = c.db.get<{ resident_id: string }>("SELECT resident_id FROM residences WHERE home_id = ? AND status = 'active'", result.home_id);
-  if (!owner) return {};
-  const displays = c.db.all<{ slot: number; item_id: string }>(
-    'SELECT slot, item_id FROM home_displays WHERE resident_id = ? AND is_public = 1', owner.resident_id,
-  );
-  return { _content_refs: { owner: owner.resident_id, displays: Object.fromEntries(displays.map(d => [d.slot, d.item_id])) } };
+  const refs: Fields = {};
+  const titles: Record<string, string> = {};
+  function rememberTitle(id: unknown, displayed: unknown) {
+    if (typeof id !== 'string' || !isCompactTitle(displayed)) return;
+    const row = c.db.get<{ title: string | null }>(
+      "SELECT json_extract(meta_json, '$.title') AS title FROM items WHERE item_id = ?", id,
+    );
+    if (row?.title) titles[id] = row.title;
+  }
+  if (Array.isArray(result.items)) {
+    for (const item of result.items) {
+      if (fields(item) && fields(item.meta)) rememberTitle(item.item_id, item.meta.title);
+    }
+  }
+  if (result.target_kind === 'residence' && result.occupied && typeof result.home_id === 'string') {
+    const owner = c.db.get<{ resident_id: string }>("SELECT resident_id FROM residences WHERE home_id = ? AND status = 'active'", result.home_id);
+    if (owner) {
+      const displays = c.db.all<{ slot: number; item_id: string }>(
+        'SELECT slot, item_id FROM home_displays WHERE resident_id = ? AND is_public = 1', owner.resident_id,
+      );
+      const ids = Object.fromEntries(displays.map(d => [d.slot, d.item_id]));
+      refs.owner = owner.resident_id;
+      refs.displays = ids;
+      if (Array.isArray(result.public_displays)) {
+        for (const d of result.public_displays) {
+          if (fields(d)) rememberTitle(ids[String(d.slot)], d.title);
+        }
+      }
+    }
+  }
+  if (Object.keys(titles).length) refs.titles = titles;
+  return Object.keys(refs).length ? { _content_refs: refs } : {};
+}
+
+function bookTitleIsHidden(c: CityService, id: unknown, title: unknown, compact: boolean, refs: Fields): boolean {
+  if (typeof title !== 'string') return false;
+  const full = typeof id === 'string' && fields(refs.titles) ? refs.titles[id] : undefined;
+  if (typeof id === 'string' && (typeof full === 'string' || !compact || !isCompactTitle(title))) {
+    return snapshotIsHidden(c, 'book_title', id, { title: full ?? title });
+  }
+  // 旧的缩略或匿名回执缺少完整标识，只要有相符版本仍下架，就隐藏这段展示文本。
+  return Boolean(c.db.get(
+    `SELECT 1 FROM content_moderation m
+     WHERE kind = 'book_title' AND (? IS NULL OR target_id = ?) AND operation = 'hide'
+       AND NOT EXISTS (SELECT 1 FROM content_moderation newer
+         WHERE newer.kind = m.kind AND newer.target_id = m.target_id AND newer.snapshot = m.snapshot AND newer.seq > m.seq)
+       AND CASE WHEN length(json_extract(snapshot, '$.title')) > 18
+           THEN substr(json_extract(snapshot, '$.title'), 1, 17) || '…' ELSE json_extract(snapshot, '$.title') END = ?
+     LIMIT 1`,
+    typeof id === 'string' ? id : null, typeof id === 'string' ? id : null, title,
+  ));
 }
 
 /** 只修改刚解析的回执副本。每次重放都按当前处置投影，原回执仍可在恢复后完整返回。 */
@@ -179,6 +233,7 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
   const refs = fields(result._content_refs) ? result._content_refs : {};
   delete result._content_refs;
   if (!c.moderationSchemaReady) return result;
+  projectCardBio(c, result.to);
   if (fields(result.trace) && contentIsHidden(c, 'trace', result.trace.trace_id)) delete result.trace.body;
   if (fields(result.note) && contentIsHidden(c, 'door_note', result.note.note_id)) delete result.note.body;
   if (fields(result.profile) && contentIsHidden(c, 'bio', result.profile.id)) delete result.profile.bio;
@@ -195,28 +250,18 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
     for (const d of result.public_displays) {
       if (!fields(d) || !d.title) continue;
       const ids = refs.displays;
-      // 旧回执只包含最多 18 字的陈设书名，与当时的展示格式一致地匹配快照。
-      const hidden = fields(ids) ? contentIsHidden(c, 'book_title', ids[String(d.slot)]) : c.db.get(
-        `SELECT 1 FROM content_moderation m
-         WHERE kind = 'book_title' AND operation = 'hide'
-           AND seq = (SELECT MAX(seq) FROM content_moderation WHERE kind = m.kind AND target_id = m.target_id)
-           AND CASE WHEN length(json_extract(snapshot, '$.title')) > 18
-               THEN substr(json_extract(snapshot, '$.title'), 1, 17) || '…' ELSE json_extract(snapshot, '$.title') END = ?`,
-        String(d.title),
-      );
-      if (hidden) delete d.title;
+      const id = fields(ids) ? ids[String(d.slot)] : undefined;
+      if (bookTitleIsHidden(c, id, d.title, true, refs)) delete d.title;
     }
   }
-  function filterItem(value: unknown): void {
+  function filterItem(value: unknown, compact = false): void {
     if (Array.isArray(value)) {
-      value.forEach(filterItem);
+      value.forEach(entry => filterItem(entry, compact));
     } else if (fields(value)) {
       if (typeof value.item_id === 'string') {
         const meta = fields(value.meta) ? value.meta : {};
-        if (contentIsHidden(c, 'book_title', value.item_id)) {
-          delete value.title;
-          delete meta.title;
-        }
+        if (bookTitleIsHidden(c, value.item_id, value.title, false, refs)) delete value.title;
+        if (bookTitleIsHidden(c, value.item_id, meta.title, compact, refs)) delete meta.title;
         if (contentIsHidden(c, 'flyleaf', value.item_id)) {
           delete value.flyleaf_count;
           delete meta.flyleaf_count;
@@ -224,7 +269,7 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
           delete meta.summary;
         }
       }
-      Object.values(value).forEach(filterItem);
+      for (const [key, entry] of Object.entries(value)) filterItem(entry, key === 'items');
     }
   }
   filterItem(result);

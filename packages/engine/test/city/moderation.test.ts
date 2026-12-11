@@ -198,3 +198,53 @@ it.each([true, false])('动作列表遵守处置，能力注册表开关 %s', en
   expect(b.view().options ?? []).toEqual([]);
   t.c.close();
 });
+
+it.each([true, false])('赠礼重放按收礼人的简介下架和恢复，能力注册表开关 %s', enabled => {
+  const t = makeCity({ capabilityRegistry: { enabled } });
+  const sender = t.bot('赠书人');
+  const recipient = t.bot('收书人');
+  recipient.act({ type: 'update_profile', bio: '常在这里读书' });
+  addPlain(t.c, sender.id, 'notebook', 1, null, 'acquired');
+  const give = () => sender.act({ type: 'give', item: 'notebook', to: recipient.id }, 'retry-gift-bio');
+  const original = give();
+  expect(original.to.bio).toBe('常在这里读书');
+  moderateContent(t.c, 'bio', recipient.id, 'hide');
+  expect(give().to.id).toBe(recipient.id);
+  expect(give().to).not.toHaveProperty('bio');
+  moderateContent(t.c, 'bio', recipient.id, 'restore');
+  expect(give().to).toEqual(original.to);
+  t.c.close();
+});
+
+it('同一本书改名后，完整和缩略书名的回执按各自版本下架与恢复', () => {
+  const t = makeCity();
+  const reader = t.bot('读者');
+  addPlain(t.c, reader.id, 'paperback', 1, null, 'acquired');
+  const prefix = '这是一段用来区分两个相似长书名的前言';
+  const first = () => reader.act({ type: 'read_item', item: 'paperback', title: prefix + '甲' }, 'first-title');
+  const id = first().item.item_id;
+  const inspect = (req: string) => reader.act({ type: 'inspect_item', item_id: id }, req).item.meta;
+  const page = (req: string) => reader.act({ type: 'inspect_item', scope: 'held' }, req).items[0].meta;
+  expect(inspect('first-inspect').title).toBe(prefix + '甲');
+  const short = page('first-page').title;
+  expect(short).toMatch(/…$/);
+  moderateContent(t.c, 'book_title', id, 'hide');
+  const second = () => reader.act({ type: 'read_item', item_id: id, title: prefix + '乙' }, 'second-title');
+  second();
+  expect(inspect('second-inspect').title).toBe(prefix + '乙');
+  expect(page('second-page').title).toBe(short);
+  expect(second().item.title).toBe(prefix + '乙');
+  expect(page('second-page').title).toBe(short);
+  moderateContent(t.c, 'book_title', id, 'hide');
+  expect(second().item).not.toHaveProperty('title');
+  moderateContent(t.c, 'book_title', id, 'restore');
+  expect(first().item).not.toHaveProperty('title');
+  expect(inspect('first-inspect')).not.toHaveProperty('title');
+  expect(page('first-page')).not.toHaveProperty('title');
+  expect(inspect('second-inspect').title).toBe(prefix + '乙');
+  expect(page('second-page').title).toBe(short);
+  // 升级前的列表回执只有缩略名，另一个同前缀书名恢复时也不能带回被下架的旧书名。
+  t.c.db.run("UPDATE request_receipts SET response = json_remove(response, '$._content_refs') WHERE resident_id = ? AND request_id = ?", reader.id, 'first-page');
+  expect(page('first-page')).not.toHaveProperty('title');
+  t.c.close();
+});
