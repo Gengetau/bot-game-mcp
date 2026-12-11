@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -252,6 +253,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'go_home',
   'move_in',
@@ -302,6 +304,7 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
@@ -2211,6 +2214,21 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
   },
 };
 
+function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
+  return {
+    type,
+    audience: 'both',
+    enabled: (c) => c.financeEffective,
+    doc: docFor(type, { summary: '在晴空金库终端办理。', example: { type } }),
+    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id }) },
+    preflight(c, who, input) {
+      const problem = checkFinance(c.city, who, type, input);
+      return problem ? [blocker(problem.reason, problem.say, { code: problem.code })] : [];
+    },
+    execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
+  };
+}
+
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
   type: 'chronicle_note',
   audience: 'both',
@@ -3343,6 +3361,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
   doDef,
   stopActivityDef,
