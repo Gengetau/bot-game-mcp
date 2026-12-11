@@ -122,7 +122,7 @@ import { card, preflightUpdateProfile, updateResidentProfile } from './residents
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
-import { hasPromptInjection } from './text-guard.js';
+import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
 import {
@@ -1087,8 +1087,8 @@ const sayDef: ActionDef<SayInput> = {
       if ([...text].length > c.city.params.chatMaxChars) {
         return [blocker('text_too_long', `一句话最多 ${c.city.params.chatMaxChars} 个字。`, { code: 'BAD_REQUEST' })];
       }
-      if (hasPromptInjection(text)) {
-        return [blocker('forbidden_content', '发言内容包含不允许的符号或指令定界符。', { code: 'BAD_REQUEST' })];
+      if (hasForbiddenPlayerText(text)) {
+        return [blocker('forbidden_content', '发言内容包含不允许的符号、指令定界符或伪造市政公告格式。', { code: 'BAD_REQUEST' })];
       }
     }
     const rate = readOnlyRateCheck(c.city, c.subject, 'chat', c.city.params.chatPerMinute, 60_000, c.at, 'chat', '说话太密了，歇一会儿再说。');

@@ -18,7 +18,7 @@ import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
-import { hasPromptInjection } from './text-guard.js';
+import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
 export interface CityPrincipal {
@@ -49,13 +49,20 @@ const cleanName = (raw: unknown, max = 16): string =>
   sanitizeName(sanitizeSingleLineText(raw).replace(/\p{Cf}/gu, ''), max).trim();
 const cleanBio = (raw: unknown): string =>
   [...sanitizeSingleLineText(sanitizeUserText(String(raw ?? '')))].slice(0, 80).join('').trim();
-// 玩家侧写入 bio 时与 traces 复用同一套 INJECTION_RE 拦截，防止通过名片简介注入指令
+// 玩家侧写入 bio 时与 traces 复用同一套禁词规则，防止通过名片简介注入指令或伪造市政公告
 function validatePlayerBio(raw: unknown): string {
   const single = sanitizeSingleLineText(sanitizeUserText(String(raw ?? '')));
-  if (single && hasPromptInjection(single)) {
-    throw cityBadRequest('简介包含不允许的符号或指令定界符。', 'forbidden_content');
+  if (single && hasForbiddenPlayerText(single)) {
+    throw cityBadRequest('简介包含不允许的符号、指令定界符或伪造市政公告格式。', 'forbidden_content');
   }
   return [...single].slice(0, 80).join('').trim();
+}
+// 玩家侧显示名禁止伪造官方市政公告前缀或框线（保留正常符号与其他测试用的非公告昵称）
+function assertNotNoticeForgeryName(raw: unknown, cleaned: string): void {
+  const probe = sanitizeSingleLineText(String(raw ?? ''));
+  if ((probe && hasOfficialNoticeForgery(probe)) || (cleaned && hasOfficialNoticeForgery(cleaned))) {
+    throw cityBadRequest('显示名不能伪造官方市政公告格式。', 'forbidden_content');
+  }
 }
 const skeleton = (name: string): string => name.normalize('NFKC').toLowerCase();
 
@@ -391,6 +398,7 @@ export function enterCity(
       const rawName = principal.kind === 'human' && principal.provider !== 'dev' ? input.name : (input.name ?? principal.display_name);
       const name = cleanName(rawName);
       if (name.length < 1) throw cityBadRequest('第一次进城需要 name（1~16 个字的显示名）。', 'name_required');
+      assertNotNoticeForgeryName(rawName, name);
       if (nameTaken(c, name)) {
         const suggestions = suggestAvailableNames(c, name, undefined, 3);
         const sample = suggestions[0] ?? '晴空旅人';
@@ -617,6 +625,14 @@ export function preflightUpdateProfile(
     if (nextName.length < 1) {
       return { code: 'BAD_REQUEST', reason: 'name_required', say: '显示名需要 1~16 个字。' };
     }
+    try {
+      assertNotNoticeForgeryName(input.name, nextName);
+    } catch (e) {
+      if (e instanceof CityError) {
+        return { code: e.code, reason: e.reason ?? 'forbidden_content', say: e.message };
+      }
+      throw e;
+    }
     if (nameTaken(c, nextName, r.resident_id)) {
       const suggestions = suggestAvailableNames(c, nextName, r.resident_id, 3);
       const sample = suggestions[0] ?? '晴空旅人';
@@ -658,6 +674,7 @@ export function updateResidentProfile(c: CityService, r: CityResident, input: { 
   if (input.name !== undefined) {
     nextName = cleanName(input.name, 16);
     if (nextName.length < 1) throw cityBadRequest('显示名需要 1~16 个字。', 'name_required');
+    assertNotNoticeForgeryName(input.name, nextName);
     if (nameTaken(c, nextName, r.resident_id)) {
       const suggestions = suggestAvailableNames(c, nextName, r.resident_id, 3);
       const sample = suggestions[0] ?? '晴空旅人';
