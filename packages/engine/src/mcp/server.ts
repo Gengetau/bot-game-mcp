@@ -10,6 +10,7 @@ import { GameError } from '../core/errors.js';
 import type { GameManager } from '../core/manager.js';
 import type { ActionInput, Identity } from '../core/types.js';
 import type { Authenticator, SessionContext } from './auth.js';
+import type { InviteStore } from './invites.js';
 import { OVERVIEW, PLAYER_GUIDE, REFEREE_GUIDE, gameTips, gameTypeTable } from './guides.js';
 import { renderDelivery, type DeliveryFormat } from './render.js';
 import {
@@ -38,6 +39,8 @@ export interface ServerDeps {
   log?: (msg: string) => void;
   /** 开了晴空都城市世界时才有：进城的会话走城市路由 */
   city?: CityDeps;
+  /** 邀请码存储与开关（仅 city 开启且 invites.enabled=true 时向管理员密钥暴露邀请码管理工具） */
+  invites?: { store: InviteStore; enabled: boolean };
 }
 
 /** 成功时不记的高频工具：代码裁判的长轮询，以及它每几秒一次的保活（whoami）和刷新（list_games）；失败照记 */
@@ -739,6 +742,77 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
     registerCityTools(tool as never, city, ctx, me, { dedicated: false });
     registerCityDedicatedTools(tool as never, city, me);
     registerCityFeedbackTools(tool as never, city, ctx, me);
+    // 邀请码管理工具仅在开关打开且当前会话是管理员密钥（非 scope=city）时注册，普通 agent、城市密钥和 /mcp/city 均不可见
+    if (deps.invites?.enabled && ctx.identity?.admin === true && ctx.identity.scope !== 'city') {
+      const inviteStore = deps.invites.store;
+      const requireInviteAdmin = () => {
+        const actor = me();
+        if (!actor.admin || actor.scope === 'city') {
+          throw new GameError('FORBIDDEN', '只有管理员能管理邀请码。');
+        }
+        return actor;
+      };
+
+      tool(
+        'create_invites',
+        {
+          title: '生成晴空都邀请码',
+          description:
+            '【仅管理员】生成一批一次性晴空都邀请码（QK- + 12 位 Crockford Base32）。明文仅在本次返回中显示一次，磁盘只存 SHA-256 哈希；受单批数量、最长有效期与同时有效未用总量上限约束。',
+          inputSchema: {
+            count: z.number().int().min(1).describe('生成数量（正整数，默认单批最多 20 个）'),
+            days: z.number().int().min(1).optional().describe('有效期天数（默认 14 天，默认上限 60 天）'),
+            label: z.string().max(80).optional().describe('可选备注（例如发给谁或哪批活动）'),
+          },
+        },
+        (a) => {
+          requireInviteAdmin();
+          const res = inviteStore.create({ count: a.count, days: a.days, label: a.label });
+          return {
+            ok: true,
+            ...res,
+            note: '明文邀请码只显示这一次，磁盘只存 SHA-256 哈希；请妥善分发，对方在 /city/join 自助换取 scope=city 密钥。',
+          };
+        },
+      );
+
+      tool(
+        'list_invites',
+        {
+          title: '查看邀请码状态',
+          description: '【仅管理员】列出邀请码批次与使用状态统计（永不返回明文邀请码）。',
+          inputSchema: {
+            batch_id: z.string().max(32).optional().describe('按批次号筛选'),
+            status: z.enum(['all', 'active', 'used', 'expired', 'revoked']).optional().describe('按状态筛选，默认 all'),
+          },
+          readOnly: true,
+        },
+        (a) => {
+          requireInviteAdmin();
+          return inviteStore.list({
+            ...(a.batch_id ? { batchId: a.batch_id } : {}),
+            ...(a.status ? { status: a.status } : {}),
+          });
+        },
+      );
+
+      tool(
+        'revoke_invites',
+        {
+          title: '作废邀请码',
+          description: '【仅管理员】按 batch_id（作废整批未用码）或单个邀请码明文作废未使用的邀请码；返回值和日志绝不回显明文码。',
+          inputSchema: {
+            target: z.string().min(1).max(64).describe('batch_id 或单个邀请码明文'),
+          },
+          destructive: true,
+          idempotent: true,
+        },
+        (a) => {
+          requireInviteAdmin();
+          return { ok: true, ...inviteStore.revoke(a.target) };
+        },
+      );
+    }
     const guideText = () => renderCityGuide(effectiveDocParams(city.city), cityGuideOptionsOf(city, false));
     server.registerResource('guide-city', 'botgame://guide/city', { title: '晴空都城市世界：进城说明', mimeType: 'text/markdown' }, (uri) => ({
       contents: [{ uri: uri.href, mimeType: 'text/markdown', text: guideText() }],

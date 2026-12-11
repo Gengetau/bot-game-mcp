@@ -79,6 +79,8 @@ export interface CityOptions {
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
   wave1?: { skyportPier?: { enabled?: boolean } };
+  /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
+  invites?: { enabled?: boolean };
 }
 
 export interface CityResident {
@@ -183,6 +185,7 @@ export class CityService {
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
+  readonly invitesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -281,6 +284,7 @@ export class CityService {
       ? [...new Set(opts.housing.openHighTierDistricts)]
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
+    this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
