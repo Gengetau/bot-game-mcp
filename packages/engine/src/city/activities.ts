@@ -12,6 +12,7 @@
  *  - activity_finish 定时作业（优先级 1，进 MUST_COMPLETE_JOBS）：单事务结算，按 ends_at 挑文案，
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
+import { chronicleFact } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts } from '../core/time.js';
 import {
@@ -194,13 +195,14 @@ export function projectPlaceActivities(p: Place | undefined): PlaceActivitySumma
  *  - 乱序补跑时以 MIN/MAX 保持 first_visit_at <= last_visit_at。
  */
 export function recordPlaceVisit(c: CityService, residentId: string, placeId: string, at: number): boolean {
-  if (!c.activitiesEffective) return false;
   const p = place(placeId);
   if (!p || p.hidden) return false;
   const r = c.resident(residentId);
   if (!r) return false;
   const principal = c.db.get<{ provider: string }>('SELECT provider FROM principals WHERE principal_id = ?', r.principal_id);
   if (principal?.provider === OWNER_PROVIDER) return false;
+  chronicleFact(c, at, 'place', placeId);
+  if (!c.activitiesEffective) return false;
   c.db.run(
     `INSERT INTO place_visits(resident_id, place_id, visit_count, first_visit_at, last_visit_at)
      VALUES (?, ?, 1, ?, ?)

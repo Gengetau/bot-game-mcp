@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 14：仅 v15 编年史回退；保留日报、统计和编者按，取消新作业。
  *  - --to 13：仅 v14 -> v13（V2.4 主人页回退）。
  *    1) 门禁：PRAGMA user_version === 14，且 v14 三表（owner_sessions、owner_tokens、owner_action_log）完整存在；
  *    2) 清理：删除 v14 三表并回拨 PRAGMA user_version = 13，外键与完整性校验通过；既有账本/居民/活动完整无损，重升 v14 无损重建。
@@ -70,6 +71,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [14, 15],
   [13, 14],
   [12, 13],
   [11, 12],
@@ -175,7 +177,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -258,6 +260,22 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+function inspectV15ToV14Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 15) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = db.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')",
+  ).get();
+  if (Number(tables?.n) !== 3) throw new Error('v15 编年史表缺失，拒绝降级');
+  return { chronicle_preserved: true, chronicle_issues: Number(db.prepare('SELECT COUNT(*) AS n FROM city_chronicle').get()?.n) };
+}
+
+function executeV15ToV14Downgrade(db) {
+  const preview = inspectV15ToV14Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind IN ('chronicle_daily','chronicle_weekly'); PRAGMA user_version = 14;");
+  return preview;
 }
 
 /**
@@ -1527,7 +1545,7 @@ function main() {
     if (currentVersion !== expectedFrom) {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
-    const preview =
+    const preview = args.to === 14 ? inspectV15ToV14Gates(db) :
       args.to === 13
         ? inspectV14ToV13Gates(db)
         : args.to === 12
@@ -1558,7 +1576,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 13) {
+      if (args.to === 14) {
+        extraOut = executeV15ToV14Downgrade(db);
+      } else if (args.to === 13) {
         extraOut = executeV14ToV13Downgrade(db);
       } else if (args.to === 12) {
         extraOut = executeV13ToV12Downgrade(db);

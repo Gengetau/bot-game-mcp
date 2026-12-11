@@ -128,6 +128,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   venue_auction_settle: 4,
   home_seal_check: 8,
   reconcile_daily: 9,
+  chronicle_daily: 7,
+  chronicle_weekly: 7,
   prune: 9,
 };
 
@@ -156,6 +158,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_check',
   'owner_date_settle',
   'owner_gift_deliver',
+  'chronicle_daily',
+  'chronicle_weekly',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
