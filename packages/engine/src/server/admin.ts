@@ -12,10 +12,18 @@ import type { AddressInfo } from 'node:net';
 import express, { type Request, type Response } from 'express';
 import type { Identity } from '../core/types.js';
 import { GameError } from '../core/errors.js';
+import {
+  CITY_HTTP_STATUS,
+  CityError,
+  closeLawCase,
+  dismissLawCase,
+  listLawCases,
+  parseLawCaseStatusFilter,
+  showLawCase,
+} from '../city/index.js';
 import type { Runtime } from './runtime.js';
 
 import { moderateResident, moderateContent } from '../city/moderation.js';
-import { CITY_HTTP_STATUS, CityError } from '../city/errors.js';
 
 const ADMIN_DIR = new URL('../../admin/', import.meta.url);
 const FILES: Record<string, string> = {
@@ -92,7 +100,9 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
   };
   const fail = (res: Response, e: unknown) => {
     if (e instanceof GameError) res.status(400).json({ error: e.code, message: e.message });
-    else {
+    else if (e instanceof CityError) {
+      res.status(CITY_HTTP_STATUS[e.code]).json({ error: e.code, reason: e.reason, message: e.message });
+    } else {
       log(`[admin] ${e instanceof Error ? e.stack : String(e)}`);
       res.status(500).json({ error: 'internal', message: '服务器出错了，详见引擎日志。' });
     }
@@ -165,6 +175,49 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
     }
   });
 
+  // 晴空都律法举报案件列表与简单处理（仅在 city.law.enabled 生效时开放）
+  app.get('/api/law-cases', (req, res) => {
+    if (!rt.city?.lawEffective) return void res.status(404).json({ error: 'not_found' });
+    try {
+      const status = parseLawCaseStatusFilter(req.query.status);
+      const limit = Number(req.query.limit ?? 50);
+      res.json(listLawCases(rt.city, { status, ...(Number.isFinite(limit) ? { limit } : {}) }));
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  app.get('/api/law-cases/:id', (req, res) => {
+    if (!rt.city?.lawEffective) return void res.status(404).json({ error: 'not_found' });
+    try {
+      res.json(showLawCase(rt.city, String(req.params.id)));
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  app.post('/api/law-cases/:id/dismiss', (req, res) => {
+    if (!guard(req, res)) return;
+    if (!rt.city?.lawEffective) return void res.status(404).json({ error: 'not_found' });
+    try {
+      dismissLawCase(rt.city, String(req.params.id), req.body?.note);
+      res.json(overview());
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  app.post('/api/law-cases/:id/close', (req, res) => {
+    if (!guard(req, res)) return;
+    if (!rt.city?.lawEffective) return void res.status(404).json({ error: 'not_found' });
+    try {
+      closeLawCase(rt.city, String(req.params.id), req.body?.note);
+      res.json(overview());
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
   app.use((_req, res) => void res.status(404).json({ error: 'not_found' }));
 
   function overview() {
@@ -224,6 +277,7 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
       keys: issued
         .map((k) => ({ id: k.id, name: k.name, owner: k.owner ?? null, issued_at: k.issuedAt ? new Date(k.issuedAt).toISOString() : null }))
         .sort((a, b) => String(b.issued_at).localeCompare(String(a.issued_at))),
+      ...(rt.city?.lawEffective ? { law_cases: listLawCases(rt.city, { status: 'all', limit: 50 }) } : {}),
     };
   }
 

@@ -30,16 +30,27 @@
  * 引擎不主动调内核：这里只有被调用的接口。
  */
 import { moderateContent, moderateResident } from './moderation.js';
+import { chronicleView, hideChronicleNote } from './chronicle.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import type { CityInvitesConfig } from '../config.js';
+import { resolveInvitesFile, type CityInvitesConfig } from '../config.js';
 import type { Authenticator } from '../mcp/auth.js';
 import { InviteIpLimiter, InviteStore, validateInviteBio, validateInviteBotName } from '../mcp/invites.js';
 import { cityCommand, inspectSingleItem, requireActingVisit, resolvePendingOrder, visitAct } from './actions.js';
 import { listFeedback, setFeedbackStatus, showFeedback } from './feedback.js';
+import {
+  closeLawCase,
+  createAdminLawCase,
+  createOwnerLawCase,
+  dismissLawCase,
+  listLawCases,
+  parseLawCaseStatusFilter,
+  parseLawTargetKindFilter,
+  showLawCase,
+} from './law-cases.js';
 import {
   CITY_CATALOG_VERSION,
   CITY_TEXT_VERSION,
@@ -77,6 +88,25 @@ import {
   ownerDatesReconcileSummary,
   topupOwnerWallet,
 } from './owner-dates.js';
+import { adminIssueNotice, adminListNotices, adminRevokeNotice } from './notices.js';
+import {
+  OWNER_ACCOUNT_SESSION_COOKIE,
+  OwnerAccountLoginGuard,
+  OwnerAccountRegisterGuard,
+  authenticateOwnerAccountSession,
+  buildAccountBotAuthContext,
+  changeOwnerAccountPassword,
+  claimBotForOwnerAccount,
+  countAccountIssuedIdentitiesToday,
+  getOwnerAccountOverview,
+  issueBotForOwnerAccount,
+  loginOwnerAccount,
+  logoutOwnerAccountSession,
+  normalizeOwnerUsername,
+  registerOwnerAccount,
+  resetBotKeyForOwnerAccount,
+  type OwnerAccountSessionContext,
+} from './owner-accounts.js';
 import {
   OWNER_SESSION_COOKIE,
   OwnerLoginGuard,
@@ -131,6 +161,19 @@ export interface CityHttpInvitesOptions {
   config: CityInvitesConfig;
   /** 主人页开关（开启时在兑换成功页补充 /city/owner 入口说明） */
   ownerPageEnabled?: boolean;
+  /** 主人账号开关（开启时在兑换成功页补充「注册账号后认领」说明） */
+  ownerAccountsEnabled?: boolean;
+}
+
+export interface CityHttpOwnerAccountsOptions {
+  /** 运行时密钥签发器（用于自助领新 bot 与重置密钥） */
+  auth: Authenticator;
+  /** 邀请码存储（与 /city/join 共用全服每日新建外来身份上限） */
+  inviteStore?: InviteStore | undefined;
+  /** 全服每日新建外来身份上限（默认与 city.invites.maxDailyRedemptions 对齐 = 10） */
+  maxDailyNewIdentities?: number | undefined;
+  /** 邀请码保留名列表（同步复用到账号用户名与自助领 bot 名字校验） */
+  inviteReservedNames?: readonly string[] | undefined;
 }
 
 export interface CityHttpOptions {
@@ -141,6 +184,8 @@ export interface CityHttpOptions {
   revokeIssued?: (id: string) => void;
   /** 外来 bot 密钥验证器（用于 V2.4 主人页 /city/owner 登录与实时作废复核；由 server/http.ts 注入 Authenticator） */
   ownerAuth?: OwnerKeyVerifier | undefined;
+  /** 主人账号依赖（auth / inviteStore / 每日新身份上限与保留名）；未传时优先复用 invites / ownerAuth */
+  ownerAccounts?: CityHttpOwnerAccountsOptions | undefined;
   /** 人类网页端静态文件目录（默认 packages/engine/city） */
   webDir?: string | undefined;
   requestsPerMinute?: number;
@@ -247,6 +292,31 @@ function clearOwnerSessionCookie(res: Response): void {
     'Set-Cookie',
     `${OWNER_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
   );
+}
+
+/** 写入主人账号独立会话 Cookie（city_owner_account_session）：与单 bot 密钥直登 Cookie 物理分离。 */
+function writeOwnerAccountSessionCookie(res: Response, token: string, maxAgeSeconds: number, alsoClearKeyCookie = false): void {
+  const acctCookie = `${OWNER_ACCOUNT_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`;
+  if (alsoClearKeyCookie) {
+    res.setHeader('Set-Cookie', [
+      acctCookie,
+      `${OWNER_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+    ]);
+    return;
+  }
+  res.setHeader('Set-Cookie', acctCookie);
+}
+
+function clearOwnerAccountSessionCookie(res: Response, alsoClearKeyCookie = false): void {
+  const clearAcct = `${OWNER_ACCOUNT_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+  if (alsoClearKeyCookie) {
+    res.setHeader('Set-Cookie', [
+      clearAcct,
+      `${OWNER_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+    ]);
+    return;
+  }
+  res.setHeader('Set-Cookie', clearAcct);
 }
 
 function normalizeIpText(raw: string): string {
@@ -482,7 +552,9 @@ function sendError(res: Response, e: unknown, log: (msg: string) => void): void 
     res.status(CITY_HTTP_STATUS[e.code]).json(e.toJSON());
     return;
   }
-  log(`[city] 接口出错：${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+  const rawMsg = e instanceof Error ? (e.stack ?? e.message) : String(e);
+  const safeMsg = rawMsg.replace(/(?:QR-|QK-|bgk_|bgot_)[A-Za-z0-9_-]+/gi, '[REDACTED]');
+  log(`[city] 接口出错：${safeMsg}`);
   res.status(500).json({ error: 'INTERNAL', message: '服务器内部错误。用同一个请求号稍后重试。' });
 }
 
@@ -549,6 +621,16 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   const allow = rateLimiter(opts.requestsPerMinute ?? 240);
   const allowAuth = rateLimiter(opts.authRequestsPerMinute ?? 20);
   const ownerLoginGuard = new OwnerLoginGuard(() => c.now());
+  const ownerClaimGuard = new OwnerLoginGuard(() => c.now());
+  const ownerAccountRegisterGuard = new OwnerAccountRegisterGuard(
+    () => c.now(),
+    c.ownerAccountsConfig.registerIpPer10Min,
+  );
+  const ownerAccountLoginGuard = new OwnerAccountLoginGuard(() => c.now(), {
+    ratePerMinute: c.ownerAccountsConfig.loginRatePerMinute,
+    lockAfterFailures: c.ownerAccountsConfig.loginLockAfterFailures,
+    lockMs: c.ownerAccountsConfig.loginLockMs,
+  });
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
   const openStreams = new Set<() => void>();
   const streamCountByResident = new Map<string, number>();
@@ -593,6 +675,41 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   });
 
   const invitesOpt = opts.invites?.enabled ? opts.invites : undefined;
+  const ownerAccountAuth: Authenticator | undefined =
+    opts.ownerAccounts?.auth ??
+    opts.invites?.auth ??
+    (opts.ownerAuth && typeof (opts.ownerAuth as Partial<Authenticator>).issueKey === 'function'
+      ? (opts.ownerAuth as Authenticator)
+      : undefined);
+  const ownerAccountGlobalDailyLimit =
+    opts.ownerAccounts?.maxDailyNewIdentities ?? opts.invites?.config.maxDailyRedemptions ?? 10;
+  const ownerAccountInviteReservedNames =
+    opts.ownerAccounts?.inviteReservedNames ?? opts.invites?.config.reservedNames;
+  // 历史兑换核销计数与「是否开放 /city/join 兑换入口（invitesOpt）」解耦，但绝不把显式 null 当作缺省去猜旧文件：
+  //  - 调用方已传入 inviteStore（来自 ownerAccounts.inviteStore 或 invites.store，不论 invites.enabled 是否开启）时直接复用；
+  //    若显式传入已停用的 InviteStore(null)，同样直接尊重而不再回退猜文件；
+  //  - 仅在未传入 inviteStore 时与 createRuntime 共用 resolveInvitesFile：明确配置路径继续只读统计，未指定（undefined）才用统一默认，显式 null 返回 null。
+  const explicitInviteStore = opts.ownerAccounts?.inviteStore ?? opts.invites?.store;
+  const fallbackInviteHistoryFile =
+    explicitInviteStore === undefined ? resolveInvitesFile(ownerAccountAuth?.auth) : null;
+  const ownerAccountInviteHistoryStore: InviteStore | undefined =
+    explicitInviteStore ??
+    (fallbackInviteHistoryFile
+      ? new InviteStore(
+          fallbackInviteHistoryFile,
+          {
+            defaultDays: 14,
+            maxDays: 60,
+            maxPerBatch: 20,
+            maxActiveUnused: 50,
+            maxDailyRedemptions: ownerAccountGlobalDailyLimit,
+            timezone: c.params.timezone,
+          },
+          () => c.now(),
+        )
+      : undefined);
+  const countInviteRedemptionsToday = (at: number = c.now()): number =>
+    ownerAccountInviteHistoryStore ? ownerAccountInviteHistoryStore.redeemedCountToday(at, c.params.timezone) : 0;
 
   const connectOpts = (): ConnectPageOptions => ({
     requestsPerMinute: opts.requestsPerMinute ?? 240,
@@ -601,6 +718,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     publicUrl: c.publicUrl,
     dedicatedMcp: opts.dedicatedMcp === true,
     ownerPageEnabled: c.ownerPageEffective,
+    ownerAccountsEnabled: c.ownerAccountsEffective,
     publicPortalEnabled,
     invitesEnabled: Boolean(c.invitesEnabled || invitesOpt),
   });
@@ -610,6 +728,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     publicUrl: c.publicUrl,
     dedicatedMcp: opts.dedicatedMcp === true,
     ownerPageEnabled: (invitesOpt?.ownerPageEnabled ?? opts.ownerPageEnabled) === true,
+    // 严格遵守 schema v15 + 双开关生效态：数据库未到 v15 或开关未生效时绝不展示「注册账号认领」提示
+    ownerAccountsEnabled: c.ownerAccountsEffective && invitesOpt?.ownerAccountsEnabled !== false,
     ipPer10Min: invitesOpt?.config.ipPer10Min ?? 5,
     ipPerDay: invitesOpt?.config.ipPerDay ?? 20,
     maxDailyRedemptions: invitesOpt?.config.maxDailyRedemptions ?? 10,
@@ -716,13 +836,33 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res.status(404).type('text/plain').send('Not Found');
       return;
     }
-    if (req.query.key !== undefined) {
-      res.status(400).type('text/plain; charset=utf-8').send('请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。');
+    if (
+      req.query.key !== undefined ||
+      (c.ownerAccountsEffective &&
+        (req.query.password !== undefined ||
+          req.query.token !== undefined ||
+          req.query.code !== undefined ||
+          req.query.referral_code !== undefined))
+    ) {
+      res
+        .status(400)
+        .type('text/plain; charset=utf-8')
+        .send(
+          c.ownerAccountsEffective
+            ? '请勿将密钥、密码或邀请码写入网址，请打开 /city/owner 在页面输入框提交。'
+            : '请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。',
+        );
       return;
     }
-    const rawAsset = req.params.asset;
-    const name = typeof rawAsset === 'string' && rawAsset ? rawAsset : 'owner.html';
-    const spec = OWNER_ASSETS[name];
+    const rawAsset = Array.isArray(req.params.asset) ? req.params.asset.join('/') : req.params.asset;
+    const isIndex = !rawAsset;
+    const spec = isIndex
+      ? { file: c.ownerAccountsEffective ? 'owner-accounts.html' : 'owner.html', mime: 'text/html; charset=utf-8' }
+      : rawAsset === 'owner-accounts.html'
+        ? c.ownerAccountsEffective
+          ? { file: 'owner-accounts.html', mime: 'text/html; charset=utf-8' }
+          : undefined
+        : OWNER_ASSETS[rawAsset];
     if (!spec) {
       res.status(404).type('text/plain').send('Not Found');
       return;
@@ -758,6 +898,19 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     } catch (e) {
       sendError(res, e, log);
     }
+  };
+
+  const apiAsync = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) => {
+    Promise.resolve()
+      .then(() => fn(req, res))
+      .then(
+        (out) => {
+          if (out !== undefined && !res.headersSent) res.json(out);
+        },
+        (e) => {
+          sendError(res, e, log);
+        },
+      );
   };
 
   api.get('/public', apiSync(() => publicCityView(c)));
@@ -934,6 +1087,9 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
               invitesOpt.auth.revokeKey(inviteActor, identityId);
             },
           };
+        }, {
+          // 每天（JST）新建外来身份上限与主人账号自助领 bot 共用同一计数
+          extraDailyCount: (_today, atNow) => countAccountIssuedIdentitiesToday(c, atNow),
         });
 
         if (!result.ok) {
@@ -1353,8 +1509,21 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
       return;
     }
-    if (req.query.key !== undefined) {
-      res.status(400).json({ error: 'BAD_REQUEST', reason: 'key_in_url_forbidden', message: '不要把密钥写进网址，请通过请求体提交。' });
+    if (
+      req.query.key !== undefined ||
+      (c.ownerAccountsEffective &&
+        (req.query.password !== undefined ||
+          req.query.token !== undefined ||
+          req.query.code !== undefined ||
+          req.query.referral_code !== undefined))
+    ) {
+      res.status(400).json({
+        error: 'BAD_REQUEST',
+        reason: 'key_in_url_forbidden',
+        message: c.ownerAccountsEffective
+          ? '不要把密钥、密码或邀请码写进网址，请通过请求体提交。'
+          : '不要把密钥写进网址，请通过请求体提交。',
+      });
       return;
     }
     next();
@@ -1403,7 +1572,14 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       try {
         const out = loginOwnerWithKey(c, opts.ownerAuth, b.key);
         ownerLoginGuard.recordSuccess(ip);
-        writeOwnerSessionCookie(res, out.sessionToken, Math.floor(c.params.ownerSessionTtlMs / 1000));
+        if (c.ownerAccountsEffective && readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE)) {
+          res.setHeader('Set-Cookie', [
+            `${OWNER_SESSION_COOKIE}=${encodeURIComponent(out.sessionToken)}; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.max(0, Math.floor(c.params.ownerSessionTtlMs / 1000))}`,
+            `${OWNER_ACCOUNT_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+          ]);
+        } else {
+          writeOwnerSessionCookie(res, out.sessionToken, Math.floor(c.params.ownerSessionTtlMs / 1000));
+        }
         return {
           ok: true,
           expires_at_ms: out.expiresAtMs,
@@ -1428,7 +1604,13 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       }
       const rawCookie = readCookie(req, OWNER_SESSION_COOKIE);
       logoutOwnerSession(c, rawCookie);
-      clearOwnerSessionCookie(res);
+      if (c.ownerAccountsEffective) {
+        const rawAcctCookie = readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE);
+        if (rawAcctCookie) logoutOwnerAccountSession(c, rawAcctCookie);
+        clearOwnerAccountSessionCookie(res, true);
+      } else {
+        clearOwnerSessionCookie(res);
+      }
       return { ok: true };
     }),
   );
@@ -1438,6 +1620,43 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     apiSync((req) => {
       if (req.headers.authorization !== undefined) {
         throw new CityError('FORBIDDEN', '只读令牌只能用于 GET /city/api/owner/now 和 GET /city/api/owner/notify。', 'session_required');
+      }
+      if (c.ownerAccountsEffective) {
+        const acctSess = authenticateOwnerAccountSession(c, readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE));
+        if (acctSess) {
+          const botCount = c.db.scalar(
+            'SELECT COUNT(*) FROM owner_account_bots WHERE account_id = ?',
+            acctSess.accountId,
+          );
+          return {
+            logged_in: true,
+            auth_mode: 'account',
+            accounts_enabled: true,
+            expires_at_ms: acctSess.expiresAtMs,
+            account: {
+              account_id: acctSess.accountId,
+              username: acctSess.username,
+              referral_code: acctSess.referralCode,
+              must_change_password: acctSess.mustChangePassword,
+              bot_count: botCount,
+              max_bots: c.ownerAccountsConfig.maxBotsPerAccount,
+            },
+          };
+        }
+        const keySess = authenticateOwnerSession(c, opts.ownerAuth, readCookie(req, OWNER_SESSION_COOKIE));
+        if (keySess) {
+          return {
+            logged_in: true,
+            auth_mode: 'key',
+            accounts_enabled: true,
+            expires_at_ms: keySess.expiresAtMs,
+            identity: keySess.identity,
+            resident: keySess.resident
+              ? { id: keySess.resident.resident_id, name: keySess.resident.name, in_city: keySess.resident.in_city === 1 }
+              : null,
+          };
+        }
+        return { logged_in: false, accounts_enabled: true };
       }
       const sess = authenticateOwnerSession(c, opts.ownerAuth, readCookie(req, OWNER_SESSION_COOKIE));
       if (!sess) return { logged_in: false };
@@ -1513,6 +1732,385 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }),
   );
 
+  // 主人页举报入口（受 city.law.enabled 与 city.ownerPage.enabled 双控，严格要求主人会话与同源，拒绝只读令牌）
+  ownerApi.post(
+    '/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      if (!sess.resident) {
+        throw new CityError('PRECONDITION_FAILED', '你的 bot 尚未入城，暂无可举报的城内记录。', 'no_resident');
+      }
+      const b = jsonObj(req);
+      return createOwnerLawCase(c, sess.identity.id, sess.resident, {
+        target_kind: b.target_kind,
+        target_id: b.target_id,
+        reason_code: b.reason_code,
+        reason_text: b.reason_text,
+        entry_index: b.entry_index,
+      });
+    }),
+  );
+
+  // ───────────────────────── 主人账号接口（/city/api/owner/account/*，受 city.ownerAccounts.enabled 开关门控） ─────────────────────────
+  const ownerAccountApi = express.Router();
+  ownerAccountApi.use((_req, res, next) => {
+    if (!c.ownerAccountsEffective) {
+      res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
+      return;
+    }
+    next();
+  });
+
+  const requireOwnerAccountSession = (req: Request): OwnerAccountSessionContext => {
+    if (req.headers.authorization !== undefined) {
+      throw new CityError('FORBIDDEN', '只读令牌只能用于 GET /city/api/owner/now 和 GET /city/api/owner/notify。', 'session_required');
+    }
+    const rawCookie = readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE);
+    const sess = authenticateOwnerAccountSession(c, rawCookie);
+    if (!sess) {
+      throw new CityError('UNAUTHENTICATED', '主人账号会话不存在、已过期或账号已被禁用，请重新登录。', 'owner_session_expired');
+    }
+    return sess;
+  };
+
+  const buildAccountBotSnippets = (key: string) => {
+    const dedicatedMcp = opts.dedicatedMcp === true;
+    const endpointPath = dedicatedMcp ? '/mcp/city' : '/mcp';
+    const resolvedUrl = resolveMcpPublicUrl({
+      mcpPublicUrl: opts.mcpPublicUrl ?? null,
+      publicUrl: c.publicUrl,
+      dedicatedMcp,
+    });
+    const exampleUrl = resolvedUrl ?? `https://<主机>${endpointPath}`;
+    return {
+      mcp_url: resolvedUrl,
+      mcp_endpoint: endpointPath,
+      snippets: clientSnippets(exampleUrl, key),
+    };
+  };
+
+  ownerAccountApi.post(
+    '/register',
+    apiAsync(async (req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const ip = ownerClientIpOf(req);
+      ownerAccountRegisterGuard.checkAndConsume(ip);
+      const b = jsonObj(req);
+      const currentSess = authenticateOwnerAccountSession(c, readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE));
+      const out = await registerOwnerAccount(c, {
+        username: b.username,
+        password: b.password,
+        confirmPassword: b.confirm_password,
+        referralCode: b.referral_code,
+        clientIp: ip,
+        currentAccountId: currentSess?.accountId ?? null,
+        extraReservedNames: ownerAccountInviteReservedNames,
+      });
+      writeOwnerAccountSessionCookie(
+        res,
+        out.sessionToken,
+        Math.floor(c.ownerAccountsConfig.sessionTtlMs / 1000),
+        Boolean(readCookie(req, OWNER_SESSION_COOKIE)),
+      );
+      log(
+        `[city:owner-account] register ok account=${out.account.account_id} referral=${out.referral.applied ? (out.referral.reward_granted ? 'rewarded' : `recorded:${out.referral.ineligible_reason ?? 'none'}`) : 'none'}`,
+      );
+      res.status(201).json({
+        ok: true,
+        expires_at_ms: out.expiresAtMs,
+        account: out.account,
+        referral: out.referral,
+      });
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/login',
+    apiAsync(async (req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const ip = ownerClientIpOf(req);
+      const b = jsonObj(req);
+      const rawUser = typeof b.username === 'string' ? b.username.trim() : '';
+      const userNorm = rawUser ? normalizeOwnerUsername(rawUser) : '';
+      ownerAccountLoginGuard.checkAndConsume(ip, userNorm);
+      try {
+        const out = await loginOwnerAccount(c, b.username, b.password);
+        ownerAccountLoginGuard.recordSuccess(ip, userNorm);
+        writeOwnerAccountSessionCookie(
+          res,
+          out.sessionToken,
+          Math.floor(c.ownerAccountsConfig.sessionTtlMs / 1000),
+          Boolean(readCookie(req, OWNER_SESSION_COOKIE)),
+        );
+        log(`[city:owner-account] login ok account=${out.account.account_id}`);
+        return {
+          ok: true,
+          expires_at_ms: out.expiresAtMs,
+          account: out.account,
+        };
+      } catch (e) {
+        if (e instanceof CityError && (e.code === 'UNAUTHENTICATED' || e.code === 'BAD_REQUEST')) {
+          const lockState = ownerAccountLoginGuard.recordFailure(ip, userNorm);
+          log(
+            `[city:owner-account] login failed reason=${e.reason ?? e.code}${lockState.ipLocked ? ' ip_locked' : ''}${lockState.usernameLocked ? ' user_locked' : ''}`,
+          );
+        }
+        throw e;
+      }
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/logout',
+    apiSync((req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      if (req.headers.authorization !== undefined) {
+        throw new CityError('FORBIDDEN', '只读令牌不能调用登出接口。', 'session_required');
+      }
+      const rawCookie = readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE);
+      logoutOwnerAccountSession(c, rawCookie);
+      clearOwnerAccountSessionCookie(res, Boolean(readCookie(req, OWNER_SESSION_COOKIE)));
+      return { ok: true };
+    }),
+  );
+
+  ownerAccountApi.get(
+    '/me',
+    apiSync((req) => {
+      const sess = requireOwnerAccountSession(req);
+      const inviteToday = countInviteRedemptionsToday(c.now());
+      return getOwnerAccountOverview(c, ownerAccountAuth ?? opts.ownerAuth, sess, {
+        globalDailyNewIdentityLimit: ownerAccountGlobalDailyLimit,
+        inviteRedeemedToday: inviteToday,
+      });
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/password',
+    apiAsync(async (req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const b = jsonObj(req);
+      const out = await changeOwnerAccountPassword(c, sess, {
+        oldPassword: b.old_password,
+        newPassword: b.new_password,
+        confirmPassword: b.confirm_password,
+      });
+      log(
+        `[city:owner-account] change_password ok account=${sess.accountId} revoked_other=${out.revoked_other_sessions}`,
+      );
+      return out;
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots',
+    apiSync((req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const b = jsonObj(req);
+      const issued = issueBotForOwnerAccount(
+        c,
+        ownerAccountAuth,
+        sess,
+        { name: b.name, bio: b.bio },
+        {
+          inviteReservedNames: ownerAccountInviteReservedNames,
+          globalDailyNewIdentityLimit: ownerAccountGlobalDailyLimit,
+          inviteRedeemedToday: () => countInviteRedemptionsToday(c.now()),
+        },
+      );
+      log(`[city:owner-account] issue_bot ok account=${sess.accountId} identity=${issued.identityId}`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      const snippetInfo = buildAccountBotSnippets(issued.key);
+      res.status(201).json({
+        ok: true,
+        bot: {
+          identity_id: issued.identityId,
+          name: issued.name,
+          ...(issued.bio ? { bio: issued.bio } : {}),
+          scope: issued.scope,
+          source: issued.source,
+          bound_at_ms: issued.boundAtMs,
+        },
+        key: issued.key,
+        ...snippetInfo,
+        note: '请马上保存，关掉就看不到了；这把密钥只在本次响应显示一次，仅限晴空都城市工具（scope=city）。',
+      });
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/claim',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const ip = ownerClientIpOf(req);
+      ownerClaimGuard.checkAndConsume(ip);
+      const b = jsonObj(req);
+      try {
+        const claimed = claimBotForOwnerAccount(c, ownerAccountAuth ?? opts.ownerAuth, sess, b.key);
+        ownerClaimGuard.recordSuccess(ip);
+        log(`[city:owner-account] claim_bot ok account=${sess.accountId} identity=${claimed.identityId}`);
+        return {
+          ok: true,
+          bot: {
+            identity_id: claimed.identityId,
+            name: claimed.name,
+            source: claimed.source,
+            bound_at_ms: claimed.boundAtMs,
+          },
+        };
+      } catch (e) {
+        if (e instanceof CityError && e.code === 'UNAUTHENTICATED') {
+          ownerClaimGuard.recordFailure(ip);
+        }
+        throw e;
+      }
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/reset-key',
+    apiSync((req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const identityId = String(req.params.identityId ?? '');
+      const rotated = resetBotKeyForOwnerAccount(c, ownerAccountAuth, sess, identityId);
+      log(`[city:owner-account] reset_key ok account=${sess.accountId} identity=${rotated.identityId}`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      const snippetInfo = buildAccountBotSnippets(rotated.key);
+      return {
+        ok: true,
+        bot: {
+          identity_id: rotated.identityId,
+          name: rotated.name,
+          scope: rotated.scope,
+          reset_at_ms: rotated.resetAtMs,
+        },
+        key: rotated.key,
+        ...snippetInfo,
+        note: '旧密钥以及这只 bot 的密钥直登会话和只读令牌已立即失效；请马上保存新密钥，关掉就看不到了。',
+      };
+    }),
+  );
+
+  ownerAccountApi.get(
+    '/bots/:identityId/view',
+    apiSync((req) => {
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx, keyActive } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return {
+        ...ownerFullView(c, authCtx),
+        key_active: keyActive,
+      };
+    }),
+  );
+
+  ownerAccountApi.get(
+    '/bots/:identityId/now',
+    apiSync((req) => {
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return ownerNowView(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.get(
+    '/bots/:identityId/notify',
+    apiSync((req) => {
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+      const limit = parseOwnerNotifyLimit(req.query.limit);
+      return ownerNotifyView(c, authCtx, cursor, limit);
+    }),
+  );
+
+  ownerAccountApi.get(
+    '/bots/:identityId/token',
+    apiSync((req) => {
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return getOwnerTokenMeta(c, authCtx.identity.id);
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/token',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+        { requireActiveKey: true },
+      );
+      return createOrRotateOwnerToken(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.delete(
+    '/bots/:identityId/token',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: false });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return revokeOwnerToken(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/token/revoke',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return revokeOwnerToken(c, authCtx);
+    }),
+  );
+
+  ownerApi.use('/account', ownerAccountApi);
+
   api.use('/owner', ownerApi);
 
   const adminDigests = (opts.adminKeys ?? []).map((k) => digest(k));
@@ -1539,6 +2137,15 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     return jsonObj(req);
   };
 
+  if (c.chronicleEffective) {
+    api.get('/chronicle', apiSync((req) => chronicleView(c, req.query.kind, req.query.date)));
+    // 接同一内容下架 URL；具体类型路由放在通用 :kind 路由之前。
+    api.post('/admin/content/chronicle_note/:id/hide', apiSync((req) => {
+      requireAdminKey(req);
+      return hideChronicleNote(c, String(req.params.id));
+    }));
+
+  }
   api.post('/admin/residents/:id/:op', apiSync((req) => {
     requireAdminKey(req);
     const body = requireAdminPostJson(req);
@@ -1616,6 +2223,99 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     apiSync((req) => {
       const rawKey = requireAdminKey(req);
       return adminClearWeatherOverride(c, requireAdminPostJson(req), rawKey);
+    }),
+  );
+  // 律法 A3：官方签名市政公告管理接口（仅管理员可发布与吊销，开关关闭时鉴权后返回 409 disabled）
+  api.get(
+    '/admin/notices',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const status = q.status === 'active' || q.status === 'revoked' ? q.status : 'all';
+      const limit = Number(q.limit ?? 50);
+      return adminListNotices(c, {
+        status,
+        ...(q.kind !== undefined ? { kind: q.kind } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/notices',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, ...adminIssueNotice(c, b) };
+    }),
+  );
+  api.post(
+    '/admin/notices/:id/revoke',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, ...adminRevokeNotice(c, String(req.params.id ?? ''), b) };
+    }),
+  );
+
+  // 律法举报案件（law-cases.ts，受 city.law.enabled 开关门控）：列表、新建、详情、驳回、结案
+  api.get(
+    '/admin/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const status = parseLawCaseStatusFilter(q.status);
+      const targetKind = parseLawTargetKindFilter(q.target_kind);
+      const targetResidentId =
+        typeof q.target_resident_id === 'string' && q.target_resident_id.trim() ? q.target_resident_id.trim() : undefined;
+      const limit = Number(q.limit ?? 50);
+      return listLawCases(c, {
+        status,
+        ...(targetKind ? { targetKind } : {}),
+        ...(targetResidentId ? { targetResidentId } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/cases',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return createAdminLawCase(c, {
+        target_kind: b.target_kind,
+        target_id: b.target_id,
+        reason_code: b.reason_code,
+        reason_text: b.reason_text,
+        entry_index: b.entry_index,
+      });
+    }),
+  );
+  api.get(
+    '/admin/cases/:id',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      return showLawCase(c, String(req.params.id ?? ''));
+    }),
+  );
+  api.post(
+    '/admin/cases/:id/dismiss',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, case: dismissLawCase(c, String(req.params.id ?? ''), b.note) };
+    }),
+  );
+  api.post(
+    '/admin/cases/:id/close',
+    apiSync((req) => {
+      if (!c.lawEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return { ok: true, case: closeLawCase(c, String(req.params.id ?? ''), b.note) };
     }),
   );
 

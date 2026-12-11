@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { moderateResident, moderateContent } from '../../src/city/moderation.js';
 import { cityHeartbeat, touchPresence } from '../../src/city/residents.js';
@@ -12,7 +17,7 @@ it('禁言只拦写作，到期放行；暂停、封禁拦全部动作，只有�
   const revoke = vi.fn();
   const change = (op: string, until?: number) => moderateResident(t.c, b.id, op, until, revoke);
   change('mute', t.clock.t + 1000);
-  for (const action of [{ type: 'say' }, { type: 'leave_trace' }, { type: 'leave_note' }, { type: 'update_profile', bio: '新' }, { type: 'read_item', title: '书' }, { type: 'drift_book', note: '字' }]) {
+  for (const action of [{ type: 'say' }, { type: 'leave_trace' }, { type: 'leave_note' }, { type: 'chronicle_note' }, { type: 'update_profile', bio: '新' }, { type: 'read_item', title: '书' }, { type: 'drift_book', note: '字' }]) {
     expect(() => b.act(action)).toThrow(/禁言/);
   }
   addPlain(t.c, b.id, 'paperback', 1, null, 'acquired');
@@ -247,4 +252,29 @@ it('同一本书改名后，完整和缩略书名的回执按各自版本下架�
   t.c.db.run("UPDATE request_receipts SET response = json_remove(response, '$._content_refs') WHERE resident_id = ? AND request_id = ?", reader.id, 'first-page');
   expect(page('first-page')).not.toHaveProperty('title');
   t.c.close();
+});
+
+it('v19 回退门禁拒绝仍生效的处置，正常回退和重升保留审计', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'city-moderation-rollback-'));
+  const file = join(dir, 'city.db');
+  const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
+  const downgrade = (to: string, ...args: string[]) =>
+    execFileSync(process.execPath, [script, '--db', file, '--to', to, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const t = makeCity({ dbPath: file });
+    const bot = t.bot('处置回退验收');
+    moderateResident(t.c, bot.id, 'suspend', null);
+    expect(() => downgrade('17', '--dry-run')).toThrow(/栈顶门禁/);
+    expect(() => downgrade('18', '--dry-run')).toThrow(/仍有居民或内容处置/);
+    moderateResident(t.c, bot.id, 'restore', null);
+    const count = t.c.db.scalar('SELECT COUNT(*) FROM content_moderation');
+    t.c.close();
+    expect(JSON.parse(downgrade('18'))).toMatchObject({ from_version: 19, to_version: 18, moderation_audit_preserved: true });
+    const re = makeCity({ dbPath: file, seed: 'moderation-reupgrade' });
+    expect(re.c.db.scalar('SELECT COUNT(*) FROM content_moderation')).toBe(count);
+    expect(re.c.mustResident(bot.id).status).toBe('active');
+    re.c.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

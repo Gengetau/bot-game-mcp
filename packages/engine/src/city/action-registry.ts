@@ -10,6 +10,7 @@
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
 import { residentActionRestriction } from './moderation.js';
+import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -55,6 +56,7 @@ import {
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import { preflightLawReport, recordLawCase, type LawReportInput } from './law-cases.js';
 import {
   activeResidenceOf,
   executeExternalGoHome,
@@ -121,7 +123,8 @@ import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
-import { hasPromptInjection } from './text-guard.js';
+import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
+import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
 import {
@@ -249,6 +252,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'leave_trace',
   'update_profile',
   'feedback',
+  'chronicle_note',
+  'file_report',
   'go_home',
   'move_in',
   'move_home',
@@ -298,6 +303,7 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
       (x === 'update_profile' ||
@@ -324,6 +330,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
       return false;
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
+    if (x === 'file_report' && !c.lawEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -1084,8 +1091,8 @@ const sayDef: ActionDef<SayInput> = {
       if ([...text].length > c.city.params.chatMaxChars) {
         return [blocker('text_too_long', `一句话最多 ${c.city.params.chatMaxChars} 个字。`, { code: 'BAD_REQUEST' })];
       }
-      if (hasPromptInjection(text)) {
-        return [blocker('forbidden_content', '发言内容包含不允许的符号或指令定界符。', { code: 'BAD_REQUEST' })];
+      if (hasForbiddenPlayerText(text)) {
+        return [blocker('forbidden_content', '发言内容包含不允许的符号、指令定界符或伪造市政公告格式。', { code: 'BAD_REQUEST' })];
       }
     }
     const rate = readOnlyRateCheck(c.city, c.subject, 'chat', c.city.params.chatPerMinute, 60_000, c.at, 'chat', '说话太密了，歇一会儿再说。');
@@ -1304,6 +1311,7 @@ const buyDef: ActionDef<BuyInput> = {
         },
       });
     }
+    noteHandDripPurchase(c.city, who.resident_id, placeId, good.sku, c.at);
     const receiptItem = {
       ...(c.receiptId ? { receipt_id: c.receiptId } : {}),
       order_id: orderId,
@@ -2204,6 +2212,74 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
   },
 };
 
+const chronicleNoteDef: ActionDef<{ text: unknown }> = {
+  type: 'chronicle_note',
+  audience: 'both',
+  enabled: (c) => c.chronicleEffective,
+  doc: docFor('chronicle_note', { summary: '给今日发布的晴空日报写一条不超过 100 字的编者按。', example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' } }),
+  input: { parse: (raw) => ({ text: raw.text }) },
+  preflight(c, who, input) {
+    const check = checkChronicleNote(c.city, who.resident_id, c.at, input ? { text: input.text } : undefined);
+    return check ? [blocker(check.reason, check.say, { code: check.code })] : [];
+  },
+  execute: (c, who, input) => writeChronicleNote(c.city, who.resident_id, input.text, c.at),
+};
+
+// 15b. file_report（律法举报与证据快照：全局动作，不设 needs，受 city.law.enabled 开关门控）
+const fileReportDef: ActionDef<LawReportInput> = {
+  type: 'file_report',
+  audience: 'both',
+  enabled: (c) => c.lawEffective,
+  doc: docFor('file_report', {
+    summary: '举报城内公开违规内容或账本分录并在同一事务内冻结证据快照。',
+    example: {
+      type: 'file_report',
+      target_kind: 'chat_message',
+      target_id: '12',
+      reason_code: 'ART-201',
+      reason_text: '反复刷屏干扰对话',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        target_kind: raw.target_kind,
+        target_id: raw.target_id,
+        reason_code: raw.reason_code,
+        reason_text: raw.reason_text,
+        entry_index: raw.entry_index,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    if (!input) return [];
+    const issue = preflightLawReport(
+      c.city,
+      { reporter: who.resident_id, viewerResident: who, isAdmin: false },
+      input,
+      c.at,
+    );
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return {
+      ...recordLawCase(
+        c.city,
+        { reporter: who.resident_id, viewerResident: who, isAdmin: false },
+        input,
+        c.at,
+      ),
+    };
+  },
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -2367,6 +2443,8 @@ const doDef: ActionDef<BridgeDoInput> = {
         detail: { activity_id: activityId, activity: spec.id, place: placeId, minutes },
       });
     }
+    if (spec.id === 'onsen' || spec.id === 'bath') noteSoakComplete(c.city, who.resident_id, c.at);
+    noteBuffCompletion(c.city, who.resident_id, c.at);
     outboxActivityDone(c.city, visit, c.at, {
       activity_id: activityId,
       activity: spec.id,
@@ -3248,7 +3326,7 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 33 个动作定义清单。 */
+/** 全量 34 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3265,6 +3343,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   leaveTraceDef,
   updateProfileDef,
   feedbackDef,
+  chronicleNoteDef,
+  fileReportDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3389,6 +3469,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   stamp_station: '盖站章',
   leave_trace: '留下痕迹',
   update_profile: '改名片',
+  file_report: '举报违规',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',

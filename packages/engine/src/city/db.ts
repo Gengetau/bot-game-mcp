@@ -1267,7 +1267,171 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS owner_action_log_resident ON owner_action_log(resident_id, log_id DESC);
   CREATE INDEX IF NOT EXISTS owner_action_log_time ON owner_action_log(at);
   `,
-  // 居民处置与内容下架；审计快照独立于内容自身的保留期。
+  // v15（晴空都主人账号）：主人账号（owner_accounts）、账号名下 bot 绑定（owner_account_bots）、
+  // 邀请关系（owner_referrals）、账号层非货币奖励/徽章（owner_account_rewards）与账号会话（owner_account_sessions）。
+  // 密码只存自描述 scrypt 哈希，会话只存 SHA-256 哈希，注册 IP 只存带密钥 HMAC 摘要；与密钥直登 owner_sessions 物理分表隔离。
+  `
+  CREATE TABLE IF NOT EXISTS owner_accounts (
+    account_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    username_norm TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    referral_code TEXT NOT NULL UNIQUE,
+    referred_by TEXT REFERENCES owner_accounts(account_id),
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+    register_ip_hash TEXT,
+    register_date TEXT,
+    created_at INTEGER NOT NULL,
+    last_login_at INTEGER,
+    password_changed_at INTEGER NOT NULL,
+    disabled_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_accounts_referred_by ON owner_accounts(referred_by) WHERE referred_by IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS owner_accounts_ip_date ON owner_accounts(register_ip_hash, register_date) WHERE register_ip_hash IS NOT NULL;
+
+  -- 每个外来 bot 身份至多绑定到一个主人账号（identity_id 全局唯一）
+  CREATE TABLE IF NOT EXISTS owner_account_bots (
+    account_id TEXT NOT NULL REFERENCES owner_accounts(account_id),
+    identity_id TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL CHECK (source IN ('issued', 'claimed')),
+    bound_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, identity_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS owner_account_bots_source_time ON owner_account_bots(source, bound_at);
+
+  -- 账号邀请关系（可选填 QR- 邀请码；同 IP 当天注册记关系但不发奖励）
+  CREATE TABLE IF NOT EXISTS owner_referrals (
+    referral_id TEXT PRIMARY KEY,
+    referrer_account_id TEXT NOT NULL REFERENCES owner_accounts(account_id),
+    referee_account_id TEXT NOT NULL UNIQUE REFERENCES owner_accounts(account_id),
+    reward_eligible INTEGER NOT NULL CHECK (reward_eligible IN (0, 1)),
+    ineligible_reason TEXT,
+    reward_kind TEXT,
+    created_at INTEGER NOT NULL,
+    CHECK (referrer_account_id <> referee_account_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_referrals_referrer ON owner_referrals(referrer_account_id, created_at);
+
+  -- 账号层非货币奖励记录（一期默认发「引路人」徽章，钩子可扩展其他非货币纪念奖励）
+  CREATE TABLE IF NOT EXISTS owner_account_rewards (
+    reward_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES owner_accounts(account_id),
+    referral_id TEXT REFERENCES owner_referrals(referral_id),
+    kind TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('referrer', 'referee')),
+    title TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    granted_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_account_rewards_account ON owner_account_rewards(account_id, granted_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS owner_account_rewards_unique_badge
+    ON owner_account_rewards(account_id, kind) WHERE kind = 'guide_badge';
+
+  -- 主人账号独立网页会话（与单 bot 密钥直登 owner_sessions 物理分表隔离，重置某 bot 密钥不影响账号会话）
+  CREATE TABLE IF NOT EXISTS owner_account_sessions (
+    token_hash TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES owner_accounts(account_id),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS owner_account_sessions_account ON owner_account_sessions(account_id, revoked_at);
+  CREATE INDEX IF NOT EXISTS owner_account_sessions_expires ON owner_account_sessions(expires_at);
+  `,
+  // v16（晴空日报 / 周报）：永久保留已发行内容、统计和编者按。
+  `
+  CREATE TABLE IF NOT EXISTS city_chronicle (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('daily','weekly')),
+    entries_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(date,kind)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS city_chronicle_kind_date ON city_chronicle(kind,date DESC);
+  CREATE TABLE IF NOT EXISTS chronicle_facts (
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY(date,kind,key)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS chronicle_notes (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES city_chronicle(id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    posted_date TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    hidden_at INTEGER,
+    UNIQUE(resident_id,posted_date)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS chronicle_notes_issue ON chronicle_notes(issue_id,id) WHERE hidden_at IS NULL;
+  `,
+  // v17（律法 A3）：官方签名市政公告与吊销链（official_notices，永不被 prune 清理）。
+  `
+  CREATE TABLE IF NOT EXISTS official_notices (
+    notice_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('law','disaster','fund_report','rumor_correction','enforcement','civic_result')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    authority TEXT NOT NULL DEFAULT 'municipal' CHECK (authority = 'municipal'),
+    issued_by TEXT NOT NULL CHECK (issued_by IN ('admin','engine')),
+    issued_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    supersedes_id TEXT REFERENCES official_notices(notice_id),
+    revoke_reason TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS official_notices_issued ON official_notices(issued_at DESC, notice_id DESC);
+  CREATE INDEX IF NOT EXISTS official_notices_active ON official_notices(revoked_at, issued_at DESC, notice_id DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS official_notices_supersedes ON official_notices(supersedes_id) WHERE supersedes_id IS NOT NULL;
+  `,
+  // v18（律法 Phase A）：举报案件与证据快照表（law_cases）。
+  // 永久留存、永不被 prune 清理，确保原记录过期清理或被下架后证据快照仍完整可查；降回 v17 时保留原表不删。
+  `
+  CREATE TABLE IF NOT EXISTS law_cases (
+    case_id TEXT PRIMARY KEY,
+    reporter TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN (
+      'chat_message',
+      'place_trace',
+      'door_note',
+      'doorplate',
+      'flyleaf',
+      'book_title',
+      'bio',
+      'ledger_entry'
+    )),
+    target_id TEXT NOT NULL,
+    target_resident_id TEXT,
+    reason_code TEXT NOT NULL CHECK (reason_code IN (
+      'ART-201',
+      'ART-202',
+      'ART-203',
+      'ART-204',
+      'ART-205',
+      'other'
+    )),
+    reason_text TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN (
+      'open',
+      'dismissed',
+      'actioned',
+      'appealed',
+      'closed'
+    )),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS law_cases_reporter_target ON law_cases(reporter, target_kind, target_id);
+  CREATE INDEX IF NOT EXISTS law_cases_status_time ON law_cases(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
+  CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
+  `,
+  // v19：居民处置与内容下架；审计快照独立于内容自身的保留期。
   `
   ALTER TABLE residents ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted','suspended','banned'));
   ALTER TABLE residents ADD COLUMN muted_until INTEGER;

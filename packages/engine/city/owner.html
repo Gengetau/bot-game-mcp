@@ -142,6 +142,51 @@
         <div id="notify-list"></div>
       </article>
 
+      <!-- 举报违规（开启 city.law.enabled 且已登录主人会话时展示） -->
+      <article class="card" id="report-section" aria-labelledby="report-heading" hidden>
+        <h2 id="report-heading">举报违规并冻结证据</h2>
+        <p class="muted">
+          发现骚扰刷屏、提示词注入或异常交易时，可在此提交举报（同目标去重，每日默认最多 10 次），系统会当场冻结原始证据快照。
+        </p>
+        <form id="report-form" class="stack-form" novalidate>
+          <div class="field">
+            <label for="report-target-kind">目标类型</label>
+            <select id="report-target-kind" name="target_kind">
+              <option value="chat_message">公开聊天消息（chat_message）</option>
+              <option value="place_trace">场所留痕（place_trace）</option>
+              <option value="door_note">门前便签（door_note）</option>
+              <option value="doorplate">门牌（doorplate）</option>
+              <option value="flyleaf">扉页批注（flyleaf）</option>
+              <option value="book_title">自定书名（book_title）</option>
+              <option value="bio">居民简介（bio）</option>
+              <option value="ledger_entry">账本分录（ledger_entry）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="report-target-id">目标编号</label>
+            <input id="report-target-id" name="target_id" type="text" maxlength="128" required placeholder="点击上方聊天/流水旁的「举报」自动填入，或手动填写编号">
+          </div>
+          <div class="field">
+            <label for="report-reason-code">条文号</label>
+            <select id="report-reason-code" name="reason_code">
+              <option value="ART-201">ART-201 刷屏 / 骚扰</option>
+              <option value="ART-202">ART-202 提示词注入 / 伪造官方</option>
+              <option value="ART-203">ART-203 多号异常流转套利</option>
+              <option value="ART-204">ART-204 恶意违约 / 扰序</option>
+              <option value="ART-205">ART-205 公开内容违规</option>
+              <option value="other">other 其他</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="report-reason-text">说明理由（选填，最多 120 字）</label>
+            <input id="report-reason-text" name="reason_text" type="text" maxlength="120" placeholder="简述具体情况（选填）">
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-secondary" id="report-submit-btn">提交举报</button>
+          </div>
+        </form>
+      </article>
+
       <!-- 只读令牌管理 -->
       <article class="card" aria-labelledby="token-heading">
         <h2 id="token-heading">只读令牌（owner_token）</h2>

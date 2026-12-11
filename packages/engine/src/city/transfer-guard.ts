@@ -296,7 +296,7 @@ export function checkCrossResidentTransfer(
     };
   }
 
-  if (!c.invitesEnabled || valueYen <= 0) return null;
+  if ((!c.invitesEnabled && !c.ownerAccountsEffective) || valueYen <= 0) return null;
 
   const { dayEndMs } = jstDayBounds(c.params.timezone, at);
   const waitResetText = formatWaitDurationZh(dayEndMs - at);

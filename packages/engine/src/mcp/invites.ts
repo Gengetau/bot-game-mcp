@@ -12,7 +12,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { BotGameConfig } from '../config.js';
-import { hasPromptInjection } from '../city/text-guard.js';
+import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from '../city/text-guard.js';
 import { GameError } from '../core/errors.js';
 import { sanitizeUserText } from '../core/text.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
@@ -500,9 +500,24 @@ export class InviteStore {
   }
 
   /**
+   * 统计今天（世界时区，默认 JST）通过兑换码新建的身份数量，供与主人账号自助领 bot 共用每日上限时读取。
+   * 当 invitesFile 显式关闭（null）或尚未创建时返回 0；若文件存在但损坏仍 fail-closed 抛错。
+   */
+  redeemedCountToday(at: number = this.now(), timezone: string = this.policy.timezone): number {
+    if (this.filePath === null) return 0;
+    const records = this.readRecords();
+    const today = businessDate(timezone, at);
+    let count = 0;
+    for (const r of records) {
+      if (r.used_at !== null && businessDate(timezone, r.used_at) === today) count++;
+    }
+    return count;
+  }
+
+  /**
    * 原子校验并核销一枚邀请码：
    *  - 始终通过 SHA-256 + 全表 timingSafeEqual 比对；
-   *  - 每日 JST 新身份上限超出、或回调抛出名字/鉴权校验错误时，不消耗该邀请码；
+   *  - 每日 JST 新身份上限超出（含调用方传入的同口径额外计数，如主人账号自助领 bot）、或回调抛出名字/鉴权校验错误时，不消耗该邀请码；
    *  - 核销落盘失败时触发回调返回的 rollback() 收回刚发出的密钥，保证不出现「发了密钥但码仍可用」。
    */
   redeem<T>(
@@ -513,6 +528,7 @@ export class InviteStore {
       data: T;
       rollback: () => void;
     },
+    opts?: { extraDailyCount?: (today: string, now: number) => number },
   ): InviteRedeemResult<T> {
     return this.withLock(() => {
       const now = this.now();
@@ -539,14 +555,18 @@ export class InviteStore {
       const redeemedToday = records.filter(
         (r) => r.used_at !== null && businessDate(this.policy.timezone, r.used_at) === today,
       ).length;
-      if (redeemedToday >= this.policy.maxDailyRedemptions) {
+      const extraToday = opts?.extraDailyCount ? Math.max(0, Math.floor(opts.extraDailyCount(today, now))) : 0;
+      if (redeemedToday + extraToday >= this.policy.maxDailyRedemptions) {
         const retryAtMs = localToUtc(this.policy.timezone, nextDate(today, 1), 0, 0);
         return {
           ok: false,
           reason: 'invite_daily_limit',
           codeFailure: false,
           retryAtMs,
-          message: `今天通过邀请码新建的身份已达上限（每天最多 ${this.policy.maxDailyRedemptions} 个），请明天再来。`,
+          message:
+            extraToday > 0
+              ? `今天全服新建的外来身份已达上限（每天最多 ${this.policy.maxDailyRedemptions} 个），请明天再来。`
+              : `今天通过邀请码新建的身份已达上限（每天最多 ${this.policy.maxDailyRedemptions} 个），请明天再来。`,
         };
       }
 
@@ -714,6 +734,9 @@ export function validateInviteBotName(
   if (len < 2 || len > 20) {
     return { ok: false, reason: 'bad_name', message: 'bot 的名字需要 2 到 20 个字（去掉首尾空白和控制字符后计算）。' };
   }
+  if (hasOfficialNoticeForgery(name)) {
+    return { ok: false, reason: 'bad_name', message: 'bot 的名字不能伪造官方市政公告格式。' };
+  }
   const rk = reservedKey(name);
   for (const r of opts.reservedNames) {
     const cleaned = stripControlChars(r);
@@ -745,8 +768,8 @@ export function validateInviteBio(raw: unknown): BioValidationResult {
   if ([...bio].length > 80) {
     return { ok: false, reason: 'bad_bio', message: '一句话简介最多 80 个字。' };
   }
-  if (bio && hasPromptInjection(bio)) {
-    return { ok: false, reason: 'bad_bio', message: '简介包含不允许的符号或指令定界符。' };
+  if (bio && hasForbiddenPlayerText(bio)) {
+    return { ok: false, reason: 'bad_bio', message: '简介包含不允许的符号、指令定界符或伪造市政公告格式。' };
   }
   return { ok: true, bio };
 }

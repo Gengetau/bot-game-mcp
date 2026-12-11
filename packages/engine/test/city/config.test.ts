@@ -47,6 +47,7 @@ describe('city 配置', () => {
       wave1: { skyportPier: { enabled: false } },
       publicPortal: { enabled: false },
       ownerPage: { enabled: false },
+      law: { enabled: false },
       house: [],
       params: {},
     });
@@ -123,6 +124,13 @@ describe('city 配置', () => {
     ).toEqual({ enabled: false });
   });
 
+  it('律法开关 city.law.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_LAW', () => {
+    expect(load({}).city.law).toEqual({ enabled: false });
+    expect(load({ city: { law: { enabled: true } } }).city.law).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_LAW: '1' }).city.law).toEqual({ enabled: true });
+    expect(load({ city: { law: { enabled: true } } }, { BOTGAME_CITY_LAW: '0' }).city.law).toEqual({ enabled: false });
+  });
+
   it('住宅区开关 city.housing 默认关、首批开南巷/露台南低区，支持配置与环境变量覆盖', () => {
     expect(load({}).city.housing).toEqual({
       enabled: false,
@@ -191,14 +199,22 @@ describe('city 配置', () => {
     });
   });
 
-  it('对外门户开关 city.publicPortal 与主人页开关 city.ownerPage 默认关，支持配置与环境变量覆盖', () => {
+  it('对外门户开关 city.publicPortal、主人页开关 city.ownerPage 与市政公告开关 city.notices 默认关，支持配置与环境变量覆盖', () => {
     expect(load({}).city.publicPortal).toEqual({ enabled: false });
     expect(load({}).city.ownerPage).toEqual({ enabled: false });
+    expect(load({}).city.notices).toEqual({ enabled: false });
     expect(
-      load({ city: { publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' }, ownerPage: { enabled: true } } }).city,
+      load({
+        city: {
+          publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' },
+          ownerPage: { enabled: true },
+          notices: { enabled: true },
+        },
+      }).city,
     ).toMatchObject({
       publicPortal: { enabled: true, joinHowTo: '联系管理员获取密钥' },
       ownerPage: { enabled: true },
+      notices: { enabled: true },
     });
     expect(
       load(
@@ -207,20 +223,55 @@ describe('city 配置', () => {
           BOTGAME_CITY_PUBLIC_PORTAL: '1',
           BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO: '通过值班管理员领取',
           BOTGAME_CITY_OWNER_PAGE: 'true',
+          BOTGAME_CITY_NOTICES: '1',
         },
       ).city,
     ).toMatchObject({
       publicPortal: { enabled: true, joinHowTo: '通过值班管理员领取' },
       ownerPage: { enabled: true },
+      notices: { enabled: true },
     });
     expect(
       load(
-        { city: { publicPortal: { enabled: true, joinHowTo: '旧文案' }, ownerPage: { enabled: true } } },
-        { BOTGAME_CITY_PUBLIC_PORTAL: '0', BOTGAME_CITY_OWNER_PAGE: 'false' },
+        {
+          city: {
+            publicPortal: { enabled: true, joinHowTo: '旧文案' },
+            ownerPage: { enabled: true },
+            notices: { enabled: true },
+          },
+        },
+        { BOTGAME_CITY_PUBLIC_PORTAL: '0', BOTGAME_CITY_OWNER_PAGE: 'false', BOTGAME_CITY_NOTICES: '0' },
       ).city,
     ).toMatchObject({
       publicPortal: { enabled: false, joinHowTo: '旧文案' },
       ownerPage: { enabled: false },
+      notices: { enabled: false },
+    });
+  });
+
+  it('主人账号开关 city.ownerAccounts 默认关，支持配置与 BOTGAME_CITY_OWNER_ACCOUNTS 覆盖', () => {
+    const def = load({}).city.ownerAccounts;
+    expect(def).toMatchObject({
+      enabled: false,
+      maxBotsPerAccount: 3,
+      maxDailyIssuesPerAccount: 3,
+      maxKeyResetsPerHour: 3,
+      registerIpPerDay: 3,
+      registerIpPer10Min: 5,
+      loginRatePerMinute: 10,
+      loginLockAfterFailures: 10,
+      loginLockMs: 900_000,
+      sessionTtlMs: 7 * 24 * 60 * 60 * 1000,
+    });
+    expect(def.reservedNames).toContain('admin');
+    expect(def.reservedNames).toContain('管理员');
+    expect(load({}, { BOTGAME_CITY_OWNER_ACCOUNTS: '1' }).city.ownerAccounts.enabled).toBe(true);
+    expect(load({ city: { ownerAccounts: { enabled: true } } }, { BOTGAME_CITY_OWNER_ACCOUNTS: 'false' }).city.ownerAccounts.enabled).toBe(
+      false,
+    );
+    expect(load({ city: { ownerAccounts: { enabled: true, maxBotsPerAccount: 2 } } }).city.ownerAccounts).toMatchObject({
+      enabled: true,
+      maxBotsPerAccount: 2,
     });
   });
 

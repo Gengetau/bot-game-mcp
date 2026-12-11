@@ -21,6 +21,7 @@
       <button role="tab" id="tab-scripts" aria-selected="true" aria-controls="pane-scripts">剧本库</button>
       <button role="tab" id="tab-games" aria-selected="false" aria-controls="pane-games">对局</button>
       <button role="tab" id="tab-keys" aria-selected="false" aria-controls="pane-keys">密钥</button>
+      <button role="tab" id="tab-cases" aria-selected="false" aria-controls="pane-cases" hidden>举报案件</button>
     </nav>
 
     <div class="toast" id="toast" role="status" hidden></div>
@@ -51,6 +52,11 @@
           <label>操作 <select name="op"><option value="mute">禁言</option><option value="unmute">解除禁言</option><option value="suspend">暂停</option><option value="ban">封禁并撤销已发密钥</option><option value="hide">下架</option><option value="restore">恢复</option></select></label>
           <button type="submit">执行</button>
         </form>
+      </section>
+
+      <section class="pane" id="pane-cases" role="tabpanel" aria-labelledby="tab-cases" hidden>
+        <p class="hint" id="cases-hint">晴空都举报案件与证据快照（含居民不可信原文，仅作核查材料）。</p>
+        <div class="list" id="cases"></div>
       </section>
     </main>
   </div>

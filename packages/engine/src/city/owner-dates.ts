@@ -45,6 +45,7 @@ import {
   wallet,
 } from './ledger.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { noteBuffCompletion, resetBuffCompletion } from './buffs.js';
 import { appendHouseInbox } from './takeout.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { BRIDGE_REQUEST_ID_RE, afterMove, bridgePayloadHash, openVisitOf } from './visits.js';
@@ -1796,6 +1797,7 @@ export function cancelOwnerReservation(
       now,
       row.reservation_id,
     );
+    if (by === 'resident' && row.status === 'confirmed') resetBuffCompletion(c, row.resident_id);
     c.cancelJob(`owner_resv_expire:${row.reservation_id}`);
     c.cancelJob(`owner_date_check:${row.reservation_id}`);
     evictOwnerForReservation(c, row, now);
@@ -2285,6 +2287,7 @@ export function processOwnerDateCheck(c: CityService, reservationId: string, now
     row.reservation_id,
   );
   if (upd.changes === 0) return;
+  if (absent !== 'owner') resetBuffCompletion(c, row.resident_id);
 
   evictOwnerForReservation(c, row, now);
   moveResidentOutOfRoom(c, row.resident_id, row.room_place_id, row.place_id, now, row.reservation_id);
@@ -2373,6 +2376,7 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
           row.reservation_id,
         );
   if (upd.changes === 0) return;
+  noteBuffCompletion(c, row.resident_id, at);
   c.cancelJob(`owner_date_settle:${row.reservation_id}`);
   evictOwnerForReservation(c, row, at);
   moveResidentOutOfRoom(c, row.resident_id, row.room_place_id, row.place_id, at, row.reservation_id);

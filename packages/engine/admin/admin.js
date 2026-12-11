@@ -9,9 +9,18 @@
  * @typedef {{ id: string, name: string, type: string, group_id: string, status: string, stage?: string, players: number, phase: string|null, round: number, referee: string|null, created_at: string, ended_at: string|null, watch_url: string|null }} Game
  * @typedef {{ id: string, name: string, owner: string|null, issued_at: string|null }} Key
  * @typedef {{
+ *   case_id: string, reporter: string, target_kind: string, target_id: string, target_resident_id: string|null,
+ *   reason_code: string, reason_text: string, status: string, resolution_note: string,
+ *   created_at_ms: number, updated_at_ms: number, snapshot?: Record<string, unknown>
+ * }} LawCase
+ * @typedef {{
+ *   counts: { open: number, dismissed: number, actioned: number, appealed: number, closed: number, total: number },
+ *   items: LawCase[]
+ * }} LawCasesOverview
+ * @typedef {{
  *   server: { version: string, uptime_s: number, web_url: string|null, scripts_dir: boolean },
  *   scripts: Script[], script_errors: Record<string,string>, default_script: string|null, default_needed: boolean,
- *   games: { active: Game[], recent: Game[] }, keys: Key[]
+ *   games: { active: Game[], recent: Game[] }, keys: Key[], law_cases?: LawCasesOverview
  * }} Overview
  */
 
@@ -58,6 +67,13 @@ function uptime(s) {
 }
 
 const STATUS = /** @type {Record<string,string>} */ ({ lobby: '报名中', running: '进行中', ended: '已结束', aborted: '已中止' });
+const CASE_STATUS = /** @type {Record<string,string>} */ ({
+  open: '待处理',
+  dismissed: '已驳回',
+  actioned: '已处分',
+  appealed: '申诉中',
+  closed: '已结案',
+});
 
 /** @param {string} path @param {unknown} [body] @returns {Promise<Overview>} */
 async function api(path, body) {
@@ -186,11 +202,70 @@ function renderKeys(o) {
 }
 
 /** @param {Overview} o */
+function renderCases(o) {
+  const tab = $('tab-cases');
+  const box = $('cases');
+  const hint = $('cases-hint');
+  if (!o.law_cases) {
+    tab.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  tab.hidden = false;
+  const c = o.law_cases.counts;
+  tab.textContent = c.open > 0 ? `举报案件（${c.open}）` : '举报案件';
+  hint.textContent = `待处理 ${c.open} · 已驳回 ${c.dismissed} · 已处分 ${c.actioned} · 申诉中 ${c.appealed} · 已结案 ${c.closed}（共 ${c.total} 件；原文均标不可信，仅供核查）。`;
+  box.replaceChildren();
+  if (!o.law_cases.items.length) {
+    box.append(el('div', 'empty', '目前没有举报案件。'));
+    return;
+  }
+  for (const item of o.law_cases.items) {
+    const row = el('div', 'row');
+    const main = el('div', 'main');
+    const st = CASE_STATUS[item.status] ?? item.status;
+    main.append(el('div', 'title', `${item.case_id} · ${st} · ${item.reason_code} · ${item.target_kind}(${item.target_id})`));
+    const snap = item.snapshot && typeof item.snapshot === 'object' ? item.snapshot : {};
+    const body = typeof snap.body === 'string' && snap.body ? snap.body : '';
+    const bits = [
+      `举报人 ${item.reporter}`,
+      item.target_resident_id ? `被举报 ${item.target_resident_id}` : '',
+      `于 ${when(new Date(item.created_at_ms).toISOString())}`,
+    ].filter(Boolean);
+    main.append(el('div', 'sub', bits.join(' · ')));
+    if (item.reason_text) main.append(el('div', 'sub', `理由（不可信）：${item.reason_text}`));
+    if (body) main.append(el('div', 'sub', `快照正文（不可信）：${body}`));
+    if (item.resolution_note) main.append(el('div', 'sub', `处理备注：${item.resolution_note}`));
+    row.append(main);
+    if (item.status === 'open') {
+      const bDismiss = el('button', 'btn', '驳回');
+      bDismiss.onclick = () => {
+        if (confirm(`驳回案件 ${item.case_id}？`)) {
+          act(`/api/law-cases/${encodeURIComponent(item.case_id)}/dismiss`, {}, `已驳回 ${item.case_id}`);
+        }
+      };
+      row.append(bDismiss);
+    }
+    if (item.status !== 'closed') {
+      const bClose = el('button', 'btn primary', '结案');
+      bClose.onclick = () => {
+        if (confirm(`结案归档 ${item.case_id}？`)) {
+          act(`/api/law-cases/${encodeURIComponent(item.case_id)}/close`, {}, `已结案 ${item.case_id}`);
+        }
+      };
+      row.append(bClose);
+    }
+    box.append(row);
+  }
+}
+
+/** @param {Overview} o */
 function render(o) {
   $('meta').textContent = `引擎 ${o.server.version} · 已运行 ${uptime(o.server.uptime_s)} · ${o.scripts.length} 个剧本 · ${o.games.active.length} 局进行中`;
   renderScripts(o);
   renderGames(o);
   renderKeys(o);
+  renderCases(o);
 }
 
 async function refresh() {
@@ -202,7 +277,7 @@ async function refresh() {
 }
 
 // 标签页
-const TABS = ['scripts', 'games', 'keys'];
+const TABS = ['scripts', 'games', 'keys', 'cases'];
 /** @param {string} name */
 function show(name) {
   for (const t of TABS) {

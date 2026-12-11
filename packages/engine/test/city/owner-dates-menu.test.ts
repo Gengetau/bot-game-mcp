@@ -120,7 +120,7 @@ function setupOwner(
 describe('V2.0e 1：餐厅菜单目录与 mappings v8', () => {
   it('三家预约餐厅各有 8~16 道菜品、覆盖四类分类，并与 mappings v8 逐字对齐', () => {
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.6');
-    expect(CITY_SCHEMA_VERSION).toBe(15);
+    expect(CITY_SCHEMA_VERSION).toBe(19);
     expect(MAPPINGS.version).toBe(8);
     expect(validateCatalog()).toEqual([]);
 
@@ -782,13 +782,13 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     expect(v10Db.userVersion()).toBe(10);
     v10Db.close();
 
-    // 2. 用最新版（v14）打开并产生：1 笔已结算 course、1 笔已结算 menu、1 笔 kept menu（主人与室友在包间）、1 笔 held menu
+    // 2. 用最新版（v15）打开并产生：1 笔已结算 course、1 笔已结算 menu、1 笔 kept menu（主人与室友在包间）、1 笔 held menu
     const t11 = makeCity({
       dbPath: file,
       at: jst('2026-11-18', 17, 30),
       ownerDates: { enabled: true, menu: { enabled: true } },
     });
-    expect(t11.c.db.userVersion()).toBe(CITY_SCHEMA_VERSION);
+    expect(t11.c.db.userVersion()).toBe(19);
     const owner = setupOwner(t11, { topupYen: 150_000, tag: 'dg10' });
     const mizuneMenu = place(MIZUNE)!.reservation!.menu;
     const seiryoMenu = place(SEIRYO)!.reservation!.menu;
@@ -881,8 +881,20 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     expect(runReconcile(t11.c, 'v11-before-dg10').ok).toBe(true);
     t11.c.close();
 
-    // 3. 先栈顶 --to 13、--to 12、--to 11 降至 v11，再 --dry-run 预检报告未结算与已结算数量
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14']);
+    // 3. 先栈顶 --to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11 降至 v11，再 --dry-run 预检报告未结算与已结算数量
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '18']);
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '17'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 18, to_version: 17 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '16'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 17, to_version: 16 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '15'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 16, to_version: 15 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 15, to_version: 14 });
     expect(
       JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '13'], { encoding: 'utf8' }).trim()),
     ).toMatchObject({ ok: true, from_version: 14, to_version: 13 });
@@ -957,9 +969,9 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     expect(voidRows.map((r) => JSON.parse(r.payload).owner_date_id).sort()).toEqual(['od-dg10-menu-held', 'od-dg10-menu-kept']);
     v10After.close();
 
-    // 6. 重升回最新版（v14）：历史账务与对账全部通过
+    // 6. 重升回最新版（v15）：历史账务与对账全部通过
     const t11Re = makeCity({ dbPath: file, at: jst('2026-11-18', 18, 10), ownerDates: { enabled: true } });
-    expect(t11Re.c.db.userVersion()).toBe(CITY_SCHEMA_VERSION);
+    expect(t11Re.c.db.userVersion()).toBe(19);
     expect(ledgerImbalance(t11Re.c)).toBe(0);
     expect(runReconcile(t11Re.c, 'reupgrade-v11').ok).toBe(true);
     expect(getOwnerWallet(t11Re.c, owner.owner_id).balance_yen).toBe(150_000 - 18_000 - settledMenuTotal);
@@ -1103,6 +1115,19 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     t.c.close();
 
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14']);
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '18']);
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '17'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 18, to_version: 17 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '16'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 17, to_version: 16 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '15'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 16, to_version: 15 });
+    expect(
+      JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '14'], { encoding: 'utf8' }).trim()),
+    ).toMatchObject({ ok: true, from_version: 15, to_version: 14 });
     expect(
       JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '13'], { encoding: 'utf8' }).trim()),
     ).toMatchObject({ ok: true, from_version: 14, to_version: 13 });

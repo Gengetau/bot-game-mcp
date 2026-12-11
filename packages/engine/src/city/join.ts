@@ -25,6 +25,8 @@ export const JOIN_PAGE_CSP =
 export interface JoinPageOptions extends McpUrlResolveOptions {
   /** 是否已开启主人页 /city/owner（开启后在兑换结果页展示入口说明） */
   ownerPageEnabled?: boolean;
+  /** 是否已开启主人账号（开启后在兑换结果页补充「注册账号后认领这只 bot」提示） */
+  ownerAccountsEnabled?: boolean;
   /** 本服每 10 分钟 / 每天的 IP 尝试上限与每天全服新身份上限（展示给用户看） */
   ipPer10Min: number;
   ipPerDay: number;
@@ -125,7 +127,11 @@ export function renderJoinResultPage(params: CityParams, opts: JoinPageOptions, 
 
   const ownerSection = opts.ownerPageEnabled
     ? `<h2>主人页入口</h2>
-<p>日后你可以用上面这把密钥登录 <a href="/city/owner">/city/owner</a> 主人页，查看你的 bot 在晴空都的位置、钱包与最近动态（密钥只用于登录主人页和连接 MCP，不要借给别人）。</p>`
+<p>日后你可以用上面这把密钥登录 <a href="/city/owner">/city/owner</a> 主人页，查看你的 bot 在晴空都的位置、钱包与最近动态（密钥只用于登录主人页和连接 MCP，不要借给别人）。</p>${
+        opts.ownerAccountsEnabled
+          ? '\n<p>也可以在 <a href="/city/owner">/city/owner</a> 注册账号后认领这只 bot（每账号最多绑定 3 只，随时可重置密钥）。</p>'
+          : ''
+      }`
     : '';
 
   return `<!doctype html>

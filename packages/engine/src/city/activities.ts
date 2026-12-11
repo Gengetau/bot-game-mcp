@@ -12,6 +12,7 @@
  *  - activity_finish 定时作业（优先级 1，进 MUST_COMPLETE_JOBS）：单事务结算，按 ends_at 挑文案，
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
+import { chronicleFact } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts } from '../core/time.js';
 import {
@@ -36,6 +37,7 @@ import { activeResidenceOf } from './housing.js';
 import { SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { noteBuffCompletion, noteSoakComplete, resetBuffCompletion, useBuffHint } from './buffs.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip, spendable } from './trips.js';
 import { getActiveVenueSeat } from './venue-games.js';
 import {
@@ -140,6 +142,7 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'go_home',
   'stop_activity',
   'feedback',
+  'file_report',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */
@@ -194,13 +197,15 @@ export function projectPlaceActivities(p: Place | undefined): PlaceActivitySumma
  *  - 乱序补跑时以 MIN/MAX 保持 first_visit_at <= last_visit_at。
  */
 export function recordPlaceVisit(c: CityService, residentId: string, placeId: string, at: number): boolean {
-  if (!c.activitiesEffective) return false;
   const p = place(placeId);
   if (!p || p.hidden) return false;
   const r = c.resident(residentId);
   if (!r) return false;
   const principal = c.db.get<{ provider: string }>('SELECT provider FROM principals WHERE principal_id = ?', r.principal_id);
   if (principal?.provider === OWNER_PROVIDER) return false;
+  // 编年史统计真实到访，与是否开启 V2.3 熟客和活动无关。
+  chronicleFact(c, at, 'place', placeId);
+  if (!c.activitiesEffective) return false;
   c.db.run(
     `INSERT INTO place_visits(resident_id, place_id, visit_count, first_visit_at, last_visit_at)
      VALUES (?, ?, 1, ?, ?)
@@ -771,6 +776,7 @@ export function interruptRunningActivity(
     act.activity_id,
   );
   c.cancelJob(`act:${act.activity_id}`);
+  resetBuffCompletion(c, residentId);
   c.emitTo(
     [residentId],
     'activity_interrupted',
@@ -918,6 +924,11 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     JSON.stringify(resultPayload),
     row.activity_id,
   );
+
+  // 手作先领取既有状态的提示，完成本身随后才计入下一轮灵感。
+  if (row.kind === 'craft') useBuffHint(c, who.resident_id, evalAt);
+  if (row.def_id === 'hiyoriyu:soak') noteSoakComplete(c, who.resident_id, evalAt);
+  noteBuffCompletion(c, who.resident_id, evalAt);
 
   // 记录当日次数（供 V2.5 与统计复用）
   const bizDate = c.today(evalAt);
