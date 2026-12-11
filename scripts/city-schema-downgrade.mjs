@@ -3,6 +3,9 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 14：仅 v15 -> v14（律法 A3 官方签名市政公告回退）。
+ *    1) 门禁：PRAGMA user_version === 15，且 official_notices 表存在；
+ *    2) 清理：删除 official_notices 表并回拨 PRAGMA user_version = 14（保留 house_inbox），外键与完整性校验通过；重升 v15 无损重建。
  *  - --to 13：仅 v14 -> v13（V2.4 主人页回退）。
  *    1) 门禁：PRAGMA user_version === 14，且 v14 三表（owner_sessions、owner_tokens、owner_action_log）完整存在；
  *    2) 清理：删除 v14 三表并回拨 PRAGMA user_version = 13，外键与完整性校验通过；既有账本/居民/活动完整无损，重升 v14 无损重建。
@@ -70,6 +73,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [14, 15],
   [13, 14],
   [12, 13],
   [11, 12],
@@ -258,6 +262,44 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v15 -> v14 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 15 且 official_notices 表存在；
+ *  2) 统计当前公告与已吊销公告条数供运维确认。
+ */
+function inspectV15ToV14Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 15) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'official_notices'").get()?.n ?? 0,
+  );
+  if (tables !== 1) {
+    throw new Error('v15 官方签名市政公告表（official_notices）缺失，拒绝降级');
+  }
+  const noticesTotal = Number(db.prepare('SELECT count(*) AS n FROM official_notices').get()?.n ?? 0);
+  const noticesActive = Number(db.prepare('SELECT count(*) AS n FROM official_notices WHERE revoked_at IS NULL').get()?.n ?? 0);
+  const noticesRevoked = Number(db.prepare('SELECT count(*) AS n FROM official_notices WHERE revoked_at IS NOT NULL').get()?.n ?? 0);
+  return {
+    official_notices_total: noticesTotal,
+    official_notices_active: noticesActive,
+    official_notices_revoked: noticesRevoked,
+  };
+}
+
+/**
+ * 执行 v15 -> v14 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 删除 v15 新增表 official_notices 并回拨 PRAGMA user_version = 14；
+ *  - 不触碰既有居民、账本、主人页表或 house_inbox，再次升级 v15 无损重建。
+ */
+function executeV15ToV14Downgrade(db) {
+  const gate = inspectV15ToV14Gates(db);
+  db.exec(`
+    DROP TABLE IF EXISTS official_notices;
+    PRAGMA user_version = 14;
+  `);
+  return gate;
 }
 
 /**
@@ -1528,8 +1570,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 13
-        ? inspectV14ToV13Gates(db)
+      args.to === 14
+        ? inspectV15ToV14Gates(db)
+        : args.to === 13
+          ? inspectV14ToV13Gates(db)
         : args.to === 12
           ? inspectV13ToV12Gates(db)
           : args.to === 11
@@ -1558,7 +1602,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 13) {
+      if (args.to === 14) {
+        extraOut = executeV15ToV14Downgrade(db);
+      } else if (args.to === 13) {
         extraOut = executeV14ToV13Downgrade(db);
       } else if (args.to === 12) {
         extraOut = executeV13ToV12Downgrade(db);
