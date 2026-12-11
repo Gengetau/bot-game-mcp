@@ -15,7 +15,7 @@ import { directoryLibrary, type ScriptLibrary } from '../games/jubensha/index.js
 import { Authenticator } from '../mcp/auth.js';
 import { InviteStore, invitePolicyFromConfig } from '../mcp/invites.js';
 import { VERSION } from '../version.js';
-import { createCity, type CityService } from '../city/index.js';
+import { createCity, revokeOwnerCredentialsForIdentity, type CityService } from '../city/index.js';
 import { stderrLog } from './log.js';
 
 export interface Runtime {
@@ -78,6 +78,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         activities: config.city.activities,
         housing: config.city.housing,
         wave1: config.city.wave1,
+        ownerPage: config.city.ownerPage,
         invites: { enabled: config.city.invites.enabled },
         house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),
         log,
@@ -100,6 +101,10 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
   const auth = new Authenticator(resolvedAuth, manager, log);
   const invites = new InviteStore(resolvedAuth.invitesFile, invitePolicyFromConfig(config), () => city?.now() ?? manager.now(), log);
   manager.isKeyedAgent = (id) => auth.hasKeyFor(id);
+  // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌
+  if (city) {
+    auth.onKeyInvalidated((identityId) => revokeOwnerCredentialsForIdentity(city, identityId));
+  }
   const timer = setInterval(() => {
     try {
       manager.tick();

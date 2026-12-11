@@ -114,6 +114,15 @@ describe('city 配置', () => {
     ).toEqual({ enabled: false });
   });
 
+  it('主人页开关 city.ownerPage.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_OWNER_PAGE', () => {
+    expect(load({}).city.ownerPage).toEqual({ enabled: false });
+    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true });
+    expect(
+      load({ city: { ownerPage: { enabled: true } } }, { BOTGAME_CITY_OWNER_PAGE: '0' }).city.ownerPage,
+    ).toEqual({ enabled: false });
+  });
+
   it('住宅区开关 city.housing 默认关、首批开南巷/露台南低区，支持配置与环境变量覆盖', () => {
     expect(load({}).city.housing).toEqual({
       enabled: false,

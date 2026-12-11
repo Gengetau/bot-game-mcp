@@ -46,6 +46,7 @@ import {
 } from './ledger.js';
 import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
 import { isOwnerBridgeResident } from './owner-dates.js';
+import { recordExternalActionOutcome } from './owner-page.js';
 import { runReconcile } from './reconcile.js';
 import { card, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
@@ -949,15 +950,28 @@ export function cityCommand(
       c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };
       c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify(response), now, now + c.params.receiptRetentionMs);
+      if (c.ownerPageEffective && r.origin === 'external') {
+        recordExternalActionOutcome(c, residentId, requestId, action, {
+          ok: true,
+          status: typeof result.status === 'string' ? result.status : 'completed',
+          at: now,
+        });
+      }
       return response;
     });
   } catch (e) {
     if (e instanceof CityError) {
       c.metrics.rejected++;
       const subject: string | null = attempted;
-      if (subject !== null && e.reason !== 'traces_disabled' && e.reason !== 'house_traces_disabled') {
+      const shouldRateNote = subject !== null && e.reason !== 'traces_disabled' && e.reason !== 'house_traces_disabled';
+      const shouldOwnerLog = c.ownerPageEffective && c.status === 'running' && e.code !== 'RECOVERING';
+      if (shouldRateNote || shouldOwnerLog) {
         try {
-          c.commit(() => rateNote(c, subject, 'act', c.now()));
+          c.commit(() => {
+            const now = c.now();
+            if (shouldRateNote && subject !== null) rateNote(c, subject, 'act', now);
+            if (shouldOwnerLog) recordExternalActionOutcome(c, residentId, requestId, action, { ok: false, error: e, at: now });
+          });
         } catch {
           /* 记不上就算了：数据库不可写时本来也做不了动作 */
         }
@@ -1230,6 +1244,11 @@ export function installActions(c: CityService): void {
     c.db.run('DELETE FROM rate_log WHERE at <= ?', now - 86_400_000);
     c.db.run('DELETE FROM login_tickets WHERE expires_at <= ?', now - 7 * 86_400_000);
     c.db.run('DELETE FROM web_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
+    if (c.ownerPageSchemaReady) {
+      c.db.run('DELETE FROM owner_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)', now - 7 * 86_400_000, now - 7 * 86_400_000);
+      c.db.run('DELETE FROM owner_tokens WHERE revoked_at IS NOT NULL AND revoked_at <= ?', now - 7 * 86_400_000);
+      c.db.run('DELETE FROM owner_action_log WHERE at <= ?', now - c.params.eventRetentionMs);
+    }
     const cut = now - c.params.eventRetentionMs;
     for (const row of c.db.all<{ resident_id: string; cut: number }>('SELECT resident_id, MAX(cursor) AS cut FROM resident_events WHERE created_at <= ? GROUP BY resident_id', cut)) {
       c.db.run('DELETE FROM resident_events WHERE resident_id = ? AND cursor <= ?', row.resident_id, row.cut);

@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
+import { renderCityBotsDoc } from '../../src/city/action-docs.js';
 import { BOOK_SHELF_BUYBACK_YEN } from '../../src/city/catalog.js';
 import { resolveMcpPublicUrl } from '../../src/city/connect.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
@@ -238,6 +239,29 @@ describe('接入页 /city/connect', () => {
     expect(text).not.toContain(BRIDGE_SENTINEL);
     expect(text).not.toContain(ADMIN_SENTINEL);
     expect(legacyHits(text)).toEqual([]);
+  });
+
+  it('主人页入口随 city.ownerPage.enabled 开关联动：关时不出现，开时出现在 /city/connect、/city/connect.txt 与生成文档中', async () => {
+    const offCity = makeCity({ ownerPage: { enabled: false } });
+    const offBase = await serve(offCity);
+    const offHtml = await (await fetch(`${offBase}/city/connect`)).text();
+    const offTxt = await (await fetch(`${offBase}/city/connect.txt`)).text();
+    expect(offHtml).not.toContain('/city/owner');
+    expect(offTxt).not.toContain('/city/owner');
+
+    const onCity = makeCity({ ownerPage: { enabled: true } });
+    const onBase = await serve(onCity);
+    const onHtml = await (await fetch(`${onBase}/city/connect`)).text();
+    const onTxt = await (await fetch(`${onBase}/city/connect.txt`)).text();
+    expect(onHtml).toContain('href="/city/owner"');
+    expect(onTxt).toContain('/city/owner');
+    expect(onHtml).not.toContain('?key=');
+    expect(onTxt).not.toContain('?key=');
+
+    const defaults = resolveCityParams({});
+    expect(renderCityBotsDoc(defaults, { ownerPageEnabled: false })).not.toContain('/city/owner');
+    expect(renderCityBotsDoc(defaults, { ownerPageEnabled: true })).toContain('/city/owner');
+    expect(renderCityBotsDoc(defaults)).toContain('/city/owner');
   });
 });
 

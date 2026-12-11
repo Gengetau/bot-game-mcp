@@ -79,6 +79,8 @@ export interface CityOptions {
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
   wave1?: { skyportPier?: { enabled?: boolean } };
+  /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
+  ownerPage?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
 }
@@ -185,6 +187,8 @@ export class CityService {
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
+  readonly ownerPageEnabled: boolean;
+  readonly ownerPageSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -216,6 +220,11 @@ export class CityService {
   /** Wave 1 云港飞艇栈桥生效态（纯目录数据，不依赖额外 schema 迁移；默认关）。 */
   get wave1SkyportPierEffective(): boolean {
     return this.wave1SkyportPierEnabled;
+  }
+
+  /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
+  get ownerPageEffective(): boolean {
+    return this.ownerPageEnabled && this.ownerPageSchemaReady;
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -284,6 +293,7 @@ export class CityService {
       ? [...new Set(opts.housing.openHighTierDistricts)]
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
+    this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
@@ -306,6 +316,9 @@ export class CityService {
     this.activitiesSchemaReady =
       this.db.userVersion() >= 13 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('activities', 'activity_usage', 'place_visits')") === 3;
+    this.ownerPageSchemaReady =
+      this.db.userVersion() >= 14 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')") === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -450,6 +463,35 @@ export class CityService {
 
   private mac(text: string): string {
     return createHmac('sha256', this.secret).update(text).digest('base64url').slice(0, 10);
+  }
+
+  /**
+   * 计算外部 MCP 密钥的单向 HMAC 指纹（仅用于把 owner_sessions / owner_tokens 绑定到当前生效的密钥，
+   * 密钥被轮换或作废时会话和令牌即刻失效，且数据库内绝不保存明文密钥或可离线彩虹表反推的裸哈希）。
+   */
+  ownerKeyFingerprint(rawKey: string): string {
+    return createHmac('sha256', this.secret).update(`owner-key-fp:v1\0${rawKey}`).digest('hex');
+  }
+
+  /** 编码主人通知流复合游标（绑定 residentId 与双水源水位，防跨居民借用游标）。 */
+  encodeOwnerNotifyCursor(residentId: string, evCursor: number, logId: number): string {
+    const e = Math.max(0, Math.floor(evCursor));
+    const l = Math.max(0, Math.floor(logId));
+    return `on${e.toString(36)}_${l.toString(36)}.${this.mac(`on:${residentId}:${e}:${l}`)}`;
+  }
+
+  /** 解码并验证主人通知流游标；签名不匹配或归属不符返回 null。 */
+  decodeOwnerNotifyCursor(residentId: string, cursor: string | undefined | null): { evCursor: number; logId: number } | null {
+    if (cursor === undefined || cursor === null || cursor === '') return null;
+    const m = /^on([0-9a-z]+)_([0-9a-z]+)\.([\w-]+)$/.exec(String(cursor));
+    if (!m) return null;
+    const evCursor = Number.parseInt(m[1]!, 36);
+    const logId = Number.parseInt(m[2]!, 36);
+    if (!Number.isSafeInteger(evCursor) || evCursor < 0 || !Number.isSafeInteger(logId) || logId < 0) return null;
+    const want = Buffer.from(this.mac(`on:${residentId}:${evCursor}:${logId}`));
+    const got = Buffer.from(m[3]!);
+    if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+    return { evCursor, logId };
   }
 
   encodeCursor(kind: 'r' | 'p', scope: string, n: number): string {

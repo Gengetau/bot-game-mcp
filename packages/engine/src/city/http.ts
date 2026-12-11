@@ -76,6 +76,23 @@ import {
   ownerDatesReconcileSummary,
   topupOwnerWallet,
 } from './owner-dates.js';
+import {
+  OWNER_SESSION_COOKIE,
+  OwnerLoginGuard,
+  authenticateOwnerSession,
+  authenticateOwnerToken,
+  createOrRotateOwnerToken,
+  getOwnerTokenMeta,
+  loginOwnerWithKey,
+  logoutOwnerSession,
+  ownerFullView,
+  ownerNotifyView,
+  ownerNowView,
+  parseOwnerNotifyLimit,
+  revokeOwnerToken,
+  type OwnerAuthContext,
+  type OwnerKeyVerifier,
+} from './owner-page.js';
 import { latestReconcile } from './reconcile.js';
 import {
   ENTRY_PLACES,
@@ -120,6 +137,8 @@ export interface CityHttpOptions {
   bridgeKey?: string | undefined;
   /** 管理员密钥列表（用于 /city/api/admin/* 运维入口） */
   adminKeys?: readonly string[] | undefined;
+  /** 外来 bot 密钥验证器（用于 V2.4 主人页 /city/owner 登录与实时作废复核；由 server/http.ts 注入 Authenticator） */
+  ownerAuth?: OwnerKeyVerifier | undefined;
   /** 人类网页端静态文件目录（默认 packages/engine/city） */
   webDir?: string | undefined;
   requestsPerMinute?: number;
@@ -152,6 +171,13 @@ const PLAY_ASSETS: Record<string, { file: string; mime: string }> = {
   'style.css': { file: 'style.css', mime: 'text/css; charset=utf-8' },
   'app.css': { file: 'style.css', mime: 'text/css; charset=utf-8' },
   'app.js': { file: 'app.js', mime: 'application/javascript; charset=utf-8' },
+  'icon.svg': { file: 'icon.svg', mime: 'image/svg+xml' },
+};
+
+const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
+  'owner.html': { file: 'owner.html', mime: 'text/html; charset=utf-8' },
+  'owner.js': { file: 'owner.js', mime: 'application/javascript; charset=utf-8' },
+  'owner.css': { file: 'owner.css', mime: 'text/css; charset=utf-8' },
   'icon.svg': { file: 'icon.svg', mime: 'image/svg+xml' },
 };
 
@@ -201,6 +227,136 @@ function writeSessionCookie(req: Request, res: Response, token: string, maxAgeSe
 function clearSessionCookie(req: Request, res: Response): void {
   const secure = isHttpsRequest(req) ? '; Secure' : '';
   res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/city; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+}
+
+/**
+ * 写入主人页独立会话 Cookie（city_owner_session）：
+ * 始终携带 HttpOnly、Secure、SameSite=Strict、Path=/city，与真人网页 city_session 完全隔离。
+ */
+function writeOwnerSessionCookie(res: Response, token: string, maxAgeSeconds: number): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${OWNER_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  );
+}
+
+function clearOwnerSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${OWNER_SESSION_COOKIE}=; Path=/city; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+  );
+}
+
+function normalizeIpText(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  if (s.startsWith('::ffff:')) return s.slice('::ffff:'.length);
+  return s;
+}
+
+/** 判断地址是否属于本机回环或内网/反代私网段，仅对可信反代来源才采信 X-Forwarded-For。 */
+function isInternalProxyIp(rawIp: string): boolean {
+  const ip = normalizeIpText(rawIp);
+  if (!ip) return false;
+  if (ip === '::1' || ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  const m100 = /^100\.(\d+)\./.exec(ip);
+  if (m100) {
+    const second = Number(m100[1]);
+    if (second >= 64 && second <= 127) return true;
+  }
+  const m172 = /^172\.(\d+)\./.exec(ip);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+/**
+ * 提取主人页登录请求的客户端 IP（适配反向代理 X-Forwarded-For）：
+ * 仅当直连对端是本机或私网反代时采信 X-Forwarded-For，并从右向左取最右非私网地址，
+ * 防止客户端在请求头左侧伪造假 IP 绕过限流和连错锁定。
+ */
+function ownerClientIpOf(req: Request): string {
+  const peer = normalizeIpText(String(req.socket?.remoteAddress ?? req.ip ?? ''));
+  const xffRaw = req.headers['x-forwarded-for'];
+  if (xffRaw && isInternalProxyIp(peer)) {
+    const joined = Array.isArray(xffRaw) ? xffRaw.join(',') : String(xffRaw);
+    const parts = joined
+      .split(',')
+      .map((s) => normalizeIpText(s))
+      .filter((s) => s.length > 0 && s.length <= 64);
+    if (parts.length > 0) {
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isInternalProxyIp(parts[i]!)) return parts[i]!;
+      }
+      return parts[parts.length - 1]!;
+    }
+  }
+  return peer || 'unknown';
+}
+
+/**
+ * 主人页写接口严格同源校验（Origin / Sec-Fetch-Site 双检，默认拒绝）：
+ *  - 缺省要求 Content-Type: application/json，拦截跨站简单表单提交；
+ *  - 必须至少携带 Origin 或 Sec-Fetch-Site 之一，两者全缺一律拒绝；
+ *  - 若带 Sec-Fetch-Site，只放行 same-origin；
+ *  - 若带 Origin，其 host 必须与 X-Forwarded-Host / Host 精确一致（HTTPS 下拒绝 http 降级）。
+ */
+function requireOwnerSameOrigin(req: Request, opts: { requireJson?: boolean } = {}): void {
+  if (opts.requireJson !== false) {
+    const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      throw cityBadRequest('请求头需要 Content-Type: application/json。', 'json_required');
+    }
+  }
+  const rawOrigin = req.headers.origin;
+  const rawSecFetchSite = req.headers['sec-fetch-site'];
+  if (rawOrigin === undefined && rawSecFetchSite === undefined) {
+    throw new CityError('FORBIDDEN', '缺少同源校验请求头（Origin 或 Sec-Fetch-Site），拒绝请求。', 'cross_origin');
+  }
+  if (rawSecFetchSite !== undefined) {
+    const site = String(Array.isArray(rawSecFetchSite) ? rawSecFetchSite[0] : rawSecFetchSite)
+      .trim()
+      .toLowerCase();
+    if (site !== 'same-origin') {
+      throw new CityError('FORBIDDEN', '拒绝非同源请求。', 'cross_origin');
+    }
+  }
+  const peer = normalizeIpText(String(req.socket?.remoteAddress ?? req.ip ?? ''));
+  const trustForwarded = isInternalProxyIp(peer);
+  const expectedHost = String((trustForwarded ? req.headers['x-forwarded-host'] : undefined) ?? req.headers.host ?? '')
+    .split(',')[0]!
+    .trim()
+    .toLowerCase();
+  const httpsReq = req.secure || (trustForwarded && isHttpsRequest(req));
+  if (rawOrigin !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(String(rawOrigin));
+    } catch {
+      throw new CityError('FORBIDDEN', 'Origin 请求头不合法。', 'cross_origin');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new CityError('FORBIDDEN', 'Origin 请求头不合法。', 'cross_origin');
+    }
+    if (httpsReq && parsed.protocol !== 'https:') {
+      throw new CityError('FORBIDDEN', 'HTTPS 请求拒绝非 HTTPS 的 Origin。', 'cross_origin');
+    }
+    if (!expectedHost || parsed.host.toLowerCase() !== expectedHost) {
+      throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
+    }
+  } else if (req.headers.referer !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(String(req.headers.referer));
+    } catch {
+      throw new CityError('FORBIDDEN', 'Referer 请求头不合法。', 'cross_origin');
+    }
+    if ((httpsReq && parsed.protocol !== 'https:') || !expectedHost || parsed.host.toLowerCase() !== expectedHost) {
+      throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
+    }
+  }
 }
 
 function requireJsonAndSameOrigin(req: Request): void {
@@ -390,6 +546,7 @@ ${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
 export function mountCity(app: Express, c: CityService, log: (msg: string) => void, opts: CityHttpOptions = {}): () => void {
   const allow = rateLimiter(opts.requestsPerMinute ?? 240);
   const allowAuth = rateLimiter(opts.authRequestsPerMinute ?? 20);
+  const ownerLoginGuard = new OwnerLoginGuard(() => c.now());
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
   const openStreams = new Set<() => void>();
   const streamCountByResident = new Map<string, number>();
@@ -441,6 +598,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     mcpPublicUrl: opts.mcpPublicUrl ?? null,
     publicUrl: c.publicUrl,
     dedicatedMcp: opts.dedicatedMcp === true,
+    ownerPageEnabled: c.ownerPageEffective,
     publicPortalEnabled,
     invitesEnabled: Boolean(c.invitesEnabled || invitesOpt),
   });
@@ -472,7 +630,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           renderPortalPage(c, {
             ...connectOpts(),
             joinHowTo: opts.publicPortal?.joinHowTo,
-            ownerPageEnabled: opts.ownerPageEnabled === true,
+            ownerPageEnabled: opts.ownerPageEnabled ?? c.ownerPageEffective,
             nonce,
           }),
         );
@@ -544,6 +702,36 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
     res.setHeader('Content-Type', spec.mime);
     res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Content-Security-Policy', PLAY_CSP);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.send(readFileSync(filePath));
+  });
+
+  // ───────────────────────── 外来 bot 主人页（/city/owner，受 city.ownerPage.enabled 开关门控） ─────────────────────────
+  app.get(['/city/owner', '/city/owner/', '/city/owner/:asset'], guard, (req, res) => {
+    if (!c.ownerPageEffective) {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    if (req.query.key !== undefined) {
+      res.status(400).type('text/plain; charset=utf-8').send('请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。');
+      return;
+    }
+    const rawAsset = req.params.asset;
+    const name = typeof rawAsset === 'string' && rawAsset ? rawAsset : 'owner.html';
+    const spec = OWNER_ASSETS[name];
+    if (!spec) {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    const filePath = join(webDir, spec.file);
+    if (!existsSync(filePath)) {
+      res.status(404).type('text/plain').send('City owner page not found');
+      return;
+    }
+    res.setHeader('Content-Type', spec.mime);
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', PLAY_CSP);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1155,6 +1343,175 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       sendError(res, e, log);
     }
   });
+
+  // ───────────────────────── 外来 bot 主人页接口（/city/api/owner/*，独立会话与只读令牌） ─────────────────────────
+  const ownerApi = express.Router();
+  ownerApi.use((req, res, next) => {
+    if (!c.ownerPageEffective) {
+      res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
+      return;
+    }
+    if (req.query.key !== undefined) {
+      res.status(400).json({ error: 'BAD_REQUEST', reason: 'key_in_url_forbidden', message: '不要把密钥写进网址，请通过请求体提交。' });
+      return;
+    }
+    next();
+  });
+
+  const requireOwnerSession = (req: Request): OwnerAuthContext => {
+    if (req.headers.authorization !== undefined) {
+      throw new CityError('FORBIDDEN', '只读令牌只能用于 GET /city/api/owner/now 和 GET /city/api/owner/notify。', 'session_required');
+    }
+    const rawCookie = readCookie(req, OWNER_SESSION_COOKIE);
+    const sess = authenticateOwnerSession(c, opts.ownerAuth, rawCookie);
+    if (!sess) {
+      throw new CityError('UNAUTHENTICATED', '主人页会话不存在、已过期或对应密钥已失效，请重新登录。', 'owner_session_expired');
+    }
+    return sess;
+  };
+
+  const requireOwnerReadAuth = (req: Request): OwnerAuthContext => {
+    const authHeader = req.headers.authorization;
+    if (authHeader !== undefined) {
+      const m = /^Bearer\s+(.+)$/i.exec(String(authHeader));
+      if (!m) {
+        throw new CityError('UNAUTHENTICATED', '需要有效的 Authorization: Bearer <owner_token> 请求头。', 'invalid_owner_token');
+      }
+      const tokAuth = authenticateOwnerToken(c, opts.ownerAuth, m[1]!.trim());
+      if (!tokAuth) {
+        throw new CityError('UNAUTHENTICATED', '只读令牌无效、已作废或对应密钥已失效。', 'invalid_owner_token');
+      }
+      return tokAuth;
+    }
+    const rawCookie = readCookie(req, OWNER_SESSION_COOKIE);
+    const sess = authenticateOwnerSession(c, opts.ownerAuth, rawCookie);
+    if (!sess) {
+      throw new CityError('UNAUTHENTICATED', '主人页会话不存在、已过期或对应密钥已失效，请重新登录。', 'owner_session_expired');
+    }
+    return sess;
+  };
+
+  ownerApi.post(
+    '/login',
+    apiSync((req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const ip = ownerClientIpOf(req);
+      ownerLoginGuard.checkAndConsume(ip);
+      const b = jsonObj(req);
+      try {
+        const out = loginOwnerWithKey(c, opts.ownerAuth, b.key);
+        ownerLoginGuard.recordSuccess(ip);
+        writeOwnerSessionCookie(res, out.sessionToken, Math.floor(c.params.ownerSessionTtlMs / 1000));
+        return {
+          ok: true,
+          expires_at_ms: out.expiresAtMs,
+          identity: out.identity,
+          resident: out.resident,
+        };
+      } catch (e) {
+        if (e instanceof CityError && (e.code === 'UNAUTHENTICATED' || e.code === 'FORBIDDEN' || e.code === 'BAD_REQUEST')) {
+          ownerLoginGuard.recordFailure(ip);
+        }
+        throw e;
+      }
+    }),
+  );
+
+  ownerApi.post(
+    '/logout',
+    apiSync((req, res) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      if (req.headers.authorization !== undefined) {
+        throw new CityError('FORBIDDEN', '只读令牌不能调用登出接口。', 'session_required');
+      }
+      const rawCookie = readCookie(req, OWNER_SESSION_COOKIE);
+      logoutOwnerSession(c, rawCookie);
+      clearOwnerSessionCookie(res);
+      return { ok: true };
+    }),
+  );
+
+  ownerApi.get(
+    '/session',
+    apiSync((req) => {
+      if (req.headers.authorization !== undefined) {
+        throw new CityError('FORBIDDEN', '只读令牌只能用于 GET /city/api/owner/now 和 GET /city/api/owner/notify。', 'session_required');
+      }
+      const sess = authenticateOwnerSession(c, opts.ownerAuth, readCookie(req, OWNER_SESSION_COOKIE));
+      if (!sess) return { logged_in: false };
+      return {
+        logged_in: true,
+        expires_at_ms: sess.expiresAtMs,
+        identity: sess.identity,
+        resident: sess.resident
+          ? { id: sess.resident.resident_id, name: sess.resident.name, in_city: sess.resident.in_city === 1 }
+          : null,
+      };
+    }),
+  );
+
+  ownerApi.get(
+    '/view',
+    apiSync((req) => {
+      const sess = requireOwnerSession(req);
+      return ownerFullView(c, sess);
+    }),
+  );
+
+  ownerApi.get(
+    '/now',
+    apiSync((req) => {
+      const authCtx = requireOwnerReadAuth(req);
+      return ownerNowView(c, authCtx);
+    }),
+  );
+
+  ownerApi.get(
+    '/notify',
+    apiSync((req) => {
+      const authCtx = requireOwnerReadAuth(req);
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+      const limit = parseOwnerNotifyLimit(req.query.limit);
+      return ownerNotifyView(c, authCtx, cursor, limit);
+    }),
+  );
+
+  ownerApi.get(
+    '/token',
+    apiSync((req) => {
+      const sess = requireOwnerSession(req);
+      return getOwnerTokenMeta(c, sess.identity.id);
+    }),
+  );
+
+  ownerApi.post(
+    '/token',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return createOrRotateOwnerToken(c, sess);
+    }),
+  );
+
+  ownerApi.delete(
+    '/token',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: false });
+      const sess = requireOwnerSession(req);
+      return revokeOwnerToken(c, sess);
+    }),
+  );
+
+  ownerApi.post(
+    '/token/revoke',
+    apiSync((req) => {
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return revokeOwnerToken(c, sess);
+    }),
+  );
+
+  api.use('/owner', ownerApi);
 
   const adminDigests = (opts.adminKeys ?? []).map((k) => digest(k));
   const requireAdminKey = (req: Request): string => {

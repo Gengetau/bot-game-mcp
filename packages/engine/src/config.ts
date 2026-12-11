@@ -279,7 +279,7 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
-      /** 主人页（/city/owner）开关；默认关，门户页与邀请码结果页据此决定是否展示 /city/owner 入口链接 */
+      /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页与邀请码结果页也不展示 /city/owner 入口链接 */
       ownerPage: z
         .object({
           enabled: z.boolean().default(false),

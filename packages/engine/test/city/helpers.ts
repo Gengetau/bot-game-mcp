@@ -59,6 +59,7 @@ export interface CityTestOpts {
   activities?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
+  ownerPage?: CityOptions['ownerPage'];
   invites?: CityOptions['invites'];
   house?: HouseMemberConfig[];
   fetchWeather?: CityOptions['fetchWeather'];
@@ -161,6 +162,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitWave1SkyportPier =
     opts.wave1?.skyportPier !== undefined ||
     (opts.params !== undefined && 'wave1SkyportPierEnabled' in opts.params);
+  const envOwnerPage =
+    process.env.BOTGAME_CITY_OWNER_PAGE === '1' || process.env.BOTGAME_CITY_OWNER_PAGE === 'true';
+  const hasExplicitOwnerPage =
+    opts.ownerPage !== undefined ||
+    (opts.params !== undefined && 'ownerPageEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -201,6 +207,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { wave1: opts.wave1 }
       : !hasExplicitWave1SkyportPier && envWave1SkyportPier
         ? { wave1: { skyportPier: { enabled: true } } }
+        : {}),
+    ...(opts.ownerPage
+      ? { ownerPage: opts.ownerPage }
+      : !hasExplicitOwnerPage && envOwnerPage
+        ? { ownerPage: { enabled: true } }
         : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
   });
