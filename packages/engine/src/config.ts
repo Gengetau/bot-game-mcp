@@ -196,6 +196,20 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
+      /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
+      publicPortal: z
+        .object({
+          enabled: z.boolean().default(false),
+          /** 门户页「怎么拿到密钥」说明（纯文本，渲染时转义；留空时使用默认文案） */
+          joinHowTo: z.string().max(1000).nullable().optional(),
+        })
+        .default({ enabled: false }),
+      /** 主人页（/city/owner）开关；默认关，门户页据此决定是否展示 /city/owner 入口链接 */
+      ownerPage: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -230,6 +244,8 @@ export const configSchema = z.object({
         houseDoor: { enabled: false },
       },
       wave1: { skyportPier: { enabled: false } },
+      publicPortal: { enabled: false },
+      ownerPage: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -288,7 +304,10 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING !== undefined ||
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
-    env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined
+    env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
+    env.BOTGAME_CITY_OWNER_PAGE !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -370,6 +389,25 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
           ...(raw.city.wave1?.skyportPier ?? {}),
           enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
         },
+      };
+    }
+    if (
+      env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined
+    ) {
+      raw.city.publicPortal = { ...(raw.city.publicPortal ?? {}) };
+      if (env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined) {
+        raw.city.publicPortal.enabled =
+          env.BOTGAME_CITY_PUBLIC_PORTAL === '1' || env.BOTGAME_CITY_PUBLIC_PORTAL === 'true';
+      }
+      if (env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined) {
+        raw.city.publicPortal.joinHowTo = env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO || null;
+      }
+    }
+    if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
+      raw.city.ownerPage = {
+        ...(raw.city.ownerPage ?? {}),
+        enabled: env.BOTGAME_CITY_OWNER_PAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE === 'true',
       };
     }
   }

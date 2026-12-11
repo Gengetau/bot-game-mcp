@@ -459,6 +459,8 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
         admissionList: config.city.allowedAgents !== undefined,
         mcpPublicUrl: config.city.mcpPublicUrl,
         dedicatedMcp: config.city.dedicatedMcp,
+        publicPortal: config.city.publicPortal,
+        ownerPageEnabled: config.city.ownerPage.enabled,
       })
     : () => undefined;
 
