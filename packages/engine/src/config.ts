@@ -219,6 +219,8 @@ export const configSchema = z.object({
         })
         .default({ enabled: false, menu: { enabled: false }, atTable: { enabled: false } }),
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
+      venue: z.object({ automaton: z.boolean().default(false) }).default({ automaton: false }),
+      buffs: z.boolean().default(false),
       capabilityRegistry: z
         .object({
           enabled: z.boolean().default(false),
@@ -309,6 +311,8 @@ export const configSchema = z.object({
       weather: true,
       takeout: { enabled: false },
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
+      venue: { automaton: false },
+      buffs: false,
       capabilityRegistry: { enabled: false },
       activities: { enabled: false },
       housing: {

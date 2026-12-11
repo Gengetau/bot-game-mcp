@@ -246,6 +246,12 @@ function buildMissedWakesLine(view: Record<string, unknown>): string | null {
   return `提醒：有 ${Math.floor(n)} 句话你没被叫醒，可用 world_query(what="history") 查看。`;
 }
 
+function buildBuffLines(view: Record<string, unknown>): string[] {
+  const kinds = new Set(asArr(view.buffs).map((x) => asRec(x)?.kind));
+  const labels = [kinds.has('refreshed') ? '神清气爽' : '', kinds.has('inspired') ? '灵感充盈' : ''].filter(Boolean);
+  return labels.length > 0 ? [`状态：${labels.join('、')}`] : [];
+}
+
 function buildActivityLines(view: Record<string, unknown>): string[] {
   const lines: string[] = [];
   const act = asRec(view.activity);
@@ -570,7 +576,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
-    coreLines.push(...buildActivityLines(view));
+    coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -609,7 +615,7 @@ export function renderSelfText(
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildResidenceLines(view));
-    coreLines.push(...buildActivityLines(view));
+    coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
     if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
@@ -704,7 +710,7 @@ export function renderSelfText(
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
-  coreLines.push(...buildActivityLines(view));
+  coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
   if (isPrivateRes) {
     const boxCount = asNum(here?.home_box_count) ?? asArr(here?.home_items).length;
@@ -750,6 +756,7 @@ export function renderSelfText(
   if (vt) {
     const todo = asRec(vt.todo);
     const prompt = sanitizeSingleLineText(todo?.prompt);
+    if (asRec(vt.automaton)?.is_automaton === true) coreLines.push('茶屋的木偶（规则陪练，不是居民）');
     coreLines.push(`牌桌中：${sanitizeSingleLineText(vt.game)}（${sanitizeSingleLineText(vt.status)}）${prompt ? ` · ${truncateChars(prompt, 40)}` : ''}`);
   }
 

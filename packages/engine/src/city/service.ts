@@ -73,6 +73,8 @@ export interface CityOptions {
   ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
+  venue?: { automaton?: boolean };
+  buffs?: boolean;
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
@@ -178,6 +180,8 @@ export class CityService {
   ownerDatesAtTableEnabled: boolean;
   readonly ownerDatesAtTableSchemaReady: boolean;
   readonly capabilityRegistryEnabled: boolean;
+  readonly venueAutomatonEnabled: boolean;
+  readonly buffsEnabled: boolean;
   readonly activitiesEnabled: boolean;
   readonly activitiesSchemaReady: boolean;
   readonly housingEnabled: boolean;
@@ -278,6 +282,8 @@ export class CityService {
     this.ownerDatesMenuEnabled = Boolean(opts.ownerDates?.menu?.enabled ?? this.params.ownerDatesMenuEnabled);
     this.ownerDatesAtTableEnabled = Boolean(opts.ownerDates?.atTable?.enabled ?? this.params.ownerDatesAtTableEnabled);
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
+    this.venueAutomatonEnabled = opts.venue?.automaton === true;
+    this.buffsEnabled = opts.buffs === true;
     this.activitiesEnabled = Boolean(opts.activities?.enabled ?? this.params.activitiesEnabled);
     this.housingEnabled = Boolean(opts.housing?.enabled ?? this.params.housingEnabled);
     this.housingHouseDoorEnabled = Boolean(opts.housing?.houseDoor?.enabled ?? this.params.housingHouseDoorEnabled);
