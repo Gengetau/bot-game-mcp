@@ -1046,8 +1046,8 @@ function query(
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
     if (!what) {
       const supported = c.housingEffective
-        ? 'public / residents / history / route / stamps / homes / chronicle / guide'
-        : 'public / residents / history / route / stamps / chronicle / guide';
+        ? `public / residents / history / route / stamps / homes${c.chronicleEffective ? ' / chronicle' : ''} / guide`
+        : `public / residents / history / route / stamps${c.chronicleEffective ? ' / chronicle' : ''} / guide`;
       throw new CityError('BAD_REQUEST', `world_query 需要提供 what（${supported}）。`, 'bad_query_what', {
         fix: '指定要查询的 what 类型，例如 what="public" 或 what="guide"。',
         example: { what: 'public' },
@@ -1055,7 +1055,7 @@ function query(
     }
     // 公开视图与分节指南谁都能看（小屋室友的 QQ 侧密钥与未进城 bot 也可以：只读）
     if (what === 'public') return publicCityView(c);
-    if (what === 'chronicle') return chronicleView(c, rawArgs.kind, rawArgs.date);
+    if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'homes' && c.housingEffective) {
       // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
       const district = parseOptionalString(rawArgs.district, 'district', 64, { what: 'homes', district: 'south-alley' }, 'bad_district');
@@ -1133,8 +1133,8 @@ function query(
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
     const supported = c.housingEffective
-      ? 'public / residents / history / route / stamps / homes / chronicle / guide'
-      : 'public / residents / history / route / stamps / chronicle / guide';
+      ? `public / residents / history / route / stamps / homes${c.chronicleEffective ? ' / chronicle' : ''} / guide`
+      : `public / residents / history / route / stamps${c.chronicleEffective ? ' / chronicle' : ''} / guide`;
     throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supported}。`, 'not_available', {
       fix: `把 what 改成 ${supported} 之一。`,
       example: { what: 'public' },
@@ -1409,17 +1409,18 @@ export function registerCityTools(
     'world_query',
     {
       title: '查城里的资料',
-      description: deps.city.housingEffective
+      description: (deps.city.housingEffective
         ? 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）；guide=分节城市指南与最近更新（可选 section）。'
-        : 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；guide=分节城市指南与最近更新（可选 section）。',
+        : 'public=公开的城市数据（不用进城也能看）；residents=此刻在公开地点的人；history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）；route=试算 from 到 to 的路线、耗时与票价（支持地点名）；stamps=本人车站印章帐明细；guide=分节城市指南与最近更新（可选 section）。') + (deps.city.chronicleEffective
+          ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
       inputSchema: {
         what: z
           .any()
           .optional()
           .describe(
             deps.city.housingEffective
-              ? '查询类型：public / residents / history / route / stamps / homes / chronicle / guide'
-              : '查询类型：public / residents / history / route / stamps / chronicle / guide',
+              ? `查询类型：public / residents / history / route / stamps / homes${deps.city.chronicleEffective ? ' / chronicle' : ''} / guide`
+              : `查询类型：public / residents / history / route / stamps${deps.city.chronicleEffective ? ' / chronicle' : ''} / guide`,
           ),
         world_id: z.any().optional().describe('世界编号（可省略，默认 city）'),
         before: z.any().optional().describe('history 翻页：上一页返回的 next（支持数字或数字字符串）'),
@@ -1428,8 +1429,10 @@ export function registerCityTools(
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
-        date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期'),
-        kind: z.any().optional().describe('chronicle：daily 或 weekly，默认 daily'),
+        ...(deps.city.chronicleEffective ? {
+          date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期'),
+          kind: z.any().optional().describe('chronicle：daily 或 weekly，默认 daily'),
+        } : {}),
         section: z.any().optional().describe('guide：可选章节编号，不传返回全部章节与最近更新'),
       },
       readOnly: true,

@@ -9,7 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
-import { writeChronicleNote } from './chronicle.js';
+import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -299,6 +299,7 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
       (x === 'update_profile' ||
@@ -2208,9 +2209,13 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
   type: 'chronicle_note',
   audience: 'both',
-  doc: { summary: '给今日发布的晴空日报写一条不超过 100 字的编者按。', example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' } },
+  enabled: (c) => c.chronicleEffective,
+  doc: docFor('chronicle_note', { summary: '给今日发布的晴空日报写一条不超过 100 字的编者按。', example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' } }),
   input: { parse: (raw) => ({ text: raw.text }) },
-  preflight: () => [],
+  preflight(c, who, input) {
+    const check = checkChronicleNote(c.city, who.resident_id, c.at, input ? { text: input.text } : undefined);
+    return check ? [blocker(check.reason, check.say, { code: check.code })] : [];
+  },
   execute: (c, who, input) => writeChronicleNote(c.city, who.resident_id, input.text, c.at),
 };
 
@@ -3258,7 +3263,7 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 33 个动作定义清单。 */
+/** 全量 34 个动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,

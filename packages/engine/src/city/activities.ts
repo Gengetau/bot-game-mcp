@@ -201,6 +201,7 @@ export function recordPlaceVisit(c: CityService, residentId: string, placeId: st
   if (!r) return false;
   const principal = c.db.get<{ provider: string }>('SELECT provider FROM principals WHERE principal_id = ?', r.principal_id);
   if (principal?.provider === OWNER_PROVIDER) return false;
+  // 编年史统计真实到访，与是否开启 V2.3 熟客和活动无关。
   chronicleFact(c, at, 'place', placeId);
   if (!c.activitiesEffective) return false;
   c.db.run(

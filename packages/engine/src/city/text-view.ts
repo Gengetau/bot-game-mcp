@@ -885,7 +885,7 @@ export function renderSelfText(
       welcomeLine: buildWelcomeLine(view),
       canLines,
       blockedLines: buildBlockedLines(view, placeId),
-      newsLines: asArr(asRec(here?.yesterday_news)?.lines).slice(0, 3).map((line) => "- " + sanitizeSingleLineText(line)),
+      newsLines: asArr(asRec(here?.yesterday_news)?.lines).slice(0, 3).map((line) => '- ' + sanitizeSingleLineText(line)),
       chatLines,
       ...(doorplateLines.length > 0 ? { doorplateLines } : {}),
       ...(doorNoteLines.length > 0 ? { doorNoteLines } : {}),

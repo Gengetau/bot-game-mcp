@@ -1538,12 +1538,15 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     return jsonObj(req);
   };
 
-  api.get('/chronicle', apiSync((req) => chronicleView(c, req.query.kind, req.query.date)));
-  // 接同一内容下架 URL；具体类型路由放在通用 :kind 路由之前。
-  api.post('/admin/content/chronicle_note/:id/hide', apiSync((req) => {
-    requireAdminKey(req);
-    return hideChronicleNote(c, String(req.params.id));
-  }));
+  if (c.chronicleEffective) {
+    api.get('/chronicle', apiSync((req) => chronicleView(c, req.query.kind, req.query.date)));
+    // 接同一内容下架 URL；具体类型路由放在通用 :kind 路由之前。
+    api.post('/admin/content/chronicle_note/:id/hide', apiSync((req) => {
+      requireAdminKey(req);
+      return hideChronicleNote(c, String(req.params.id));
+    }));
+
+  }
 
   // 反馈（feedback.ts）：列表、单条、开关。正文是别人写的内容，带 untrusted
   api.get(

@@ -93,6 +93,7 @@ export const cityParamsSchema = z.object({
   wave1SkyportPierEnabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
+  chronicleEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 邀请码自助换密钥及新居民 24 小时锁/日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */

@@ -856,6 +856,7 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
     case 'chronicle_note':
+      if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
@@ -884,6 +885,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     return true;

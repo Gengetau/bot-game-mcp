@@ -489,7 +489,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
     residential_districts?: RawPublicDistrict[];
   };
   const status = opts.status ?? portalStatusView(c);
-  const issue = chronicleView(c).issue;
+  const issue = c.chronicleEffective ? chronicleView(c).issue : null;
 
   const publicPlaceCount = publicPlaces(c.publicPlaceFilter()).length;
   const actionGroups = [...new Set(facts.actions.map((a) => a.group))];

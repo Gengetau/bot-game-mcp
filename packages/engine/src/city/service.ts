@@ -81,6 +81,8 @@ export interface CityOptions {
   wave1?: { skyportPier?: { enabled?: boolean } };
   /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
   ownerPage?: { enabled?: boolean };
+  /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
+  chronicle?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
 }
@@ -193,6 +195,7 @@ export class CityService {
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageSchemaReady: boolean;
+  readonly chronicleEffective: boolean;
   readonly invitesEnabled: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -323,6 +326,8 @@ export class CityService {
     this.ownerPageSchemaReady =
       this.db.userVersion() >= 14 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')") === 3;
+    this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -748,8 +753,9 @@ export class CityService {
       if (done >= limit) break;
       const now = this.now();
       const candidates = this.db.all<Row>(
-        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, priority, job_id LIMIT ?",
+        "SELECT job_id, dedupe_key, due_at, kind, payload, attempts FROM scheduled_jobs WHERE status = 'pending' AND due_at <= ? AND (? OR kind NOT IN ('chronicle_daily','chronicle_weekly')) ORDER BY due_at, priority, job_id LIMIT ?",
         now,
+        this.chronicleEffective ? 1 : 0,
         skipped.size + 1,
       );
       const job = candidates.find((j) => !skipped.has(j.job_id)) as CityJobRow | undefined;

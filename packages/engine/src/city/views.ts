@@ -774,7 +774,7 @@ export function sceneView(
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
-  const chronicle = !opts.dropChronicle && (p.type === "station" || p.type === "plaza")
+  const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
     familiarity && familiarity.visits >= REGULAR_VISIT_THRESHOLD
@@ -1302,7 +1302,7 @@ export function selfView(
       compactBlocked = true;
     } else if (!useCapRegistry && blockedCap > 2) {
       blockedCap = Math.max(2, blockedCap - 2);
-    } else if (!dropHereChronicle && (herePlaceObj?.type === "station" || herePlaceObj?.type === "plaza")) {
+    } else if (c.chronicleEffective && !dropHereChronicle && (herePlaceObj?.type === 'station' || herePlaceObj?.type === 'plaza')) {
       dropHereChronicle = true;
     } else if (exitCap > 8) {
       // 各片区扩充地点后出口较多，先收紧多余出口（保留各片区车站），再裁剪现场聊天与背包
