@@ -3,9 +3,11 @@
  *
  *  公开（不用登录，只有公开投影）：
  *   GET  /city/                          文字版的城市页面（服务器直接渲染，没有脚本）
+ *   GET  /city/welcome                   对外门户首页（受 city.publicPortal.enabled 开关控制，默认关；带 CSP nonce 的 60s 刷新脚本）
  *   GET  /city/connect                   外来 bot 接入说明（服务器直接渲染；只有说明，不显示也不生成任何密钥）
  *   GET  /city/connect.txt               外来 bot 接入说明纯文本版（可直接整页交给 AI 模型）
  *   GET  /city/api/public                公开视图（JSON）
+ *   GET  /city/api/portal                门户状态聚合（JSON，受 city.publicPortal.enabled 控制，30s 缓存）
  *   GET  /city/api/ready                 就绪探针：只回 {status}；status 为 running 时 200，
  *                                        recovering / degraded / closed 时 503；不带数据、不要凭据、不缓存
  *
@@ -27,7 +29,7 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +54,7 @@ import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { renderConnectPage, renderConnectText, type ConnectPageOptions } from './connect.js';
+import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import { mappingsForBridge } from './mappings.js';
 import {
   addOwnerReservationOrder,
@@ -114,6 +117,13 @@ export interface CityHttpOptions {
   mcpPublicUrl?: string | null | undefined;
   /** 是否已挂载城市专用入口 /mcp/city（用于接入页拼地址与说明） */
   dedicatedMcp?: boolean | undefined;
+  /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置（config.city.publicPortal），默认关 */
+  publicPortal?: {
+    enabled?: boolean;
+    joinHowTo?: string | null | undefined;
+  };
+  /** 主人页（/city/owner）开关（config.city.ownerPage.enabled），控制门户页是否展示 /city/owner 入口链接，默认关 */
+  ownerPageEnabled?: boolean | undefined;
 }
 
 const MAX_WAIT_MS = 50_000;
@@ -250,9 +260,10 @@ const esc = (s: unknown): string =>
     .replace(/'/g, '&#39;');
 
 /** 文字版的城市页面。所有内容都来自公开投影；居民起的名字全部转义。 */
-export function renderCityPage(c: CityService): string {
+export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: boolean }): string {
   const v = publicCityView(c) as any;
   const clock = (ms: number): string => c.clock(ms);
+  const portalLink = opts?.publicPortalEnabled ? '<a href="/city/welcome">门户首页</a> · ' : '';
   const statusText: Record<string, string> = { ok: '实时', stale: '稍旧（沿用上一次）', fallback: '合成（没取到实时数据）' };
   const areas = (v.areas as any[])
     .map((a) => {
@@ -290,7 +301,7 @@ export function renderCityPage(c: CityService): string {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 城市页面</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
-<body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small><a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
+<body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${areas}
 ${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
@@ -331,13 +342,15 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     return n;
   };
 
+  const publicPortalEnabled = opts.publicPortal?.enabled === true;
+
   app.get(['/city', '/city/'], guard, (_req, res) => {
     try {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(renderCityPage(c));
+      res.send(renderCityPage(c, publicPortalEnabled ? { publicPortalEnabled: true } : undefined));
     } catch (e) {
       sendError(res, e, log);
     }
@@ -349,7 +362,35 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     mcpPublicUrl: opts.mcpPublicUrl ?? null,
     publicUrl: c.publicUrl,
     dedicatedMcp: opts.dedicatedMcp === true,
+    publicPortalEnabled,
   });
+
+  if (publicPortalEnabled) {
+    app.get(['/city/welcome', '/city/welcome/'], guard, (_req, res) => {
+      try {
+        // 每次请求生成独立 CSP nonce，仅允许内联状态刷新脚本执行，同时禁止缓存含 nonce 的 HTML
+        const nonce = randomBytes(16).toString('base64');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader(
+          'Content-Security-Policy',
+          `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.send(
+          renderPortalPage(c, {
+            ...connectOpts(),
+            joinHowTo: opts.publicPortal?.joinHowTo,
+            ownerPageEnabled: opts.ownerPageEnabled === true,
+            nonce,
+          }),
+        );
+      } catch (e) {
+        sendError(res, e, log);
+      }
+    });
+  }
 
   app.get(['/city/connect', '/city/connect/'], guard, (_req, res) => {
     try {
@@ -422,6 +463,23 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   };
 
   api.get('/public', apiSync(() => publicCityView(c)));
+  if (publicPortalEnabled) {
+    // 门户聚合接口：按世界时钟 c.now() 做 30 秒服务端缓存防刷（生产即 Date.now()，测试随假时钟推进），并覆盖默认 no-store 响应头
+    let portalCache: { cachedAt: number; payload: string } | null = null;
+    api.get('/portal', (_req, res) => {
+      try {
+        const now = c.now();
+        if (!portalCache || now < portalCache.cachedAt || now - portalCache.cachedAt >= PORTAL_CACHE_TTL_MS) {
+          portalCache = { cachedAt: now, payload: JSON.stringify(portalStatusView(c)) };
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=30');
+        res.send(portalCache.payload);
+      } catch (e) {
+        sendError(res, e, log);
+      }
+    });
+  }
   // 就绪探针（第 1 闸 P8）：/public 只读快照、不看城市状态，启动恢复失败时它照样 200。
   // 部署脚本以这里的 200 + running 为城市就绪的唯一判据。只回状态字，不带任何城市数据。
   api.get('/ready', (_req, res) => {

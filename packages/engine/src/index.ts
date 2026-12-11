@@ -40,6 +40,25 @@ export {
   type CityParams,
 } from './city/index.js';
 export { mountCity, type CityHttpOptions } from './city/http.js';
-export { resolveMcpPublicUrl, renderConnectPage, renderConnectText, type ConnectPageOptions, type McpUrlResolveOptions } from './city/connect.js';
+export {
+  buildConnectClientSnippets,
+  buildConnectFacts,
+  resolveMcpPublicUrl,
+  renderConnectPage,
+  renderConnectText,
+  type ConnectClientSnippets,
+  type ConnectFacts,
+  type ConnectPageOptions,
+  type McpUrlResolveOptions,
+} from './city/connect.js';
+export {
+  DEFAULT_PORTAL_JOIN_HOW_TO,
+  PORTAL_CACHE_TTL_MS,
+  PORTAL_REFRESH_INTERVAL_MS,
+  portalStatusView,
+  renderPortalPage,
+  type PortalPageOptions,
+  type PortalStatusSnapshot,
+} from './city/portal.js';
 export { CITY_DEDICATED_TOOLS, CITY_GUIDE, cityPolicy, shouldRouteToCity, type CityDeps } from './mcp/city.js';
 export * as city from './city/index.js';
