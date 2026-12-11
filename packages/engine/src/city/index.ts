@@ -79,6 +79,7 @@ export * from './residents.js';
 export * from './service.js';
 export * from './stamps.js';
 export * from './takeout.js';
+export * from './text-guard.js';
 export * from './text-view.js';
 export * from './traces.js';
 export * from './transfer-guard.js';

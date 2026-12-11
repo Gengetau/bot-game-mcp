@@ -18,6 +18,7 @@ import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
 export interface CityPrincipal {
@@ -36,9 +37,11 @@ export interface CityWebSession {
   resident: CityResident | null;
 }
 
-/** 别人能看到的名片：只有编号、名字和公开简介。 */
-export function card(r: Pick<CityResident, 'resident_id' | 'name'> & { bio?: string }): { id: string; name: string; bio?: string } {
-  return { id: r.resident_id, name: r.name, ...(r.bio ? { bio: r.bio } : {}) };
+/** 别人能看到的名片：只有编号、名字和公开简介；名字与简介属于玩家自填内容，统一标 untrusted: true。 */
+export function card(
+  r: Pick<CityResident, 'resident_id' | 'name'> & { bio?: string },
+): { id: string; name: string; bio?: string; untrusted: true } {
+  return { id: r.resident_id, name: r.name, ...(r.bio ? { bio: r.bio } : {}), untrusted: true };
 }
 
 // 跨玩家昵称与简介在写入前统一剥离换行符及零宽/Bidi 控制符，防止纯文本视图定界符欺骗
@@ -46,6 +49,14 @@ const cleanName = (raw: unknown, max = 16): string =>
   sanitizeName(sanitizeSingleLineText(raw).replace(/\p{Cf}/gu, ''), max).trim();
 const cleanBio = (raw: unknown): string =>
   [...sanitizeSingleLineText(sanitizeUserText(String(raw ?? '')))].slice(0, 80).join('').trim();
+// 玩家侧写入 bio 时与 traces 复用同一套 INJECTION_RE 拦截，防止通过名片简介注入指令
+function validatePlayerBio(raw: unknown): string {
+  const single = sanitizeSingleLineText(sanitizeUserText(String(raw ?? '')));
+  if (single && hasPromptInjection(single)) {
+    throw cityBadRequest('简介包含不允许的符号或指令定界符。', 'forbidden_content');
+  }
+  return [...single].slice(0, 80).join('').trim();
+}
 const skeleton = (name: string): string => name.normalize('NFKC').toLowerCase();
 
 const RAW_CLIENT_ID_RE = /^[\w.-]{4,80}$/;
@@ -389,13 +400,14 @@ export function enterCity(
           example: { world_id: c.worldId, name: sample },
         });
       }
+      const bio = validatePlayerBio(input.bio);
       const id = c.id('res');
       c.db.run(
         'INSERT INTO residents(resident_id, principal_id, name, bio, origin, in_city, created_at, last_seen_at) VALUES (?,?,?,?,?,0,?,?)',
         id,
         principal.principal_id,
         name,
-        cleanBio(input.bio),
+        bio,
         expectedOrigin,
         now,
         now,
@@ -403,8 +415,11 @@ export function enterCity(
       ensurePurse(c, id);
       r = c.mustResident(id);
       created = true;
-    } else if (input.bio !== undefined && cleanBio(input.bio) !== r.bio) {
-      c.db.run('UPDATE residents SET bio = ?, revision = revision + 1 WHERE resident_id = ?', cleanBio(input.bio), r.resident_id);
+    } else if (input.bio !== undefined) {
+      const nextBio = validatePlayerBio(input.bio);
+      if (nextBio !== r.bio) {
+        c.db.run('UPDATE residents SET bio = ?, revision = revision + 1 WHERE resident_id = ?', nextBio, r.resident_id);
+      }
     }
     // 启动资金：每个主体只发一次（原因键永久唯一），之后没有任何持续收入
     const granted = ledger(c, `grant:first-entry:${principal.principal_id}`, 'grant', '进城启动资金', [[MINT, -c.params.firstEntryGrantYen], [purseOf(r.resident_id), c.params.firstEntryGrantYen]]);
@@ -617,6 +632,16 @@ export function preflightUpdateProfile(
       };
     }
   }
+  if (input.bio !== undefined) {
+    try {
+      validatePlayerBio(input.bio);
+    } catch (e) {
+      if (e instanceof CityError) {
+        return { code: e.code, reason: e.reason ?? 'forbidden_content', say: e.message };
+      }
+      throw e;
+    }
+  }
   return null;
 }
 
@@ -643,7 +668,7 @@ export function updateResidentProfile(c: CityService, r: CityResident, input: { 
       });
     }
   }
-  const nextBio = input.bio !== undefined ? cleanBio(input.bio) : r.bio;
+  const nextBio = input.bio !== undefined ? validatePlayerBio(input.bio) : r.bio;
   c.db.run('UPDATE residents SET name = ?, bio = ?, revision = revision + 1 WHERE resident_id = ?', nextName, nextBio, r.resident_id);
   return { id: r.resident_id, name: nextName, bio: nextBio };
 }

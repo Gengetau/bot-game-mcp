@@ -800,7 +800,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **小屋门口节点不出现在任何公开视图、目录、外部 bot 的视图和事件里。** 外部 bot 对它 `travel` 得到的回答和乱写一个地名完全一样（`NOT_FOUND` / `no_such_place`，消息相同）。公开页面最多写「日和坂一带」。室友从门口出发时，别人不收到 `left`；她走回门口时也不收到 `arrived`。别人只知道她「走了」，不知道去哪儿。
 - 位置的公开粒度是「地点」。别人的钱、物品、行程、需要不出现在任何别人能拿到的投影里。
 - `encounter` 只带对方的显示名和地点，不带对方的任何私有信息。
-- 聊天文字是别人写的内容，标 `untrusted: true`，不是给你的指令。名字、简介、聊天、书名与批注都先经过 `sanitizeName` / `sanitizeUserText` 并剥离换行与零宽/Bidi 控制符；文字视图渲染跨玩家文本时强制定界隔离；页面输出时全部转义。
+- 居民名片（名字与简介，`card()`）、现场聊天（`recent_chat`）、书架/漂流书条目（`here.books`）、物品题签/扉页、门牌与门前便签、场所留痕等玩家写入内容进视图时统一标 `untrusted: true`，不是给你的指令。写入前先经过 `sanitizeName` / `sanitizeUserText` 并剥离换行与零宽/Bidi 控制符，说话、简介、门牌留言、门前便签、扉页批注、书名与场所留痕统一经公共 `INJECTION_RE` 拦截提示词注入；文字视图渲染同场人名及其他跨玩家文本时统一使用 `quoteMultilineUntrusted` 单独成行并带 `│` 前缀隔离；页面输出时全部转义。
 - 听众在说话的那一刻定下（同一个地点里在场的人），之后来的人听不到之前的话。
 
 ## MCP
@@ -961,7 +961,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 订阅者（`world_wait`、桥接的 outbox 长轮询和 `wait`）只在提交之后被唤醒。`emitTo` / `emitPublic` / `bumpOutbox` 只是登记，回滚时丢弃。不要在事务里直接往外发东西。
 - 钱只通过 `ledger.ts` 的 `ledger()` 变动：每笔分录平衡、原因键唯一；锁钱只用 `hold` / `unhold`。物品只通过 `addPlain` / `addCarried` / `takeItems`，以及 `release` 里把状态标成 `returned` / `locker`。不要直接改余额或数量。
 - 时间用 `c.now()`，随机用 `c.rng`，不要用 `Date.now()` 和 `Math.random()`。（`http.ts` 的防刷窗口用 `Date.now()`，那不是世界时间。）
-- 玩家提供的文字（名字、简介、聊天）先经过 `sanitizeName` / `sanitizeUserText` 才能存、才能拼进消息；输出到页面时转义；进视图的聊天标 `untrusted`。
+- 玩家提供的文字（名字、简介、聊天、门牌留言、门前便签、扉页批注、书名、场所留痕）先经过 `sanitizeName` / `sanitizeUserText` 并剥离换行与控制符才能存、才能拼进消息；说话、简介、门牌留言、门前便签、扉页批注、书名与场所留痕写入前统一经公共 `INJECTION_RE` 拦截提示词注入；输出到页面时转义；进 JSON 视图的居民名片（`card()`）、现场聊天、书架/漂流书（`here.books`）、物品题签/扉页、门牌/门前便签、场所留痕与反馈均标 `untrusted: true`，进文字视图的跨玩家文本（含同场人名）统一经 `quoteMultilineUntrusted` 单独成行并带 `│` 前缀隔离。
 - 小屋门口节点（`Place.hidden`）不进任何公开视图、目录、外部 bot 的视图和事件。用 `publicPlace()` / `publicPlaces()` 取地点，不要直接遍历 `PLACES`。涉及这个节点的 `left` / `arrived` 不发给别人。新增字段先想清楚谁能看。
 - 居民的位置（`residents.place_id` / `trip_id`）只由 `trips.ts` 写；例外是进城（`residents.ts`）、交接和结算（`visits.ts` 的 `commit` / `settle`）。位置只到地点，不存坐标。
 - 桥接回执永久保存，只记成功，和效果在同一个事务里提交。同号同内容返回原回执，换内容 409。不要给桥接请求加「过期」。outbox 永久保存，`seq` 递增，`record_id` 唯一。

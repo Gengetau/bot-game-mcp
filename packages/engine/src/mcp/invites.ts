@@ -12,6 +12,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { BotGameConfig } from '../config.js';
+import { hasPromptInjection } from '../city/text-guard.js';
 import { GameError } from '../core/errors.js';
 import { sanitizeUserText } from '../core/text.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
@@ -743,6 +744,9 @@ export function validateInviteBio(raw: unknown): BioValidationResult {
   const bio = stripControlChars(raw);
   if ([...bio].length > 80) {
     return { ok: false, reason: 'bad_bio', message: '一句话简介最多 80 个字。' };
+  }
+  if (bio && hasPromptInjection(bio)) {
+    return { ok: false, reason: 'bad_bio', message: '简介包含不允许的符号或指令定界符。' };
   }
   return { ok: true, bio };
 }
