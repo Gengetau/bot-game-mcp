@@ -31,10 +31,10 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import type { CityInvitesConfig } from '../config.js';
+import { resolveInvitesFile, type CityInvitesConfig } from '../config.js';
 import type { Authenticator } from '../mcp/auth.js';
 import { InviteIpLimiter, InviteStore, validateInviteBio, validateInviteBotName } from '../mcp/invites.js';
 import { cityCommand, inspectSingleItem, requireActingVisit, resolvePendingOrder, visitAct } from './actions.js';
@@ -671,22 +671,16 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     opts.ownerAccounts?.maxDailyNewIdentities ?? opts.invites?.config.maxDailyRedemptions ?? 10;
   const ownerAccountInviteReservedNames =
     opts.ownerAccounts?.inviteReservedNames ?? opts.invites?.config.reservedNames;
-  // 历史兑换核销计数与「是否开放 /city/join 兑换入口（invitesOpt）」解耦：
-  // 即使关闭兑换开关或未注入活跃 inviteStore，仍只读读取已有当日（JST）历史核销记录，确保共享日配额跨开关连续。
-  const explicitInviteStore = opts.ownerAccounts?.inviteStore?.enabled
-    ? opts.ownerAccounts.inviteStore
-    : opts.invites?.store?.enabled
-      ? opts.invites.store
-      : (opts.ownerAccounts?.inviteStore ?? opts.invites?.store);
+  // 历史兑换核销计数与「是否开放 /city/join 兑换入口（invitesOpt）」解耦，但绝不把显式 null 当作缺省去猜旧文件：
+  //  - 调用方已传入 inviteStore（来自 ownerAccounts.inviteStore 或 invites.store，不论 invites.enabled 是否开启）时直接复用；
+  //    若显式传入已停用的 InviteStore(null)，同样直接尊重而不再回退猜文件；
+  //  - 仅在未传入 inviteStore 时与 createRuntime 共用 resolveInvitesFile：明确配置路径继续只读统计，未指定（undefined）才用统一默认，显式 null 返回 null。
+  const explicitInviteStore = opts.ownerAccounts?.inviteStore ?? opts.invites?.store;
   const fallbackInviteHistoryFile =
-    typeof ownerAccountAuth?.auth.invitesFile === 'string' && ownerAccountAuth.auth.invitesFile.trim()
-      ? ownerAccountAuth.auth.invitesFile
-      : typeof ownerAccountAuth?.auth.issuedKeysFile === 'string' && ownerAccountAuth.auth.issuedKeysFile.trim()
-        ? join(dirname(ownerAccountAuth.auth.issuedKeysFile), 'botgame-invites.json')
-        : null;
-  const ownerAccountInviteHistoryStore: InviteStore | undefined = explicitInviteStore?.enabled
-    ? explicitInviteStore
-    : fallbackInviteHistoryFile
+    explicitInviteStore === undefined ? resolveInvitesFile(ownerAccountAuth?.auth) : null;
+  const ownerAccountInviteHistoryStore: InviteStore | undefined =
+    explicitInviteStore ??
+    (fallbackInviteHistoryFile
       ? new InviteStore(
           fallbackInviteHistoryFile,
           {
@@ -699,7 +693,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           },
           () => c.now(),
         )
-      : explicitInviteStore;
+      : undefined);
   const countInviteRedemptionsToday = (at: number = c.now()): number =>
     ownerAccountInviteHistoryStore ? ownerAccountInviteHistoryStore.redeemedCountToday(at, c.params.timezone) : 0;
 

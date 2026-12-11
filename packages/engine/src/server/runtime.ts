@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BotGameConfig } from '../config.js';
-import { resolveAuth } from '../config.js';
+import { resolveAuth, resolveInvitesFile } from '../config.js';
 import { GameManager } from '../core/manager.js';
 import { CryptoRng, SeededRng } from '../core/rng.js';
 import { FileStateStore } from '../core/store.js';
@@ -103,7 +103,14 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
   }
   const resolvedAuth = resolveAuth(config);
   const auth = new Authenticator(resolvedAuth, manager, log);
-  const invites = new InviteStore(resolvedAuth.invitesFile, invitePolicyFromConfig(config), () => city?.now() ?? manager.now(), log);
+  // 仅在 auth.invitesFile 未指定时使用与 mountCity 统一的默认路径；
+  // 即使关闭 /city/join 入口仍保留明确配置的核销库供主人账号只读计数，显式 null 则保持停用不猜文件。
+  const invites = new InviteStore(
+    resolveInvitesFile(resolvedAuth),
+    invitePolicyFromConfig(config),
+    () => city?.now() ?? manager.now(),
+    log,
+  );
   manager.isKeyedAgent = (id) => auth.hasKeyFor(id);
   // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌
   if (city) {

@@ -43,7 +43,7 @@ import {
   revokeOwnerCredentialsForIdentity,
   type CityService,
 } from '../../src/city/index.js';
-import { configSchema } from '../../src/config.js';
+import { configSchema, resolveAuth, resolveInvitesFile } from '../../src/config.js';
 import { GameManager } from '../../src/core/manager.js';
 import { SeededRng } from '../../src/core/rng.js';
 import type { Identity } from '../../src/core/types.js';
@@ -817,13 +817,14 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     expect(thirdNextDay.status).toBe(201);
   });
 
-  it('关闭 /city/join 兑换开关后，/me 与 /bots 仍保留当日 JST 历史兑换计数且保持兑换入口 404 门控', async () => {
+  it('关闭 /city/join 兑换开关后，明确配置的核销库与未指定路径时的统一默认仍保留当日 JST 历史兑换计数且保持 404 门控', async () => {
     const dir = makeTmpDir('owner-accounts-shared-quota-');
     const dbPath = join(dir, 'city.db');
     const issuedKeysFile = join(dir, 'botgame-issued-keys.json');
-    const invitesFile = join(dir, 'botgame-invites.json');
+    // 使用自定义文件名（非 botgame-invites.json），确保验证读取的是明确配置的核销库而非猜默认名
+    const customInvitesFile = join(dir, 'custom-invites.json');
     const cfgOn = configSchema.parse({
-      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile, invitesFile },
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile, invitesFile: customInvitesFile },
       city: {
         enabled: true,
         dbFile: dbPath,
@@ -843,10 +844,10 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     });
     const mgr1 = new GameManager({ registry: createRegistry(), rng: new SeededRng('shared-quota-1') });
     const auth1 = new Authenticator(
-      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile },
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile: customInvitesFile },
       mgr1,
     );
-    const store1 = new InviteStore(invitesFile, invitePolicyFromConfig(cfgOn), t1.clock.now);
+    const store1 = new InviteStore(customInvitesFile, invitePolicyFromConfig(cfgOn), t1.clock.now);
     const batch = store1.create({ count: 2, days: 14 });
     const app1 = express();
     mountCity(app1, t1.c, () => undefined, {
@@ -893,18 +894,8 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
       t1.c.close();
     }
 
-    // 第二阶段：关闭兑换开关（invites.enabled=false，且即使调用方未注入可用 inviteStore / auth.invitesFile=null），
-    // 仍须保留当日 JST 已用的 2 个配额，同时保持 /city/join 与 /city/api/invite/redeem 404 门控
-    const cfgOff = configSchema.parse({
-      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile, invitesFile: null },
-      city: {
-        enabled: true,
-        dbFile: dbPath,
-        ownerPage: { enabled: true },
-        ownerAccounts: { enabled: true },
-        invites: { enabled: false, maxDailyRedemptions: 3 },
-      },
-    });
+    // 第二阶段：关闭兑换开关（invites.enabled=false）且未向 mountCity 注入 inviteStore，
+    // 但 auth.invitesFile 仍明确配置为 customInvitesFile：应继续读该核销库保留 2/3，同时保持 /city/join 与 redeem 404
     const t2 = makeCity({
       dbPath,
       at: T0 + 10 * MIN,
@@ -915,10 +906,9 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     cleanups.push(() => t2.c.close());
     const mgr2 = new GameManager({ registry: createRegistry(), rng: new SeededRng('shared-quota-2') });
     const auth2 = new Authenticator(
-      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile: null },
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile: customInvitesFile },
       mgr2,
     );
-    const disabledStore = new InviteStore(null, invitePolicyFromConfig(cfgOff), t2.clock.now);
     const app2 = express();
     mountCity(app2, t2.c, () => undefined, {
       bridgeKey: KEY_BRIDGE,
@@ -927,16 +917,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
       ownerPageEnabled: true,
       ownerAccounts: {
         auth: auth2,
-        inviteStore: disabledStore,
         maxDailyNewIdentities: 3,
-      },
-      invites: {
-        enabled: false,
-        store: disabledStore,
-        auth: auth2,
-        config: cfgOff.city.invites,
-        ownerPageEnabled: true,
-        ownerAccountsEnabled: true,
       },
       requestsPerMinute: 2000,
     });
@@ -1006,6 +987,298 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
       body: JSON.stringify({ name: '跨开关次日旅' }),
     });
     expect(botNextDay.status).toBe(201);
+
+    // 第三阶段：auth.invitesFile 未指定（undefined）时，mountCity 与 createRuntime 使用统一默认（issuedKeysFile 同目录 botgame-invites.json）
+    const defaultDir = makeTmpDir('owner-accounts-default-invites-');
+    const defaultDb = join(defaultDir, 'city.db');
+    const defaultKeysFile = join(defaultDir, 'botgame-keys.json');
+    const defaultInvitesFile = join(defaultDir, 'botgame-invites.json');
+    const cfgDefaultOff = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile: defaultKeysFile },
+      city: {
+        enabled: true,
+        dbFile: defaultDb,
+        ownerPage: { enabled: true },
+        ownerAccounts: { enabled: true },
+        invites: { enabled: false, maxDailyRedemptions: 2 },
+      },
+    });
+    // 预先在统一默认路径写入今天（真实系统时钟，用于 createRuntime 闭环）的 1 条核销记录
+    const rtNow = Date.now();
+    const defaultStoreSeed = new InviteStore(defaultInvitesFile, invitePolicyFromConfig(cfgDefaultOff), () => rtNow);
+    const seedBatch = defaultStoreSeed.create({ count: 1, days: 14 });
+    const seedRedeem = defaultStoreSeed.redeem(seedBatch.codes[0], () => ({
+      identityId: 'inv_default_seed_1',
+      identityName: '默认路径旧旅',
+      data: 'ok',
+      rollback: () => undefined,
+    }));
+    expect(seedRedeem.ok).toBe(true);
+
+    // createRuntime + startHttpServer 在 invites.enabled=false 且 invitesFile 未指定时继续读统一默认核销库
+    const rtDefault = createRuntime(cfgDefaultOff, () => undefined);
+    expect(rtDefault.invites.enabled).toBe(true);
+    expect(rtDefault.invites.path).toBe(defaultInvitesFile);
+    await rtDefault.city!.start();
+    const httpDefault: HttpHandle = await startHttpServer(rtDefault, () => undefined);
+    cleanups.push(async () => {
+      await httpDefault.close().catch(() => undefined);
+      rtDefault.close();
+    });
+    const baseDefault = new URL(httpDefault.url).origin;
+    const hdrDefault = { origin: baseDefault, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+    expect((await fetch(`${baseDefault}/city/join`)).status).toBe(404);
+    const regDef = await fetch(`${baseDefault}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: { ...hdrDefault, 'x-forwarded-for': '203.0.113.181' },
+      body: JSON.stringify({ username: 'default_path_u', password: 'DefaultPass#2026', confirm_password: 'DefaultPass#2026' }),
+    });
+    expect(regDef.status).toBe(201);
+    const cookieDef = extractCookiePair(regDef.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+    const meDef = await (await fetch(`${baseDefault}/city/api/owner/account/me`, { headers: { cookie: cookieDef } })).json() as any;
+    expect(meDef.quota.global_new_identities_today).toBe(1);
+    expect(meDef.quota.global_daily_new_identity_limit).toBe(2);
+
+    // 直接 mountCity 且不传 inviteStore、auth.invitesFile 未指定（undefined）时也走同一默认路径
+    const tDefaultDirect = makeCity({
+      dbPath: ':memory:',
+      at: rtNow,
+      ownerPage: { enabled: true },
+      ownerAccounts: { enabled: true },
+      invites: { enabled: false },
+    });
+    cleanups.push(() => tDefaultDirect.c.close());
+    const authDefaultDirect = new Authenticator(
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile: defaultKeysFile },
+      new GameManager({ registry: createRegistry(), rng: new SeededRng('default-direct') }),
+    );
+    const appDefDirect = express();
+    mountCity(appDefDirect, tDefaultDirect.c, () => undefined, {
+      bridgeKey: KEY_BRIDGE,
+      adminKeys: [KEY_ADMIN],
+      ownerAuth: authDefaultDirect,
+      ownerPageEnabled: true,
+      ownerAccounts: { auth: authDefaultDirect, maxDailyNewIdentities: 2 },
+      requestsPerMinute: 2000,
+    });
+    const srvDefDirect = await new Promise<Server>((resolve) => {
+      const s = appDefDirect.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    cleanups.push(async () => {
+      srvDefDirect.closeAllConnections();
+      await new Promise<void>((r) => srvDefDirect.close(() => r()));
+    });
+    const baseDefDirect = `http://127.0.0.1:${(srvDefDirect.address() as AddressInfo).port}`;
+    const regDefDirect = await fetch(`${baseDefDirect}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: {
+        origin: baseDefDirect,
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'x-forwarded-for': '203.0.113.182',
+      },
+      body: JSON.stringify({ username: 'default_dir_u', password: 'DefaultPass#2026', confirm_password: 'DefaultPass#2026' }),
+    });
+    expect(regDefDirect.status).toBe(201);
+    const cookieDefDirect = extractCookiePair(regDefDirect.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+    const meDefDirect = await (
+      await fetch(`${baseDefDirect}/city/api/owner/account/me`, { headers: { cookie: cookieDefDirect } })
+    ).json() as any;
+    expect(meDefDirect.quota.global_new_identities_today).toBe(1);
+  });
+
+  it('auth.invitesFile 显式 null 时绝不猜同目录旧文件：即使存在损坏或已满额的 botgame-invites.json，账号页与正常领用均不受影响', async () => {
+    // 统一路径解析口径断言：仅未指定（undefined）时走统一默认；显式 null / 空白不猜文件
+    expect(resolveInvitesFile({ issuedKeysFile: '/tmp/a/keys.json' })).toBe('/tmp/a/botgame-invites.json');
+    expect(resolveInvitesFile({ issuedKeysFile: '/tmp/a/keys.json', invitesFile: '/tmp/b/custom.json' })).toBe('/tmp/b/custom.json');
+    expect(resolveInvitesFile({ issuedKeysFile: '/tmp/a/keys.json', invitesFile: null })).toBeNull();
+    expect(resolveInvitesFile({ issuedKeysFile: '/tmp/a/keys.json', invitesFile: '   ' })).toBeNull();
+    expect(resolveInvitesFile({ issuedKeysFile: null })).toBeNull();
+    expect(
+      resolveAuth(configSchema.parse({ auth: { issuedKeysFile: '/tmp/a/keys.json', invitesFile: null } })).invitesFile,
+    ).toBeNull();
+
+    // 场景 A：同目录存在损坏的旧 botgame-invites.json（若错误回退去读会直接 fail-closed 500）
+    const corruptDir = makeTmpDir('owner-accounts-null-invites-corrupt-');
+    const corruptDb = join(corruptDir, 'city.db');
+    const corruptKeysFile = join(corruptDir, 'botgame-keys.json');
+    const corruptSiblingInvites = join(corruptDir, 'botgame-invites.json');
+    writeFileSync(corruptSiblingInvites, '{corrupt-legacy-invites-json', 'utf8');
+
+    // A1) createRuntime + startHttpServer（auth.invitesFile 显式 null）
+    const cfgNull = configSchema.parse({
+      host: '127.0.0.1',
+      port: 0,
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile: corruptKeysFile, invitesFile: null },
+      city: {
+        enabled: true,
+        dbFile: corruptDb,
+        ownerPage: { enabled: true },
+        ownerAccounts: { enabled: true },
+        invites: { enabled: false, maxDailyRedemptions: 3 },
+      },
+    });
+    const rtNull = createRuntime(cfgNull, () => undefined);
+    expect(rtNull.invites.enabled).toBe(false);
+    expect(rtNull.invites.path).toBeNull();
+    await rtNull.city!.start();
+    const httpNull: HttpHandle = await startHttpServer(rtNull, () => undefined);
+    cleanups.push(async () => {
+      await httpNull.close().catch(() => undefined);
+      rtNull.close();
+    });
+    const baseNull = new URL(httpNull.url).origin;
+    const hdrNull = { origin: baseNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+    const regRt = await fetch(`${baseNull}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: { ...hdrNull, 'x-forwarded-for': '203.0.113.190' },
+      body: JSON.stringify({ username: 'null_rt_owner', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
+    });
+    expect(regRt.status).toBe(201);
+    const cookieRt = extractCookiePair(regRt.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+
+    const meRtRes = await fetch(`${baseNull}/city/api/owner/account/me`, { headers: { cookie: cookieRt } });
+    expect(meRtRes.status).toBe(200);
+    expect(((await meRtRes.json()) as any).quota.global_new_identities_today).toBe(0);
+
+    const botRtRes = await fetch(`${baseNull}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: { ...hdrNull, cookie: cookieRt },
+      body: JSON.stringify({ name: '空配置旅人1' }),
+    });
+    expect(botRtRes.status).toBe(201);
+
+    // A2) 直接调用 mountCity 且不传 inviteStore，auth.invitesFile 显式 null
+    const tDirectNull = makeCity({
+      dbPath: ':memory:',
+      at: T0,
+      ownerPage: { enabled: true },
+      ownerAccounts: { enabled: true },
+      invites: { enabled: false },
+    });
+    cleanups.push(() => tDirectNull.c.close());
+    const authDirectNull = new Authenticator(
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile: corruptKeysFile, invitesFile: null },
+      new GameManager({ registry: createRegistry(), rng: new SeededRng('null-direct') }),
+    );
+    const appDirectNull = express();
+    mountCity(appDirectNull, tDirectNull.c, () => undefined, {
+      bridgeKey: KEY_BRIDGE,
+      adminKeys: [KEY_ADMIN],
+      ownerAuth: authDirectNull,
+      ownerPageEnabled: true,
+      ownerAccounts: { auth: authDirectNull, maxDailyNewIdentities: 3 },
+      requestsPerMinute: 2000,
+    });
+    const srvDirectNull = await new Promise<Server>((resolve) => {
+      const s = appDirectNull.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    cleanups.push(async () => {
+      srvDirectNull.closeAllConnections();
+      await new Promise<void>((r) => srvDirectNull.close(() => r()));
+    });
+    const baseDirectNull = `http://127.0.0.1:${(srvDirectNull.address() as AddressInfo).port}`;
+    const hdrDirectNull = { origin: baseDirectNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+    const regDirectNull = await fetch(`${baseDirectNull}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: { ...hdrDirectNull, 'x-forwarded-for': '203.0.113.191' },
+      body: JSON.stringify({ username: 'null_direct_u', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
+    });
+    expect(regDirectNull.status).toBe(201);
+    const cookieDirectNull = extractCookiePair(regDirectNull.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+    const meDirectNull = await fetch(`${baseDirectNull}/city/api/owner/account/me`, { headers: { cookie: cookieDirectNull } });
+    expect(meDirectNull.status).toBe(200);
+    expect(((await meDirectNull.json()) as any).quota.global_new_identities_today).toBe(0);
+    const botDirectNull = await fetch(`${baseDirectNull}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: { ...hdrDirectNull, cookie: cookieDirectNull },
+      body: JSON.stringify({ name: '空配置旅人2' }),
+    });
+    expect(botDirectNull.status).toBe(201);
+
+    // 场景 B：同目录存在含当日满额记录的旧 botgame-invites.json，但显式传入已停用的 InviteStore(null) 且 auth.invitesFile=null，
+    // 绝不猜读旧文件导致误触发 429
+    const staleDir = makeTmpDir('owner-accounts-null-invites-stale-');
+    const staleKeysFile = join(staleDir, 'botgame-keys.json');
+    const staleSiblingInvites = join(staleDir, 'botgame-invites.json');
+    const staleSeedCfg = configSchema.parse({
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile: staleKeysFile, invitesFile: staleSiblingInvites },
+      city: { enabled: true, invites: { enabled: true, maxDailyRedemptions: 2 } },
+    });
+    const staleStoreSeed = new InviteStore(staleSiblingInvites, invitePolicyFromConfig(staleSeedCfg), () => T0);
+    const staleBatch = staleStoreSeed.create({ count: 2, days: 14 });
+    for (let i = 0; i < 2; i++) {
+      const r = staleStoreSeed.redeem(staleBatch.codes[i], () => ({
+        identityId: `inv_stale_${i + 1}`,
+        identityName: `旧库旅${i + 1}`,
+        data: 'ok',
+        rollback: () => undefined,
+      }));
+      expect(r.ok).toBe(true);
+    }
+
+    const tStaleNull = makeCity({
+      dbPath: ':memory:',
+      at: T0 + 10 * MIN,
+      ownerPage: { enabled: true },
+      ownerAccounts: { enabled: true },
+      invites: { enabled: false },
+    });
+    cleanups.push(() => tStaleNull.c.close());
+    const authStaleNull = new Authenticator(
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile: staleKeysFile, invitesFile: null },
+      new GameManager({ registry: createRegistry(), rng: new SeededRng('null-stale') }),
+    );
+    const disabledStore = new InviteStore(null, invitePolicyFromConfig(staleSeedCfg), tStaleNull.clock.now);
+    const appStaleNull = express();
+    mountCity(appStaleNull, tStaleNull.c, () => undefined, {
+      bridgeKey: KEY_BRIDGE,
+      adminKeys: [KEY_ADMIN],
+      ownerAuth: authStaleNull,
+      ownerPageEnabled: true,
+      ownerAccounts: {
+        auth: authStaleNull,
+        inviteStore: disabledStore,
+        maxDailyNewIdentities: 2,
+      },
+      invites: {
+        enabled: false,
+        store: disabledStore,
+        auth: authStaleNull,
+        config: staleSeedCfg.city.invites,
+        ownerPageEnabled: true,
+        ownerAccountsEnabled: true,
+      },
+      requestsPerMinute: 2000,
+    });
+    const srvStaleNull = await new Promise<Server>((resolve) => {
+      const s = appStaleNull.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    cleanups.push(async () => {
+      srvStaleNull.closeAllConnections();
+      await new Promise<void>((r) => srvStaleNull.close(() => r()));
+    });
+    const baseStaleNull = `http://127.0.0.1:${(srvStaleNull.address() as AddressInfo).port}`;
+    const hdrStaleNull = { origin: baseStaleNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+    const regStaleNull = await fetch(`${baseStaleNull}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: { ...hdrStaleNull, 'x-forwarded-for': '203.0.113.192' },
+      body: JSON.stringify({ username: 'null_stale_u', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
+    });
+    expect(regStaleNull.status).toBe(201);
+    const cookieStaleNull = extractCookiePair(regStaleNull.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+    const meStaleNull = await (
+      await fetch(`${baseStaleNull}/city/api/owner/account/me`, { headers: { cookie: cookieStaleNull } })
+    ).json() as any;
+    expect(meStaleNull.quota.global_new_identities_today).toBe(0);
+    const botStaleNull = await fetch(`${baseStaleNull}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: { ...hdrStaleNull, cookie: cookieStaleNull },
+      body: JSON.stringify({ name: '不被旧库误拦旅' }),
+    });
+    expect(botStaleNull.status).toBe(201);
   });
 });
 
