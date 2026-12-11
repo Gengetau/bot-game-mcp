@@ -2,22 +2,28 @@ import { CityError, cityBadRequest, cityConflict } from './errors.js';
 import type { CityResident, CityService } from './service.js';
 
 /** MCP、网页与小屋代行都按当前居民检查；只读翻书不用解除禁言。 */
-export function assertResidentAction(c: CityService, resident: CityResident, action?: unknown): void {
+export function residentActionRestriction(c: CityService, resident: CityResident, action?: unknown): CityError | undefined {
   const { status, muted_until } = resident;
   if (status === 'banned' || status === 'suspended') {
-    throw new CityError('FORBIDDEN', status === 'banned' ? '该居民已被封禁。' : '该居民已被暂停。', `resident_${status}`);
+    return new CityError('FORBIDDEN', status === 'banned' ? '该居民已被封禁。' : '该居民已被暂停。', `resident_${status}`);
   }
   if (status !== 'muted') return;
-  if (muted_until !== null && muted_until <= c.now()) {
-    c.db.run("UPDATE residents SET status = 'active', muted_until = NULL WHERE resident_id = ?", resident.resident_id);
-    return;
-  }
+  if (muted_until !== null && muted_until <= c.now()) return;
   const a = action as Record<string, unknown> | undefined;
   if (a?.type === 'say' || a?.type === 'leave_trace' || a?.type === 'leave_note' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book') && a.note !== undefined)) {
-    throw new CityError('FORBIDDEN', '该居民正在禁言中。', 'resident_muted');
+    return new CityError('FORBIDDEN', '该居民正在禁言中。', 'resident_muted');
+  }
+}
+
+export function assertResidentAction(c: CityService, resident: CityResident, action?: unknown): void {
+  const issue = residentActionRestriction(c, resident, action);
+  if (issue) throw issue;
+  // 只读预检也识别到期禁言，实际提交时才清理状态。
+  if (resident.status === 'muted' && resident.muted_until !== null && resident.muted_until <= c.now()) {
+    c.db.run("UPDATE residents SET status = 'active', muted_until = NULL WHERE resident_id = ?", resident.resident_id);
   }
 }
 
@@ -142,4 +148,85 @@ export function projectModeratedEvent(c: CityService, data: Record<string, unkno
       !c.db.get('SELECT 1 FROM place_traces WHERE trace_id = ? AND length(body) = 0', trace.trace_id));
   }
   return data;
+}
+
+export function contentIsHidden(c: CityService, kind: string, id: unknown): boolean {
+  return c.moderationSchemaReady && typeof id === 'string' && c.db.get<{ operation: string }>(
+    'SELECT operation FROM content_moderation WHERE kind = ? AND target_id = ? ORDER BY seq DESC LIMIT 1',
+    kind, id,
+  )?.operation === 'hide';
+}
+
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown): value is Fields {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 匿名门牌及公开陈设不对访客返回身份。只在落库的回执中保留当时的内容 ID，搬家后仍可准确过滤。
+export function receiptContentRefs(c: CityService, result: Fields) {
+  if (result.target_kind !== 'residence' || !result.occupied || typeof result.home_id !== 'string') return {};
+  const owner = c.db.get<{ resident_id: string }>("SELECT resident_id FROM residences WHERE home_id = ? AND status = 'active'", result.home_id);
+  if (!owner) return {};
+  const displays = c.db.all<{ slot: number; item_id: string }>(
+    'SELECT slot, item_id FROM home_displays WHERE resident_id = ? AND is_public = 1', owner.resident_id,
+  );
+  return { _content_refs: { owner: owner.resident_id, displays: Object.fromEntries(displays.map(d => [d.slot, d.item_id])) } };
+}
+
+/** 只修改刚解析的回执副本。每次重放都按当前处置投影，原回执仍可在恢复后完整返回。 */
+export function projectReceiptContent(c: CityService, result: Fields, residentId?: string): Fields {
+  const refs = fields(result._content_refs) ? result._content_refs : {};
+  delete result._content_refs;
+  if (!c.moderationSchemaReady) return result;
+  if (fields(result.trace) && contentIsHidden(c, 'trace', result.trace.trace_id)) delete result.trace.body;
+  if (fields(result.note) && contentIsHidden(c, 'door_note', result.note.note_id)) delete result.note.body;
+  if (fields(result.profile) && contentIsHidden(c, 'bio', result.profile.id)) delete result.profile.bio;
+  if (fields(result.doorplate) && contentIsHidden(c, 'doorplate', residentId)) delete result.doorplate.note;
+  if (result.target_kind === 'residence' && result.doorplate_note) {
+    // 旧版匿名回执缺少住户 ID，只能比对历史下架原文。
+    const hidden = refs.owner ? contentIsHidden(c, 'doorplate', refs.owner) : c.db.get(
+      "SELECT 1 FROM content_moderation m WHERE kind = 'doorplate' AND snapshot = ? AND operation = 'hide' AND seq = (SELECT MAX(seq) FROM content_moderation WHERE kind = m.kind AND target_id = m.target_id)",
+      JSON.stringify(result.doorplate_note),
+    );
+    if (hidden) result.doorplate_note = '';
+  }
+  if (Array.isArray(result.public_displays)) {
+    for (const d of result.public_displays) {
+      if (!fields(d) || !d.title) continue;
+      const ids = refs.displays;
+      // 旧回执只包含最多 18 字的陈设书名，与当时的展示格式一致地匹配快照。
+      const hidden = fields(ids) ? contentIsHidden(c, 'book_title', ids[String(d.slot)]) : c.db.get(
+        `SELECT 1 FROM content_moderation m
+         WHERE kind = 'book_title' AND operation = 'hide'
+           AND seq = (SELECT MAX(seq) FROM content_moderation WHERE kind = m.kind AND target_id = m.target_id)
+           AND CASE WHEN length(json_extract(snapshot, '$.title')) > 18
+               THEN substr(json_extract(snapshot, '$.title'), 1, 17) || '…' ELSE json_extract(snapshot, '$.title') END = ?`,
+        String(d.title),
+      );
+      if (hidden) delete d.title;
+    }
+  }
+  function filterItem(value: unknown): void {
+    if (Array.isArray(value)) {
+      value.forEach(filterItem);
+    } else if (fields(value)) {
+      if (typeof value.item_id === 'string') {
+        const meta = fields(value.meta) ? value.meta : {};
+        if (contentIsHidden(c, 'book_title', value.item_id)) {
+          delete value.title;
+          delete meta.title;
+        }
+        if (contentIsHidden(c, 'flyleaf', value.item_id)) {
+          delete value.flyleaf_count;
+          delete meta.flyleaf_count;
+          delete meta.flyleaf;
+          delete meta.summary;
+        }
+      }
+      Object.values(value).forEach(filterItem);
+    }
+  }
+  filterItem(result);
+  return result;
 }

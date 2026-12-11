@@ -8,7 +8,7 @@
  * 引擎不替她算身体：吃了什么、走了多久只写成 body_effect 记录，由内核按自己的规则结算。
  * 引擎不主动调内核：内核需要知道的事都写进 bridge_outbox（带递增 seq），和对应的状态变化同一事务提交。
  */
-import { assertResidentAction, projectModeratedEvent } from './moderation.js';
+import { projectReceiptContent, receiptContentRefs, assertResidentAction, projectModeratedEvent } from './moderation.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sha256, stableStringify } from '../core/ids.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
@@ -1114,13 +1114,16 @@ export function withReceipt(
         throw cityConflict('这个请求号已经用于另一个不同的请求。', 'request_conflict');
       }
       c.metrics.replays++;
-      return { ...parseJson<BridgeReceipt>(existing.response as string, {} as BridgeReceipt), replayed: true as const };
+      const receipt = parseJson<BridgeReceipt>(existing.response as string, {} as BridgeReceipt);
+      if (op === 'act') projectReceiptContent(c, receipt.payload, visitById(c, visitId)?.resident_id);
+      return { ...receipt, replayed: true as const };
     }
     c.assertRunning();
     const receiptId = c.id('rcpt');
     const out = run(receiptId);
     const receipt: BridgeReceipt = { receipt_id: receiptId, request_id: requestId, visit_id: visitId, state: out.state, accepted_at_ms: c.now(), payload: out.payload };
-    c.db.run('INSERT INTO bridge_receipts(request_id, receipt_id, op, visit_id, payload_hash, state, accepted_at_ms, response) VALUES (?,?,?,?,?,?,?,?)', requestId, receipt.receipt_id, op, visitId, hash, out.state, receipt.accepted_at_ms, JSON.stringify(receipt));
+    const stored = op === 'act' ? { ...receipt, payload: { ...receipt.payload, ...receiptContentRefs(c, receipt.payload) } } : receipt;
+    c.db.run('INSERT INTO bridge_receipts(request_id, receipt_id, op, visit_id, payload_hash, state, accepted_at_ms, response) VALUES (?,?,?,?,?,?,?,?)', requestId, receipt.receipt_id, op, visitId, hash, out.state, receipt.accepted_at_ms, JSON.stringify(stored));
     return receipt;
   });
 }

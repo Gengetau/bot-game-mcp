@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { moderateResident, moderateContent } from '../../src/city/moderation.js';
 import { cityHeartbeat, touchPresence } from '../../src/city/residents.js';
+import { ownerFullView } from '../../src/city/owner-page.js';
 import { cityDirectory } from '../../src/city/views.js';
 import { KISSA, MIN, makeCity } from './helpers.js';
 import { addPlain } from '../../src/city/ledger.js';
@@ -31,11 +32,14 @@ it('禁言只拦写作，到期放行；暂停、封禁拦全部动作，只有�
 it('简介下架后名录即时隐藏，可恢复且保留两次操作的审计', () => {
   const t = makeCity();
   const b = t.bot('旅客');
-  b.act({ type: 'update_profile', bio: '测试简介' });
+  const profile = () => b.act({ type: 'update_profile', bio: '测试简介' }, 'retry-profile');
+  profile();
   moderateContent(t.c, 'bio', b.id, 'hide');
   expect(JSON.stringify(cityDirectory(t.c))).not.toContain('测试简介');
+  expect(JSON.stringify(profile())).not.toContain('测试简介');
   moderateContent(t.c, 'bio', b.id, 'restore');
   expect(JSON.stringify(cityDirectory(t.c))).toContain('测试简介');
+  expect(profile().profile.bio).toBe('测试简介');
   expect(t.c.db.scalar('SELECT COUNT(*) FROM content_moderation')).toBe(2);
   t.c.close();
 });
@@ -90,14 +94,21 @@ it('住户视图与门前查看遵守便签和门牌留言的下架状态', () =
   t.run(trip.ends_at_ms - t.clock.t + 1000);
   owner.act({ type: 'set_doorplate', note: '窗边有花' });
   visitor.go('ryokogai:south-alley');
-  const note = visitor.act({ type: 'leave_note', home: '201', text: '来看窗边的花' }).note;
+  const look = () => visitor.act({ type: 'look', home: '201' }, 'retry-door-look');
+  expect(look().doorplate_note).toBe('窗边有花');
+  const leaveNote = () => visitor.act({ type: 'leave_note', home: '201', text: '来看窗边的花' }, 'retry-door-note');
+  const note = leaveNote().note;
   moderateContent(t.c, 'door_note', note.note_id, 'hide');
   expect(JSON.stringify(owner.view())).not.toContain('来看窗边的花');
+  expect(JSON.stringify(leaveNote())).not.toContain('来看窗边的花');
   moderateContent(t.c, 'doorplate', owner.id, 'hide');
+  expect(look().doorplate_note).toBe('');
+  expect(look()).not.toHaveProperty('_content_refs');
   expect(visitor.act({ type: 'look', home: '201' }).doorplate_note).toBe('');
   moderateContent(t.c, 'door_note', note.note_id, 'restore');
   moderateContent(t.c, 'doorplate', owner.id, 'restore');
   expect(JSON.stringify(owner.view())).toContain('来看窗边的花');
+  expect(look().doorplate_note).toBe('窗边有花');
   expect(visitor.act({ type: 'look', home: '201' }).doorplate_note).toBe('窗边有花');
   t.c.close();
 });
@@ -113,5 +124,77 @@ it('暂停阻止续租，但保留系统到期离场', () => {
   expect(t.c.mustResident(b.id).present_until).toBe(until);
   t.run(until - t.clock.t + 1);
   expect(t.c.mustResident(b.id).in_city).toBe(0);
+  t.c.close();
+});
+
+it('暂停后仍能核对原购买回执，同号换动作仍冲突', () => {
+  const t = makeCity();
+  const k = t.kernel('nia');
+  k.depart({ yen: 1000, to: KISSA });
+  t.run(40 * MIN);
+  const buy = { type: 'buy', sku: 'coffee' };
+  const req = 'retry-purchase';
+  const original = k.act(buy, req);
+  addPlain(t.c, t.residentOf('nia'), 'paperback', 1, null, 'acquired');
+  const read = { type: 'read_item', item: 'paperback', title: '小路边的书架' };
+  const item = k.act(read, 'retry-house-book').payload.item as { item_id: string };
+  moderateContent(t.c, 'book_title', item.item_id, 'hide');
+  moderateResident(t.c, t.residentOf('nia'), 'suspend', null);
+  expect(JSON.stringify(k.act(read, 'retry-house-book'))).not.toContain(read.title);
+  expect(k.act(buy, req)).toEqual({ ...original, replayed: true });
+  expect(() => k.act({ type: 'say' }, req)).toThrow(/不同/);
+  t.c.close();
+});
+
+it('读者重放查看也遵守书名与扉页的下架及恢复', () => {
+  const t = makeCity();
+  const writer = t.bot('书主', { entry: 'ryokogai:station' });
+  const reader = t.bot('读者', { entry: 'ryokogai:station' });
+  addPlain(t.c, writer.id, 'paperback', 1, null, 'acquired');
+  const id = writer.act({ type: 'read_item', item: 'paperback', note: '末页短笺', title: '夏日封面' }).item.item_id;
+  writer.act({ type: 'drift_book', item_id: id });
+  const inspect = () => reader.act({ type: 'inspect_item', item_id: id }, 'retry-inspect');
+  const original = inspect();
+  moderateResident(t.c, reader.id, 'suspend', null);
+  for (const [kind, value] of [['flyleaf', '末页短笺'], ['book_title', '夏日封面']]) {
+    moderateContent(t.c, kind, id, 'hide');
+    expect(JSON.stringify(inspect())).not.toContain(value);
+    moderateContent(t.c, kind, id, 'restore');
+    expect(inspect()).toMatchObject(original);
+  }
+  t.c.close();
+});
+
+it('留痕下架同步到主人页动作摘要，恢复后重新展示并保留发布时间', () => {
+  const t = makeCity({ ownerPage: { enabled: true }, params: { tracesEnabled: true, eventRetentionMs: 60 * MIN } });
+  const b = t.bot('旅人');
+  b.go(KISSA);
+  const body = '夏天在这里读完了一本书';
+  const action = { type: 'leave_trace', text: body };
+  const trace = b.act(action, 'retry-trace').trace;
+  moderateContent(t.c, 'trace', trace.trace_id, 'hide');
+  const recent = () => JSON.stringify(ownerFullView(t.c, {
+    kind: 'session', tokenHash: 'sample', keyFingerprint: 'sample', identity: { id: 'sample', name: b.name },
+    principal: null, resident: t.c.mustResident(b.id),
+  }).recent_actions);
+  expect(recent()).not.toContain(body);
+  expect(JSON.stringify(b.act(action, 'retry-trace'))).not.toContain(body);
+  moderateContent(t.c, 'trace', trace.trace_id, 'restore');
+  expect(recent()).toContain(body);
+  moderateContent(t.c, 'trace', trace.trace_id, 'hide');
+  t.run(60 * MIN + 1);
+  moderateContent(t.c, 'trace', trace.trace_id, 'restore');
+  expect(b.view().here.traces).toContainEqual(expect.objectContaining({ body, created_at_ms: trace.created_at_ms }));
+  t.c.close();
+});
+
+it.each([true, false])('动作列表遵守处置，能力注册表开关 %s', enabled => {
+  const t = makeCity({ capabilityRegistry: { enabled } });
+  const b = t.bot('旅人');
+  moderateResident(t.c, b.id, 'mute', null);
+  expect(b.view().can).not.toContain('say');
+  moderateResident(t.c, b.id, 'suspend', null);
+  expect(b.view().can).toEqual([]);
+  expect(b.view().options ?? []).toEqual([]);
   t.c.close();
 });
