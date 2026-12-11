@@ -475,7 +475,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
             ...(g.originalPriceYen !== undefined ? { original_price_yen: g.originalPriceYen } : {}),
             ...(g.discountLabel ? { discount_label: g.discountLabel } : {}),
           })),
-          here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name })),
+          here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name, untrusted: true as const })),
         })),
     })),
     ...(c.housingEffective ? { residential_districts: publicResidentialSummary(c) } : {}),
@@ -524,8 +524,8 @@ export function publicCityView(c: CityService): Record<string, unknown> {
 }
 
 /** 城里此刻在公开地点的居民名录。 */
-export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; place: string }[] {
-  const out: { id: string; name: string; bio?: string; place: string }[] = [];
+export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; untrusted: true; place: string }[] {
+  const out: { id: string; name: string; bio?: string; untrusted: true; place: string }[] = [];
   for (const p of publicPlaces(c.publicPlaceFilter())) {
     for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
   }
@@ -649,7 +649,9 @@ export function sceneView(
       const canSee = canViewOwnerInRoom(c, placeId, viewer.resident_id);
       const allPeers = canSee ? c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id) : [];
       const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
-      const people = peerSlice.map((r) => (opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r)));
+      const people = peerSlice.map((r) =>
+        opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : card(r),
+      );
       const dateOrder = canSee
         ? projectPrivateRoomDateOrder(c, placeId, viewer.resident_id, opts.dateOrdersCap ?? 20)
         : null;
@@ -724,11 +726,13 @@ export function sceneView(
     ? cornerBooksAt(c, cornerMode, p.id, 5).map((b) => {
         const m = parseJson<Record<string, unknown> | null>(b.meta_json, null);
         const flyleafCount = Array.isArray(m?.flyleaf) ? m.flyleaf.length : 0;
+        // 书名由玩家自定，进 JSON 视图时与扉页/聊天一致统一标 untrusted: true
         return {
           item_id: b.item_id,
           ...(typeof m?.title === 'string' && m.title ? { title: m.title } : {}),
           ...(cornerMode === 'shelf' ? { price_yen: Number(b.shelf_price_yen ?? BOOK_SHELF_RESALE_YEN) } : {}),
           flyleaf_count: flyleafCount,
+          untrusted: true as const,
         };
       })
     : [];
@@ -736,7 +740,8 @@ export function sceneView(
   const allPeers = c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id);
   const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
   const people = peerSlice.map((r) => {
-    const base = opts.compactPeople ? { id: r.resident_id, name: r.name } : card(r);
+    // 即使在紧预算 compactPeople 模式下仍保留 untrusted: true，避免玩家自定昵称丢失不可信标记
+    const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : card(r);
     if (!c.activitiesEffective) return base;
     const focus = projectFocusForScenePerson(c, r, opts.compactPeople === true);
     return focus ? { ...base, ...focus } : base;

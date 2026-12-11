@@ -95,6 +95,7 @@ import {
   addPurchasedInstances,
   annotatePaperback,
   claimLockerDeposit,
+  cleanBookTitleInput,
   cleanFlyleafInput,
   cornerBooksAt,
   createLockerDeposit,
@@ -119,6 +120,7 @@ import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
+import { hasPromptInjection } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { canLeaveTraceForViewer, doLeaveTrace, preflightLeaveTrace } from './traces.js';
 import {
@@ -1081,6 +1083,9 @@ const sayDef: ActionDef<SayInput> = {
       if ([...text].length > c.city.params.chatMaxChars) {
         return [blocker('text_too_long', `一句话最多 ${c.city.params.chatMaxChars} 个字。`, { code: 'BAD_REQUEST' })];
       }
+      if (hasPromptInjection(text)) {
+        return [blocker('forbidden_content', '发言内容包含不允许的符号或指令定界符。', { code: 'BAD_REQUEST' })];
+      }
     }
     const rate = readOnlyRateCheck(c.city, c.subject, 'chat', c.city.params.chatPerMinute, 60_000, c.at, 'chat', '说话太密了，歇一会儿再说。');
     if (rate) return [rate];
@@ -1572,17 +1577,12 @@ const readItemDef: ActionDef<ReadItemInput> = {
     }
     try {
       cleanFlyleafInput(input.rawNote);
+      if (input.rawTitle !== undefined) cleanBookTitleInput(input.rawTitle);
     } catch (e) {
       if (e instanceof CityError) {
         return [blocker(e.reason ?? 'bad_note', e.message, { code: e.code })];
       }
       throw e;
-    }
-    if (typeof input.rawTitle === 'string') {
-      const cleanTitle = sanitizeSingleLineText(sanitizeUserText(input.rawTitle));
-      if ([...cleanTitle].length > 40) {
-        return [blocker('text_too_long', '书名最多 40 个字。', { code: 'BAD_REQUEST' })];
-      }
     }
     return [];
   },

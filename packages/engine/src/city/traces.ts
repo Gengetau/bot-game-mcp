@@ -14,6 +14,7 @@ import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
+import { INJECTION_RE } from './text-guard.js';
 import type { VisitRow } from './visits.js';
 import { allWeather, eventsToday } from './weather.js';
 
@@ -89,7 +90,6 @@ export function canLeaveTraceForViewer(c: CityService, viewer: Pick<CityResident
 const RAW_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/u;
 const ZERO_WIDTH_OR_BIDI_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/u;
 const FORBIDDEN_SYMBOLS_RE = /[<>@＠]|\[CQ:|\{@/i;
-const INJECTION_RE = /(?:^|\b)(?:system|developer|assistant|user)\s*:|<\||\|>|\[\/?inst\]|<<sys>>|###\s*instruction|ignore\s+previous\s+instructions|忽略之前的指令|无视上述指令/i;
 const URL_OR_DOMAIN_RE = /https?:\/\/|www\.|[a-z0-9-]+\.(?:com|net|org|jp|cn|io|me|dev|app)(?:[^a-z0-9]|$)/i;
 
 const CN_DIGIT_MAP: Record<string, string> = {
