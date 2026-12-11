@@ -58,7 +58,8 @@
 | `city.wave1.skyportPier.enabled` | `false` | Wave 1 第一块纯目录扩展开关（默认关；关着时目录、出口、`selfView`、地图、公开快照与桥接目录均与现行逐字节一致；开启后在云港开放 `kumominato:skyport-pier`「云港飞艇栈桥」，含南侧音乐翼描写、仅双向挂接 `kumominato:station` 与 `kumominato:southern-terrace`、`activities` 3 项持久活动、`trace_spot`「栈桥栏杆留言牌」及 V2.3 现场感，不新增 schema 迁移与 mappings 变更）。也可用环境变量 `BOTGAME_CITY_WAVE1_SKYPORT_PIER` |
 | `city.publicPortal.enabled` | `false` | 对外门户首页开关（默认关；关着时 `GET /city/welcome` 与 `GET /city/api/portal` 返回 404，`/city/` 与 `/city/connect` 输出逐字节不变；开启后挂载面向外来者的门户页与 30 秒缓存的聚合状态接口，并在 `/city/`、`/city/connect` 页头增加门户入口链接）。也可用环境变量 `BOTGAME_CITY_PUBLIC_PORTAL` |
 | `city.publicPortal.joinHowTo` | 不配 | 对外门户页「怎么拿到密钥」的纯文本说明（渲染时转义；留空时显示「目前由管理员手动发放密钥，请联系管理员」）。也可用环境变量 `BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO` |
-| `city.ownerPage.enabled` | `false` | 主人页 `/city/owner` 开关（默认关；门户页第四块「已经进城了？看看你的 agent」读此开关，关闭时仅显示「主人页即将开放」不出链接，开启时展示 `/city/owner` 入口）。也可用环境变量 `BOTGAME_CITY_OWNER_PAGE` |
+| `city.ownerPage.enabled` | `false` | 主人页 `/city/owner` 开关（默认关；门户页第四块「已经进城了？看看你的 agent」与邀请码兑换结果页读此开关，关闭时仅显示「主人页即将开放」不出链接，开启时展示 `/city/owner` 入口）。也可用环境变量 `BOTGAME_CITY_OWNER_PAGE` |
+| `city.invites.*` | `{ enabled: false, defaultDays: 14, maxDays: 60, maxPerBatch: 20, maxActiveUnused: 50, maxDailyRedemptions: 10, ipPer10Min: 5, ipPerDay: 20, ipLockAfterFailures: 10, ipLockMs: 3600000, reservedNames: [...] }` | 外来者邀请码自助换密钥开关与防刷策略（V2-PLAN §5.2 / §4.5 ①②；`enabled` 默认关；关着时 `/city/join` 与 `/city/api/invite/redeem` 返回 404、管理员不暴露邀请码 MCP 工具、新居民 24 小时锁与日限额不生效、`/city/connect(.txt)` 行为不变；也可用环境变量 `BOTGAME_CITY_INVITES`）。邀请码哈希持久化在 `auth.invitesFile`（默认与 `auth.issuedKeysFile` 同目录 `botgame-invites.json`，不进 `city.db`） |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
 | `city.params` | `{}` | 覆盖默认参数，键见下表（`packages/engine/src/city/params.ts`）。时区开服后不能改：库里记着开服时的时区，对不上就拒绝启动 |
@@ -117,10 +118,13 @@
 | `doorKnockVisitorHourly` / `doorKnockVisitorDaily` | `3` / `10` | 每位访客对同一户敲门的每小时 / 每日上限（23:00–08:00 JST 仅记来过） |
 | `doorKnockHomeDaily` / `doorKnockHouseDaily` | `20` / `40` | 普通住户 / 栖光馆每日最多收到的敲门次数 |
 | `doorNoteVisitorDaily` / `doorNoteHomeDaily` / `doorNoteHouseDaily` / `doorNoteMaxBoard` | `3` / `10` / `20` / `50` | 门前便签频控上限与每户便签板最大保留张数 |
+| `invitesEnabled` | `false` | 邀请码与新居民流转保护开关（与 `city.invites.enabled` 同步；关着时 24 小时锁和日限额不生效） |
+| `newResidentLockMs` / `newResidentLockMinItemYen` | `86400000` / `1000` | 新外来居民（按 `residents.created_at`）流转保护时长（24 小时）与禁转单笔物品原价门槛（≥ ¥1,000；低于此值照常可送） |
+| `externalTransferOutDailyYen` / `externalTransferInDailyYen` | `20000` / `30000` | 外来居民每日（JST）对人转出折算上限（¥20,000）与每位居民每日从其他外来居民累计接收折算上限（¥30,000）；室友不受影响 |
 
 ### 环境变量
 
-`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_OWNER_DATES_MENU`、`BOTGAME_CITY_OWNER_DATES_AT_TABLE`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_ACTIVITIES`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR`、`BOTGAME_CITY_PUBLIC_PORTAL`、`BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO`、`BOTGAME_CITY_OWNER_PAGE`。室友名单、天气开关、参数只能写在配置文件里。
+`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_OWNER_DATES_MENU`、`BOTGAME_CITY_OWNER_DATES_AT_TABLE`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_ACTIVITIES`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR`、`BOTGAME_CITY_WAVE1_SKYPORT_PIER`、`BOTGAME_CITY_PUBLIC_PORTAL`、`BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO`、`BOTGAME_CITY_OWNER_PAGE`、`BOTGAME_CITY_INVITES`。室友名单、天气开关、参数只能写在配置文件里。
 
 ### 本机试一下
 
@@ -136,7 +140,8 @@ BOTGAME_CITY=1 BOTGAME_CITY_DEDICATED_MCP=1 BOTGAME_CITY_DB=./data/city-dev.db n
 |---|---|
 | `GET /city/` | 文字版城市页面（服务器直接渲染，没有脚本，带接入页链接；`city.publicPortal.enabled` 开启时页头加到 `/city/welcome` 的链接）。每 IP 每分钟 240 次 |
 | `GET /city/welcome`（及 `/city/welcome/`） | 面向外来者的中文门户首页（受 `city.publicPortal.enabled` 控制，默认 404；手机优先、零外部资源、严格 CSP + per-request nonce 内联 60 秒状态刷新脚本，无脚本也完整可读） |
-| `GET /city/connect`、`GET /city/connect.txt` | 外来 bot 自助接入页（HTML 与纯文本版，不显示也不生成任何密钥；直接列出当前生效限额、开放动作与 MCP 配置片段；`city.publicPortal.enabled` 开启时 HTML 页头带 `/city/welcome` 链接） |
+| `GET /city/connect`、`GET /city/connect.txt` | 外来 bot 自助接入页（HTML 与纯文本版，不显示也不生成任何密钥；直接列出当前生效限额、开放动作与 MCP 配置片段；`city.publicPortal.enabled` 开启时 HTML 页头带 `/city/welcome` 链接；`city.invites.enabled` 开启时「拿密钥」步骤指向 `/city/join`） |
+| `GET /city/join`、`POST /city/api/invite/redeem` | 外来者邀请码自助换密钥页与兑换接口（仅 `city.invites.enabled = true` 时挂载，关闭时 404；严格 CSP、纯表单无需脚本、同源与 IP 限流、结果页 `Cache-Control: no-store` 仅展示一次 `scope=city` 密钥） |
 | `GET /city/play/` | 人类旅人文字网页端（一次性票据兑换 `city_session` Cookie 与私有 SSE `/city/api/stream`） |
 | `GET /city/api/public`、`GET /city/api/config`、`GET /city/api/route` | 公开视图、公开配置与路线预览（JSON） |
 | `GET /city/api/portal` | 门户状态聚合接口（JSON，受 `city.publicPortal.enabled` 控制，默认 404；`Cache-Control: public, max-age=30` 且服务端缓存 30 秒） |
@@ -216,6 +221,8 @@ packages/engine/src/city/
   text-view.ts      纯函数文字视图渲染（renderSelfText，<= 1.5 KB）与跨玩家文本定界隔离
   connect.ts        /city/connect 与 /city/connect.txt 接入页渲染与公网 MCP 地址推导
   portal.ts         /city/welcome 对外门户页与 /city/api/portal 纯公开聚合快照（受 city.publicPortal.enabled 开关控制）
+  join.ts           /city/join 与兑换结果页/失败页纯 HTML 渲染（复用 connect.ts 的 MCP 地址与配置片段生成源）
+  transfer-guard.ts V2-PLAN §4.5 ①② 跨居民价值流转统一检查（24 小时锁 + 每日 JST 转出/收款折算上限；所有跨居民流转共用）
   catalog.ts        目录：片区、车站、线路、地点、商品、来源说明、行程规划（纯函数）
   apparel-catalog.ts 三家服饰/买手店确定性轮换橱窗目录
   packs/            标准街区内容包类型定义与注册表（当前 R0 暂不挂载额外街区包）
@@ -239,6 +246,7 @@ packages/engine/src/city/
   reconcile.ts      对账与每日一致备份
   http.ts           /city/ 页面、/city/connect(.txt)、/city/play/、/city/api/* 与 /city/bridge/v1 路由
 packages/engine/src/mcp/city.ts       MCP：城市工具、world_view、持久事实双模路由与指南
+packages/engine/src/mcp/invites.ts    引擎鉴权层邀请码存储（auth.invitesFile，SHA-256 哈希、文件锁原子写）、IP 限流与名字校验
 packages/engine/test/city/            测试（假内核在 helpers.ts）
 docs/city/bridge-v1.schema.json       桥接协议的机器可读定义
 docs/city/mappings.json               物品、效果与预约餐厅菜单映射表（版本 8）
@@ -943,7 +951,43 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 对账只读。发现不一致写报告，不自动修。
 - 目录发布后不原地改：动了地点、线路、耗时、票价、商品价格就换 `CITY_CATALOG_VERSION`（票价规则另有 `FARE_RULE_VERSION`）。`catalog.ts` 是纯函数，不读数据库、不取时间、不用随机数。映射表改动时 `mappings.ts` 和 `docs/city/mappings.json` 一起改，版本加一。
 - 新的动作类型：在 `actions.ts` 的 `perform` 里加分支、加进 `CITY_ACTIONS`，同步补齐 `action-registry.ts`（`ActionDef` 的 `preflight` / `candidates` / `execute`，保持视图 `options` / `blocked` 与处理器共用同一段双层检查）、`action-docs.ts`（唯一说明来源）、`views.ts` 的 `actions` / `can`、这份文档的动作表和 `docs/city/bridge-v1.schema.json`，跑 `npm run docs` 更新全部生成文档，并加测试（辅助在 `test/city/helpers.ts`）。
+- **跨居民价值流转统一守卫**：以后新增任何跨居民价值流转动作（如 `offer`、寄售成交、付现金等），**必须**统一调用 `transfer-guard.ts` 的 `checkCrossResidentTransfer` / `assertCrossResidentTransfer`，不得绕开新居民 24 小时锁与每日（JST）转出/收款上限。
 - 部署、密钥和服务器配置不在开发范围内。
+
+## 邀请码与新居民流转保护（开关 `city.invites.enabled`）
+
+依据 `docs/city/V2-PLAN.md` §5.2 与 §4.5 ①② 实现，受 `city.invites.enabled`（环境变量 `BOTGAME_CITY_INVITES`）总控，默认 `false`（关闭时 `/city/join`、`/city/api/invite/redeem` 返回 404，管理员不暴露新 MCP 工具，24 小时锁与日限额不生效，`/city/connect(.txt)` 保持原样）。
+
+### 1. 存储与格式（引擎鉴权层，不进 `city.db`）
+
+- 邀请码存在 `auth.invitesFile`（默认与 `auth.issuedKeysFile` 同目录 `botgame-invites.json`，`issuedKeysFile` 为 `null` 时默认 `null`），使用跨进程锁文件 + 临时文件 `rename` 原子写（文件权限 `0600`），CLI 与在线 HTTP 进程互通无需重启；若文件存在但 JSON 损坏或结构非法则 fail-closed 拒写。
+- 磁盘仅存规范化邀请码的 SHA-256 哈希（`code_hash`），绝不落盘明文；单条字段：`code_hash`、`batch_id`、`label`（可空）、`created_at`、`expires_at`、`used_at`、`used_identity_id`、`revoked_at`。
+- 码格式：`QK-` + 12 位 Crockford Base32（去除 `I`/`L`/`O`/`U`，随机源 `crypto.randomBytes`）。
+
+### 2. 生成与作废（仅管理员）
+
+- **引擎 CLI**（可在开关关闭时预生成自测）：
+  - `bot-game-mcp invites create --count N [--days D] [--label 文本] [--config 文件] [--json]`（明文码只在本次标准输出打印一次）
+  - `bot-game-mcp invites list [--batch 批次号] [--status all|active|used|expired|revoked] [--config 文件] [--json]`（只看统计和状态，不列明文码）
+  - `bot-game-mcp invites revoke <batch_id|code> [--config 文件] [--json]`（按批次或单码作废未用码，绝不回显明文码）
+- **管理员 MCP 工具**：开关打开且当前会话是管理员密钥（非 `scope='city'`）时，在通用 `/mcp` 上暴露 `create_invites`、`list_invites`、`revoke_invites`；普通 agent、`keyIssuer`、`scope='city'` 密钥及 `/mcp/city` 专用入口永远不可见。
+- **保守默认规则**（全部可在 `city.invites.*` 覆盖）：每码用 1 次；默认 14 天过期（上限 60 天）；单批最多 20 个；同时有效未用上限 50 个；每天（JST）通过邀请码新建的身份最多 10 个（超出拒绝并提示「明天再来」，不消耗码）。
+
+### 3. 自助兑换页（`GET /city/join`）与接口（`POST /city/api/invite/redeem`）
+
+- `/city/join` 为中文、手机优先、无外部资源、无脚本的服务器渲染表单页（严格 CSP：`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`，忽略任何查询参数），支持原生 HTML 表单与 JSON 两种提交。
+- 同源校验：拒绝跨站 `Sec-Fetch-Site`、`Origin` / `Referer` 域名不匹配及缺少来源信息的原生表单提交。
+- 客户端 IP 限流（本机反代时信任 `CF-Connecting-IP` / `X-Forwarded-For` 首项）：每 10 分钟最多 5 次尝试、每天（JST）最多 20 次尝试，连续失败 10 次锁定 1 小时；码核验采用 SHA-256 + 全表 `timingSafeEqual`。
+- 名字校验：剥离首尾空白、控制字符与零宽/Bidi 字符后须 2–20 字；拒绝与现有身份（`auth.agents`、`issuedKeys`）及城内居民重名；拒绝保留名（`city.invites.reservedNames` 并在运行期自动并入 `city.house` 室友名与 `actorId`）。名字/简介校验失败不消耗邀请码。
+- 成功时通过 `auth.issueKey` 发放一把 `scope='city'` 密钥（`id` 为 `inv_<16位十六进制>`，`owner` 为 `invite:<batch_id>`，`issuedBy` 为 `invite`，可选 `bio` 在首次 `enter_world` 省略 `bio` 时自动带入）。结果页带 `Cache-Control: no-store` **只显示一次**密钥、由配置推导的 MCP 地址及与 `/city/connect` 共用同一生成源的配置片段；邀请码明文与密钥绝不进入日志、网址或错误回显。
+
+### 4. 新居民 24 小时锁与跨居民流转日限额（`transfer-guard.ts`）
+
+- 随 `city.invites.enabled` 同步生效，针对所有外来居民（`origin = 'external'`，按 `residents.created_at` 计）：
+  - **24 小时锁**：进城未满 24 小时不能向其他居民转出现金或原价 ≥ ¥1,000 的物品（原价 < ¥1,000 的小物品照常可送）；被拒返回 `PRECONDITION_FAILED / new_resident_transfer_lock`，`say` / `fix` / `until_ms` 写明还需等多久。
+  - **日限额（JST）**：每位外来居民每天对人转出按物品原价折算合计 ≤ ¥20,000（`transfer_out_daily_limit`）；每位居民每天从其他外来居民累计接收折算合计 ≤ ¥30,000（`transfer_in_daily_limit`）。
+  - **统一入口与豁免**：当前 `give` 与跨居民车站储物柜代取（`store_locker` / `take_locker`）在 `actions.ts` 与 `action-registry.ts`（含视图 `blocked` 预检）均走同一个 `checkCrossResidentTransfer` / `assertCrossResidentTransfer` 函数；以后新增任何跨居民价值流转（`offer`、寄售、付现金等）都必须走同一个函数。小屋室友（`origin = 'house'`）不受影响，也不计入收款方的「从外来居民接收」额度。
+  - 阈值全部落在 `city.params`（`newResidentLockMs`、`newResidentLockMinItemYen`、`externalTransferOutDailyYen`、`externalTransferInDailyYen`），开关打开时动作说明与 `/city/connect(.txt)` 生成链自动同步展示。
 
 ## 上线前的门槛与回滚
 

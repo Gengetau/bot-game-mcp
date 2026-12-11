@@ -94,6 +94,12 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '只有食品或饮品类物品可以食用/饮用，请看视图里带 edible: true 的物品。', example: docExample('consume') };
     case 'not_here':
       return { fix: '对方此刻不在这个地点，请先看视图里 here.people 列出的在场居民编号。', example: docExample('give') };
+    case 'new_resident_transfer_lock':
+      return { fix: '进城未满 24 小时不能向其他居民转出原价 ≥ ¥1,000 的物品或现金，请等到解锁时刻（until_ms）后再试；期间可照常赠送低于 ¥1,000 的小物品。' };
+    case 'transfer_out_daily_limit':
+      return { fix: '今日对其他居民的转出折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
+    case 'transfer_in_daily_limit':
+      return { fix: '对方今日从外来居民接收的折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
     case 'not_at_locker':
       return { fix: '只有车站大厅设有公共储物柜，请先前往任意车站再存取。', example: { type: 'travel', to: 'ryokogai:station' } };
     case 'not_storable':

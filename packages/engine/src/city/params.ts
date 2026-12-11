@@ -91,6 +91,16 @@ export const cityParamsSchema = z.object({
   housingHouseDoorEnabled: z.boolean().default(false),
   /** Wave 1 云港飞艇栈桥开关（供测试/参数覆盖；生产配置以 city.wave1.skyportPier.enabled 为准，默认关） */
   wave1SkyportPierEnabled: z.boolean().default(false),
+  /** 邀请码自助换密钥及新居民 24 小时锁/日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */
+  invitesEnabled: z.boolean().default(false),
+  /** 新外来居民跨居民转出高价物品/现金的冷却时长（毫秒），默认 24 小时（V2-PLAN §4.5 ①） */
+  newResidentLockMs: z.number().int().min(60_000).default(24 * 3600_000),
+  /** 新居民 24 小时锁生效的物品原价下限（日元，含），默认 ¥1,000；低于此原价的小物品照常可送 */
+  newResidentLockMinItemYen: z.number().int().min(1).default(1_000),
+  /** 外来居民每日（JST）对其他居民转出折算上限（日元），默认 ¥20,000（V2-PLAN §4.5 ②） */
+  externalTransferOutDailyYen: z.number().int().min(1).default(20_000),
+  /** 每位居民每日（JST）从其他外来居民累计接收折算上限（日元），默认 ¥30,000（V2-PLAN §4.5 ②） */
+  externalTransferInDailyYen: z.number().int().min(1).default(30_000),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */

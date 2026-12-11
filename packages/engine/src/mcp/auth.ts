@@ -13,7 +13,7 @@ import { dirname, resolve } from 'node:path';
 import type { ResolvedAuth } from '../config.js';
 import { GameError } from '../core/errors.js';
 import type { GameManager } from '../core/manager.js';
-import { sanitizeName } from '../core/text.js';
+import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Identity } from '../core/types.js';
 
 export interface SessionContext {
@@ -30,10 +30,12 @@ export interface IssuedKey {
   id: string;
   name: string;
   key: string;
-  /** 申请人（一般是 bot 主人的 QQ 号，或 bot 自己） */
+  /** 申请人（一般是 bot 主人的 QQ 号，或 bot 自己，或 invite:<batch_id>） */
   owner?: string;
   /** 密钥权限范围：缺省或 'all' 为全工具；'city' 为仅限晴空都城市工具 */
   scope?: 'all' | 'city';
+  /** 可选的一句话简介（邀请码兑换页填写，首次进城省略 bio 时自动带入） */
+  bio?: string;
   issuedBy: string;
   issuedAt: number;
 }
@@ -96,6 +98,7 @@ export class Authenticator {
         key: e.key,
         ...(typeof e.owner === 'string' ? { owner: e.owner } : {}),
         ...(e.scope === 'city' || e.scope === 'all' ? { scope: e.scope } : {}),
+        ...(typeof e.bio === 'string' && e.bio.trim() ? { bio: e.bio.trim() } : {}),
         issuedBy: typeof e.issuedBy === 'string' ? e.issuedBy : '?',
         issuedAt: typeof e.issuedAt === 'number' ? e.issuedAt : 0,
       });
@@ -146,6 +149,16 @@ export class Authenticator {
     return this.auth.agents.some((a) => a.id === id) || this.issued.some((a) => a.id === id);
   }
 
+  /** 所有已登记身份（配置 + 运行时发放）的名称列表，供邀请码兑换重名校验使用 */
+  allIdentityNames(): string[] {
+    return [...this.auth.agents.map((a) => a.name), ...this.issued.map((k) => k.name)];
+  }
+
+  /** 读取运行时发放密钥时记录的可选简介（邀请码兑换页填写，首次进城未传 bio 时自动带入） */
+  bioFor(id: string): string | undefined {
+    return this.issued.find((a) => a.id === id)?.bio;
+  }
+
   private requireAdmin(actor: Identity): void {
     if (!actor.admin && !actor.keyIssuer) throw new GameError('FORBIDDEN', '只有管理员或负责发密钥的账号能管理其他 bot 的密钥。');
     if (!this.canIssue) throw new GameError('FORBIDDEN', '服务器关闭了运行时发放密钥（issuedKeysFile 为 null）。', '请管理员直接改配置文件里的 auth.agents。');
@@ -157,12 +170,16 @@ export class Authenticator {
    */
   issueKey(
     actor: Identity,
-    input: { id: string; name: string; owner?: string; force?: boolean; scope?: 'all' | 'city' },
+    input: { id: string; name: string; owner?: string; force?: boolean; scope?: 'all' | 'city'; bio?: string },
   ): { entry: Omit<IssuedKey, 'key'>; key: string; rotated: boolean } {
     this.requireAdmin(actor);
     const id = String(input.id ?? '').trim();
     const name = sanitizeName(String(input.name ?? ''));
     const owner = input.owner === undefined ? undefined : String(input.owner).trim();
+    const cleanBio =
+      typeof input.bio === 'string'
+        ? [...sanitizeUserText(input.bio).replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('')
+        : undefined;
     if (!ID_RE.test(id)) throw new GameError('BAD_REQUEST', 'qq_id 只能包含字母数字（一般就是 QQ 号）。');
     if (!name) throw new GameError('BAD_REQUEST', '需要 name（bot 的群昵称）。');
     if (owner !== undefined && !ID_RE.test(owner)) throw new GameError('BAD_REQUEST', 'owner 只能包含字母数字。');
@@ -180,12 +197,14 @@ export class Authenticator {
     }
     // 未显式传 scope 时沿用旧密钥的范围，显式传 all 时可切回全范围
     const effectiveScope = input.scope !== undefined ? input.scope : old?.scope;
+    const effectiveBio = cleanBio !== undefined ? (cleanBio || undefined) : old?.bio;
     const entry: IssuedKey = {
       id,
       name,
       key: newKey(),
       ...(owner !== undefined ? { owner } : old?.owner ? { owner: old.owner } : {}),
       ...(effectiveScope === 'city' ? { scope: 'city' as const } : {}),
+      ...(effectiveBio ? { bio: effectiveBio } : {}),
       issuedBy: actor.id,
       issuedAt: this.manager.now(),
     };
