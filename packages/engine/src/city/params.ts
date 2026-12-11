@@ -91,6 +91,10 @@ export const cityParamsSchema = z.object({
   housingHouseDoorEnabled: z.boolean().default(false),
   /** Wave 1 云港飞艇栈桥开关（供测试/参数覆盖；生产配置以 city.wave1.skyportPier.enabled 为准，默认关） */
   wave1SkyportPierEnabled: z.boolean().default(false),
+  /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
+  ownerPageEnabled: z.boolean().default(false),
+  /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
+  ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */

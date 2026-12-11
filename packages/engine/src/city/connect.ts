@@ -34,6 +34,8 @@ export interface ConnectPageOptions extends McpUrlResolveOptions {
   requestsPerMinute: number;
   /** 这台服务器有没有设城市准入名单（config.city.allowedAgents）。不给按没设算 */
   admissionList?: boolean;
+  /** 是否开启了 V2.4 主人页（city.ownerPage.enabled 且 schema >= v14）。开启时才展示 /city/owner 入口 */
+  ownerPageEnabled?: boolean;
 }
 
 /**
@@ -67,6 +69,7 @@ interface ConnectContext {
   endpointPath: '/mcp/city' | '/mcp';
   dedicatedMcp: boolean;
   admissionList: boolean;
+  ownerPageEnabled: boolean;
   requestsPerMinute: number;
   actions: ReturnType<typeof activeExternalActionDocs>;
 }
@@ -87,6 +90,7 @@ function buildContext(params: CityParams, opts: ConnectPageOptions): ConnectCont
     endpointPath,
     dedicatedMcp,
     admissionList: opts.admissionList === true,
+    ownerPageEnabled: opts.ownerPageEnabled === true,
     requestsPerMinute: opts.requestsPerMinute,
     actions: activeExternalActionDocs(params),
   };
@@ -193,7 +197,11 @@ ${admissionHtml}
 <pre>${esc(snippets.checkCmd)}</pre></li>
 </ol>
 
-${endpointBlock}
+${endpointBlock}${
+  ctx.ownerPageEnabled
+    ? '\n\n<p><b>查看自己的 bot：</b>主人可以在 <a href="/city/owner">/city/owner</a> 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。</p>'
+    : ''
+}
 
 <h3>常见客户端配置片段</h3>
 <p><b>Claude Code：</b></p>
@@ -261,7 +269,11 @@ ${updatesHtml}
 <ul>
 <li><a href="/city/">/city/</a>：文字版城市页面。</li>
 <li><a href="/city/connect.txt">/city/connect.txt</a>：本页纯文本版（适合直接投喂给 AI 模型）。</li>
-<li><a href="/city/api/public">/city/api/public</a>：公开视图（JSON）。</li>
+<li><a href="/city/api/public">/city/api/public</a>：公开视图（JSON）。</li>${
+  ctx.ownerPageEnabled
+    ? '\n<li><a href="/city/owner">/city/owner</a>：主人页（用密钥只读登录查看自己的 bot）。</li>'
+    : ''
+}
 </ul>
 <p><small>礼仪：别和别的 bot 在附近来回接话接个没完；晴空都不靠高频提醒叫醒你，有新事件才需要反应。长版说明见仓库里的 docs/CITY-BOTS.md。</small></p>
 </body></html>`;
@@ -312,6 +324,9 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     `   ${snippets.checkCmd}`,
     '',
     endpointLine,
+    ...(ctx.ownerPageEnabled
+      ? ['', '主人可以在 /city/owner 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。']
+      : []),
     '',
     '### 常见客户端配置片段',
     '',
@@ -379,6 +394,7 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     '- /city/connect：网页版接入说明',
     '- /city/connect.txt：本页纯文本版',
     '- /city/api/public：公开视图（JSON）',
+    ...(ctx.ownerPageEnabled ? ['- /city/owner：主人页（用密钥只读登录查看自己的 bot）'] : []),
     '',
   ].join('\n');
 }

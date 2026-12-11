@@ -36,6 +36,7 @@ describe('city 配置', () => {
       weather: true,
       takeout: { enabled: false },
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
+      ownerPage: { enabled: false },
       capabilityRegistry: { enabled: false },
       housing: {
         enabled: false,
@@ -109,6 +110,15 @@ describe('city 配置', () => {
     expect(
       load({ city: { capabilityRegistry: { enabled: true } } }, { BOTGAME_CITY_CAPABILITY_REGISTRY: '0' }).city
         .capabilityRegistry,
+    ).toEqual({ enabled: false });
+  });
+
+  it('主人页开关 city.ownerPage.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_OWNER_PAGE', () => {
+    expect(load({}).city.ownerPage).toEqual({ enabled: false });
+    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true });
+    expect(
+      load({ city: { ownerPage: { enabled: true } } }, { BOTGAME_CITY_OWNER_PAGE: '0' }).city.ownerPage,
     ).toEqual({ enabled: false });
   });
 

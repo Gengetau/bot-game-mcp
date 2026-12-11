@@ -3,6 +3,9 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 13：仅 v14 -> v13（V2.4 主人页回退）。
+ *    1) 门禁：PRAGMA user_version === 14，且 v14 三表（owner_sessions、owner_tokens、owner_action_log）完整存在；
+ *    2) 清理：删除 v14 三表并回拨 PRAGMA user_version = 13，外键与完整性校验通过；既有账本/居民/活动完整无损，重升 v14 无损重建。
  *  - --to 12：仅 v13 -> v12（V2.3 1/2 持久活动回退）。
  *    1) 门禁：PRAGMA user_version === 13，且 v13 三表（activities、activity_usage、place_visits）完整存在；
  *    2) 清理：删除 scheduled_jobs 中残留的 activity_finish 定时作业（防止 v12 引擎启动恢复或对账报未知作业/stuck_jobs），
@@ -67,6 +70,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [13, 14],
   [12, 13],
   [11, 12],
   [10, 11],
@@ -171,7 +175,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -254,6 +258,54 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v14 -> v13 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 14 且 v14 三张主人页表（owner_sessions、owner_tokens、owner_action_log）完整存在；
+ *  2) 统计当前会话、只读令牌与动作记录行数供运维确认。
+ */
+function inspectV14ToV13Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 14) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 3) {
+    throw new Error('v14 主人页表（owner_sessions / owner_tokens / owner_action_log）缺失，拒绝降级');
+  }
+  const ownerSessionsTotal = Number(db.prepare('SELECT count(*) AS n FROM owner_sessions').get()?.n ?? 0);
+  const activeOwnerSessions = Number(db.prepare('SELECT count(*) AS n FROM owner_sessions WHERE revoked_at IS NULL').get()?.n ?? 0);
+  const ownerTokensTotal = Number(db.prepare('SELECT count(*) AS n FROM owner_tokens').get()?.n ?? 0);
+  const activeOwnerTokens = Number(db.prepare('SELECT count(*) AS n FROM owner_tokens WHERE revoked_at IS NULL').get()?.n ?? 0);
+  const ownerActionLogTotal = Number(db.prepare('SELECT count(*) AS n FROM owner_action_log').get()?.n ?? 0);
+  return {
+    owner_sessions_total: ownerSessionsTotal,
+    active_owner_sessions: activeOwnerSessions,
+    owner_tokens_total: ownerTokensTotal,
+    active_owner_tokens: activeOwnerTokens,
+    owner_action_log_total: ownerActionLogTotal,
+  };
+}
+
+/**
+ * 执行 v14 -> v13 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 删除 v14 新增三表（owner_action_log、owner_tokens、owner_sessions）并回拨 PRAGMA user_version = 13；
+ *  - 不触碰既有居民、账本、物品或活动表，再次升级 v14 无损重建。
+ */
+function executeV14ToV13Downgrade(db) {
+  const gate = inspectV14ToV13Gates(db);
+  db.exec(`
+    DROP TABLE IF EXISTS owner_action_log;
+    DROP TABLE IF EXISTS owner_tokens;
+    DROP TABLE IF EXISTS owner_sessions;
+    PRAGMA user_version = 13;
+  `);
+  return gate;
 }
 
 /**
@@ -1476,19 +1528,21 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 12
-        ? inspectV13ToV12Gates(db)
-        : args.to === 11
-          ? inspectV12ToV11Gates(db)
-          : args.to === 10
-            ? inspectV11ToV10Gates(db)
-            : args.to === 9
-              ? inspectV10ToV9Gates(db)
-              : args.to === 8
-                ? inspectV9ToV8Gates(db)
-                : args.to === 7
-                  ? inspectV8ToV7Gates(db, args)
-                  : null;
+      args.to === 13
+        ? inspectV14ToV13Gates(db)
+        : args.to === 12
+          ? inspectV13ToV12Gates(db)
+          : args.to === 11
+            ? inspectV12ToV11Gates(db)
+            : args.to === 10
+              ? inspectV11ToV10Gates(db)
+              : args.to === 9
+                ? inspectV10ToV9Gates(db)
+                : args.to === 8
+                  ? inspectV9ToV8Gates(db)
+                  : args.to === 7
+                    ? inspectV8ToV7Gates(db, args)
+                    : null;
     if (args.dryRun) {
       process.stdout.write(
         JSON.stringify({ ok: true, dry_run: true, from_version: currentVersion, to_version: args.to, ...(preview ?? {}) }) + '\n',
@@ -1504,7 +1558,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 12) {
+      if (args.to === 13) {
+        extraOut = executeV14ToV13Downgrade(db);
+      } else if (args.to === 12) {
         extraOut = executeV13ToV12Downgrade(db);
       } else if (args.to === 11) {
         extraOut = executeV12ToV11Downgrade(db);
