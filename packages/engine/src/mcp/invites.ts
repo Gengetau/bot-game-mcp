@@ -502,13 +502,13 @@ export class InviteStore {
    * 统计今天（世界时区，默认 JST）通过兑换码新建的身份数量，供与主人账号自助领 bot 共用每日上限时读取。
    * 当 invitesFile 显式关闭（null）或尚未创建时返回 0；若文件存在但损坏仍 fail-closed 抛错。
    */
-  redeemedCountToday(at: number = this.now()): number {
+  redeemedCountToday(at: number = this.now(), timezone: string = this.policy.timezone): number {
     if (this.filePath === null) return 0;
     const records = this.readRecords();
-    const today = businessDate(this.policy.timezone, at);
+    const today = businessDate(timezone, at);
     let count = 0;
     for (const r of records) {
-      if (r.used_at !== null && businessDate(this.policy.timezone, r.used_at) === today) count++;
+      if (r.used_at !== null && businessDate(timezone, r.used_at) === today) count++;
     }
     return count;
   }

@@ -816,6 +816,197 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     });
     expect(thirdNextDay.status).toBe(201);
   });
+
+  it('关闭 /city/join 兑换开关后，/me 与 /bots 仍保留当日 JST 历史兑换计数且保持兑换入口 404 门控', async () => {
+    const dir = makeTmpDir('owner-accounts-shared-quota-');
+    const dbPath = join(dir, 'city.db');
+    const issuedKeysFile = join(dir, 'botgame-issued-keys.json');
+    const invitesFile = join(dir, 'botgame-invites.json');
+    const cfgOn = configSchema.parse({
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile, invitesFile },
+      city: {
+        enabled: true,
+        dbFile: dbPath,
+        ownerPage: { enabled: true },
+        ownerAccounts: { enabled: true },
+        invites: { enabled: true, maxDailyRedemptions: 3 },
+      },
+    });
+
+    // 第一阶段：开启兑换开关，当天通过 /city/join 兑换 2 只（占 2/3）
+    const t1 = makeCity({
+      dbPath,
+      at: T0,
+      ownerPage: { enabled: true },
+      ownerAccounts: { enabled: true },
+      invites: { enabled: true },
+    });
+    const mgr1 = new GameManager({ registry: createRegistry(), rng: new SeededRng('shared-quota-1') });
+    const auth1 = new Authenticator(
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile },
+      mgr1,
+    );
+    const store1 = new InviteStore(invitesFile, invitePolicyFromConfig(cfgOn), t1.clock.now);
+    const batch = store1.create({ count: 2, days: 14 });
+    const app1 = express();
+    mountCity(app1, t1.c, () => undefined, {
+      bridgeKey: KEY_BRIDGE,
+      adminKeys: [KEY_ADMIN],
+      ownerAuth: auth1,
+      ownerPageEnabled: true,
+      ownerAccounts: {
+        auth: auth1,
+        inviteStore: store1,
+        maxDailyNewIdentities: 3,
+      },
+      invites: {
+        enabled: true,
+        store: store1,
+        auth: auth1,
+        config: cfgOn.city.invites,
+        ownerPageEnabled: true,
+        ownerAccountsEnabled: true,
+      },
+      requestsPerMinute: 2000,
+    });
+    const srv1 = await new Promise<Server>((resolve) => {
+      const s = app1.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const base1 = `http://127.0.0.1:${(srv1.address() as AddressInfo).port}`;
+    try {
+      for (let i = 0; i < 2; i++) {
+        const r = await fetch(`${base1}/city/api/invite/redeem`, {
+          method: 'POST',
+          headers: {
+            origin: base1,
+            'sec-fetch-site': 'same-origin',
+            'content-type': 'application/json',
+            'x-forwarded-for': `198.51.100.${60 + i}`,
+          },
+          body: JSON.stringify({ code: batch.codes[i], name: `跨开关旧旅${i + 1}` }),
+        });
+        expect(r.status).toBe(200);
+      }
+    } finally {
+      srv1.closeAllConnections();
+      await new Promise<void>((r) => srv1.close(() => r()));
+      t1.c.close();
+    }
+
+    // 第二阶段：关闭兑换开关（invites.enabled=false，且即使调用方未注入可用 inviteStore / auth.invitesFile=null），
+    // 仍须保留当日 JST 已用的 2 个配额，同时保持 /city/join 与 /city/api/invite/redeem 404 门控
+    const cfgOff = configSchema.parse({
+      auth: { mode: 'keys', adminKeys: [KEY_ADMIN], issuedKeysFile, invitesFile: null },
+      city: {
+        enabled: true,
+        dbFile: dbPath,
+        ownerPage: { enabled: true },
+        ownerAccounts: { enabled: true },
+        invites: { enabled: false, maxDailyRedemptions: 3 },
+      },
+    });
+    const t2 = makeCity({
+      dbPath,
+      at: T0 + 10 * MIN,
+      ownerPage: { enabled: true },
+      ownerAccounts: { enabled: true },
+      invites: { enabled: false },
+    });
+    cleanups.push(() => t2.c.close());
+    const mgr2 = new GameManager({ registry: createRegistry(), rng: new SeededRng('shared-quota-2') });
+    const auth2 = new Authenticator(
+      { mode: 'keys', adminKeys: [KEY_ADMIN], agents: [], issuedKeysFile, invitesFile: null },
+      mgr2,
+    );
+    const disabledStore = new InviteStore(null, invitePolicyFromConfig(cfgOff), t2.clock.now);
+    const app2 = express();
+    mountCity(app2, t2.c, () => undefined, {
+      bridgeKey: KEY_BRIDGE,
+      adminKeys: [KEY_ADMIN],
+      ownerAuth: auth2,
+      ownerPageEnabled: true,
+      ownerAccounts: {
+        auth: auth2,
+        inviteStore: disabledStore,
+        maxDailyNewIdentities: 3,
+      },
+      invites: {
+        enabled: false,
+        store: disabledStore,
+        auth: auth2,
+        config: cfgOff.city.invites,
+        ownerPageEnabled: true,
+        ownerAccountsEnabled: true,
+      },
+      requestsPerMinute: 2000,
+    });
+    const srv2 = await new Promise<Server>((resolve) => {
+      const s = app2.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    cleanups.push(async () => {
+      srv2.closeAllConnections();
+      await new Promise<void>((r) => srv2.close(() => r()));
+    });
+    const base2 = `http://127.0.0.1:${(srv2.address() as AddressInfo).port}`;
+    const sameOrigin2 = (extra: Record<string, string> = {}) => ({
+      origin: base2,
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+      ...extra,
+    });
+
+    // 关闭兑换入口的门控必须保留（404）
+    expect((await fetch(`${base2}/city/join`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${base2}/city/api/invite/redeem`, {
+          method: 'POST',
+          headers: sameOrigin2(),
+          body: JSON.stringify({ code: 'QK-2222-2222-2222', name: '关闭门控测' }),
+        })
+      ).status,
+    ).toBe(404);
+
+    // 注册主人账号，检查 /me 共享计数为 2/3
+    const regRes = await fetch(`${base2}/city/api/owner/account/register`, {
+      method: 'POST',
+      headers: sameOrigin2({ 'x-forwarded-for': '203.0.113.180' }),
+      body: JSON.stringify({ username: 'cross_toggle_u', password: 'TogglePass#2026', confirm_password: 'TogglePass#2026' }),
+    });
+    expect(regRes.status).toBe(201);
+    const cookie = extractCookiePair(regRes.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
+
+    const meBefore = await (await fetch(`${base2}/city/api/owner/account/me`, { headers: { cookie } })).json() as any;
+    expect(meBefore.quota.global_new_identities_today).toBe(2);
+    expect(meBefore.quota.global_daily_new_identity_limit).toBe(3);
+
+    // 只能再领 1 只（达到 3/3），第 2 只必须触发 daily_new_identity_limit
+    const bot1 = await fetch(`${base2}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: sameOrigin2({ cookie }),
+      body: JSON.stringify({ name: '跨开关新旅1' }),
+    });
+    expect(bot1.status).toBe(201);
+
+    const bot2 = await fetch(`${base2}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: sameOrigin2({ cookie }),
+      body: JSON.stringify({ name: '跨开关新旅2' }),
+    });
+    expect(bot2.status).toBe(429);
+    expect((await bot2.json() as any).reason).toBe('daily_new_identity_limit');
+
+    // 跨过 JST 次日零点后历史核销计数清零，/me 为 0 且可继续领新 bot
+    t2.clock.advance(24 * HOUR);
+    const meNextDay = await (await fetch(`${base2}/city/api/owner/account/me`, { headers: { cookie } })).json() as any;
+    expect(meNextDay.quota.global_new_identities_today).toBe(0);
+    const botNextDay = await fetch(`${base2}/city/api/owner/account/bots`, {
+      method: 'POST',
+      headers: sameOrigin2({ cookie }),
+      body: JSON.stringify({ name: '跨开关次日旅' }),
+    });
+    expect(botNextDay.status).toBe(201);
+  });
 });
 
 // ───────────────────────── 6, 7 & 8. 重置密钥、认领校验、跨账号隔离与 #913 联动 ─────────────────────────

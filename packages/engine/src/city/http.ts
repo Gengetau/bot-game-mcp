@@ -31,7 +31,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { CityInvitesConfig } from '../config.js';
@@ -667,11 +667,41 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     (opts.ownerAuth && typeof (opts.ownerAuth as Partial<Authenticator>).issueKey === 'function'
       ? (opts.ownerAuth as Authenticator)
       : undefined);
-  const ownerAccountInviteStore = opts.ownerAccounts?.inviteStore ?? opts.invites?.store;
   const ownerAccountGlobalDailyLimit =
     opts.ownerAccounts?.maxDailyNewIdentities ?? opts.invites?.config.maxDailyRedemptions ?? 10;
   const ownerAccountInviteReservedNames =
     opts.ownerAccounts?.inviteReservedNames ?? opts.invites?.config.reservedNames;
+  // 历史兑换核销计数与「是否开放 /city/join 兑换入口（invitesOpt）」解耦：
+  // 即使关闭兑换开关或未注入活跃 inviteStore，仍只读读取已有当日（JST）历史核销记录，确保共享日配额跨开关连续。
+  const explicitInviteStore = opts.ownerAccounts?.inviteStore?.enabled
+    ? opts.ownerAccounts.inviteStore
+    : opts.invites?.store?.enabled
+      ? opts.invites.store
+      : (opts.ownerAccounts?.inviteStore ?? opts.invites?.store);
+  const fallbackInviteHistoryFile =
+    typeof ownerAccountAuth?.auth.invitesFile === 'string' && ownerAccountAuth.auth.invitesFile.trim()
+      ? ownerAccountAuth.auth.invitesFile
+      : typeof ownerAccountAuth?.auth.issuedKeysFile === 'string' && ownerAccountAuth.auth.issuedKeysFile.trim()
+        ? join(dirname(ownerAccountAuth.auth.issuedKeysFile), 'botgame-invites.json')
+        : null;
+  const ownerAccountInviteHistoryStore: InviteStore | undefined = explicitInviteStore?.enabled
+    ? explicitInviteStore
+    : fallbackInviteHistoryFile
+      ? new InviteStore(
+          fallbackInviteHistoryFile,
+          {
+            defaultDays: 14,
+            maxDays: 60,
+            maxPerBatch: 20,
+            maxActiveUnused: 50,
+            maxDailyRedemptions: ownerAccountGlobalDailyLimit,
+            timezone: c.params.timezone,
+          },
+          () => c.now(),
+        )
+      : explicitInviteStore;
+  const countInviteRedemptionsToday = (at: number = c.now()): number =>
+    ownerAccountInviteHistoryStore ? ownerAccountInviteHistoryStore.redeemedCountToday(at, c.params.timezone) : 0;
 
   const connectOpts = (): ConnectPageOptions => ({
     requestsPerMinute: opts.requestsPerMinute ?? 240,
@@ -1821,7 +1851,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/me',
     apiSync((req) => {
       const sess = requireOwnerAccountSession(req);
-      const inviteToday = ownerAccountInviteStore?.enabled ? ownerAccountInviteStore.redeemedCountToday(c.now()) : 0;
+      const inviteToday = countInviteRedemptionsToday(c.now());
       return getOwnerAccountOverview(c, ownerAccountAuth ?? opts.ownerAuth, sess, {
         globalDailyNewIdentityLimit: ownerAccountGlobalDailyLimit,
         inviteRedeemedToday: inviteToday,
@@ -1861,8 +1891,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         {
           inviteReservedNames: ownerAccountInviteReservedNames,
           globalDailyNewIdentityLimit: ownerAccountGlobalDailyLimit,
-          inviteRedeemedToday: () =>
-            ownerAccountInviteStore?.enabled ? ownerAccountInviteStore.redeemedCountToday(c.now()) : 0,
+          inviteRedeemedToday: () => countInviteRedemptionsToday(c.now()),
         },
       );
       log(`[city:owner-account] issue_bot ok account=${sess.accountId} identity=${issued.identityId}`);
