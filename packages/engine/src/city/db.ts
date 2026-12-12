@@ -1431,7 +1431,27 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
   CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
   `,
-  // v19：居民处置与内容下架；审计快照独立于内容自身的保留期。
+  // v19（晴空金库）：只记录活期/定期份额；钱包与金库余额仍以复式分录为准。
+  `
+  CREATE TABLE IF NOT EXISTS bank_deposits (
+    id INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('safe','term7')),
+    principal_yen INTEGER NOT NULL CHECK (principal_yen > 0),
+    eligible_yen INTEGER NOT NULL DEFAULT 0 CHECK (eligible_yen >= 0 AND eligible_yen <= principal_yen),
+    opened_at INTEGER NOT NULL,
+    matures_at INTEGER,
+    closed_at INTEGER,
+    interest_paid_yen INTEGER NOT NULL DEFAULT 0 CHECK (interest_paid_yen >= 0),
+    status TEXT NOT NULL CHECK (status IN ('open','withdrawn','matured')),
+    CHECK ((kind='safe' AND matures_at IS NULL AND eligible_yen=0) OR (kind='term7' AND matures_at IS NOT NULL)),
+    CHECK ((status='open' AND closed_at IS NULL) OR (status!='open' AND closed_at IS NOT NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS bank_safe_one ON bank_deposits(resident_id) WHERE kind='safe' AND status='open';
+  CREATE INDEX IF NOT EXISTS bank_term_due ON bank_deposits(matures_at,id) WHERE kind='term7' AND status='open';
+  CREATE INDEX IF NOT EXISTS bank_deposits_resident ON bank_deposits(resident_id,status,matures_at);
+  `,
+  // v20：居民处置与内容下架；审计快照独立于内容自身的保留期。
   `
   ALTER TABLE residents ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted','suspended','banned'));
   ALTER TABLE residents ADD COLUMN muted_until INTEGER;

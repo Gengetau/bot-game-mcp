@@ -3,7 +3,8 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
- *  - --to 18：仅 v19 -> v18。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
+ *  - --to 19：仅 v20 -> v19。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
+ *  - --to 18：v19 金库回退，仅无未结存款与金库/托管余额时允许，保留历史。
  *  - --to 17：仅 v18 -> v17（律法举报 law_cases 回退）。
  *    1) 门禁：PRAGMA user_version === 18，且 law_cases 表存在；
  *    2) 保留：law_cases 属永久证据快照，降级仅回拨 PRAGMA user_version = 17 而不删表，外键与完整性校验通过，重升 v18 无损衔接。
@@ -82,6 +83,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [19, 20],
   [18, 19],
   [17, 18],
   [16, 17],
@@ -192,7 +194,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -278,8 +280,8 @@ function atomicWriteFsync(targetPath, buf) {
 }
 
 /** 旧引擎不会执行处置规则，只有全部处置解除才可回退。审计表冻结保留。 */
-function inspectV19ToV18Gates(db) {
-  if (db.prepare('PRAGMA user_version').get().user_version !== 19) throw new Error('当前不是 v19。');
+function inspectV20ToV19Gates(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version !== 20) throw new Error('当前不是 v20。');
   if (db.prepare("SELECT 1 FROM residents WHERE status <> 'active' LIMIT 1").get() ||
       db.prepare("SELECT 1 FROM content_moderation WHERE operation = 'hide' AND seq IN (SELECT MAX(seq) FROM content_moderation GROUP BY kind, target_id) LIMIT 1").get()) {
     throw new Error('仍有居民或内容处置，旧引擎无法执行这些限制。');
@@ -292,6 +294,21 @@ function inspectV19ToV18Gates(db) {
  *  1) 校验 PRAGMA user_version === 18 且 law_cases 表存在；
  *  2) 统计当前案件总数与待处理数供运维确认。
  */
+/** v19 回退：旧引擎无法继续服务存款。仅无未结存款、且金库和托管清零时可回退。 */
+function inspectV19ToV18Gates(db) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 19) throw new Error('当前不是 v19。');
+  if (db.prepare("SELECT 1 FROM bank_deposits WHERE status='open' LIMIT 1").get() ||
+      db.prepare("SELECT 1 FROM accounts WHERE account_id IN ('sys:bank_vault','sys:escrow') AND balance<>0").get()) {
+    throw new Error('存在未结存款、金库或托管余额，旧引擎无法服务，拒绝降级。');
+  }
+  return { finance_history_preserved: true };
+}
+function executeV19ToV18Downgrade(db) {
+  const gate = inspectV19ToV18Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind='bank_term_mature'; PRAGMA user_version=18;");
+  return gate;
+}
+
 function inspectV18ToV17Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version !== 18) throw new Error(`降级期间 schema 版本改变：${version}`);
@@ -1705,7 +1722,7 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
+      args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1743,9 +1760,11 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 18) {
-        extraOut = inspectV19ToV18Gates(db);
-        db.exec("ALTER TABLE residents DROP COLUMN muted_until; ALTER TABLE residents DROP COLUMN status; PRAGMA user_version = 18;");
+      if (args.to === 19) {
+        extraOut = inspectV20ToV19Gates(db);
+        db.exec("ALTER TABLE residents DROP COLUMN muted_until; ALTER TABLE residents DROP COLUMN status; PRAGMA user_version = 19;");
+      } else if (args.to === 18) {
+        extraOut = executeV19ToV18Downgrade(db);
       } else if (args.to === 17) {
         extraOut = executeV18ToV17Downgrade(db);
       } else if (args.to === 16) {

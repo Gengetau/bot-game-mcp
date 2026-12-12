@@ -254,7 +254,7 @@ it('同一本书改名后，完整和缩略书名的回执按各自版本下架�
   t.c.close();
 });
 
-it('v19 回退门禁拒绝仍生效的处置，正常回退和重升保留审计', () => {
+it('v20 回退门禁拒绝仍生效的处置，正常回退和重升保留审计', () => {
   const dir = mkdtempSync(join(tmpdir(), 'city-moderation-rollback-'));
   const file = join(dir, 'city.db');
   const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
@@ -264,12 +264,12 @@ it('v19 回退门禁拒绝仍生效的处置，正常回退和重升保留审计
     const t = makeCity({ dbPath: file });
     const bot = t.bot('处置回退验收');
     moderateResident(t.c, bot.id, 'suspend', null);
-    expect(() => downgrade('17', '--dry-run')).toThrow(/栈顶门禁/);
-    expect(() => downgrade('18', '--dry-run')).toThrow(/仍有居民或内容处置/);
+    expect(() => downgrade('18', '--dry-run')).toThrow(/栈顶门禁/);
+    expect(() => downgrade('19', '--dry-run')).toThrow(/仍有居民或内容处置/);
     moderateResident(t.c, bot.id, 'restore', null);
     const count = t.c.db.scalar('SELECT COUNT(*) FROM content_moderation');
     t.c.close();
-    expect(JSON.parse(downgrade('18'))).toMatchObject({ from_version: 19, to_version: 18, moderation_audit_preserved: true });
+    expect(JSON.parse(downgrade('19'))).toMatchObject({ from_version: 20, to_version: 19, moderation_audit_preserved: true });
     const re = makeCity({ dbPath: file, seed: 'moderation-reupgrade' });
     expect(re.c.db.scalar('SELECT COUNT(*) FROM content_moderation')).toBe(count);
     expect(re.c.mustResident(bot.id).status).toBe('active');
