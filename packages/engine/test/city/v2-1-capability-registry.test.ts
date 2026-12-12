@@ -453,7 +453,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'chronicle_note',
       'bank_deposit', 'bank_withdraw', 'donate_civic',
     ];
-    expect(ACTION_DEFS).toHaveLength(38);
+    expect(ACTION_DEFS).toHaveLength(40);
     expect(ACTION_REGISTRY.size).toBe(38);
     expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all38].sort());
 

@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
@@ -253,6 +254,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'unpack_bundle',
+  'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'go_home',
@@ -305,6 +308,7 @@ export function blockerToCityError(b: Blocker): CityError {
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
@@ -2229,6 +2233,53 @@ function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
   };
 }
 
+const unpackBundleDef: ActionDef<{ itemId: string }> = {
+  type: 'unpack_bundle',
+  audience: 'external',
+  enabled: (c) => c.wardrobeEffective,
+  doc: docFor('unpack_bundle', {
+    summary: '拆开自己的服饰礼盒，永久加入衣橱。',
+    example: { type: 'unpack_bundle', item_id: 'it_…' },
+  }),
+  input: {
+    parse(raw) {
+      const itemId = trimmedStr(raw.item_id);
+      if (!itemId || itemId.length > 120) throw cityBadRequest('拆包需要提供有效的 item_id。', 'bad_item_id');
+      return { itemId };
+    },
+  },
+  candidates: (c, r) => unpackCandidates(c.city, r),
+  preflight(c, r, input) {
+    const issue = input?.itemId ? unpackIssue(c.city, r, input.itemId) : undefined;
+    return issue ? [blocker(issue.reason, issue.say)] : [];
+  },
+  execute: (c, r, input) => unpackBundle(c.city, r, input.itemId),
+};
+
+const wearOutfitDef: ActionDef<{ sku: string | null }> = {
+  type: 'wear_outfit',
+  audience: 'external',
+  enabled: (c) => c.wardrobeEffective,
+  doc: docFor('wear_outfit', {
+    summary: '穿上衣橱里的整套衣服，或恢复默认。',
+    example: { type: 'wear_outfit', outfit_sku: null },
+  }),
+  input: {
+    parse(raw) {
+      const sku = trimmedStr(raw.outfit_sku);
+      if (raw.outfit_sku === null) return { sku: null };
+      if (!sku || sku.length > 80) throw cityBadRequest('换装需要提供 outfit_sku，或传 null 恢复默认。', 'bad_outfit_sku');
+      return { sku };
+    },
+  },
+  candidates: (c, r) => wearCandidates(c.city, r),
+  preflight(c, r, input) {
+    const issue = input?.sku !== undefined ? wearIssue(c.city, r, input.sku) : undefined;
+    return issue ? [blocker(issue.reason, issue.say)] : [];
+  },
+  execute: (c, r, input) => wearOutfit(c.city, r, input.sku),
+};
+
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
   type: 'chronicle_note',
   audience: 'both',
@@ -3361,6 +3412,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  unpackBundleDef,
+  wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
   doDef,
@@ -3418,10 +3471,11 @@ export function performViaRegistry(
     !def ||
     (def.enabled && !def.enabled(c)) ||
     (def.audience === 'house' && !visit) ||
+    ((type === 'unpack_bundle' || type === 'wear_outfit') && (visit !== null || !wardrobeAvailable(c, r))) ||
     (def.type === 'do' && !visit && !c.activitiesEffective) ||
     (def.type === 'go_home' && !visit && !c.housingEffective)
   ) {
-    throw unknownActionError(c, visit !== null);
+    throw unknownActionError(c, visit !== null || r.origin === 'house');
   }
 
   const ctx: ActionContext = {
@@ -3918,6 +3972,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
+  if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {
     const def = ACTION_REGISTRY.get(name);
