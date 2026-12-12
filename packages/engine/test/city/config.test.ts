@@ -46,7 +46,7 @@ describe('city 配置', () => {
       },
       wave1: { skyportPier: { enabled: false } },
       publicPortal: { enabled: false },
-      ownerPage: { enabled: false },
+      ownerPage: { enabled: false, statusCard: false },
       law: { enabled: false },
       house: [],
       params: {},
@@ -115,13 +115,22 @@ describe('city 配置', () => {
     ).toEqual({ enabled: false });
   });
 
-  it('主人页开关 city.ownerPage.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_OWNER_PAGE', () => {
-    expect(load({}).city.ownerPage).toEqual({ enabled: false });
-    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true });
-    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true });
+  it('主人页开关 city.ownerPage.enabled 与状态卡开关 statusCard 默认关，支持配置文件与环境变量覆盖', () => {
+    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false });
+    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true, statusCard: false });
+    expect(load({ city: { ownerPage: { enabled: true, statusCard: true } } }).city.ownerPage).toEqual({
+      enabled: true,
+      statusCard: true,
+    });
+    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true, statusCard: false });
+    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '1' }).city.ownerPage).toEqual({
+      enabled: true,
+      statusCard: true,
+    });
     expect(
-      load({ city: { ownerPage: { enabled: true } } }, { BOTGAME_CITY_OWNER_PAGE: '0' }).city.ownerPage,
-    ).toEqual({ enabled: false });
+      load({ city: { ownerPage: { enabled: true, statusCard: true } } }, { BOTGAME_CITY_OWNER_PAGE: '0', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '0' })
+        .city.ownerPage,
+    ).toEqual({ enabled: false, statusCard: false });
   });
 
   it('律法开关 city.law.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_LAW', () => {
@@ -201,7 +210,7 @@ describe('city 配置', () => {
 
   it('对外门户开关 city.publicPortal、主人页开关 city.ownerPage 与市政公告开关 city.notices 默认关，支持配置与环境变量覆盖', () => {
     expect(load({}).city.publicPortal).toEqual({ enabled: false });
-    expect(load({}).city.ownerPage).toEqual({ enabled: false });
+    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false });
     expect(load({}).city.notices).toEqual({ enabled: false });
     expect(
       load({
