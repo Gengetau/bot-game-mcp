@@ -1451,6 +1451,25 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS bank_term_due ON bank_deposits(matures_at,id) WHERE kind='term7' AND status='open';
   CREATE INDEX IF NOT EXISTS bank_deposits_resident ON bank_deposits(resident_id,status,matures_at);
   `,
+  // v20（活城 N1）：只保留居民与 NPC 的数量、时刻及白名单标签。
+  `
+  CREATE TABLE IF NOT EXISTS npc_memory_slots (
+    npc_id TEXT NOT NULL CHECK (npc_id LIKE 'npc:%'),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_count INTEGER NOT NULL CHECK (visit_count >= 0),
+    familiarity_tier INTEGER NOT NULL CHECK (familiarity_tier BETWEEN 0 AND 3),
+    tier_upgraded_at INTEGER NOT NULL,
+    fav_item_id TEXT CHECK (fav_item_id IN ('paperback','coffee')),
+    last_topic_tag TEXT NOT NULL CHECK (last_topic_tag IN ('greet','weather','book','drink','table','event','station','chronicle')),
+    last_seen_at INTEGER NOT NULL,
+    round_count INTEGER NOT NULL CHECK (round_count BETWEEN 1 AND 3),
+    cooldown_until INTEGER NOT NULL,
+    day_key INTEGER NOT NULL,
+    daily_rounds INTEGER NOT NULL CHECK (daily_rounds >= 1),
+    PRIMARY KEY (npc_id, resident_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
