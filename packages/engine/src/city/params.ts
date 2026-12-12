@@ -95,6 +95,8 @@ export const cityParamsSchema = z.object({
   ownerPageEnabled: z.boolean().default(false),
   /** 律法 A3 官方签名市政公告开关（供测试/参数覆盖；生产配置以 city.notices.enabled 为准，默认关） */
   noticesEnabled: z.boolean().default(false),
+  npcEnabled: z.boolean().default(false),
+  npcDailyLimit: z.number().int().min(3).max(100).default(12),
   chronicleEnabled: z.boolean().default(false),
   financeEnabled: z.boolean().default(false),
   financeHouseEnabled: z.boolean().default(false),

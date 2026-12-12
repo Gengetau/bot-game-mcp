@@ -168,6 +168,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'donate_civic', amount: 100 },
   },
   {
+    type: 'talk_npc',
+    audience: 'both',
+    group: '现场交流',
+    title: '和店员 NPC 说话',
+    enabled: (params) => params.npcEnabled,
+    summary: '同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。',
+    example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
+  },
+  {
     type: 'chronicle_note',
     audience: 'both',
     group: '资料与反馈',
@@ -407,6 +416,7 @@ export function effectiveDocParams(c: {
   housingEnabled: boolean;
   activitiesEnabled?: boolean;
   activitiesEffective?: boolean;
+  npcEffective?: boolean;
   chronicleEffective?: boolean;
   financeEffective?: boolean;
   noticesEnabled?: boolean;
@@ -423,6 +433,7 @@ export function effectiveDocParams(c: {
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
     financeEnabled: c.financeEffective ?? c.params.financeEnabled,
+    npcEnabled: c.npcEffective ?? c.params.npcEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
