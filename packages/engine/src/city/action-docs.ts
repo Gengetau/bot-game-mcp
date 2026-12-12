@@ -204,6 +204,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     enabled: (p) => p.lawEnabled,
   },
   {
+    type: 'appeal_case',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '对本人处分提起申诉',
+    summary: '被处分居民可在处分作出后 7 天内按 case_id 或 enforcement_id 提起一次申诉（理由 1–200 字）；暂停期间也保留该申诉通道。管理员通过后自动撤销处分并原路退回罚金。',
+    example: { type: 'appeal_case', case_id: 'case_example', reason: '该次发言并无恶意刷屏，请求复核撤销处分。' },
+    enabled: (p) => p.lawEnabled,
+  },
+  {
     type: 'do',
     audience: 'both',
     group: '持久活动',

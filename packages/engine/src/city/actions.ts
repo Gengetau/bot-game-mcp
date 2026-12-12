@@ -17,6 +17,7 @@ import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, find
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
+import { pruneLawAutoSignals, recordAutoEnforceOutcome, submitAppealCase } from './enforcement.js';
 import { recordLawCase } from './law-cases.js';
 import {
   BRIDGE,
@@ -106,6 +107,7 @@ export const CITY_ACTIONS = [
   'chronicle_note',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
+  'appeal_case',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -892,6 +894,22 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
           at,
         ),
       };
+    case 'appeal_case':
+      // 律法申诉（开关门控）：被处分居民于处分后 7 天内可申诉一次，暂停期间也保留申诉通道
+      if (!c.enforcementEffective) throw unknownAction(c, visit !== null);
+      return {
+        ...submitAppealCase(
+          c,
+          r,
+          {
+            case_id: a.case_id,
+            enforcement_id: a.enforcement_id,
+            reason: a.reason,
+            reason_text: a.reason_text,
+          },
+          at,
+        ),
+      };
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -921,6 +939,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'appeal_case' && !c.enforcementEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -969,8 +988,13 @@ export function cityCommand(
         throw new CityError('FORBIDDEN', '主人桥接身份不能通过公开动作接口行动。', 'owner_principal_restricted');
       }
       if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋的室友在城里的动作只能由小屋那边代行。');
-      if (!r.in_city) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
-      if (opts.clientId !== undefined || r.controller_id !== null) {
+      const isAppealWhileSuspended =
+        c.enforcementEffective &&
+        r.status === 'suspended' &&
+        Boolean(action && typeof action === 'object' && !Array.isArray(action) && (action as Action).type === 'appeal_case');
+      // T4 暂停后会立即失效租约（in_city=0），但仍须保留 7 天内通过 appeal_case 申诉的通道（且不续期在场租约）
+      if (!r.in_city && !isAppealWhileSuspended) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
+      if (!isAppealWhileSuspended && (opts.clientId !== undefined || r.controller_id !== null)) {
         if (!opts.clientId || r.controller_id !== opts.clientId) {
           throw cityControlLost(r.control_epoch);
         }
@@ -985,11 +1009,16 @@ export function cityCommand(
       attempted = subject;
       const result = perform(c, r, action, now, null, subject);
       rateNote(c, subject, 'act', now);
-      // AD-2：重新读取 perform 后的 present_until 并取 Math.max，避免持久活动续到 ends_at 的长租约被截短回默认租约
-      const curPresentUntil = c.mustResident(residentId).present_until;
-      const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
-      c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
-      c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
+      if (c.autoEnforceEffective) {
+        recordAutoEnforceOutcome(c, r, action, { ok: true, at: now });
+      }
+      if (!isAppealWhileSuspended && r.in_city) {
+        // AD-2：重新读取 perform 后的 present_until 并取 Math.max，避免持久活动续到 ends_at 的长租约被截短回默认租约
+        const curPresentUntil = c.mustResident(residentId).present_until;
+        const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
+        c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
+        c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
+      }
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };
       c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);
       if (c.ownerPageEffective && r.origin === 'external') {
@@ -1011,12 +1040,19 @@ export function cityCommand(
       const subject: string | null = attempted;
       const shouldRateNote = subject !== null && e.reason !== 'traces_disabled' && e.reason !== 'house_traces_disabled';
       const shouldOwnerLog = c.ownerPageEffective && c.status === 'running' && e.code !== 'RECOVERING';
-      if (shouldRateNote || shouldOwnerLog) {
+      const shouldAutoEnforce = c.autoEnforceEffective && c.status === 'running' && e.code !== 'RECOVERING';
+      if (shouldRateNote || shouldOwnerLog || shouldAutoEnforce) {
         try {
           c.commit(() => {
             const now = c.now();
             if (shouldRateNote && subject !== null) rateNote(c, subject, 'act', now);
             if (shouldOwnerLog) recordExternalActionOutcome(c, residentId, requestId, action, { ok: false, error: e, at: now });
+            if (shouldAutoEnforce) {
+              const targetRes = c.resident(residentId);
+              if (targetRes && targetRes.status !== 'banned' && !isOwnerBridgeResident(c, targetRes.resident_id)) {
+                recordAutoEnforceOutcome(c, targetRes, action, { ok: false, error: e, at: now });
+              }
+            }
           });
         } catch {
           /* 记不上就算了：数据库不可写时本来也做不了动作 */
@@ -1058,6 +1094,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
         type === 'go_home' ||
         type === 'feedback' ||
         (type === 'file_report' && c.lawEffective) ||
+        (type === 'appeal_case' && c.enforcementEffective) ||
         (c.activitiesEffective &&
           (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
       if (visit.state === 'returning' && !allowedWhileReturning) {
@@ -1068,11 +1105,29 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       clearChatWake(c, visit);
       const result = perform(c, r, body.action, now, visitById(c, visitId)!, subject, receiptId);
       rateNote(c, subject, 'act', now);
+      if (c.autoEnforceEffective) {
+        recordAutoEnforceOutcome(c, r, body.action, { ok: true, at: now });
+      }
       c.db.run('UPDATE residents SET last_seen_at = ? WHERE resident_id = ?', now, r.resident_id);
       return { state: visitById(c, visitId)!.state, payload: result };
     });
   } catch (e) {
-    if (e instanceof CityError) c.metrics.rejected++;
+    if (e instanceof CityError) {
+      c.metrics.rejected++;
+      if (c.autoEnforceEffective && c.status === 'running' && e.code !== 'RECOVERING') {
+        try {
+          c.commit(() => {
+            const v = visitById(c, visitId);
+            const r = v ? c.resident(v.resident_id) : undefined;
+            if (r && r.status !== 'banned') {
+              recordAutoEnforceOutcome(c, r, body.action, { ok: false, error: e, at: c.now() });
+            }
+          });
+        } catch {
+          /* 数据库不可写时跳过 */
+        }
+      }
+    }
     throw e;
   }
 }
@@ -1316,7 +1371,9 @@ export function installActions(c: CityService): void {
     pruneTraces(c, now);
     // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
     if (c.housingEffective) pruneHousingDoorData(c, now);
-    // 律法证据快照（law_cases）永久留存，绝不在此清理。
+    // 律法证据快照（law_cases）、只增执法日志（enforcement_log）与申诉（law_appeals）永久留存，绝不在此清理；
+    // 仅清理 48 小时前的瞬态 L1 自动处置滑动信号。
+    pruneLawAutoSignals(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

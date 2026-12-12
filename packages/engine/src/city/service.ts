@@ -102,8 +102,8 @@ export interface CityOptions {
   notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
-  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
-  law?: { enabled?: boolean };
+  /** 律法举报、四级执法与 L1 自动处置开关（来自配置 city.law；默认关） */
+  law?: { enabled?: boolean; autoEnforce?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -118,6 +118,7 @@ export interface OwnerReferralRewardContext {
 export interface CityResident {
   status: 'active' | 'muted' | 'suspended' | 'banned';
   muted_until: number | null;
+  violation_points?: number;
   resident_id: string;
   principal_id: string;
   name: string;
@@ -245,7 +246,9 @@ export class CityService {
   readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
+  readonly lawAutoEnforceEnabled: boolean;
   readonly lawSchemaReady: boolean;
+  readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -301,6 +304,16 @@ export class CityService {
   /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v18 才生效。 */
   get lawEffective(): boolean {
     return this.lawEnabled && this.lawSchemaReady;
+  }
+
+  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v22 才生效。 */
+  get enforcementEffective(): boolean {
+    return this.lawEffective && this.enforcementSchemaReady;
+  }
+
+  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v22 才生效。 */
+  get autoEnforceEffective(): boolean {
+    return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -402,6 +415,7 @@ export class CityService {
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
+    this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -447,6 +461,11 @@ export class CityService {
     this.lawSchemaReady =
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
+    this.enforcementSchemaReady =
+      this.db.userVersion() >= 22 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
+      ) === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -659,7 +678,8 @@ export class CityService {
     const after = this.decodeCursor('r', residentId, cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
     const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ?
-      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))` : ''}
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))
+      AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE length(body) = 0 AND message_id = json_extract(resident_events.projection, '$.message_id'))` : ''}
       ORDER BY cursor LIMIT ?`, residentId, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({

@@ -1472,6 +1472,69 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
   `,
+  // v22（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
+  // enforcement_log 与 law_appeals 永不被 prune 清理；触发器保证 enforcement_log 严格只增不可改删。
+  `
+  ALTER TABLE residents ADD COLUMN violation_points INTEGER NOT NULL DEFAULT 0 CHECK (violation_points >= 0);
+
+  CREATE TABLE IF NOT EXISTS enforcement_log (
+    id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    tier TEXT NOT NULL CHECK (tier IN ('T1','T2','T3','T4','L1')),
+    article TEXT NOT NULL DEFAULT '',
+    case_id TEXT REFERENCES law_cases(case_id),
+    action TEXT NOT NULL CHECK (action IN ('remind','fine','mute','suspend','ban','hide','restore')),
+    amount_yen INTEGER CHECK (amount_yen IS NULL OR amount_yen >= 0),
+    until INTEGER,
+    actor TEXT NOT NULL CHECK (actor IN ('admin','auto')),
+    public_summary TEXT NOT NULL,
+    target_kind TEXT,
+    target_id TEXT,
+    ref_enforcement_id TEXT REFERENCES enforcement_log(id),
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS enforcement_log_resident ON enforcement_log(resident_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS enforcement_log_time ON enforcement_log(created_at DESC);
+  CREATE INDEX IF NOT EXISTS enforcement_log_case ON enforcement_log(case_id) WHERE case_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS enforcement_log_ref ON enforcement_log(ref_enforcement_id) WHERE ref_enforcement_id IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS enforcement_log_no_update
+    BEFORE UPDATE ON enforcement_log
+    BEGIN
+      SELECT RAISE(ABORT, 'enforcement_log is append-only');
+    END;
+  CREATE TRIGGER IF NOT EXISTS enforcement_log_no_delete
+    BEFORE DELETE ON enforcement_log
+    BEGIN
+      SELECT RAISE(ABORT, 'enforcement_log is append-only');
+    END;
+
+  CREATE TABLE IF NOT EXISTS law_appeals (
+    appeal_id TEXT PRIMARY KEY,
+    enforcement_id TEXT NOT NULL UNIQUE REFERENCES enforcement_log(id),
+    case_id TEXT REFERENCES law_cases(case_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected')),
+    decision_note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS law_appeals_case ON law_appeals(case_id) WHERE case_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS law_appeals_resident ON law_appeals(resident_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS law_appeals_status ON law_appeals(status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS law_auto_signals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('injection','chat_attempt','trace_attempt','transfer_guard')),
+    business_date TEXT NOT NULL,
+    place_id TEXT,
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS law_auto_signals_lookup ON law_auto_signals(resident_id, kind, at);
+  CREATE INDEX IF NOT EXISTS law_auto_signals_day ON law_auto_signals(resident_id, kind, business_date, at);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

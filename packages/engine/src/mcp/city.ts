@@ -48,6 +48,7 @@ import {
   parseLawSection,
   publicCityView,
   publicPlace,
+  queryEnforcementNoticesOnly,
   queryHomes,
   queryOfficialNotices,
   recentCityUpdates,
@@ -1050,6 +1051,7 @@ function query(
     const c = deps.city;
     assertCityWorldId(rawArgs.world_id);
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
+    const noticesReadable = c.noticesEffective || (c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective));
     const supportedList = [
       'public',
       'residents',
@@ -1059,7 +1061,7 @@ function query(
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.financeEffective ? ['treasury'] : []),
-      ...(c.noticesEffective ? ['notices'] : []),
+      ...(noticesReadable ? ['notices'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1073,12 +1075,15 @@ function query(
     if (what === 'public') return publicCityView(c);
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
-    if (what === 'notices' && c.noticesEffective) {
+    if (what === 'notices' && noticesReadable) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
-      return queryOfficialNotices(c, {
-        ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-      });
+      if (c.noticesEffective) {
+        return queryOfficialNotices(c, {
+          ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      }
+      return queryEnforcementNoticesOnly(c, { ...(limit !== undefined ? { limit } : {}) });
     }
     if (what === 'laws') {
       const section = parseLawSection(rawArgs.section);
@@ -1439,6 +1444,8 @@ export function registerCityTools(
     () => leave(deps, ctx, me()),
   );
 
+  const noticesReadable =
+    deps.city.noticesEffective || (deps.city.enforcementSchemaReady && (deps.city.lawEffective || deps.city.autoEnforceEffective));
   const queryWhatList = [
     'public',
     'residents',
@@ -1448,7 +1455,7 @@ export function registerCityTools(
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
     ...(deps.city.financeEffective ? ['treasury'] : []),
-    ...(deps.city.noticesEffective ? ['notices'] : []),
+    ...(noticesReadable ? ['notices'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1461,8 +1468,8 @@ export function registerCityTools(
     ...(deps.city.housingEffective
       ? ['homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）']
       : []),
-    ...(deps.city.noticesEffective
-      ? ['notices=查看官方签名市政公告（有效公告与近 7 天已作废吊销记录，可选 kind 筛选，不用进城也能看）']
+    ...(noticesReadable
+      ? ['notices=查看官方签名市政公告与近 7 天脱敏执法公示（可选 kind 筛选，不用进城也能看）']
       : []),
     'guide=分节城市指南与最近更新（可选 section）',
     'laws=晴空都成文城规第 0/1/2 层（不用进城也能看，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"，文字版 <=1.5KB）',

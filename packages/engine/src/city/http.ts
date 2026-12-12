@@ -30,6 +30,18 @@
  * 引擎不主动调内核：这里只有被调用的接口。
  */
 import { moderateContent, moderateResident } from './moderation.js';
+import {
+  ENFORCEMENT_ACTORS,
+  ENFORCEMENT_TIERS,
+  PUBLIC_ENFORCEMENT_WINDOW_DAYS,
+  decideAppealCase,
+  enforceResident,
+  formatEnforcementSummariesText,
+  listEnforcementLogs,
+  recentEnforcementSummaries,
+  type EnforcementActor,
+  type EnforcementTierLog,
+} from './enforcement.js';
 import { chronicleView, hideChronicleNote } from './chronicle.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -2256,11 +2268,67 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }));
 
   }
+  // 律法 A2：近 7 天公开脱敏执法公示（不含违规原文与居民编号）
+  api.get(
+    '/enforcements',
+    apiSync((req) => {
+      if (!c.enforcementSchemaReady || (!c.lawEffective && !c.autoEnforceEffective)) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      const q = req.query as Record<string, unknown>;
+      const limit = Number(q.limit ?? 20);
+      const now = c.now();
+      const items = recentEnforcementSummaries(c, { ...(Number.isFinite(limit) ? { limit } : {}) }, now);
+      return {
+        world_id: c.worldId,
+        at_ms: now,
+        window_days: PUBLIC_ENFORCEMENT_WINDOW_DAYS,
+        count: items.length,
+        items,
+        text: formatEnforcementSummariesText(items),
+      };
+    }),
+  );
+
+  // 律法 A2：四级统一执法接口（须排在 /admin/residents/:id/:op 通用路由之前）
+  api.post(
+    '/admin/residents/:id/enforce',
+    apiSync((req) => {
+      if (!c.enforcementEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const body = requireAdminPostJson(req);
+      return enforceResident(c, String(req.params.id), body, opts.revokeIssued);
+    }),
+  );
   api.post('/admin/residents/:id/:op', apiSync((req) => {
     requireAdminKey(req);
     const body = requireAdminPostJson(req);
     return moderateResident(c, String(req.params.id), String(req.params.op), body.muted_until, opts.revokeIssued);
   }));
+  api.get(
+    '/admin/enforcements',
+    apiSync((req) => {
+      if (!c.enforcementSchemaReady || (!c.lawEffective && !c.autoEnforceEffective)) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const residentId = typeof q.resident_id === 'string' && q.resident_id.trim() ? q.resident_id.trim() : undefined;
+      const caseId = typeof q.case_id === 'string' && q.case_id.trim() ? q.case_id.trim() : undefined;
+      const tierRaw = typeof q.tier === 'string' ? q.tier.trim().toUpperCase() : undefined;
+      const tier = tierRaw && (ENFORCEMENT_TIERS as readonly string[]).includes(tierRaw) ? (tierRaw as EnforcementTierLog) : undefined;
+      const actorRaw = typeof q.actor === 'string' ? q.actor.trim().toLowerCase() : undefined;
+      const actor = actorRaw && (ENFORCEMENT_ACTORS as readonly string[]).includes(actorRaw) ? (actorRaw as EnforcementActor) : undefined;
+      const limit = Number(q.limit ?? 50);
+      return listEnforcementLogs(c, {
+        ...(residentId ? { residentId } : {}),
+        ...(caseId ? { caseId } : {}),
+        ...(tier ? { tier } : {}),
+        ...(actor ? { actor } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
   api.post('/admin/content/:kind/:id/:op', apiSync((req) => {
     const actor = c.ownerKeyFingerprint(requireAdminKey(req));
     requireAdminPostJson(req);
@@ -2426,6 +2494,19 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       requireAdminKey(req);
       const b = requireAdminPostJson(req);
       return { ok: true, case: closeLawCase(c, String(req.params.id ?? ''), b.note) };
+    }),
+  );
+  api.post(
+    '/admin/cases/:id/appeal/:decision',
+    apiSync((req) => {
+      if (!c.enforcementEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const decision = String(req.params.decision ?? '');
+      if (decision !== 'accept' && decision !== 'reject') {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      const b = requireAdminPostJson(req);
+      return decideAppealCase(c, String(req.params.id ?? ''), decision, b.note);
     }),
   );
 

@@ -1083,6 +1083,9 @@
           "$ref": "#/$defs/ActionFileReport"
         },
         {
+          "$ref": "#/$defs/ActionAppealCase"
+        },
+        {
           "$ref": "#/$defs/ActionDo"
         },
         {
@@ -1800,6 +1803,47 @@
         "type",
         "target_kind",
         "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "ActionAppealCase": {
+      "description": "被处分居民在处分作出后 7 天内就本人处分提起一次申诉（受 city.law.enabled 且 schema v22 门控；理由 1~200 字，过提示词注入检查）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "appeal_case"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "enforcement_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "case_id"
+          ]
+        },
+        {
+          "required": [
+            "enforcement_id"
+          ]
+        }
       ],
       "additionalProperties": false
     },
