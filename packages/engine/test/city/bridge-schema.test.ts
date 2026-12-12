@@ -77,12 +77,18 @@ describe('bridge-v1.schema.json 本身', () => {
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
       'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload',
       'ActionLook', 'ActionKnock', 'ActionLeaveNote',
+      'FundingMode', 'FundingPayer', 'WalletProjection',
+      'WalletMigrationCreditRequest', 'WalletMigrationRevokeRequest', 'WalletMigrationRollbackRequest', 'WalletMigrationReceipt',
+      'HouseAllowanceRequest', 'HouseAllowanceReceipt',
+      'HousePersonalChargeRequest', 'HousePersonalRefundRequest', 'HousePersonalTxReceipt',
+      'HouseWalletFreezeRequest', 'HouseWalletDescription', 'HouseWalletLedgerResponse',
+      'WalletMigrationReconcileSummary', 'HouseAllowanceReconcileSummary', 'WalletShadowReportResponse',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    // 32 个原有接口 + 2 个栖光馆门前 house/presence 接口 + 1 个到店点菜 orders 接口
-    expect(endpoints.length).toBe(35);
+    // 35 个原有接口 + 14 个室友钱包迁移/零花钱/住家个人消费/影子核对接口
+    expect(endpoints.length).toBe(49);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);

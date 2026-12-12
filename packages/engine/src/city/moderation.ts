@@ -26,7 +26,7 @@ function recordCivicStatusChange(
   nextStatus: CityResident['status'],
   at: number,
 ): void {
-  if (!c.civicSchemaReady || c.db.userVersion() < 23 || prevStatus === nextStatus) return;
+  if (!c.civicSchemaReady || c.db.userVersion() < 24 || prevStatus === nextStatus) return;
   // 首次发生状态变化时先补写基准态（at=0），以便按提案截止时刻回溯当时资格。
   if (!c.db.get('SELECT 1 FROM civic_resident_status_log WHERE resident_id = ? LIMIT 1', residentId)) {
     c.db.run('INSERT INTO civic_resident_status_log(resident_id, status, at) VALUES (?,?,?)', residentId, prevStatus, 0);
