@@ -3,7 +3,8 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
- *  - --to 21：仅 v22 -> v21（律法 A2 四级执法与申诉回退；保留只增执法审计表 enforcement_log 与 law_appeals，删除 residents.violation_points，重升 v22 无损衔接）。
+ *  - --to 22：仅 v23 -> v22（律法 A2 四级执法与申诉回退；保留只增执法审计表 enforcement_log 与 law_appeals，删除 residents.violation_points，重升 v23 无损衔接）。
+ *  - --to 21：仅 v22 -> v21（固定台词 NPC 回退，个人计数冻结保留）。
  *  - --to 20：仅 v21 -> v20（整套衣橱回退，原表保留）。
  *  - --to 19：仅 v20 -> v19。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
  *  - --to 18：v19 金库回退，仅无未结存款与金库/托管余额时允许，保留历史。
@@ -85,6 +86,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [22, 23],
   [21, 22],
   [20, 21],
   [19, 20],
@@ -283,24 +285,24 @@ function atomicWriteFsync(targetPath, buf) {
   }
 }
 
-/** v22 -> v21 保留只增执法审计表与申诉记录不删除，仅移除 residents.violation_points 以便重升 v22 无损衔接。 */
-function inspectV22ToV21Gates(db) {
+/** v23 -> v22 保留只增执法审计表与申诉记录不删除，仅移除 residents.violation_points 以便重升 v23 无损衔接。 */
+function inspectV23ToV22Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  if (version !== 22) throw new Error(`降级期间 schema 版本改变：${version}`);
+  if (version !== 23) throw new Error(`降级期间 schema 版本改变：${version}`);
   const tables = Number(
     db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')").get()?.n ?? 0,
   );
   if (tables !== 3) {
-    throw new Error('v22 执法审计表（enforcement_log / law_appeals / law_auto_signals）缺失，拒绝降级');
+    throw new Error('v23 执法审计表（enforcement_log / law_appeals / law_auto_signals）缺失，拒绝降级');
   }
   const logs = Number(db.prepare('SELECT count(*) AS n FROM enforcement_log').get()?.n ?? 0);
   const appeals = Number(db.prepare('SELECT count(*) AS n FROM law_appeals').get()?.n ?? 0);
   return { enforcement_logs_total: logs, law_appeals_total: appeals };
 }
 
-function executeV22ToV21Downgrade(db) {
-  const gate = inspectV22ToV21Gates(db);
-  db.exec('ALTER TABLE residents DROP COLUMN violation_points; PRAGMA user_version = 21;');
+function executeV23ToV22Downgrade(db) {
+  const gate = inspectV23ToV22Gates(db);
+  db.exec('ALTER TABLE residents DROP COLUMN violation_points; PRAGMA user_version = 22;');
   return { enforcement_audit_preserved: true, ...gate };
 }
 
@@ -334,6 +336,18 @@ function inspectV20ToV19Gates(db) {
  *  2) 统计当前案件总数与待处理数供运维确认。
  */
 /** v19 回退：旧引擎无法继续服务存款。仅无未结存款、且金库和托管清零时可回退。 */
+function inspectV22ToV21Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 22) throw new Error(`降级期间 schema 版本改变：${version}`);
+  return { npc_slots: Number(db.prepare('SELECT count(*) AS n FROM npc_memory_slots').get()?.n ?? 0) };
+}
+
+function executeV22ToV21Downgrade(db) {
+  const gate = inspectV22ToV21Gates(db);
+  db.exec('PRAGMA user_version = 21');
+  return { npc_slots_preserved: true, ...gate };
+}
+
 function inspectV19ToV18Gates(db) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 19) throw new Error('当前不是 v19。');
   if (db.prepare("SELECT 1 FROM bank_deposits WHERE status='open' LIMIT 1").get() ||
@@ -1761,7 +1775,7 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 21 ? inspectV22ToV21Gates(db) : args.to === 20 ? inspectV21ToV20Gates(db) : args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
+      args.to === 22 ? inspectV23ToV22Gates(db) : args.to === 21 ? inspectV22ToV21Gates(db) : args.to === 20 ? inspectV21ToV20Gates(db) : args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1799,7 +1813,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 21) {
+      if (args.to === 22) {
+        extraOut = executeV23ToV22Downgrade(db);
+      } else if (args.to === 21) {
         extraOut = executeV22ToV21Downgrade(db);
       } else if (args.to === 20) {
         extraOut = executeV21ToV20Downgrade(db);

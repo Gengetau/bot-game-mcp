@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performFinance } from './finance.js';
 import { writeChronicleNote } from './chronicle.js';
@@ -63,7 +64,6 @@ import { doLeaveTrace, pruneTraces } from './traces.js';
 import {
   assertCrossResidentTransfer,
   estimateHeldItemsOriginalValue,
-  estimateLockerDepositOriginalValue,
 } from './transfer-guard.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
@@ -105,6 +105,7 @@ export const CITY_ACTIONS = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'appeal_case',
@@ -432,16 +433,7 @@ function doStoreLocker(c: CityService, r: CityResident, a: Action, visit: VisitR
   const issueVoucher = a.voucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
     const at = c.now();
-    // 储物柜指定他人代取或签发可转交凭条属于跨居民价值流转，统一走 checkCrossResidentTransfer 防绕过
-    if ((recipientId && recipientId !== r.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c, r.resident_id, what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c, { from: r, to: targetResident, valueYen, at });
-        }
-      }
-    }
+    // 跨居民防刷检查（含 24h 锁、禁转 human、同账号限额与日限额）由 createLockerDeposit 统一执行
     const created = createLockerDeposit(
       c,
       r.resident_id,
@@ -476,21 +468,7 @@ function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRo
   const depositId = typeof a.deposit_id === 'string' ? a.deposit_id.trim() : '';
   if (voucher || depositId) {
     const at = c.now();
-    const dep = voucher
-      ? c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(voucher))
-      : c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', depositId);
-    if (dep && dep.status === 'active' && dep.expires_at > at && dep.sender_id !== r.resident_id) {
-      const sender = c.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c, {
-          from: sender,
-          to: r,
-          valueYen: estimateLockerDepositOriginalValue(c, dep),
-          excludeDepositId: dep.deposit_id,
-          at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行
     const claimed = claimLockerDeposit(
       c,
       r.resident_id,
@@ -866,6 +844,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return doLeaveTrace(c, r, a, at, visit);
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
+    case 'talk_npc':
+      if (!c.npcEffective || visit?.state === 'returning') throw unknownAction(c, visit !== null);
+      return talkNpc(c, r, parseNpcInput(a), at);
     case 'bank_deposit':
     case 'bank_withdraw':
     case 'donate_civic':
@@ -934,6 +915,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;

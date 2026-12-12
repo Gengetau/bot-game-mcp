@@ -335,6 +335,12 @@ export const configSchema = z.object({
         .default({ skyportPier: { enabled: false } }),
       /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
+      /** 跨居民流转防套利补强开关（LC-S4）：默认关；开启 sameAccount 后对同主人账号名下 bot 互转施加每日总额上限 */
+      transferGuard: z
+        .object({
+          sameAccount: z.boolean().default(false),
+        })
+        .default({ sameAccount: false }),
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
         .object({
@@ -348,6 +354,8 @@ export const configSchema = z.object({
       /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
       finance: z.object({ enabled: z.boolean().default(false), houseEnabled: z.boolean().default(false) })
         .default({ enabled: false, houseEnabled: false }),
+      npc: z.object({ enabled: z.boolean().default(false), dailyLimit: z.number().int().min(3).max(100).default(12) })
+        .default({ enabled: false, dailyLimit: 12 }),
       chronicle: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页与邀请码结果页也不展示 /city/owner 入口链接 */
       ownerPage: z
@@ -426,6 +434,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
+      transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
       ownerAccounts: {
         enabled: false,
@@ -440,6 +449,7 @@ export const configSchema = z.object({
         sessionTtlMs: 7 * 24 * 3600_000,
         reservedNames: [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
       },
+      npc: { enabled: false, dailyLimit: 12 },
       wardrobe: { enabled: false },
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
@@ -533,6 +543,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
     env.BOTGAME_CITY_INVITES !== undefined ||
+    env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
@@ -635,6 +646,14 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         enabled: env.BOTGAME_CITY_INVITES === '1' || env.BOTGAME_CITY_INVITES === 'true',
       };
     }
+    if (env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined) {
+      raw.city.transferGuard = {
+        ...(raw.city.transferGuard ?? {}),
+        sameAccount:
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === '1' ||
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === 'true',
+      };
+    }
     if (
       env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
       env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined
@@ -652,6 +671,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.finance = { ...(raw.city.finance ?? {}) };
       if (env.BOTGAME_CITY_FINANCE !== undefined) raw.city.finance.enabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE);
       if (env.BOTGAME_CITY_FINANCE_HOUSE !== undefined) raw.city.finance.houseEnabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE_HOUSE);
+    }
+    if (env.BOTGAME_CITY_NPC !== undefined) {
+      raw.city.npc = { ...(raw.city.npc ?? {}), enabled: env.BOTGAME_CITY_NPC === '1' || env.BOTGAME_CITY_NPC === 'true' };
     }
     if (env.BOTGAME_CITY_WARDROBE !== undefined) {
       raw.city.wardrobe = { enabled: env.BOTGAME_CITY_WARDROBE === '1' || env.BOTGAME_CITY_WARDROBE === 'true' };

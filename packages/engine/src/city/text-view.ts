@@ -116,6 +116,7 @@ interface TextDraft {
   header: string;
   coreLines: string[];
   ambianceLine?: string | null;
+  npcLine?: string;
   outfitLine?: string | null;
   noticeLines?: string[];
   newsLines?: string[];
@@ -137,6 +138,7 @@ function assembleDraft(d: TextDraft): string {
     ...(firstCore !== undefined ? [firstCore] : []),
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
+    ...(d.npcLine ? [d.npcLine] : []),
     ...(d.outfitLine ? [d.outfitLine] : []),
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
@@ -157,6 +159,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     header: draft.header,
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
+    ...(draft.npcLine ? { npcLine: draft.npcLine } : {}),
     ...(draft.outfitLine ? { outfitLine: draft.outfitLine } : {}),
     ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
     ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
@@ -173,6 +176,8 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
   if (fits()) return assembleDraft(d);
 
+  delete d.npcLine;
+  if (fits()) return assembleDraft(d);
   d.outfitLine = null;
   if (fits()) return assembleDraft(d);
 
@@ -922,11 +927,18 @@ export function renderSelfText(
     noticeLines.push(`  ${OFFICIAL_NOTICE_FRAME_BAR} ${tag}${truncateChars(title, 40)}（${nid}）`);
   }
 
+  const npcLines = asArr(here?.npcs).flatMap((item) => {
+    const npc = asRec(item);
+    const name = sanitizeSingleLineText(npc?.name);
+    const line = sanitizeSingleLineText(npc?.line);
+    return name && line ? [`${name}（店员 NPC）「${line}」`] : [];
+  });
   const outfit = sanitizeSingleLineText(view.outfit);
   return fitToBudget(
     {
       header,
       coreLines,
+      ...(npcLines.length ? { npcLine: `NPC：${npcLines.join('；')}` } : {}),
       ...(outfit ? { outfitLine: `穿着：${outfit}` } : {}),
       ...(ambianceLine ? { ambianceLine } : {}),
       ...(noticeLines.length > 0 ? { noticeLines } : {}),

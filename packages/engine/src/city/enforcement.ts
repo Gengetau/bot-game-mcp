@@ -67,6 +67,8 @@ const ARTICLE_TITLE_MAP = new Map<string, string>(LAWS.tier1.articles.map((a) =>
 
 const TRANSFER_GUARD_REASONS = new Set<string>([
   'new_resident_transfer_lock',
+  'transfer_to_human_forbidden',
+  'same_account_transfer_daily_limit',
   'transfer_out_daily_limit',
   'transfer_in_daily_limit',
 ] satisfies TransferGuardReason[]);

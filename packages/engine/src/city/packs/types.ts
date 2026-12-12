@@ -72,6 +72,22 @@ export interface StationStampSpec {
   emblem: 'bridge' | 'owl' | 'terrace' | 'books' | 'stage';
 }
 
+export type NpcRole = 'bookseller' | 'barista' | 'chaya_host' | 'station_staff';
+export type NpcLinePool = 'welcome' | 'specialty' | 'weather' | 'break' | 'closing' | 'route' | 'familiar' | 'event' | 'morning' | 'farewell';
+
+export interface NpcSpec {
+  id: `npc:${string}`;
+  name: string;
+  role_key: NpcRole;
+  placeId: string;
+  /** 店铺营业时段优先于默认轮班。分钟为当地时刻，可以跨午夜。 */
+  shift: readonly [openMinute: number, closeMinute: number];
+  breakAt: number;
+  routeVia?: string;
+  routePlaceId?: string;
+  lines: Readonly<Record<NpcLinePool, readonly string[]>>;
+}
+
 export interface CityContentPack {
   /** 内容包唯一标识，如 'pack:ryokogai-ext' */
   packId: string;
@@ -90,6 +106,7 @@ export interface CityContentPack {
   places: Place[];
   itemTypes?: ItemType[];
   stamps?: StationStampSpec[];
+  npcs?: readonly NpcSpec[];
   jobs?: Record<string, unknown>[];
   recipes?: Record<string, unknown>[];
   explorations?: Record<string, unknown>[];

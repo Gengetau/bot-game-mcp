@@ -46,6 +46,7 @@ describe('city 配置', () => {
       },
       wave1: { skyportPier: { enabled: false } },
       publicPortal: { enabled: false },
+      transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
       law: { enabled: false, autoEnforce: false },
       house: [],
