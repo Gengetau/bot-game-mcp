@@ -10,6 +10,16 @@
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
 import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
+import {
+  KISSA_TOMOSHIBI,
+  checkClaimTreat,
+  checkLeaveTreat,
+  performClaimTreat,
+  performLeaveTreat,
+  treatDrinksAtKissa,
+  type LeaveTreatInput,
+  type TreatIssue,
+} from './treats.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -254,6 +264,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'feedback',
   'chronicle_note',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'leave_treat',
+  'claim_treat',
   'file_report',
   'go_home',
   'move_in',
@@ -305,6 +317,7 @@ export function blockerToCityError(b: Blocker): CityError {
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
@@ -2229,6 +2242,54 @@ function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
   };
 }
 
+function treatIssueToBlocker(problem: TreatIssue): Blocker {
+  const data: Record<string, unknown> = { ...(problem.data ?? {}) };
+  if (problem.until_ms !== undefined) data.until_ms = problem.until_ms;
+  if (problem.fix !== undefined) data.fix = problem.fix;
+  return blocker(problem.reason, problem.say, {
+    code: problem.code,
+    ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+    ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+    ...(Object.keys(data).length > 0 ? { data } : {}),
+  });
+}
+
+const leaveTreatDef: ActionDef<LeaveTreatInput> = {
+  type: 'leave_treat',
+  audience: 'both',
+  enabled: (c) => c.treatsEffective,
+  doc: docFor('leave_treat', {
+    summary: '在喫茶「灯」预付一杯店内饮品作为待用饮品（单杯 ≤ ¥980）。',
+    example: { type: 'leave_treat', sku: 'coffee' },
+  }),
+  input: { parse: (raw) => ({ sku: raw.sku, note: raw.note, signed: raw.signed }) },
+  candidates(c, _who, here) {
+    if (here.id !== KISSA_TOMOSHIBI) return [];
+    return treatDrinksAtKissa(c.city, c.at).map((g) => ({ sku: g.sku }));
+  },
+  preflight(c, who, input) {
+    const problem = checkLeaveTreat(c.city, who, c.at, input);
+    return problem ? [treatIssueToBlocker(problem)] : [];
+  },
+  execute: (c, who, input) => performLeaveTreat(c.city, who, input, c.at, c.visit?.visit_id ?? null),
+};
+
+const claimTreatDef: ActionDef<Record<string, never>> = {
+  type: 'claim_treat',
+  audience: 'both',
+  enabled: (c) => c.treatsEffective,
+  doc: docFor('claim_treat', {
+    summary: '在喫茶「灯」领取一杯前人留下的待用饮品。',
+    example: { type: 'claim_treat' },
+  }),
+  input: { parse: () => ({}) },
+  preflight(c, who) {
+    const problem = checkClaimTreat(c.city, who, c.at);
+    return problem ? [treatIssueToBlocker(problem)] : [];
+  },
+  execute: (c, who) => performClaimTreat(c.city, who, c.at, c.visit?.visit_id ?? null),
+};
+
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
   type: 'chronicle_note',
   audience: 'both',
@@ -3362,6 +3423,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   feedbackDef,
   chronicleNoteDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
+  leaveTreatDef,
+  claimTreatDef,
   fileReportDef,
   doDef,
   stopActivityDef,
@@ -3866,6 +3929,7 @@ export function evaluateViewCapabilities(
   } else {
     actionNames.push('say', 'travel');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
+    if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
       (c.activitiesEffective && placeHasCapability(herePlace, 'activities')) ||
       (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0)

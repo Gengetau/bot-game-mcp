@@ -112,9 +112,14 @@ describe('晴空金库', () => {
       const t = makeFinance({ dbPath });
       const a = t.bot('回退验收', { entry: BANK });
       a.act({ type: 'bank_deposit', kind: 'safe', amount: 100 });
-      expect(() => downgrade(['--dry-run'])).toThrow(/存在未结存款/);
-      a.act({ type: 'bank_withdraw', amount: 100 });
       t.c.close();
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(() => downgrade(['--dry-run'])).toThrow(/存在未结存款/);
+      const t2 = makeFinance({ dbPath, seed: 'finance-withdraw' });
+      const a2 = t2.bot('回退验收', { id: '901', entry: BANK });
+      a2.act({ type: 'bank_withdraw', amount: 100 }, 'withdraw-for-downgrade');
+      t2.c.close();
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19'], { stdio: ['ignore', 'pipe', 'pipe'] });
       expect(JSON.parse(downgrade([]))).toMatchObject({ from_version: 19, to_version: 18, finance_history_preserved: true });
       const re = makeFinance({ dbPath, seed: 'finance-reupgrade' });
       expect(re.c.db.scalar('SELECT COUNT(*) FROM bank_deposits')).toBe(1);

@@ -168,6 +168,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'donate_civic', amount: 100 },
   },
   {
+    type: 'leave_treat',
+    audience: 'both',
+    group: '消费与物品',
+    title: '留一杯待用饮品',
+    enabled: (params) => params.treatsEnabled,
+    summary: '在喫茶「灯」预付一杯店内饮品（单杯 ≤ ¥980，可选附 ≤30 字留言，默认匿名，满 7 天未领原路退款）。',
+    example: { type: 'leave_treat', sku: 'coffee' },
+  },
+  {
+    type: 'claim_treat',
+    audience: 'both',
+    group: '消费与物品',
+    title: '领一杯待用饮品',
+    enabled: (params) => params.treatsEnabled,
+    summary: '在喫茶「灯」领取前一位客人留下的待用饮品（不能领自己或同主人账号的，在籍未满 24 小时每日限 1 杯、满后每日限 3 杯）。',
+    example: { type: 'claim_treat' },
+  },
+  {
     type: 'chronicle_note',
     audience: 'both',
     group: '资料与反馈',
@@ -409,6 +427,7 @@ export function effectiveDocParams(c: {
   activitiesEffective?: boolean;
   chronicleEffective?: boolean;
   financeEffective?: boolean;
+  treatsEffective?: boolean;
   noticesEnabled?: boolean;
   noticesEffective?: boolean;
   invitesEnabled?: boolean;
@@ -423,6 +442,7 @@ export function effectiveDocParams(c: {
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
     financeEnabled: c.financeEffective ?? c.params.financeEnabled,
+    treatsEnabled: c.treatsEffective ?? c.params.treatsEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,

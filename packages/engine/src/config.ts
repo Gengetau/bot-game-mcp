@@ -346,6 +346,13 @@ export const configSchema = z.object({
       /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
       finance: z.object({ enabled: z.boolean().default(false), houseEnabled: z.boolean().default(false) })
         .default({ enabled: false, houseEnabled: false }),
+      /** 喫茶「灯」待用饮品开关：支持 { enabled: true } 或布尔值写法，默认关 */
+      treats: z
+        .preprocess(
+          (v) => (typeof v === 'boolean' ? { enabled: v } : v),
+          z.object({ enabled: z.boolean().default(false) }),
+        )
+        .default({ enabled: false }),
       chronicle: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页与邀请码结果页也不展示 /city/owner 入口链接 */
       ownerPage: z
@@ -433,6 +440,7 @@ export const configSchema = z.object({
       },
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
+      treats: { enabled: false },
       notices: { enabled: false },
       law: { enabled: false },
       house: [],
@@ -527,6 +535,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
+    env.BOTGAME_CITY_TREATS !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
@@ -638,6 +647,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.finance = { ...(raw.city.finance ?? {}) };
       if (env.BOTGAME_CITY_FINANCE !== undefined) raw.city.finance.enabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE);
       if (env.BOTGAME_CITY_FINANCE_HOUSE !== undefined) raw.city.finance.houseEnabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE_HOUSE);
+    }
+    if (env.BOTGAME_CITY_TREATS !== undefined) {
+      raw.city.treats = { enabled: /^(1|true)$/.test(env.BOTGAME_CITY_TREATS) };
     }
     if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
       raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };
