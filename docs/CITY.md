@@ -697,6 +697,10 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **路上瞬时动作与室友 `returning` 放行**：电车与步行途中在视图 `options` / `can` 与处理器放开 `consume`、`read_item`、`inspect_item`（解除 `read_item` 的地点限制，扉页批注写入 `transit` 线路或公开步行路段而不记 `place_id`；若步行端点含私有住处、小屋门口或包间等隐藏节点，仅记 `<片区名>步行途中` 绝不泄露隐私）；室友 `returning` 途中同样放开 `consume`、`read_item`、`inspect_item`、`auction_view` 且 `body_effect` 与物品正常进入返家结算。有时长 `do` 仍严格要求到达地点后发起（在途报 `in_transit`，`returning` 报 `VISIT_NOT_ACTIVE / returning`）。`world_query inbox` 待 V2.4 信箱上线后接入。
 - **Schema v13 与 `--to 12` 降级**：V2.3 1/2 与 2/2 共用 schema v13（不另升版本），迁移 v13 包含 `activities`（含 `activities_one_running` 部分唯一索引）、`activity_usage` 与 `place_visits` 三表。回退至 v12 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 12 [--dry-run]`（`VACUUM INTO` 备份，清理 `scheduled_jobs` 中的 `activity_finish` 作业，删除 v13 三表，校验 `foreign_key_check` / `integrity_check` 并回拨 `user_version = 12`；钱包与已入账费用分录完整保留，v12 引擎重开对账全绿，重升 v13 自动重建三表）。
 
+### 外来居民整套衣橱（开关 `city.wardrobe.enabled`）
+
+开启衣橱和能力注册表后，非小屋居民可用 `unpack_bundle` 拆解自己的随身服饰礼盒。拆包不可逆，不扣日元；已有同款时保留礼盒。用 `wear_outfit` 加 `outfit_sku` 换装，传 `null` 恢复默认。衣橱套装不是背包物品，不可转让、寄售或回收。自己的城市视图展示当前穿着；同场居民、公开名册和主人页只展示公开款，不展示贴身款及其换装回执。
+
 ### 主人页与只读令牌（V2.4 主人页，schema v14，开关 `city.ownerPage.enabled`）
 
 - **开关与默认行为**：全部挂在 `city.ownerPage.enabled`（默认 `false`，环境变量 `BOTGAME_CITY_OWNER_PAGE`），且须数据库达到 schema v14（`owner_sessions`、`owner_tokens`、`owner_action_log` 三表完整存在）才生效。开关关闭或库处于降级态时，`/city/owner*` 与 `/city/api/owner/*` 一律返回 `404`，`/city/connect(.txt)` 不显示主人页入口，其余行为不变。

@@ -16,6 +16,7 @@
  *     - 会话与只读令牌库内只存 SHA-256 哈希（token_hash），只读令牌仅在生成/轮换响应中显示一次；
  *     - MCP 密钥作废或轮换后，关联的所有主人会话与只读令牌即刻失效。
  */
+import { wearingName } from './wardrobe.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -516,6 +517,8 @@ export function recordExternalActionOutcome(
   const r = c.resident(residentId);
   if (!r || r.origin !== 'external') return;
   const { type, summary } = summarizeExternalAction(action);
+  // 衣橱动作和回执仅供居民本人，主人页只接收当前公开款式。
+  if (type === 'unpack_bundle' || type === 'wear_outfit') return;
   if (outcome.ok) {
     const detail = outcome.detail ?? {};
     c.db.run(
@@ -687,6 +690,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
   const runningAct = projectRunningActivityForSelf(c, r.resident_id);
   const w = wallet(c, r.resident_id);
   const can = spendable(c, r);
+  const outfit = wearingName(c, r);
   return {
     at_ms: now,
     local_time: c.clock(now),
@@ -698,6 +702,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
       id: r.resident_id,
       name: r.name,
       ...(r.bio ? { bio: r.bio } : {}),
+      ...(outfit ? { outfit } : {}),
       in_city: r.in_city === 1,
       last_seen_at_ms: r.last_seen_at,
     },
@@ -818,6 +823,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       if (seenReq.has(reqId)) continue;
       seenReq.add(reqId);
       const resp = parseJson<Record<string, unknown>>(String(row.response ?? '{}'), {});
+      if (Object.hasOwn(resp, 'outfit')) continue;
       const status = typeof resp.status === 'string' ? resp.status : 'completed';
       const inferredType =
         resp.trip

@@ -88,6 +88,7 @@ export interface CityOptions {
   /** 主人账号开关与限流策略（来自配置 city.ownerAccounts；须同时开启 ownerPage 且达到 schema v15 才生效，默认关） */
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
+  wardrobe?: { enabled?: boolean };
   chronicle?: { enabled?: boolean };
   /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
   finance?: { enabled?: boolean; houseEnabled?: boolean };
@@ -223,6 +224,7 @@ export class CityService {
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly wardrobeEffective: boolean;
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
   readonly financeEffective: boolean;
@@ -406,6 +408,10 @@ export class CityService {
     this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
     this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
     this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
+    this.wardrobeEffective =
+      this.capabilityRegistryEnabled && Boolean(opts.wardrobe?.enabled ?? this.params.wardrobeEnabled) &&
+      this.db.userVersion() >= 20 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'resident_wardrobe'") === 1;
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     this.noticesSchemaReady =

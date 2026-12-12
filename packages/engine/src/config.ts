@@ -343,6 +343,8 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
+      /** 外来居民整套衣橱，默认关。 */
+      wardrobe: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
       finance: z.object({ enabled: z.boolean().default(false), houseEnabled: z.boolean().default(false) })
         .default({ enabled: false, houseEnabled: false }),
@@ -431,6 +433,7 @@ export const configSchema = z.object({
         sessionTtlMs: 7 * 24 * 3600_000,
         reservedNames: [...DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES],
       },
+      wardrobe: { enabled: false },
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
       notices: { enabled: false },
@@ -638,6 +641,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.finance = { ...(raw.city.finance ?? {}) };
       if (env.BOTGAME_CITY_FINANCE !== undefined) raw.city.finance.enabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE);
       if (env.BOTGAME_CITY_FINANCE_HOUSE !== undefined) raw.city.finance.houseEnabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE_HOUSE);
+    }
+    if (env.BOTGAME_CITY_WARDROBE !== undefined) {
+      raw.city.wardrobe = { enabled: env.BOTGAME_CITY_WARDROBE === '1' || env.BOTGAME_CITY_WARDROBE === 'true' };
     }
     if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
       raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };
