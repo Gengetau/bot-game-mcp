@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('晴空都主人账号 Schema v14 ↔ v15 升降级与 --to 14 真实 v14 回放闭环', () => {
   it('v14 → v15 写入主人账号五表 → --to 14 降级 → 真实 v14 启动对账全绿 → 重升 v15 无损可用', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(20);
+    expect(CITY_SCHEMA_VERSION).toBe(21);
 
     const dir = makeTmpDir('v24-owner-accounts-downgrade-');
     const file = join(dir, 'city.db');

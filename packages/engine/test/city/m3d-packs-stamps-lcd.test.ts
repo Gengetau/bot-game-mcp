@@ -460,7 +460,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
   });
 
   it('R265-01 & R265-02 回归：双会话在云港流光工坊满载 12 件独立服饰背包 + 12 件柜件 + 80 字简介 + 300 字聊天时严守 <= 4096 B，且分段/offset 完整枚举 12/12', async () => {
-    const h = await createIsolatedCityHarness();
+    const h = await createIsolatedCityHarness({ cityParams: { transferLock24hEnabled: false } });
     try {
       const auth = new Authenticator(
         {

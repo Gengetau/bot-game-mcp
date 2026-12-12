@@ -169,9 +169,12 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     (opts.params !== undefined && 'wave1SkyportPierEnabled' in opts.params);
   const envOwnerPage =
     process.env.BOTGAME_CITY_OWNER_PAGE === '1' || process.env.BOTGAME_CITY_OWNER_PAGE === 'true';
+  const envOwnerPageStatusCard =
+    process.env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === '1' ||
+    process.env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === 'true';
   const hasExplicitOwnerPage =
     opts.ownerPage !== undefined ||
-    (opts.params !== undefined && 'ownerPageEnabled' in opts.params);
+    (opts.params !== undefined && ('ownerPageEnabled' in opts.params || 'ownerPageStatusCardEnabled' in opts.params));
   const envNotices =
     process.env.BOTGAME_CITY_NOTICES === '1' || process.env.BOTGAME_CITY_NOTICES === 'true';
   const hasExplicitNotices =
@@ -225,8 +228,8 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         : {}),
     ...(opts.ownerPage
       ? { ownerPage: opts.ownerPage }
-      : !hasExplicitOwnerPage && envOwnerPage
-        ? { ownerPage: { enabled: true } }
+      : !hasExplicitOwnerPage && (envOwnerPage || envOwnerPageStatusCard)
+        ? { ownerPage: { enabled: envOwnerPage, statusCard: envOwnerPageStatusCard } }
         : {}),
     ...(opts.ownerAccounts ? { ownerAccounts: opts.ownerAccounts } : {}),
     ...(opts.notices
