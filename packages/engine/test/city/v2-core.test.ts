@@ -68,6 +68,8 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
         ...CITY_ACTIONS,
         'do',
         'stop_activity',
+        'unpack_bundle',
+        'wear_outfit',
         'move_in',
         'move_home',
         'place_item',
@@ -103,6 +105,12 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(typeof trace!.enabled).toBe('function');
     expect(trace!.enabled!(resolveCityParams({ tracesEnabled: false }))).toBe(false);
     expect(trace!.enabled!(resolveCityParams({ tracesEnabled: true }))).toBe(true);
+    for (const type of ['unpack_bundle', 'wear_outfit']) {
+      const doc = actionDocOf(type)!;
+      expect(doc.audience).toBe('external');
+      expect(doc.enabled!(resolveCityParams({ wardrobeEnabled: true }))).toBe(false);
+      expect(doc.enabled!(resolveCityParams({ wardrobeEnabled: true, capabilityRegistryEnabled: true }))).toBe(true);
+    }
     const reportDoc = actionDocOf('file_report');
     expect(reportDoc).toBeDefined();
     expect(reportDoc!.enabled!(resolveCityParams({ lawEnabled: false }))).toBe(false);

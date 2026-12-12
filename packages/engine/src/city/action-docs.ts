@@ -168,6 +168,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'donate_civic', amount: 100 },
   },
   {
+    type: 'unpack_bundle',
+    audience: 'external',
+    group: '物品与衣橱',
+    title: '拆开服饰礼盒',
+    enabled: (params) => params.wardrobeEnabled && params.capabilityRegistryEnabled,
+    summary: '将自己随身的服饰礼盒不可逆地拆成一套衣橱套装；已有同款则保留礼盒，不扣钱。',
+    example: { type: 'unpack_bundle', item_id: 'it_…' },
+  },
+  {
+    type: 'wear_outfit',
+    audience: 'external',
+    group: '物品与衣橱',
+    title: '换上一套衣服',
+    enabled: (params) => params.wardrobeEnabled && params.capabilityRegistryEnabled,
+    summary: '按 outfit_sku 穿自己的衣橱套装，传 null 恢复默认；贴身款只有自己能看到。',
+    example: { type: 'wear_outfit', outfit_sku: null },
+  },
+  {
     type: 'leave_treat',
     audience: 'both',
     group: '消费与物品',
@@ -425,6 +443,7 @@ export function effectiveDocParams(c: {
   housingEnabled: boolean;
   activitiesEnabled?: boolean;
   activitiesEffective?: boolean;
+  wardrobeEffective?: boolean;
   chronicleEffective?: boolean;
   financeEffective?: boolean;
   treatsEffective?: boolean;
@@ -442,6 +461,7 @@ export function effectiveDocParams(c: {
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
     financeEnabled: c.financeEffective ?? c.params.financeEnabled,
+    wardrobeEnabled: c.wardrobeEffective ?? c.params.wardrobeEnabled,
     treatsEnabled: c.treatsEffective ?? c.params.treatsEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
