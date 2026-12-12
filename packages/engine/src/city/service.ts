@@ -8,6 +8,7 @@
  *  - 时间用 now()，随机用 rng；不用 Date.now() 和 Math.random()。
  *  - 机械步骤（走路、乘车、到点回家）是持久作业：没有人在线也照常到期处理，重启后按 due_at 补跑。
  */
+import { projectModeratedEvent } from './moderation.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
@@ -98,7 +99,7 @@ export interface CityOptions {
   finance?: { enabled?: boolean; houseEnabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
   notices?: { enabled?: boolean };
-  /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
+  /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
   /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
@@ -114,6 +115,8 @@ export interface OwnerReferralRewardContext {
 }
 
 export interface CityResident {
+  status: 'active' | 'muted' | 'suspended' | 'banned';
+  muted_until: number | null;
   resident_id: string;
   principal_id: string;
   name: string;
@@ -237,6 +240,7 @@ export class CityService {
   readonly financeHouseEnabled: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
+  readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
@@ -405,6 +409,7 @@ export class CityService {
     this.emitter.setMaxListeners(0);
     this.db = openCityDb(opts.dbPath);
     // 兼容旧版本降级回放测试：库表未迁移到 v10/v11/v12 时即使环境变量开了开关也不查询新表/新列
+    this.moderationSchemaReady = this.db.userVersion() >= 20;
     this.housingSchemaReady =
       this.db.userVersion() >= 10 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays')") === 2;
@@ -647,15 +652,17 @@ export class CityService {
     if (cursor === undefined || cursor === null || cursor === '') return { events: [], cursor: headCursor, resync: false, more: false };
     const after = this.decodeCursor('r', residentId, cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
-    const rows = this.db.all('SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ? ORDER BY cursor LIMIT ?', residentId, after, limit + 1);
+    const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ?
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))` : ''}
+      ORDER BY cursor LIMIT ?`, residentId, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({
       id: this.encodeCursor('r', residentId, Number(row.cursor)),
       type: String(row.type),
       at: Number(row.occurred_at),
-      data: parseJson<Record<string, unknown>>(row.projection, {}),
+      data: projectModeratedEvent(this, parseJson<Record<string, unknown>>(row.projection, {})),
     }));
-    return { events, cursor: events.length ? events[events.length - 1]!.id : this.encodeCursor('r', residentId, after), resync: false, more };
+    return { events, cursor: more ? events[events.length - 1]!.id : headCursor, resync: false, more };
   }
 
   /** 读公开游标之后的公开事件流。 */
@@ -665,15 +672,18 @@ export class CityService {
     if (cursor === undefined || cursor === null || cursor === '') return { events: [], cursor: headCursor, resync: false, more: false };
     const after = this.decodeCursor('p', 'pub', cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
-    const rows = this.db.all('SELECT cursor, type, projection, occurred_at FROM public_events WHERE cursor > ? ORDER BY cursor LIMIT ?', after, limit + 1);
+    // 留痕下架后也跳过原先的公开动态；游标仍推进到本次已读水位。
+    const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM public_events WHERE cursor > ?
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM place_traces WHERE trace_id = json_extract(public_events.projection, '$.trace_id') AND length(body) = 0)` : ''}
+      ORDER BY cursor LIMIT ?`, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({
       id: this.encodeCursor('p', 'pub', Number(row.cursor)),
       type: String(row.type),
       at: Number(row.occurred_at),
-      data: parseJson<Record<string, unknown>>(row.projection, {}),
+      data: projectModeratedEvent(this, parseJson<Record<string, unknown>>(row.projection, {})),
     }));
-    return { events, cursor: events.length ? events[events.length - 1]!.id : this.encodeCursor('p', 'pub', after), resync: false, more };
+    return { events, cursor: more ? events[events.length - 1]!.id : headCursor, resync: false, more };
   }
 
   // ═══════════════════════════ 订阅与等待 ═══════════════════════════

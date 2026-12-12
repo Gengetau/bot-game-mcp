@@ -1451,6 +1451,16 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS bank_term_due ON bank_deposits(matures_at,id) WHERE kind='term7' AND status='open';
   CREATE INDEX IF NOT EXISTS bank_deposits_resident ON bank_deposits(resident_id,status,matures_at);
   `,
+  // v20：居民处置与内容下架；审计快照独立于内容自身的保留期。
+  `
+  ALTER TABLE residents ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted','suspended','banned'));
+  ALTER TABLE residents ADD COLUMN muted_until INTEGER;
+  CREATE TABLE IF NOT EXISTS content_moderation (
+    seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+    operation TEXT NOT NULL, snapshot TEXT NOT NULL, actor TEXT NOT NULL, at_ms INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS moderation_target ON content_moderation(kind, target_id, seq DESC);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
