@@ -7,6 +7,7 @@
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
 import { performFinance } from './finance.js';
+import { performClaimTreat, performLeaveTreat } from './treats.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -104,6 +105,8 @@ export const CITY_ACTIONS = [
   'feedback',
   'chronicle_note',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'leave_treat',
+  'claim_treat',
   'file_report',
   'go_home',
   ...VENUE_ACTIONS,
@@ -868,6 +871,12 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'donate_civic':
       if (!c.financeEffective) throw unknownAction(c, visit !== null);
       return performFinance(c, r, a.type, { kind: a.kind, amount: a.amount, deposit_id: a.deposit_id }, at, visit?.visit_id ?? null);
+    case 'leave_treat':
+      if (!c.treatsEffective) throw unknownAction(c, visit !== null);
+      return performLeaveTreat(c, r, { sku: a.sku, note: a.note, signed: a.signed }, at, visit?.visit_id ?? null);
+    case 'claim_treat':
+      if (!c.treatsEffective) throw unknownAction(c, visit !== null);
+      return performClaimTreat(c, r, at, visit?.visit_id ?? null);
     case 'chronicle_note':
       if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
@@ -916,6 +925,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;

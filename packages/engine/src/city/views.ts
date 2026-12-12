@@ -9,6 +9,7 @@
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
 import { BANK_TERMINALS } from './finance.js';
+import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -767,7 +768,12 @@ export function sceneView(
   const goods = opts.goodsCap !== undefined ? allGoods.slice(0, Math.max(0, opts.goodsCap)) : allGoods;
   const allEvents = eventsToday(c, at).filter((e) => e.area === p.area && e.ends_at_ms > at);
   const events = opts.eventCap !== undefined ? allEvents.slice(0, Math.max(0, opts.eventCap)) : allEvents;
-  const actions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
+  const baseActions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
+  const treatsAvailable = c.treatsEffective && placeId === KISSA_TOMOSHIBI ? countAvailableTreats(c, placeId, at) : null;
+  const actions =
+    treatsAvailable !== null && (viewer.origin !== 'house' || c.financeHouseEnabled)
+      ? [...baseActions, 'leave_treat', 'claim_treat']
+      : baseActions;
   const traces = projectPlaceTraces(c, viewer, placeId, at, opts.tracesCap ?? 3, opts.includeTraces);
   // 门牌一览只给走到该住宅区街口的居民看（不进 publicCityView）；栖光馆门前仅子开关开启时投影现场门牌
   const hubDoorplates =
@@ -800,6 +806,7 @@ export function sceneView(
     },
     ...(ambiance ? { ambiance } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
+    ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1099,12 +1106,16 @@ export function selfView(
     allBlocked = evaluated.blocked;
   } else {
     const placeActions = r.place_id ? (place(r.place_id)?.actions ?? ['travel']) : ['travel'];
-    const hereActions =
+    const withTraceActions =
       r.place_id === HOUSE_ENTRANCE
         ? ['say', 'travel']
         : canLeaveTraceForViewer(c, r, r.place_id ?? '') && !placeActions.includes('leave_trace')
           ? [...placeActions, 'leave_trace']
           : placeActions;
+    const hereActions =
+      c.treatsEffective && r.place_id === KISSA_TOMOSHIBI && (r.origin !== 'house' || c.financeHouseEnabled)
+        ? [...withTraceActions, 'leave_treat', 'claim_treat']
+        : withTraceActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
     actions = !inCity
