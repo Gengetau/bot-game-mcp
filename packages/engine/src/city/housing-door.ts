@@ -25,6 +25,7 @@ import {
   type ResidentialDistrictId,
   type ResidentialDistrictSpec,
 } from './catalog.js';
+import { effectiveQuietHours } from './civic.js';
 import { CityError, cityBadRequest, cityConflict, type CityErrorCode } from './errors.js';
 import {
   activeResidenceOf,
@@ -1262,10 +1263,19 @@ function activeOccupantOfHome(c: CityService, homeId: string): OccupantJoinRow |
   );
 }
 
-/** 23:00–08:00（世界时区 JST）为夜间静音时段：敲门只记留言，不触发实时提醒。 */
+function formatQuietWindowLabel(c: CityService): string {
+  const { startHour, endHour } = effectiveQuietHours(c);
+  const fmt = (h: number) => `${String(h % 24).padStart(2, '0')}:00`;
+  return `${fmt(startHour)}–${fmt(endHour)}`;
+}
+
+/** 夜间静音时段（默认 23:00–08:00 JST，可由第 2 层议事在硬夹范围内微调 ±1h）：敲门只记留言，不触发实时提醒。 */
 export function isQuietHoursAt(c: CityService, at: number): boolean {
+  const { startHour, endHour } = effectiveQuietHours(c);
   const m = c.minuteOfDay(at);
-  return m >= 23 * 60 || m < 8 * 60;
+  const startMin = startHour * 60;
+  const endMin = endHour * 60;
+  return startMin >= 24 * 60 ? m < endMin : m >= startMin || m < endMin;
 }
 
 /** 校验门前便签正文：单行 1~120 字，禁换行、控制符、隐藏符与网址链接。 */
@@ -1575,7 +1585,7 @@ export function executeDoorKnock(
       target_kind: 'house',
       home_id: 'house',
       quiet_hours: quiet,
-      note: quiet ? '现在是夜间静音时段（23:00–08:00），已记下你来过。' : '已轻敲栖光馆的门并记下来访。',
+      note: quiet ? `现在是夜间静音时段（${formatQuietWindowLabel(c)}），已记下你来过。` : '已轻敲栖光馆的门并记下来访。',
     };
   }
 
@@ -1615,7 +1625,7 @@ export function executeDoorKnock(
     target_kind: 'residence',
     home_id: resolved.target.homeId,
     quiet_hours: quiet,
-    note: quiet ? '现在是夜间静音时段（23:00–08:00），已记下你来过。' : '已轻敲房门并记下来访。',
+    note: quiet ? `现在是夜间静音时段（${formatQuietWindowLabel(c)}），已记下你来过。` : '已轻敲房门并记下来访。',
   };
 }
 

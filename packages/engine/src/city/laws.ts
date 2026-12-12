@@ -9,6 +9,7 @@
  *  2. renderLawsText 输出严格 <= maxBytes（默认 1536 UTF-8 字节），全量超出时自动切为紧凑索引并附分节参数提示。
  */
 import { CityError } from './errors.js';
+import { escapeOfficialNoticeMarkup } from './text-guard.js';
 import { SELF_TEXT_MAX_BYTES, sanitizeSingleLineText } from './text-view.js';
 
 export const LAWS_TEXT_MAX_BYTES = SELF_TEXT_MAX_BYTES;
@@ -46,6 +47,7 @@ export interface CommunityLawItem {
   readonly title: string;
   readonly summary: string;
   readonly adopted_at: string;
+  readonly untrusted?: true;
 }
 
 export interface LawSectionMeta {
@@ -353,8 +355,8 @@ function formatTier2Lines(
   let shown = 0;
   for (let i = 0; i < tier2.items.length; i++) {
     const item = tier2.items[i]!;
-    const title = sanitizeSingleLineText(item.title);
-    const summary = sanitizeSingleLineText(item.summary);
+    const title = escapeOfficialNoticeMarkup(sanitizeSingleLineText(item.title));
+    const summary = escapeOfficialNoticeMarkup(sanitizeSingleLineText(item.summary));
     const entry = `- [${sanitizeSingleLineText(item.kind)}] ${title}：${summary}`;
     const remaining = tier2.items.length - (i + 1);
     const tail = remaining > 0 ? `（其余 ${remaining} 条请用 format="json" 查看）` : '';

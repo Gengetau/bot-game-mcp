@@ -129,7 +129,7 @@ async function mountBridgeServer(c: CityService): Promise<{ base: string; call: 
 
 describe('室友钱包迁移 1：配置、金融资格与迁移凭证幂等/冲突/撤销', () => {
   it('city.finance.houseEnabled 默认关，支持环境变量覆盖；金融资格须同时满足开关与单户已迁移', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(24);
+    expect(CITY_SCHEMA_VERSION).toBe(25);
     expect(resolveCityParams({}).financeHouseEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.finance).toEqual({ enabled: false, houseEnabled: false });
     expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '1' }).city.finance).toEqual({ enabled: false, houseEnabled: true });
@@ -1009,6 +1009,17 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       }
     };
 
+    const stepToV23 = (dbFile: string): void => {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '24'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '23'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    };
+
     // 1) 进行中家用差事隔离账户（visit-house:* 非零）阻断降级
     const dirErrand = makeTmpDir('wallet-mig-dg-errand-');
     const fileErrand = join(dirErrand, 'city.db');
@@ -1019,7 +1030,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       finance: { enabled: true, houseEnabled: true },
     });
     cErrand.startSync();
-    expect(cErrand.db.userVersion()).toBe(24);
+    expect(cErrand.db.userVersion()).toBe(25);
     creditWalletMigration(cErrand, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
     const nowErrand = cErrand.now();
     prepareVisit(cErrand, {
@@ -1038,7 +1049,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     });
     commitVisit(cErrand, 'v-dg-errand', { request_id: 'v-dg-errand:commit', transfer_id: 'tr-dg-errand', domain_epoch: 1 });
     cErrand.close();
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileErrand, '--to', '23']);
+    stepToV23(fileErrand);
     expect(runDryFail(fileErrand)).toMatch(/visit-house|家用差事|隔离/);
 
     // 2) 无活跃访问，但仍有已迁户（migrated / rollback_frozen）：--to 22 必须拒绝
@@ -1056,7 +1067,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     chargeHousePersonal(cMig, { action_id: 'house-dg-chg-1', actor_id: 'nia', amount_yen: 500, label: '家用耗材自费' });
     expect(runReconcile(cMig, 'v23_migrated_idle').ok).toBe(true);
     cMig.close();
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '23']);
+    stepToV23(fileMig);
 
     // 无任何活跃访问，但 nia 仍处于 migrated -> 拒绝 --dry-run 与正式降级
     expect(runDryFail(fileMig)).toMatch(/尚未完成成对回迁.*nia\(migrated\)/);
@@ -1078,7 +1089,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     cFreeze.startSync();
     freezeHouseWallet(cFreeze, 'nia', { mode: 'rollback_frozen', reason: 'prepare_downgrade' });
     cFreeze.close();
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '23']);
+    stepToV23(fileMig);
     expect(runDryFail(fileMig)).toMatch(/尚未完成成对回迁.*nia\(rollback_frozen\)/);
 
     // 3) 完成成对回迁（按城里实际可退余额 ¥11,500 反向搬迁）后，验证未决个人支付/退款、未结存款/贷款/托管逐项仍阻断降级
@@ -1101,7 +1112,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     expect(describeHouseWallet(cRb, 'nia').migration_status).toBe('rolled_back');
     expect(runReconcile(cRb, 'v23_after_paired_rollback').ok).toBe(true);
     cRb.close();
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '23']);
+    stepToV23(fileMig);
 
     // 注入未决个人支付/退款订单、未决个人外卖、未结室友存款、未结室友贷款、未结室友悬赏托管，逐项确认门禁拒绝并清除后放行
     const rawDb = new DatabaseSync(fileMig);
@@ -1185,7 +1196,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     });
     cRe.startSync();
     cleanups.push(() => cRe.close());
-    expect(cRe.db.userVersion()).toBe(24);
+    expect(cRe.db.userVersion()).toBe(25);
     expect(isHouseWalletMigrated(cRe, 'nia')).toBe(false);
     expect(describeHouseWallet(cRe, 'nia').migration_status).toBe('rolled_back');
     expect(getMigrationVoucher(cRe, 'wallet-migration:e1:nia').amount_yen).toBe(10_000);

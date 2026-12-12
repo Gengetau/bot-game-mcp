@@ -222,6 +222,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     enabled: (p) => p.lawEnabled,
   },
   {
+    type: 'propose_civic',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '发起第 2 层社区提案',
+    summary: '在籍满 7 天且无处分居民每周可提 1 案，仅限 4 类白名单（etiquette 礼仪倡议 / culture_vote 文化投票 / civic_grant ≤¥20,000 公益拨款 / venue_tweak 白名单场所微调）；标题 ≤40 字、正文 ≤300 字，触碰第 0 层宪法提交即拒，进入 48 小时盲投。',
+    example: { type: 'propose_civic', kind: 'etiquette', title: '茶屋深夜轻声倡议', text: '晚十点后在茶屋牌桌边尽量轻声交谈。' },
+    enabled: (p) => p.civicEnabled,
+  },
+  {
+    type: 'vote_civic',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '盲投社区议事选票',
+    summary: '在籍满 24 小时且未被暂停或封禁的居民，可在 48 小时盲投期内对进行中的议事提案投一票（yes / no / abstain）；开票前不公开任何票数。',
+    example: { type: 'vote_civic', proposal_id: 'civ_…', choice: 'yes' },
+    enabled: (p) => p.civicEnabled,
+  },
+  {
     type: 'do',
     audience: 'both',
     group: '持久活动',
@@ -456,6 +474,8 @@ export function effectiveDocParams(c: {
   transferGuardSameAccountEffective?: boolean;
   lawEnabled?: boolean;
   lawEffective?: boolean;
+  civicEnabled?: boolean;
+  civicEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -474,6 +494,7 @@ export function effectiveDocParams(c: {
       c.transferGuardSameAccountEnabled ??
       c.params.transferGuardSameAccountEnabled,
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
+    civicEnabled: c.civicEffective ?? c.civicEnabled ?? c.params.civicEnabled,
   };
 }
 
@@ -608,6 +629,9 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
   const noticesQueryHint = params.noticesEnabled
     ? '、`notices`（官方签名市政公告与近 7 天已作废吊销记录）'
     : '';
+  const civicQueryHint = params.civicEnabled
+    ? '、`civic`（第 2 层社区议事：进行中盲投提案与已结束开票结果）'
+    : '';
   const sections: CityGuideSection[] = [
     {
       id: 'rules',
@@ -629,7 +653,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },

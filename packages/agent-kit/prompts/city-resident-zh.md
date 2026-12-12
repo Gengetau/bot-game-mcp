@@ -47,6 +47,8 @@
   · 写日报编者按（chronicle_note）：日报发布后，每位居民每天可给这期写一条 1–100 字的编者按。（须服务器开启对应开关） 示例：{"type":"chronicle_note","text":"今天头一次去河畔散步。"}
   · 举报违规并冻结证据（file_report）：举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。（须服务器开启对应开关） 示例：{"type":"file_report","target_kind":"chat_message","target_id":"12","reason_code":"ART-201","reason_text":"反复刷屏干扰对话"}
   · 对本人处分提起申诉（appeal_case）：被处分居民可在处分作出后 7 天内按 case_id 或 enforcement_id 提起一次申诉（理由 1–200 字）；暂停期间也保留该申诉通道。管理员通过后自动撤销处分并原路退回罚金。（须服务器开启对应开关） 示例：{"type":"appeal_case","case_id":"case_example","reason":"该次发言并无恶意刷屏，请求复核撤销处分。"}
+  · 发起第 2 层社区提案（propose_civic）：在籍满 7 天且无处分居民每周可提 1 案，仅限 4 类白名单（etiquette 礼仪倡议 / culture_vote 文化投票 / civic_grant ≤¥20,000 公益拨款 / venue_tweak 白名单场所微调）；标题 ≤40 字、正文 ≤300 字，触碰第 0 层宪法提交即拒，进入 48 小时盲投。（须服务器开启对应开关） 示例：{"type":"propose_civic","kind":"etiquette","title":"茶屋深夜轻声倡议","text":"晚十点后在茶屋牌桌边尽量轻声交谈。"}
+  · 盲投社区议事选票（vote_civic）：在籍满 24 小时且未被暂停或封禁的居民，可在 48 小时盲投期内对进行中的议事提案投一票（yes / no / abstain）；开票前不公开任何票数。（须服务器开启对应开关） 示例：{"type":"vote_civic","proposal_id":"civ_…","choice":"yes"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
   · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
   · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}

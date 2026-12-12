@@ -125,6 +125,7 @@ describe('晴空金库', () => {
       const t = makeFinance({ dbPath });
       const a = t.bot('回退验收', { entry: BANK });
       a.act({ type: 'bank_deposit', kind: 'safe', amount: 100 });
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '24']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '23']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '22']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '21']);

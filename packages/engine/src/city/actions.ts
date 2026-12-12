@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './civic.js';
 import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performFinance } from './finance.js';
@@ -111,6 +112,8 @@ export const CITY_ACTIONS = [
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'appeal_case',
+  'propose_civic',
+  'vote_civic',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -922,6 +925,12 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
           at,
         ),
       };
+    case 'propose_civic':
+      if (!c.civicEffective) throw unknownAction(c, visit !== null);
+      return performProposeCivic(c, r, { kind: a.kind, title: a.title, text: a.text, params: a.params }, at);
+    case 'vote_civic':
+      if (!c.civicEffective) throw unknownAction(c, visit !== null);
+      return performVoteCivic(c, r, { proposal_id: a.proposal_id, choice: a.choice }, at);
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -953,6 +962,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
+    if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -1411,9 +1421,10 @@ export function installActions(c: CityService): void {
     pruneTraces(c, now);
     // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
     if (c.housingEffective) pruneHousingDoorData(c, now);
-    // 律法证据快照（law_cases）、只增执法日志（enforcement_log）与申诉（law_appeals）永久留存，绝不在此清理；
-    // 仅清理 48 小时前的瞬态 L1 自动处置滑动信号。
+    // 律法证据快照（law_cases）、只增执法日志（enforcement_log）、申诉（law_appeals）与社区议事记录（civic_proposals / civic_ballots）永久留存，绝不在此清理；
+    // 仅清理 48 小时前的瞬态 L1 自动处置滑动信号，并裁剪远早于最早待开票窗口的活跃索引，避免长期无界增长。
     pruneLawAutoSignals(c, now);
+    pruneCivicSeenHistory(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

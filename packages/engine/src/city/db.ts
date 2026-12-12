@@ -1643,7 +1643,80 @@ const MIGRATIONS: readonly string[] = [
     g.created_at
   FROM owner_gift_orders g;
   `,
-  // v24（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
+  // v24（议事 C1）：第 2 层白名单提案、48 小时盲投选票（永久保留，永不被 prune 清理），
+  // 以及截止时刻近 7 日活跃居民与处置资格的历史索引，确保延迟开票口径与即时开票一致。
+  `
+  CREATE TABLE IF NOT EXISTS civic_proposals (
+    id TEXT PRIMARY KEY,
+    proposer TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('etiquette','culture_vote','civic_grant','venue_tweak')),
+    params_json TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    closes_at INTEGER NOT NULL,
+    veto_until INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('open','passed','failed','vetoed','executed')),
+    tally_json TEXT,
+    resolution_note TEXT NOT NULL DEFAULT '',
+    vetoed_at INTEGER,
+    executed_at INTEGER,
+    CHECK (closes_at > opened_at),
+    CHECK ((status = 'open' AND tally_json IS NULL) OR status <> 'open')
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_proposals_status_time ON civic_proposals(status, closes_at, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_proposer_time ON civic_proposals(proposer, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_veto_due ON civic_proposals(veto_until) WHERE status = 'passed' AND veto_until IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS civic_ballots (
+    proposal_id TEXT NOT NULL REFERENCES civic_proposals(id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    choice TEXT NOT NULL CHECK (choice IN ('yes','no','abstain')),
+    at INTEGER NOT NULL,
+    PRIMARY KEY (proposal_id, resident_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_ballots_resident ON civic_ballots(resident_id, at DESC);
+
+  CREATE TABLE IF NOT EXISTS civic_resident_seen (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, seen_at)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_resident_seen_at ON civic_resident_seen(seen_at);
+  INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+    SELECT resident_id, last_seen_at FROM residents;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_ins
+    AFTER INSERT ON residents
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_fwd
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at >= OLD.last_seen_at
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (OLD.resident_id, OLD.last_seen_at), (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_back
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at < OLD.last_seen_at
+    BEGIN
+      DELETE FROM civic_resident_seen
+      WHERE resident_id = NEW.resident_id AND seen_at > NEW.last_seen_at;
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+
+  CREATE TABLE IF NOT EXISTS civic_resident_status_log (
+    seq INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    status TEXT NOT NULL CHECK (status IN ('active','muted','suspended','banned')),
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_status_log_res_at ON civic_resident_status_log(resident_id, at DESC, seq DESC);
+  `,
+  // v25（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
   // enforcement_log 与 law_appeals 永不被 prune 清理；触发器保证 enforcement_log 严格只增不可改删。
   `
   ALTER TABLE residents ADD COLUMN violation_points INTEGER NOT NULL DEFAULT 0 CHECK (violation_points >= 0);
