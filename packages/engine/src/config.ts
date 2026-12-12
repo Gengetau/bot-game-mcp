@@ -335,6 +335,12 @@ export const configSchema = z.object({
         .default({ skyportPier: { enabled: false } }),
       /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
+      /** 跨居民流转防套利补强开关（LC-S4）：默认关；开启 sameAccount 后对同主人账号名下 bot 互转施加每日总额上限 */
+      transferGuard: z
+        .object({
+          sameAccount: z.boolean().default(false),
+        })
+        .default({ sameAccount: false }),
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
         .object({
@@ -425,6 +431,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
+      transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
       ownerAccounts: {
         enabled: false,
@@ -532,6 +539,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
     env.BOTGAME_CITY_INVITES !== undefined ||
+    env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
@@ -631,6 +639,14 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.invites = {
         ...(raw.city.invites ?? {}),
         enabled: env.BOTGAME_CITY_INVITES === '1' || env.BOTGAME_CITY_INVITES === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined) {
+      raw.city.transferGuard = {
+        ...(raw.city.transferGuard ?? {}),
+        sameAccount:
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === '1' ||
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === 'true',
       };
     }
     if (

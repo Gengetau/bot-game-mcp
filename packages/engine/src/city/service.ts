@@ -102,6 +102,8 @@ export interface CityOptions {
   notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
+  /** 跨居民流转防套利补强开关（LC-S4，来自配置 city.transferGuard；未设时回退 params.transferGuardSameAccountEnabled，默认关） */
+  transferGuard?: { sameAccount?: boolean };
   /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
 }
@@ -244,6 +246,7 @@ export class CityService {
   readonly noticesSchemaReady: boolean;
   readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
+  readonly transferGuardSameAccountEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
@@ -291,6 +294,11 @@ export class CityService {
   /** 主人账号生效态：须同时开启 ownerPage、city.ownerAccounts.enabled 且数据库达到 schema v15 才生效。 */
   get ownerAccountsEffective(): boolean {
     return this.ownerPageEffective && this.ownerAccountsEnabled && this.ownerAccountsSchemaReady;
+  }
+
+  /** LC-S4 同主人账号名下 bot 互转日上限生效态：开启 city.transferGuard.sameAccount 且数据库具备 owner_account_bots 表（schema ≥ v15）时生效。 */
+  get transferGuardSameAccountEffective(): boolean {
+    return this.transferGuardSameAccountEnabled && this.ownerAccountsSchemaReady;
   }
 
   /** 律法 A3 官方签名市政公告生效态：须打开 city.notices.enabled 且数据库达到 schema v17 才生效。 */
@@ -401,6 +409,9 @@ export class CityService {
     };
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
+    this.transferGuardSameAccountEnabled = Boolean(
+      opts.transferGuard?.sameAccount ?? this.params.transferGuardSameAccountEnabled,
+    );
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {

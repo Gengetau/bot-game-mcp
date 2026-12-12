@@ -62,7 +62,6 @@ import { doLeaveTrace, pruneTraces } from './traces.js';
 import {
   assertCrossResidentTransfer,
   estimateHeldItemsOriginalValue,
-  estimateLockerDepositOriginalValue,
 } from './transfer-guard.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
@@ -430,16 +429,7 @@ function doStoreLocker(c: CityService, r: CityResident, a: Action, visit: VisitR
   const issueVoucher = a.voucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
     const at = c.now();
-    // 储物柜指定他人代取或签发可转交凭条属于跨居民价值流转，统一走 checkCrossResidentTransfer 防绕过
-    if ((recipientId && recipientId !== r.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c, r.resident_id, what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c, { from: r, to: targetResident, valueYen, at });
-        }
-      }
-    }
+    // 跨居民防刷检查（含 24h 锁、禁转 human、同账号限额与日限额）由 createLockerDeposit 统一执行
     const created = createLockerDeposit(
       c,
       r.resident_id,
@@ -474,21 +464,7 @@ function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRo
   const depositId = typeof a.deposit_id === 'string' ? a.deposit_id.trim() : '';
   if (voucher || depositId) {
     const at = c.now();
-    const dep = voucher
-      ? c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(voucher))
-      : c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', depositId);
-    if (dep && dep.status === 'active' && dep.expires_at > at && dep.sender_id !== r.resident_id) {
-      const sender = c.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c, {
-          from: sender,
-          to: r,
-          valueYen: estimateLockerDepositOriginalValue(c, dep),
-          excludeDepositId: dep.deposit_id,
-          at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行
     const claimed = claimLockerDeposit(
       c,
       r.resident_id,
