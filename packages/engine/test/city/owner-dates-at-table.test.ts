@@ -119,7 +119,7 @@ function setupOwner(
 
 describe('V2.0f 1：开关 city.ownerDates.atTable.enabled、schema v12 与独立性', () => {
   it('schema 升级至 v12，配置默认 false，支持 BOTGAME_CITY_OWNER_DATES_AT_TABLE，依赖父开关且与 menu 互不依赖', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(20);
+    expect(CITY_SCHEMA_VERSION).toBe(21);
 
     const defCfg = loadConfig(undefined, {});
     expect(defCfg.city.ownerDates).toEqual({

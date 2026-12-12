@@ -1461,6 +1461,17 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS moderation_target ON content_moderation(kind, target_id, seq DESC);
   `,
+  // v21（活城 W1）：整套衣橱与每人最多一套在穿。
+  `
+  CREATE TABLE IF NOT EXISTS resident_wardrobe (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    outfit_sku TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    is_worn INTEGER NOT NULL DEFAULT 0 CHECK (is_worn IN (0,1)),
+    PRIMARY KEY (resident_id, outfit_sku)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
