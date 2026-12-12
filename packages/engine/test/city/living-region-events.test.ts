@@ -5,6 +5,9 @@ import { activeEventHooksAt, cancelRegionEvent, listRegionEvents, regionRoll, ti
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { mountCity } from '../../src/city/http.js';
 import { MIN, makeCity } from './helpers.js';
 import type { AreaId } from '../../src/city/catalog.js';
 
@@ -26,6 +29,8 @@ it('雨停优先读实测 meta；没有记录时向过去自然小时回推', ()
   writeWeather(t.c,['ryokogai'],false);
   t.clock.t+=9*MIN;
   expect(rainStoppedAgoMin(t.c,'ryokogai',t.c.now())).toBe(9);
+  writeWeather(t.c,['ryokogai'],true);
+  expect(t.c.db.getMeta('weather_last_rain_end:ryokogai')).toBeUndefined();
   t.c.close();
 
   const fallback=makeCity({at:when(16),params:{weatherSource:'qingkong',weatherSeed:seed}});
@@ -35,6 +40,10 @@ it('雨停优先读实测 meta；没有记录时向过去自然小时回推', ()
     !evalNaturalAt(seed,fallback.c.params.timezone,area,s).rain)!;
   expect(at).toBeDefined();
   expect(rainStoppedAgoMin(fallback.c,area,at+12*MIN)).toBe(12);
+  fallback.c.db.setMeta('weather_last_rain_end:' + area, String(at - 5 * 60 * MIN));
+  expect(rainStoppedAgoMin(fallback.c,area,at+12*MIN)).toBe(12); // 离线期间再次下雨并结束
+  fallback.c.db.setMeta('weather_last_rain_end:' + area, String(at + 2 * MIN));
+  expect(rainStoppedAgoMin(fallback.c,area,at+12*MIN)).toBe(10); // 观测停雨更新时保留实测
   fallback.c.close();
 });
 
@@ -88,6 +97,7 @@ for (const registry of [false,true]) it('取消按原价一次退款，正常结
     t.run(2*MIN);
     const e=listRegionEvents(t.c).events[0]!;
     expect(e).toMatchObject({slug:'shiorido-bag',status:'active'});
+    if (registry) expect(a.view().can).toContain('region_join');
     const before=t.balance(purseOf(a.id));
     const shopBefore=accountBalance(t.c,'sys:shops');
     const tx=a.act({type:'region_join',event_id:e.event_id,goods:true});
@@ -131,4 +141,44 @@ it('恢复不补开错过的场次；降级保留历史并清除定时作业', (
   restored.startSync();
   expect(listRegionEvents(restored).events.every((e)=>e.status==='cancelled')).toBe(true);
   restored.close();
+});
+
+it('关新场入口后管理员仍能查询并取消原场活动，仍要求管理员身份', async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? '.tmp', 'region-admin-'));
+  const dbPath = join(dir, 'city.sqlite');
+  const t = makeCity({ dbPath, at: when(18, 59), params });
+  writeWeather(t.c, ['ryokogai'], true);
+  const a = t.bot('书签', { entry: 'ryokogai:station' });
+  t.c.db.run("UPDATE residents SET place_id='ryokogai:shiorido' WHERE resident_id=?", a.id);
+  t.run(2 * MIN);
+  const { event_id } = listRegionEvents(t.c).events[0]!;
+  const balance = t.balance(purseOf(a.id));
+  expect(a.act({ type: 'region_join', event_id, goods: true }).paid_yen).toBe(800);
+  t.c.close();
+  const closedEntry = createCity({
+    dbPath, fetchWeather: async () => [], now: () => when(19, 2), params: { ...params, regionEventsEnabled: false },
+  });
+  closedEntry.startSync();
+  const fakeAdminKey = 'regional-test-admin-fixture-only';
+  const app = express();
+  mountCity(app, closedEntry, () => undefined, { adminKeys: [fakeAdminKey] });
+  const s = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve) => s.once('listening', resolve));
+    const base = 'http://127.0.0.1:' + (s.address() as AddressInfo).port + '/city/api/admin/region-events';
+    const headers = { authorization: 'Bearer ' + fakeAdminKey, 'content-type': 'application/json' };
+    expect((await fetch(base)).status).toBe(401);
+    const listing = await fetch(base, { headers });
+    expect(listing.status).toBe(200);
+    expect(await listing.json()).toMatchObject({ events: [{ event_id, status: 'active' }] });
+    const cancel = await fetch(base + '/' + event_id + '/cancel', { method: 'POST', headers, body: '{}' });
+    expect(cancel.status).toBe(200);
+    expect(await cancel.json()).toMatchObject({ status: 'cancelled', refunded_yen: 800 });
+    expect(accountBalance(closedEntry, purseOf(a.id))).toBe(balance);
+    expect(ledgerImbalance(closedEntry)).toBe(0);
+  } finally {
+    s.closeAllConnections();
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+    closedEntry.close();
+  }
 });

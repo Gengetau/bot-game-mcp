@@ -695,18 +695,26 @@ export function rainStoppedAgoMin(c: CityService, area: AreaId, at: number): num
   if (wetNow) return null;
   const raw = c.db.getMeta('weather_last_rain_end:' + area);
   const end = raw == null ? NaN : Number(raw);
-  if (Number.isSafeInteger(end) && end >= 0 && end <= at) return Math.floor((at - end) / 60_000);
-  if (!isQingkongMode(c)) return null;
-  // 自研天气最细按小时。只访问过去的时间点，先找到最近一个仍在下雨的小时。
-  let dryHour = floorHour(at);
-  for (let i = 0; i < 72; i++, dryHour -= HOUR_MS) {
-    if (natural(dryHour - 1)) return Math.floor((at - dryHour) / 60_000);
+  const observedEnd = Number.isSafeInteger(end) && end >= 0 && end <= at ? end : null;
+  let latestEnd = observedEnd;
+  if (isQingkongMode(c) && !natural(at)) {
+    // 快照可能没覆盖停机期间的下一轮雨。向过去找最近一个自然停雨的小时，
+    // 只用比实际记录更新的边界；观测更近时不受自然预报覆盖。
+    let dryHour = floorHour(at);
+    for (let i = 0; i < 72 && (observedEnd === null || dryHour > observedEnd); i++, dryHour -= HOUR_MS) {
+      if (natural(dryHour - 1)) {
+        latestEnd = dryHour;
+        break;
+      }
+    }
   }
-  return null;
+  return latestEnd === null ? null : Math.floor((at - latestEnd) / 60_000);
 }
 
 function recordRainEnd(c: CityService, area: AreaId, prev: Row | undefined, rain: boolean, at: number): void {
-  if (Number(prev?.rain) === 1 && !rain) c.db.setMeta('weather_last_rain_end:' + area, String(at));
+  const key = 'weather_last_rain_end:' + area;
+  if (rain) c.db.run('DELETE FROM meta WHERE key = ?', key);
+  else if (Number(prev?.rain) === 1) c.db.setMeta(key, String(at));
 }
 
 export interface CityEvent {
