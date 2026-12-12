@@ -8,9 +8,10 @@ import type { GameRecord, Seat } from '../core/types.js';
 import { createRegistry } from '../games/index.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
-import { place, placeHasCapability, placesWithCapability } from './catalog.js';
+import { isMementoType, place, placeHasCapability, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { AUCTION_ESCROW, SHOPS, ledger, purseOf, wallet } from './ledger.js';
+import { noteMicroEvent } from './micro-events.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { spendable } from './trips.js';
@@ -260,6 +261,9 @@ function finalizeTableIfDone(c: CityService, table: TableRow, rec: GameRecord, a
   c.cancelJob(`venue:table:${table.table_id}:tick`);
   if (hasPractice(c, table.table_id)) clearPractice(c, table.table_id);
   const remaining = activeSeatsOfTable(c, table.table_id);
+  if (status === 'completed') {
+    for (const s of remaining) noteMicroEvent(c, s.resident_id, `table:${table.table_id}`, 'table');
+  }
   c.db.run(
     'UPDATE venue_table_seats SET left_at = ?, leave_reason = COALESCE(leave_reason, ?) WHERE table_id = ? AND left_at IS NULL',
     at,
@@ -568,6 +572,12 @@ export interface CreateAuctionInput {
 }
 
 export function createVenueAuction(c: CityService, input: CreateAuctionInput, at?: number): AuctionRow {
+  const existingType = input.itemId
+    ? c.db.get<{ type: string }>('SELECT type FROM items WHERE item_id = ?', input.itemId)?.type
+    : undefined;
+  if (isMementoType(input.itemType) || (existingType !== undefined && isMementoType(existingType))) {
+    throw cityPrecondition('纪念小物不能拍卖。', 'memento_not_marketable');
+  }
   return c.commit(() => {
     ensureAuctionHouse(c);
     const now = at ?? c.now();
@@ -856,6 +866,7 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
       tieBroken,
       auctionId,
     );
+    noteMicroEvent(c, winner.resident_id, `auction:${auctionId}`, 'auction');
     const bidderIds = activeBids.map((b) => b.resident_id);
     const bidderSet = new Set(bidderIds);
     c.emitTo(

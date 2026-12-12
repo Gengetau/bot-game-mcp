@@ -153,7 +153,7 @@ async function connectMcp(t: CityTest, who: Identity, isAdmin = false) {
 
 describe('晴空都第 2 层议事（EFL-C1）', () => {
   it('默认关闭：动作、world_query(civic) 与管理接口均不可用且不改既有行为', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(28);
+    expect(CITY_SCHEMA_VERSION).toBe(29);
     expect(resolveCityParams({}).civicEnabled).toBe(false);
     const t = makeCity();
     cleanups.push(() => t.c.close());
@@ -581,8 +581,9 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     for (const b of bots) b.act({ type: 'vote_civic', proposal_id: pid, choice: 'yes' });
     t1.c.close();
 
-    // 1. 存在未结提案时拒绝降级到 v23（先由 v26 栈顶降至 v24）
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27']);
+    // 1. 存在未结提案时拒绝降级到 v23（先由 v29 栈顶降至 v24）
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '26'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '25'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '24'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -614,8 +615,9 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     expect(Buffer.byteLength(rendered, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
     t2.c.close();
 
-    // 5. 全部终结后允许 v24 -> v23 降级（先由 v26 栈顶降至 v24），清理触发器并保留提案与选票历史，v23 写入无残留依赖且可无损重升
-    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27']);
+    // 5. 全部终结后允许 v24 -> v23 降级（先由 v29 栈顶降至 v24），清理触发器并保留提案与选票历史，v23 写入无残留依赖且可无损重升
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '26'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '25'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '24'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -630,7 +632,7 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
       rawV23.close();
     }
     const t3 = makeCivic({ dbPath, at: resumeAt + 36 * DAY, seed: 'civic-reupgrade' });
-    expect(t3.c.db.userVersion()).toBe(28);
+    expect(t3.c.db.userVersion()).toBe(29);
     expect(t3.c.db.scalar('SELECT COUNT(*) FROM civic_proposals WHERE id = ?', pid)).toBe(1);
     expect(runReconcile(t3.c, 'civic_reupgrade').ok).toBe(true);
   });

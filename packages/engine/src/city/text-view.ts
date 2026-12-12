@@ -117,6 +117,7 @@ interface TextDraft {
   coreLines: string[];
   ambianceLine?: string | null;
   npcLine?: string;
+  microLine?: string | null;
   outfitLine?: string | null;
   noticeLines?: string[];
   newsLines?: string[];
@@ -140,6 +141,7 @@ function assembleDraft(d: TextDraft): string {
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
     ...(d.npcLine ? [d.npcLine] : []),
+    ...(d.microLine ? [d.microLine] : []),
     ...(d.outfitLine ? [d.outfitLine] : []),
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
@@ -162,6 +164,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
     ...(draft.npcLine ? { npcLine: draft.npcLine } : {}),
+    ...(draft.microLine ? { microLine: draft.microLine } : {}),
     ...(draft.outfitLine ? { outfitLine: draft.outfitLine } : {}),
     ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
     ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
@@ -181,11 +184,13 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
 
   delete d.npcLine;
   if (fits()) return assembleDraft(d);
-  d.outfitLine = null;
-  if (fits()) return assembleDraft(d);
 
   const eventIndex = d.coreLines.findIndex((l) => l.startsWith('区域活动：'));
   if (eventIndex >= 0) d.coreLines.splice(eventIndex, 1);
+  if (fits()) return assembleDraft(d);
+  d.microLine = null;
+  if (fits()) return assembleDraft(d);
+  d.outfitLine = null;
   if (fits()) return assembleDraft(d);
 
   while (d.newsLines?.length && !fits()) d.newsLines.pop();
@@ -977,12 +982,20 @@ export function renderSelfText(
     const line = sanitizeSingleLineText(npc?.line);
     return name && line ? [`${name}（店员 NPC）「${line}」`] : [];
   });
+  const micro = asRec(view.micro);
+  const microTitle = sanitizeSingleLineText(micro?.title);
+  const microLine = microTitle
+    ? Array.isArray(micro?.choices)
+      ? `彩蛋：${microTitle}（可用 micro_choose 选择 keep/remember）`
+      : `彩蛋：${microTitle}（world_query what="micro"）`
+    : null;
   const outfit = sanitizeSingleLineText(view.outfit);
   return fitToBudget(
     {
       header,
       coreLines,
       ...(npcLines.length ? { npcLine: `NPC：${npcLines.join('；')}` } : {}),
+      ...(microLine ? { microLine } : {}),
       ...(outfit ? { outfitLine: `穿着：${outfit}` } : {}),
       ...(ambianceLine ? { ambianceLine } : {}),
       ...(noticeLines.length > 0 ? { noticeLines } : {}),

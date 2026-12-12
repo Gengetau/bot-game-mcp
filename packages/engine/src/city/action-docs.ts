@@ -177,6 +177,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
   },
   {
+    type: 'micro_choose',
+    audience: 'both',
+    group: '持久活动',
+    title: '选择个人彩蛋',
+    enabled: (params) => params.microEventsEnabled,
+    summary: '对本人待选彩蛋选择 keep（收下纪念小物）或 remember（获得正向小状态），超时按 keep 结算，无日元奖励。',
+    example: { type: 'micro_choose', event_id: 'micro_…', choice: 'keep' },
+  },
+  {
     type: 'bank_borrow', audience: 'both', group: '资料与反馈', title: '申请微型周转贷',
     enabled: (params) => params.financeEnabled,
     summary: '在金库终端借入 ≤¥10,000（在籍满 7 天、无逾期且状态正常，每人同时 1 笔，14 天期限，放款扣 2% 手续费进公益池、不复利）。',
@@ -529,6 +538,7 @@ export function effectiveDocParams(c: {
   chronicleEffective?: boolean;
   financeEffective?: boolean;
   treatsEffective?: boolean;
+  microEffective?: boolean;
   noticesEnabled?: boolean;
   noticesEffective?: boolean;
   invitesEnabled?: boolean;
@@ -551,6 +561,7 @@ export function effectiveDocParams(c: {
     npcEnabled: c.npcEffective ?? c.params.npcEnabled,
     wardrobeEnabled: c.wardrobeEffective ?? c.params.wardrobeEnabled,
     treatsEnabled: c.treatsEffective ?? c.params.treatsEnabled,
+    microEventsEnabled: c.microEffective ?? c.params.microEventsEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
@@ -945,7 +956,7 @@ export function renderAgentKitCityPromptTemplate(params: CityParams): string {
     '- {p}speak：在当前地点现场发言（{"text":"…"}，request_id 可省略），仅此刻同地点在场居民可听见。',
     '- {p}world_act：提交结构化城市动作（参数为 action，request_id 可省略；宽容支持 to 传地点名、item 与 item_id 互认、qty 默认 1）。',
     '- {p}world_wait：携带 cursor 长轮询本人新事件（到站 you_arrived、途经换乘 trip_progress、行程中止 trip_stopped、现场对话 chat、收到礼物 gift_received、他人进出 arrived/left、天气变化 weather、茶屋与竞拍事件），等待同时自动续期在场租约。超时返回空数组代表风平浪静，无需没话找话。',
-    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / treasury（开启金融时查财政面板） / bounties（开启金融时查悬赏列表） / chronicle（开启编年史时，可选 date、kind） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
+    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / treasury（开启金融时查财政面板） / bounties（开启金融时查悬赏列表） / chronicle（开启编年史时，可选 date、kind） / micro（开启个人微事件时，只读本人近期彩蛋） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
     '- {p}heartbeat：手动仅续期在场租约（不产生事件；需要独自保活时按需调用，不调用则超时自动离场）。',
     '- {p}claim_control（显式接管控制权，仅在主人明确指示接管时调用）、{p}city_feedback（不在城里也能提交问题或建议）、{p}whoami（只读自检当前身份与推荐入口）、{p}leave_world（主动离城休息：日元、背包与储物柜完整保留，在途电车照常到站）。',
     '',

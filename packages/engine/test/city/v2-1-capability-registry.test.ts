@@ -437,8 +437,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 52 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all53 = [
+  it('ACTION_REGISTRY 精确注册全部 54 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all54 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'appeal_case',
@@ -454,6 +454,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'knock',
       'leave_note',
       'chronicle_note',
+      'micro_choose',
       'talk_npc',
       'bank_deposit', 'bank_withdraw', 'donate_civic',
       'bank_borrow', 'bank_repay',
@@ -461,11 +462,11 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'leave_treat', 'claim_treat', 'region_join',
       'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(53);
-    expect(ACTION_REGISTRY.size).toBe(53);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all53].sort());
+    expect(ACTION_DEFS).toHaveLength(54);
+    expect(ACTION_REGISTRY.size).toBe(54);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all54].sort());
 
-    for (const type of all53) {
+    for (const type of all54) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -476,7 +477,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
 
     // 全局动作不设 needs
-    for (const globalType of ['auction_view', 'feedback', 'file_report', 'appeal_case', 'propose_civic', 'vote_civic', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity', 'unpack_bundle', 'wear_outfit', 'bank_borrow', 'bank_repay', 'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel']) {
+    for (const globalType of ['auction_view', 'feedback', 'file_report', 'appeal_case', 'propose_civic', 'vote_civic', 'micro_choose', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity', 'unpack_bundle', 'wear_outfit', 'bank_borrow', 'bank_repay', 'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel']) {
       expect(getActionDef(globalType)!.needs).toBeUndefined();
     }
     // 能力门控动作精确声明 needs

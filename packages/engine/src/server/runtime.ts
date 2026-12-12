@@ -76,6 +76,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         ownerDates: config.city.ownerDates,
         venue: config.city.venue,
         buffs: config.city.buffs,
+        microEvents: config.city.microEvents,
         regionEvents: config.city.regionEvents,
         capabilityRegistry: config.city.capabilityRegistry,
         activities: config.city.activities,
