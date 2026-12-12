@@ -34,7 +34,7 @@ export const DEFAULT_INVITE_RESERVED_NAMES: readonly string[] = [
 
 const cityInvitesSchema = z
   .object({
-    /** 是否开放外来者邀请码自助换密钥（/city/join、/city/api/invite/redeem、管理员 MCP 工具与新居民 24 小时锁）。默认关 */
+    /** 是否开放外来者邀请码自助换密钥（/city/join、/city/api/invite/redeem、管理员 MCP 工具与流转日限额）。默认关 */
     enabled: z.boolean().default(false),
     /** 邀请码默认有效期（天），默认 14 */
     defaultDays: z.number().int().min(1).max(365).default(14),
@@ -333,7 +333,7 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
-      /** 外来者邀请码自助换密钥及新居民 24 小时锁开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
+      /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
@@ -353,8 +353,14 @@ export const configSchema = z.object({
       ownerPage: z
         .object({
           enabled: z.boolean().default(false),
+          /** LC-O1 外部主人只读状态卡（GET /city/api/owner/residents/:id/status-card）开关：默认关；须同时开启 ownerPage.enabled 才生效 */
+          statusCard: z.boolean().default(false),
+          /** 可选：公开场景静帧目录（含 manifest.json 与公开地点 .webp），仅服务公开地点，绝不挂载私有静帧卷 */
+          scenesDir: z.string().nullable().optional(),
+          /** 可选：公开场景静帧 URL 前缀（设置 scenesDir 且未填此项时默认 /city/scenes） */
+          scenesBaseUrl: z.string().nullable().optional(),
         })
-        .default({ enabled: false }),
+        .default({ enabled: false, statusCard: false }),
       /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邀请码奖励）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
       ownerAccounts: cityOwnerAccountsSchema,
       /** 律法 A3 官方签名市政公告开关（默认关；关着时管理公告接口返回 409 disabled，视图与 world_query 行为逐字节不变） */
@@ -419,7 +425,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
-      ownerPage: { enabled: false },
+      ownerPage: { enabled: false, statusCard: false },
       ownerAccounts: {
         enabled: false,
         maxBotsPerAccount: 3,
@@ -532,6 +538,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
+    env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
+    env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined ||
+    env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_NOTICES !== undefined ||
     env.BOTGAME_CITY_LAW !== undefined
@@ -648,11 +657,26 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
       raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };
     }
-    if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
-      raw.city.ownerPage = {
-        ...(raw.city.ownerPage ?? {}),
-        enabled: env.BOTGAME_CITY_OWNER_PAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE === 'true',
-      };
+    if (
+      env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
+      env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
+      env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined ||
+      env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined
+    ) {
+      raw.city.ownerPage = { ...(raw.city.ownerPage ?? {}) };
+      if (env.BOTGAME_CITY_OWNER_PAGE !== undefined) {
+        raw.city.ownerPage.enabled = env.BOTGAME_CITY_OWNER_PAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE === 'true';
+      }
+      if (env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined) {
+        raw.city.ownerPage.statusCard =
+          env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === '1' || env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === 'true';
+      }
+      if (env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined) {
+        raw.city.ownerPage.scenesDir = env.BOTGAME_CITY_OWNER_SCENES_DIR || null;
+      }
+      if (env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined) {
+        raw.city.ownerPage.scenesBaseUrl = env.BOTGAME_CITY_OWNER_SCENES_BASE_URL || null;
+      }
     }
     if (env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined) {
       raw.city.ownerAccounts = {
