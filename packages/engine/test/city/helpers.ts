@@ -64,6 +64,7 @@ export interface CityTestOpts {
   notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
   law?: CityOptions['law'];
+  civic?: CityOptions['civic'];
   venue?: CityOptions['venue'];
   buffs?: boolean;
   house?: HouseMemberConfig[];
@@ -185,6 +186,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitLaw =
     opts.law !== undefined ||
     (opts.params !== undefined && 'lawEnabled' in opts.params);
+  const envCivic =
+    process.env.BOTGAME_CITY_CIVIC === '1' || process.env.BOTGAME_CITY_CIVIC === 'true';
+  const hasExplicitCivic =
+    opts.civic !== undefined ||
+    (opts.params !== undefined && 'civicEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -242,6 +248,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { law: opts.law }
       : !hasExplicitLaw && envLaw
         ? { law: { enabled: true } }
+        : {}),
+    ...(opts.civic
+      ? { civic: opts.civic }
+      : !hasExplicitCivic && envCivic
+        ? { civic: { enabled: true } }
         : {}),
     ...(opts.venue ? { venue: opts.venue } : {}),
     ...(opts.buffs !== undefined ? { buffs: opts.buffs } : {}),

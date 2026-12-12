@@ -29,6 +29,7 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { adminListCivicProposals, adminPendingCivicProposals, adminVetoCivicProposal } from './civic.js';
 import { moderateContent, moderateResident } from './moderation.js';
 import { chronicleView, hideChronicleNote } from './chronicle.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -2426,6 +2427,38 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       requireAdminKey(req);
       const b = requireAdminPostJson(req);
       return { ok: true, case: closeLawCase(c, String(req.params.id ?? ''), b.note) };
+    }),
+  );
+
+  // 第 2 层社区议事（civic.ts，受 city.civic.enabled 开关门控）：待否决列表、管理员检视与否决
+  api.get(
+    '/admin/civic/pending',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      return adminPendingCivicProposals(c);
+    }),
+  );
+  api.get(
+    '/admin/civic',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const limit = Number(q.limit ?? 50);
+      return adminListCivicProposals(c, {
+        ...(q.status !== undefined ? { status: q.status } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/civic/:id/veto',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return adminVetoCivicProposal(c, String(req.params.id ?? ''), b.reason ?? b.note);
     }),
   );
 
