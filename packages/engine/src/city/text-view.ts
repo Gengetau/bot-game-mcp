@@ -116,6 +116,7 @@ interface TextDraft {
   header: string;
   coreLines: string[];
   ambianceLine?: string | null;
+  outfitLine?: string | null;
   noticeLines?: string[];
   newsLines?: string[];
   welcomeLine: string | null;
@@ -136,6 +137,7 @@ function assembleDraft(d: TextDraft): string {
     ...(firstCore !== undefined ? [firstCore] : []),
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
+    ...(d.outfitLine ? [d.outfitLine] : []),
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
   if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
@@ -155,6 +157,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     header: draft.header,
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
+    ...(draft.outfitLine ? { outfitLine: draft.outfitLine } : {}),
     ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
     ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
     welcomeLine: draft.welcomeLine,
@@ -168,6 +171,9 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     footer: draft.footer,
   };
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
+  if (fits()) return assembleDraft(d);
+
+  d.outfitLine = null;
   if (fits()) return assembleDraft(d);
 
   while (d.newsLines?.length && !fits()) d.newsLines.pop();
@@ -916,10 +922,12 @@ export function renderSelfText(
     noticeLines.push(`  ${OFFICIAL_NOTICE_FRAME_BAR} ${tag}${truncateChars(title, 40)}（${nid}）`);
   }
 
+  const outfit = sanitizeSingleLineText(view.outfit);
   return fitToBudget(
     {
       header,
       coreLines,
+      ...(outfit ? { outfitLine: `穿着：${outfit}` } : {}),
       ...(ambianceLine ? { ambianceLine } : {}),
       ...(noticeLines.length > 0 ? { noticeLines } : {}),
       welcomeLine: buildWelcomeLine(view),

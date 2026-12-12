@@ -128,11 +128,12 @@ async function mountBridgeServer(c: CityService): Promise<{ base: string; call: 
 
 describe('室友钱包迁移 1：配置、金融资格与迁移凭证幂等/冲突/撤销', () => {
   it('city.finance.houseEnabled 默认关，支持环境变量覆盖；金融资格须同时满足开关与单户已迁移', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(19);
+    expect(CITY_SCHEMA_VERSION).toBe(22);
     expect(resolveCityParams({}).financeHouseEnabled).toBe(false);
-    expect(loadConfig(undefined, {}).city.finance).toEqual({ houseEnabled: false });
-    expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '1' }).city.finance).toEqual({ houseEnabled: true });
-    expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '0' }).city.finance).toEqual({ houseEnabled: false });
+    expect(loadConfig(undefined, {}).city.finance).toEqual({ enabled: false, houseEnabled: false });
+    expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '1' }).city.finance).toEqual({ enabled: false, houseEnabled: true });
+    expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '0' }).city.finance).toEqual({ enabled: false, houseEnabled: false });
+    expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE: '1', BOTGAME_CITY_FINANCE_HOUSE: '1' }).city.finance).toEqual({ enabled: true, houseEnabled: true });
 
     // 开关打开时，未迁室友仍不可用；仅迁移该户后放行，未迁的其他室友仍被拒
     const t = makeCity({ finance: { houseEnabled: true } });
@@ -921,7 +922,7 @@ describe('室友钱包迁移 3：外卖 I7 分账、邀约固化、冻结/回迁
   });
 });
 
-describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v19 栈顶降级 --to 18', () => {
+describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v22 栈顶降级 --to 21', () => {
   it('HTTP 桥接接口全链路：catalog 能力协商、freeze/unfreeze、credit、voucher 查询、allowance、personal、ledger、shadow-report', async () => {
     const t = makeCity({ finance: { houseEnabled: true } });
     cleanups.push(() => t.c.close());
@@ -994,17 +995,17 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v19 栈顶降级 --
     expect(unfreezeHouseWallet(t.c, 'nia').migration_status).toBe('migrated');
   });
 
-  it('Schema v19 栈顶降级 --to 18：进行中家用隔离账户阻断降级；结清后降级保留资金表不删，重升 v19 无损且对账通过', () => {
+  it('Schema v22 栈顶降级 --to 21：进行中家用隔离账户阻断降级；结清后降级保留资金表不删，重升 v22 无损且对账通过', () => {
     const dir = makeTmpDir('wallet-mig-dg-');
     const file = join(dir, 'city.db');
     const c1 = createCity({
       dbPath: file,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
-      finance: { houseEnabled: true },
+      finance: { enabled: true, houseEnabled: true },
     });
     c1.startSync();
-    expect(c1.db.userVersion()).toBe(19);
+    expect(c1.db.userVersion()).toBe(22);
     creditWalletMigration(c1, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
     creditHouseAllowance(c1, { cycle_key: 'allowance:2026-12:nia', actor_id: 'nia', amount_yen: 2_000 });
 
@@ -1029,50 +1030,50 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v19 栈顶降级 --
 
     let blockedErr = '';
     try {
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '18', '--dry-run'], { encoding: 'utf8', stdio: 'pipe' });
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '21', '--dry-run'], { encoding: 'utf8', stdio: 'pipe' });
     } catch (e: any) {
       blockedErr = `${e.stdout ?? ''}${e.stderr ?? ''}`;
     }
     expect(blockedErr).toMatch(/visit-house|家用差事|隔离/);
 
-    // 结清这次差事后，再执行 --to 18 降级
+    // 结清这次差事后，再执行 --to 21 降级
     const dir2 = makeTmpDir('wallet-mig-dg-clean-');
     const file2 = join(dir2, 'city.db');
     const cClean = createCity({
       dbPath: file2,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
-      finance: { houseEnabled: true },
+      finance: { enabled: true, houseEnabled: true },
     });
     cClean.startSync();
     creditWalletMigration(cClean, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
     creditHouseAllowance(cClean, { cycle_key: 'allowance:2026-12:nia', actor_id: 'nia', amount_yen: 2_000 });
-    expect(runReconcile(cClean, 'v19_before_dg').ok).toBe(true);
+    expect(runReconcile(cClean, 'v22_before_dg').ok).toBe(true);
     cClean.close();
 
     const dry = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '18', '--dry-run'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '21', '--dry-run'], { encoding: 'utf8' }).trim(),
     );
-    expect(dry).toMatchObject({ ok: true, dry_run: true, from_version: 19, to_version: 18 });
+    expect(dry).toMatchObject({ ok: true, dry_run: true, from_version: 22, to_version: 21 });
 
     const out = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '18'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '21'], { encoding: 'utf8' }).trim(),
     );
-    expect(out).toMatchObject({ ok: true, from_version: 19, to_version: 18, funding_tables_preserved: true });
+    expect(out).toMatchObject({ ok: true, from_version: 22, to_version: 21, funding_tables_preserved: true });
 
-    // 重升 v19：资金表、迁移凭证、零花钱回执全部完整留存，对账通过
+    // 重升 v22：资金表、迁移凭证、零花钱回执全部完整留存，对账通过
     const cRe = createCity({
       dbPath: file2,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
-      finance: { houseEnabled: true },
+      finance: { enabled: true, houseEnabled: true },
     });
     cRe.startSync();
     cleanups.push(() => cRe.close());
-    expect(cRe.db.userVersion()).toBe(19);
+    expect(cRe.db.userVersion()).toBe(22);
     expect(isHouseWalletMigrated(cRe, 'nia')).toBe(true);
     expect(getMigrationVoucher(cRe, 'wallet-migration:e1:nia').amount_yen).toBe(10_000);
     expect(getHouseAllowance(cRe, 'allowance:2026-12:nia').amount_yen).toBe(2_000);
-    expect(runReconcile(cRe, 'v19_after_reupgrade').ok).toBe(true);
+    expect(runReconcile(cRe, 'v22_after_reupgrade').ok).toBe(true);
   });
 });

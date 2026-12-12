@@ -93,15 +93,22 @@ export const cityParamsSchema = z.object({
   wave1SkyportPierEnabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
+  /** LC-O1 外部主人只读状态卡开关（供测试/参数覆盖；生产配置以 city.ownerPage.statusCard 为准，须同时开启 ownerPageEnabled 才生效，默认关） */
+  ownerPageStatusCardEnabled: z.boolean().default(false),
   /** 律法 A3 官方签名市政公告开关（供测试/参数覆盖；生产配置以 city.notices.enabled 为准，默认关） */
   noticesEnabled: z.boolean().default(false),
+  wardrobeEnabled: z.boolean().default(false),
   chronicleEnabled: z.boolean().default(false),
+  financeEnabled: z.boolean().default(false),
+  financeHouseEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 主人账号开关（供测试/参数覆盖；生产配置以 city.ownerAccounts.enabled 为准，须同时开启 ownerPage 才生效，默认关） */
   ownerAccountsEnabled: z.boolean().default(false),
-  /** 邀请码自助换密钥及新居民 24 小时锁/日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */
+  /** 邀请码自助换密钥及日限额开关（供测试/参数覆盖；生产配置以 city.invites.enabled 为准，默认关） */
   invitesEnabled: z.boolean().default(false),
+  /** 管理员手发密钥与邀请码进城使用相同的冷却期。 */
+  transferLock24hEnabled: z.boolean().default(true),
   /** 新外来居民跨居民转出高价物品/现金的冷却时长（毫秒），默认 24 小时（V2-PLAN §4.5 ①） */
   newResidentLockMs: z.number().int().min(60_000).default(24 * 3600_000),
   /** 新居民 24 小时锁生效的物品原价下限（日元，含），默认 ¥1,000；低于此原价的小物品照常可送 */
@@ -137,12 +144,22 @@ export const cityParamsSchema = z.object({
   lawEnabled: z.boolean().default(false),
   /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
   lawReportDailyLimit: z.number().int().min(1).default(10),
-  /** 室友参与金融资格总开关（供测试/参数覆盖；生产配置以 city.finance.houseEnabled 为准，须与单户已迁移标记同时满足，默认关） */
-  financeHouseEnabled: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;
 
 export function resolveCityParams(raw: Record<string, unknown> = {}): CityParams {
   return cityParamsSchema.parse(raw);
+}
+
+/** 对外说明与检查共用当前参数，转出冷却与邀请码日限额分别呈现。 */
+export function transferRulesText(p: CityParams): string {
+  const yen = (n: number) => `¥${n.toLocaleString('en-US')}`;
+  const lock = p.transferLock24hEnabled
+    ? `新居民流转保护：进城未满 ${Math.round(p.newResidentLockMs / 3_600_000)} 小时，外来居民不能转出现金或原价 ≥ ${yen(p.newResidentLockMinItemYen)} 的物品。`
+    : '';
+  const daily = (p.invitesEnabled || p.ownerAccountsEnabled)
+    ? `每天（JST）外来居民对人转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${yen(p.externalTransferInDailyYen)}。`
+    : '';
+  return lock + daily;
 }

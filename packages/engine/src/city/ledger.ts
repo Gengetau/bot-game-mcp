@@ -34,6 +34,11 @@ export const BRIDGE_WALLET_MIGRATION = 'bridge:house-wallet-migration';
 /** 已迁室友月度零花钱专用发行账户（按发行账户口径允许记负，独立对账，不走 sys:mint 或公共基金） */
 export const HOUSE_ALLOWANCE = 'sys:house_allowance';
 
+export const BANK_VAULT = 'sys:bank_vault';
+export const CIVIC_ESCROW = 'sys:escrow';
+export const CIVIC_FUND = 'sys:civic_fund';
+const FINANCE_ACCOUNTS = [BANK_VAULT, CIVIC_ESCROW, CIVIC_FUND] as const;
+
 export const SYSTEM_ACCOUNTS = [
   MINT,
   TRANSIT,
@@ -44,6 +49,7 @@ export const SYSTEM_ACCOUNTS = [
   BRIDGE,
   BRIDGE_WALLET_MIGRATION,
   HOUSE_ALLOWANCE,
+  ...FINANCE_ACCOUNTS,
 ] as const;
 
 export const VISIT_HOUSE_ACCOUNT_PREFIX = 'visit-house:';
@@ -54,7 +60,11 @@ export const visitHouseAccountOf = (visitId: string): string => `${VISIT_HOUSE_A
 export const isVisitHouseAccount = (accountId: string): boolean => accountId.startsWith(VISIT_HOUSE_ACCOUNT_PREFIX);
 
 export function ensureSystemAccounts(c: CityService): void {
-  for (const id of SYSTEM_ACCOUNTS) c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
+  for (const id of SYSTEM_ACCOUNTS) {
+    if (!c.financeSchemaReady && (id === BANK_VAULT || id === CIVIC_ESCROW || id === CIVIC_FUND)) continue;
+    if (!c.walletMigrationSchemaReady && (id === BRIDGE_WALLET_MIGRATION || id === HOUSE_ALLOWANCE)) continue;
+    c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
+  }
 }
 
 export function ensurePurse(c: CityService, residentId: string): void {

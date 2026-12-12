@@ -9,6 +9,7 @@
  *    超过 90 分钟未送达（如停机太久）改 failed、反向冲账并写 takeout_failed；
  *  - 送达任务 takeout_deliver 加入 MUST_COMPLETE_JOBS，重启后按持久化作业自动补送或超时退款，绝不丢单也不重复送。
  */
+import { assertResidentAction } from './moderation.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
@@ -212,7 +213,9 @@ export function readHouseInbox(c: CityService, afterSeq = 0, limit = 50): HouseI
     throw cityBadRequest('limit 必须是 1 到 200 之间的整数。', 'bad_limit');
   }
   const rows = c.db.all<Row>(
-    'SELECT seq, kind, payload, created_at FROM house_inbox WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+    `SELECT seq, kind, payload, created_at FROM house_inbox WHERE seq > ?
+     ${c.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(house_inbox.payload, '$.note_id'))` : ''}
+     ORDER BY seq ASC LIMIT ?`,
     afterSeq,
     limit + 1,
   );
@@ -446,6 +449,7 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
     }
 
     const member = resolveHouseResident(c, body.resident_id);
+    assertResidentAction(c, c.mustResident(member.resident_id));
     const payer = body.payer;
     if (payer !== 'house' && payer !== 'self') {
       throw cityBadRequest('payer 只能是 house 或 self。', 'bad_payer');

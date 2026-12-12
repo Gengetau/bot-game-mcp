@@ -9,6 +9,9 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
+import { residentActionRestriction } from './moderation.js';
+import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -255,6 +258,9 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'unpack_bundle',
+  'wear_outfit',
+  'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'go_home',
   'move_in',
@@ -305,6 +311,8 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
       house &&
@@ -2176,7 +2184,7 @@ const leaveTraceDef: ActionDef<LeaveTraceInput> = {
     const out: Record<string, unknown>[] = [{ text: '路过留念。' }];
     const cut = c.at - c.city.params.eventRetentionMs;
     const recent = c.city.db.all<{ trace_id: string } & Row>(
-      'SELECT trace_id FROM place_traces WHERE place_id = ? AND created_at_ms > ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 3',
+      'SELECT trace_id FROM place_traces WHERE length(body) > 0 AND place_id = ? AND created_at_ms > ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 3',
       p.id,
       cut,
     );
@@ -2252,6 +2260,68 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
     const channel = c.visit ? 'bridge' : feedbackChannelOf(who);
     return { ...recordFeedback(c.city, submitter, { category: input.category, text: input.text }, channel, c.at) };
   },
+};
+
+function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
+  return {
+    type,
+    audience: 'both',
+    enabled: (c) => c.financeEffective,
+    doc: docFor(type, { summary: '在晴空金库终端办理。', example: { type } }),
+    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id }) },
+    preflight(c, who, input) {
+      const problem = checkFinance(c.city, who, type, input, c.visit?.visit_id ?? null);
+      return problem ? [blocker(problem.reason, problem.say, { code: problem.code })] : [];
+    },
+    execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
+  };
+}
+
+const unpackBundleDef: ActionDef<{ itemId: string }> = {
+  type: 'unpack_bundle',
+  audience: 'external',
+  enabled: (c) => c.wardrobeEffective,
+  doc: docFor('unpack_bundle', {
+    summary: '拆开自己的服饰礼盒，永久加入衣橱。',
+    example: { type: 'unpack_bundle', item_id: 'it_…' },
+  }),
+  input: {
+    parse(raw) {
+      const itemId = trimmedStr(raw.item_id);
+      if (!itemId || itemId.length > 120) throw cityBadRequest('拆包需要提供有效的 item_id。', 'bad_item_id');
+      return { itemId };
+    },
+  },
+  candidates: (c, r) => unpackCandidates(c.city, r),
+  preflight(c, r, input) {
+    const issue = input?.itemId ? unpackIssue(c.city, r, input.itemId) : undefined;
+    return issue ? [blocker(issue.reason, issue.say)] : [];
+  },
+  execute: (c, r, input) => unpackBundle(c.city, r, input.itemId),
+};
+
+const wearOutfitDef: ActionDef<{ sku: string | null }> = {
+  type: 'wear_outfit',
+  audience: 'external',
+  enabled: (c) => c.wardrobeEffective,
+  doc: docFor('wear_outfit', {
+    summary: '穿上衣橱里的整套衣服，或恢复默认。',
+    example: { type: 'wear_outfit', outfit_sku: null },
+  }),
+  input: {
+    parse(raw) {
+      const sku = trimmedStr(raw.outfit_sku);
+      if (raw.outfit_sku === null) return { sku: null };
+      if (!sku || sku.length > 80) throw cityBadRequest('换装需要提供 outfit_sku，或传 null 恢复默认。', 'bad_outfit_sku');
+      return { sku };
+    },
+  },
+  candidates: (c, r) => wearCandidates(c.city, r),
+  preflight(c, r, input) {
+    const issue = input?.sku !== undefined ? wearIssue(c.city, r, input.sku) : undefined;
+    return issue ? [blocker(issue.reason, issue.say)] : [];
+  },
+  execute: (c, r, input) => wearOutfit(c.city, r, input.sku),
 };
 
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
@@ -3390,6 +3460,9 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  unpackBundleDef,
+  wearOutfitDef,
+  financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
   doDef,
   stopActivityDef,
@@ -3446,10 +3519,11 @@ export function performViaRegistry(
     !def ||
     (def.enabled && !def.enabled(c)) ||
     (def.audience === 'house' && !visit) ||
+    ((type === 'unpack_bundle' || type === 'wear_outfit') && (visit !== null || !wardrobeAvailable(c, r))) ||
     (def.type === 'do' && !visit && !c.activitiesEffective) ||
     (def.type === 'go_home' && !visit && !c.housingEffective)
   ) {
-    throw unknownActionError(c, visit !== null);
+    throw unknownActionError(c, visit !== null || r.origin === 'house');
   }
 
   const ctx: ActionContext = {
@@ -3761,7 +3835,15 @@ export function evaluateViewCapabilities(
   visit: VisitRow | undefined,
   at: number,
 ): { options: ViewOption[]; blocked: ViewBlocked[] } {
-  if (who.in_city !== 1) return { options: [], blocked: [] };
+  if (who.in_city !== 1 || residentActionRestriction(c, who)) return { options: [], blocked: [] };
+
+  // 带参示例要按实际字段判断，例如禁言中仍可以读书，但不能题写扉页。
+  function visibleCapabilities(options: ViewOption[], blocked: ViewBlocked[]) {
+    return {
+      options: options.filter(o => !residentActionRestriction(c, who, o.example ?? { type: o.type })),
+      blocked: blocked.filter(b => !residentActionRestriction(c, who, b.example ?? { type: b.action })),
+    };
+  }
 
   const subject = visit ? `house:${visit.actor_id}` : who.principal_id;
   const ctx: ActionContext = {
@@ -3857,7 +3939,7 @@ export function evaluateViewCapabilities(
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
       blocked.push(buildViewBlocked(probeDef.type, undefined, probeExample, bList[0]!, say));
     }
-    return { options, blocked };
+    return visibleCapabilities(options, blocked);
   }
 
   if (!who.place_id) return { options: [], blocked: [] };
@@ -3946,6 +4028,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
+  if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {
     const def = ACTION_REGISTRY.get(name);
@@ -4063,5 +4146,5 @@ export function evaluateViewCapabilities(
     blocked.push(entry.item);
   }
 
-  return { options, blocked };
+  return visibleCapabilities(options, blocked);
 }

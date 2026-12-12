@@ -6,6 +6,8 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
+import { performFinance } from './finance.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -104,6 +106,7 @@ export const CITY_ACTIONS = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'go_home',
   ...VENUE_ACTIONS,
@@ -892,6 +895,11 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return doLeaveTrace(c, r, a, at, visit);
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
+    case 'bank_deposit':
+    case 'bank_withdraw':
+    case 'donate_civic':
+      if (!c.financeEffective) throw unknownAction(c, visit !== null);
+      return performFinance(c, r, a.type, { kind: a.kind, amount: a.amount, deposit_id: a.deposit_id }, at, visit?.visit_id ?? null);
     case 'chronicle_note':
       if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
@@ -939,6 +947,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
@@ -974,18 +983,19 @@ export function cityCommand(
   try {
     return c.commit(() => {
       const now = c.now();
+      const r = c.mustResident(residentId);
       const existing = c.db.get<Row>('SELECT payload_hash, response FROM request_receipts WHERE resident_id = ? AND request_id = ? AND expires_at > ?', residentId, requestId, now);
       if (existing) {
         if (existing.payload_hash !== hash) throw cityConflict('这个 request_id 已经用于另一个不同的动作。', 'request_conflict');
         c.metrics.replays++;
         return {
-          ...parseJson<Record<string, unknown>>(existing.response as string, {}),
+          ...projectReceiptContent(c, parseJson<Record<string, unknown>>(existing.response as string, {}), residentId),
           replayed: true,
           replay_notice: '这是重放回执（同一个 request_id 已执行过），动作没有再做一次。',
         };
       }
+      assertResidentAction(c, r, action);
       c.assertRunning();
-      const r = c.mustResident(residentId);
       if (isOwnerBridgeResident(c, r.resident_id)) {
         throw new CityError('FORBIDDEN', '主人桥接身份不能通过公开动作接口行动。', 'owner_principal_restricted');
       }
@@ -1012,10 +1022,14 @@ export function cityCommand(
       c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
       c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };
-      c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify(response), now, now + c.params.receiptRetentionMs);
+      c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);
       if (c.ownerPageEffective && r.origin === 'external') {
         recordExternalActionOutcome(c, residentId, requestId, action, {
           ok: true,
+          detail: {
+            content_id: (result.trace as { trace_id?: string } | undefined)?.trace_id ??
+              (result.note as { note_id?: string } | undefined)?.note_id,
+          },
           status: typeof result.status === 'string' ? result.status : 'completed',
           at: now,
         });
@@ -1065,6 +1079,8 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
     return withReceipt(c, 'act', visitId, body, (receiptId) => {
       const now = c.now();
       const visit = requireActingVisit(c, visitId, body.domain_epoch);
+      const r = c.mustResident(visit.resident_id);
+      assertResidentAction(c, r, body.action);
       const type = (body.action as Action | undefined)?.type;
       if (visit.state === 'settling' || visit.state === 'settled') throw new CityError('VISIT_NOT_ACTIVE', '她已经到家门口了，城里的事到此为止。', 'settled', { state: visit.state });
       // 回家路上不再接受新交易、新去处与有时长活动；开启 V2.3 活动开关后，返程途中放开只读与吃喝
@@ -1078,7 +1094,6 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       if (visit.state === 'returning' && !allowedWhileReturning) {
         throw new CityError('VISIT_NOT_ACTIVE', '她在回家的路上，不能再做别的。', 'returning', { state: visit.state });
       }
-      const r = c.mustResident(visit.resident_id);
       const subject = `house:${visit.actor_id}`;
       rateCheck(c, subject, 'act', c.params.houseActsPerHour, 3600_000, now, 'act_hourly', `每小时最多执行 ${c.params.houseActsPerHour} 次动作，歇一会儿再来。`);
       clearChatWake(c, visit);

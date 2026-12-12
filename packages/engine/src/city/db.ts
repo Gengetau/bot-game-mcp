@@ -1431,13 +1431,54 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
   CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
   `,
-  // v19（室友个人钱包迁移）：
+  // v19（晴空金库）：只记录活期/定期份额；钱包与金库余额仍以复式分录为准。
+  `
+  CREATE TABLE IF NOT EXISTS bank_deposits (
+    id INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('safe','term7')),
+    principal_yen INTEGER NOT NULL CHECK (principal_yen > 0),
+    eligible_yen INTEGER NOT NULL DEFAULT 0 CHECK (eligible_yen >= 0 AND eligible_yen <= principal_yen),
+    opened_at INTEGER NOT NULL,
+    matures_at INTEGER,
+    closed_at INTEGER,
+    interest_paid_yen INTEGER NOT NULL DEFAULT 0 CHECK (interest_paid_yen >= 0),
+    status TEXT NOT NULL CHECK (status IN ('open','withdrawn','matured')),
+    CHECK ((kind='safe' AND matures_at IS NULL AND eligible_yen=0) OR (kind='term7' AND matures_at IS NOT NULL)),
+    CHECK ((status='open' AND closed_at IS NULL) OR (status!='open' AND closed_at IS NOT NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS bank_safe_one ON bank_deposits(resident_id) WHERE kind='safe' AND status='open';
+  CREATE INDEX IF NOT EXISTS bank_term_due ON bank_deposits(matures_at,id) WHERE kind='term7' AND status='open';
+  CREATE INDEX IF NOT EXISTS bank_deposits_resident ON bank_deposits(resident_id,status,matures_at);
+  `,
+  // v20：居民处置与内容下架；审计快照独立于内容自身的保留期。
+  `
+  ALTER TABLE residents ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted','suspended','banned'));
+  ALTER TABLE residents ADD COLUMN muted_until INTEGER;
+  CREATE TABLE IF NOT EXISTS content_moderation (
+    seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+    operation TEXT NOT NULL, snapshot TEXT NOT NULL, actor TEXT NOT NULL, at_ms INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS moderation_target ON content_moderation(kind, target_id, seq DESC);
+  `,
+  // v21（活城 W1）：整套衣橱与每人最多一套在穿。
+  `
+  CREATE TABLE IF NOT EXISTS resident_wardrobe (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    outfit_sku TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    is_worn INTEGER NOT NULL DEFAULT 0 CHECK (is_worn IN (0,1)),
+    PRIMARY KEY (resident_id, outfit_sku)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
+  `,
+  // v22（室友个人钱包迁移）：
   //  - funding_bindings：访问 / 订单 / 外卖 / 邀约 / 主人礼物创建时固化资金模式、付款人与资金账户，创建后不可修改；
   //  - house_wallet_states：每户室友钱包迁移与冻结状态；
   //  - wallet_migration_vouchers：迁移入账、撤销与回迁的永久幂等凭证回执；
   //  - house_allowance_receipts：已迁室友月度零花钱入账的永久幂等回执；
   //  - house_personal_tx_receipts：已迁室友住家场景个人消费与冲账的永久幂等回执。
-  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v18 保留全部资金表不删，重升 v19 无损衔接。
+  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v21 保留全部资金表不删，重升 v22 无损衔接。
   `
   CREATE TABLE IF NOT EXISTS funding_bindings (
     entity_kind TEXT NOT NULL CHECK (entity_kind IN ('visit', 'order', 'takeout_order', 'reservation', 'owner_gift')),
@@ -1519,7 +1560,7 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS house_personal_tx_receipts_actor ON house_personal_tx_receipts(actor_id, created_at);
 
-  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v19 绑定，支持降级回 v18 后无损重升）
+  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v22 绑定，支持降级回 v21 后无损重升）
   INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
   SELECT
     'visit',

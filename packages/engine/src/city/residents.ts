@@ -7,6 +7,7 @@
  *  - 小屋的室友（origin = house）：身份映射在启动时按配置建好（actor_id ↔ resident_id，建立后不改）。
  *    她们只能经「外出访问」从小屋门口进城（visits.ts），QQ 侧那把密钥进不来（ENTRY_VIA_HOME_ONLY）。
  */
+import { assertResidentAction } from './moderation.js';
 import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
@@ -175,10 +176,13 @@ export function ensureHouseMembers(c: CityService): void {
   const now = c.now();
   for (const m of c.house) {
     const name = cleanName(m.name) || m.actorId;
-    const bio = cleanBio(m.bio ?? '');
+    let bio = cleanBio(m.bio ?? '');
     const row = c.db.get<{ resident_id: string }>('SELECT resident_id FROM house_members WHERE actor_id = ?', m.actorId);
     if (row) {
       const r = c.mustResident(row.resident_id);
+      // 配置简介会在每次启动时同步，已下架的原文不能随重启重新公开。
+      const last = c.moderationSchemaReady && c.db.get<{ operation: string; snapshot: string }>("SELECT operation, snapshot FROM content_moderation WHERE kind = 'bio' AND target_id = ? ORDER BY seq DESC LIMIT 1", r.resident_id);
+      if (last && last.operation === 'hide' && JSON.stringify(bio) === last.snapshot) bio = '';
       if ((r.name !== name && !nameTaken(c, name, r.resident_id)) || r.bio !== bio) {
         c.db.run('UPDATE residents SET name = ?, bio = ?, revision = revision + 1 WHERE resident_id = ?', nameTaken(c, name, r.resident_id) ? r.name : name, bio, r.resident_id);
       }
@@ -247,6 +251,8 @@ export function issueCityTicket(
 }
 
 function createWebSession(c: CityService, principal: CityPrincipal, now: number) {
+  const existing = c.residentOfPrincipal(principal.principal_id);
+  if (existing?.status === 'banned') assertResidentAction(c, existing);
   const sessionToken = randomBytes(24).toString('base64url');
   const tokenHash = sha256(sessionToken);
   const csrfToken = randomBytes(24).toString('base64url');
@@ -391,6 +397,7 @@ export function enterCity(
     const now = c.now();
     const expectedOrigin: 'external' | 'human' = principal.kind === 'human' ? 'human' : 'external';
     let r = c.residentOfPrincipal(principal.principal_id);
+    if (r) assertResidentAction(c, r, { type: 'update_profile', bio: input.bio });
     let created = false;
     if (r && r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋的室友只能从家里出门进城。');
     if (r && r.origin !== expectedOrigin) throw new CityError('FORBIDDEN', '身份类别不匹配。', 'origin_mismatch');
@@ -514,7 +521,7 @@ export function enterCity(
 /** 续在场租约（等待、读视图、做动作都算「还在」）。不在场就什么都不做。 */
 export function touchPresence(c: CityService, residentId: string): void {
   const r = c.resident(residentId);
-  if (!r || r.origin === 'house' || !r.in_city || isOwnerBridgePrincipalId(c, r.principal_id)) return;
+  if (!r || r.status === 'suspended' || r.status === 'banned' || r.origin === 'house' || !r.in_city || isOwnerBridgePrincipalId(c, r.principal_id)) return;
   const now = c.now();
   // 租约还剩一大半就不写库：等待循环里每次都写没有意义
   if (r.present_until - now > c.params.presenceLeaseMs * 0.6) return;
@@ -533,6 +540,7 @@ export function cityHeartbeat(c: CityService, residentId: string, clientId?: str
     c.assertRunning();
     const now = c.now();
     const r = c.mustResident(residentId);
+    assertResidentAction(c, r);
     if (isOwnerBridgePrincipalId(c, r.principal_id)) {
       throw new CityError('FORBIDDEN', '主人桥接身份不使用公开在场心跳。', 'owner_principal_restricted');
     }
@@ -562,6 +570,7 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
     c.assertRunning();
     const now = c.now();
     const r = c.mustResident(residentId);
+    assertResidentAction(c, r);
     if (isOwnerBridgePrincipalId(c, r.principal_id)) {
       throw new CityError('FORBIDDEN', '主人桥接身份不支持公开控制权接管。', 'owner_principal_restricted');
     }
@@ -711,6 +720,7 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
 export function leaveCity(c: CityService, residentId: string): { ok: true } {
   return c.commit(() => {
     const r = c.resident(residentId);
+    if (r) assertResidentAction(c, r);
     if (r && r.origin !== 'house' && !isOwnerBridgePrincipalId(c, r.principal_id) && r.in_city) depart(c, r, c.now(), true);
     return { ok: true as const };
   });
