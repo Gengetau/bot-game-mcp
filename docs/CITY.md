@@ -5,6 +5,7 @@
 这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v22、mappings v8、目录版本 `toto-p3.6`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥纯目录入城、V2.4 外来 bot 主人页与只读令牌，新功能默认开关关）。**
 
 > **2026-12-10 扩展路线口径更新（#878）**：主人 12-10 采纳基于全城 12 城区实际 3D 建模编写的扩展总方案 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)，并同步修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)（替代 11-28「只开墨染町、萤泽两个新片区」旧口径；墨染町 = 运河工艺下町 + 北岸古书街、萤泽 = 山林温泉生态区、小剧场「幕间座」与深夜喫茶「夜行船」及 `'stage'` 站章改归镜花 `kagurazaka_media`；V2.7 改为 AD-6 + 12 片区 `cataloged` 骨架〔Wave 2〕，新片区开放挪至 V2.8+〔Wave 3：东云 + 墨染町〕）。本仓库现行实现仍为三片区；同期先行推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城），完整记录见 [docs/PROGRESS.md](PROGRESS.md)。
+> **12-11 按审校稿 r2 修订**：Wave 只指全城发布波次，单区灰度用 Stage A／B／C；新站台 ID 的单冒号规则不改名五个冻结 ID，见 [路线图定位与 ID 裁定](city/EXPANSION-ROADMAP.md)。#877 的 `kumominato:skyport-pier` 保留南侧音乐翼；云端舞台后续另设。
 
 ## 这是什么
 
