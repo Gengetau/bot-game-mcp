@@ -121,11 +121,11 @@ async function openCityMcpClient(c: ReturnType<typeof makeCity>['c']) {
 }
 
 describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全', () => {
-  it('Schema v22：enforcement_log 只增不可改删，永不被 prune 清理，#938 处置与下架均记入且不含原文', () => {
+  it('Schema v23：enforcement_log 只增不可改删，永不被 prune 清理，#938 处置与下架均记入且不含原文', () => {
     const t = makeCity({ at: T0, params: { tracesEnabled: true }, law: { enabled: true } });
     cleanups.push(() => t.c.close());
-    expect(CITY_SCHEMA_VERSION).toBe(22);
-    expect(t.c.db.userVersion()).toBe(22);
+    expect(CITY_SCHEMA_VERSION).toBe(23);
+    expect(t.c.db.userVersion()).toBe(23);
 
     const bot = t.bot('被处分者', { entry: 'ryokogai:station', id: 'ext-mod-log' });
     bot.go(KISSA);
@@ -167,7 +167,7 @@ describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全'
     expect(t.c.db.scalar('SELECT COUNT(*) FROM enforcement_log')).toBe(9);
   });
 
-  it('v22 -> v21 栈顶降级保留只增执法审计表并可无损重升，对账始终通过', () => {
+  it('v23 -> v22 栈顶降级保留只增执法审计表并可无损重升，对账始终通过', () => {
     const dir = makeTmpDir('enf-rollback-');
     const file = join(dir, 'city.db');
     const t = makeCity({ dbPath: file, at: T0, law: { enabled: true } });
@@ -175,24 +175,24 @@ describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全'
     enforceResident(t.c, bot.id, { tier: 'T1', article: 'ART-201', note: '首次提醒' });
     expect(t.c.mustResident(bot.id).violation_points).toBe(1);
     expect(t.c.db.scalar('SELECT COUNT(*) FROM enforcement_log')).toBe(1);
-    expect(runReconcile(t.c, 'before_v22_downgrade').ok).toBe(true);
+    expect(runReconcile(t.c, 'before_v23_downgrade').ok).toBe(true);
     t.c.close();
 
     const dry = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '21', '--dry-run'], { encoding: 'utf8' }),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22', '--dry-run'], { encoding: 'utf8' }),
     );
-    expect(dry.from_version).toBe(22);
-    expect(dry.to_version).toBe(21);
+    expect(dry.from_version).toBe(23);
+    expect(dry.to_version).toBe(22);
 
-    const done = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '21'], { encoding: 'utf8' }));
-    expect(done).toMatchObject({ from_version: 22, to_version: 21, enforcement_audit_preserved: true });
+    const done = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22'], { encoding: 'utf8' }));
+    expect(done).toMatchObject({ from_version: 23, to_version: 22, enforcement_audit_preserved: true });
 
     const re = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     re.startSync();
     cleanups.push(() => re.close());
-    expect(re.db.userVersion()).toBe(22);
+    expect(re.db.userVersion()).toBe(23);
     expect(re.db.scalar('SELECT COUNT(*) FROM enforcement_log')).toBe(1);
-    expect(runReconcile(re, 'after_v22_reupgrade').ok).toBe(true);
+    expect(runReconcile(re, 'after_v23_reupgrade').ok).toBe(true);
   });
 });
 

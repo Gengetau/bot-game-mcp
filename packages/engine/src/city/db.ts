@@ -1472,7 +1472,26 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
   `,
-  // v22（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
+  // v22（活城 N1）：只保留居民与 NPC 的数量、时刻及白名单标签。
+  `
+  CREATE TABLE IF NOT EXISTS npc_memory_slots (
+    npc_id TEXT NOT NULL CHECK (npc_id LIKE 'npc:%'),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_count INTEGER NOT NULL CHECK (visit_count >= 0),
+    familiarity_tier INTEGER NOT NULL CHECK (familiarity_tier BETWEEN 0 AND 3),
+    tier_upgraded_at INTEGER NOT NULL,
+    fav_item_id TEXT CHECK (fav_item_id IN ('paperback','coffee')),
+    last_topic_tag TEXT NOT NULL CHECK (last_topic_tag IN ('greet','weather','book','drink','table','event','station','chronicle')),
+    last_seen_at INTEGER NOT NULL,
+    round_count INTEGER NOT NULL CHECK (round_count BETWEEN 1 AND 3),
+    cooldown_until INTEGER NOT NULL,
+    day_key INTEGER NOT NULL,
+    daily_rounds INTEGER NOT NULL CHECK (daily_rounds >= 1),
+    PRIMARY KEY (npc_id, resident_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
+  `,
+  // v23（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
   // enforcement_log 与 law_appeals 永不被 prune 清理；触发器保证 enforcement_log 严格只增不可改删。
   `
   ALTER TABLE residents ADD COLUMN violation_points INTEGER NOT NULL DEFAULT 0 CHECK (violation_points >= 0);

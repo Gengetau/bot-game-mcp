@@ -168,6 +168,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'donate_civic', amount: 100 },
   },
   {
+    type: 'talk_npc',
+    audience: 'both',
+    group: '现场交流',
+    title: '和店员 NPC 说话',
+    enabled: (params) => params.npcEnabled,
+    summary: '同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。',
+    example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
+  },
+  {
     type: 'unpack_bundle',
     audience: 'external',
     group: '物品与衣橱',
@@ -434,6 +443,7 @@ export function effectiveDocParams(c: {
   housingEnabled: boolean;
   activitiesEnabled?: boolean;
   activitiesEffective?: boolean;
+  npcEffective?: boolean;
   wardrobeEffective?: boolean;
   chronicleEffective?: boolean;
   financeEffective?: boolean;
@@ -442,6 +452,8 @@ export function effectiveDocParams(c: {
   invitesEnabled?: boolean;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
+  transferGuardSameAccountEnabled?: boolean;
+  transferGuardSameAccountEffective?: boolean;
   lawEnabled?: boolean;
   lawEffective?: boolean;
 }): CityParams {
@@ -451,11 +463,16 @@ export function effectiveDocParams(c: {
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,
     financeEnabled: c.financeEffective ?? c.params.financeEnabled,
+    npcEnabled: c.npcEffective ?? c.params.npcEnabled,
     wardrobeEnabled: c.wardrobeEffective ?? c.params.wardrobeEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
+    transferGuardSameAccountEnabled:
+      c.transferGuardSameAccountEffective ??
+      c.transferGuardSameAccountEnabled ??
+      c.params.transferGuardSameAccountEnabled,
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
   };
 }
@@ -467,7 +484,13 @@ export function activeExternalActionDocs(params: CityParams, opts?: { includeDis
     if (!includeDisabled && d.enabled && !d.enabled(params)) return false;
     return true;
   }).map((d) => {
-    if (d.type === 'give' && (params.transferLock24hEnabled || params.invitesEnabled || params.ownerAccountsEnabled)) {
+    if (
+      d.type === 'give' &&
+      (params.transferLock24hEnabled ||
+        params.invitesEnabled ||
+        params.ownerAccountsEnabled ||
+        params.transferGuardSameAccountEnabled)
+    ) {
       return {
         ...d,
         summary: d.summary + transferRulesText(params),

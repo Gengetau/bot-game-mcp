@@ -96,12 +96,15 @@ export interface CityOptions {
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
   wardrobe?: { enabled?: boolean };
   chronicle?: { enabled?: boolean };
+  npc?: { enabled?: boolean; dailyLimit?: number };
   /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
   finance?: { enabled?: boolean; houseEnabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
   notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
+  /** 跨居民流转防套利补强开关（LC-S4，来自配置 city.transferGuard；未设时回退 params.transferGuardSameAccountEnabled，默认关） */
+  transferGuard?: { sameAccount?: boolean };
   /** 律法举报、四级执法与 L1 自动处置开关（来自配置 city.law；默认关） */
   law?: { enabled?: boolean; autoEnforce?: boolean };
 }
@@ -236,6 +239,8 @@ export class CityService {
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly npcEffective: boolean;
+  readonly npcDailyLimit: number;
   readonly wardrobeEffective: boolean;
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
@@ -245,6 +250,7 @@ export class CityService {
   readonly noticesSchemaReady: boolean;
   readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
+  readonly transferGuardSameAccountEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawAutoEnforceEnabled: boolean;
   readonly lawSchemaReady: boolean;
@@ -296,6 +302,11 @@ export class CityService {
     return this.ownerPageEffective && this.ownerAccountsEnabled && this.ownerAccountsSchemaReady;
   }
 
+  /** LC-S4 同主人账号名下 bot 互转日上限生效态：开启 city.transferGuard.sameAccount 且数据库具备 owner_account_bots 表（schema ≥ v15）时生效。 */
+  get transferGuardSameAccountEffective(): boolean {
+    return this.transferGuardSameAccountEnabled && this.ownerAccountsSchemaReady;
+  }
+
   /** 律法 A3 官方签名市政公告生效态：须打开 city.notices.enabled 且数据库达到 schema v17 才生效。 */
   get noticesEffective(): boolean {
     return this.noticesEnabled && this.noticesSchemaReady;
@@ -306,12 +317,12 @@ export class CityService {
     return this.lawEnabled && this.lawSchemaReady;
   }
 
-  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v22 才生效。 */
+  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v23 才生效。 */
   get enforcementEffective(): boolean {
     return this.lawEffective && this.enforcementSchemaReady;
   }
 
-  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v22 才生效。 */
+  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v23 才生效。 */
   get autoEnforceEffective(): boolean {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
@@ -414,6 +425,9 @@ export class CityService {
     };
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
+    this.transferGuardSameAccountEnabled = Boolean(
+      opts.transferGuard?.sameAccount ?? this.params.transferGuardSameAccountEnabled,
+    );
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
     const seen = new Set<string>();
@@ -449,6 +463,9 @@ export class CityService {
     this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
     this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
     this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
+    this.npcEffective = Boolean(opts.npc?.enabled ?? this.params.npcEnabled) && this.db.userVersion() >= 22 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='npc_memory_slots'") === 1;
+    this.npcDailyLimit = opts.npc?.dailyLimit ?? this.params.npcDailyLimit;
     this.wardrobeEffective =
       this.capabilityRegistryEnabled && Boolean(opts.wardrobe?.enabled ?? this.params.wardrobeEnabled) &&
       this.db.userVersion() >= 21 &&
@@ -462,7 +479,7 @@ export class CityService {
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
     this.enforcementSchemaReady =
-      this.db.userVersion() >= 22 &&
+      this.db.userVersion() >= 23 &&
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
       ) === 3;

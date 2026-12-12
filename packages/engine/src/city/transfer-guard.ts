@@ -1,12 +1,13 @@
 /**
- * 晴空都 V2（§4.5 ①②）：跨居民价值流转防刷统一检查（新居民 24 小时锁 + JST 日限额）。
+ * 晴空都 V2（§4.5 ①②）与 LC-S4：跨居民价值流转防刷统一检查（新居民 24 小时锁 + 禁转主人代理 + 同账号日限额 + JST 日限额）。
  *
  * 架构约束（必须遵守）：
- *  - 当前城内跨居民价值流转包括当面赠送（give）与车站储物柜指定/凭条代取（store_locker / take_locker）；
+ *  - 当前城内跨居民价值流转包括当面赠送（give）与车站储物柜指定/凭条代取（store_locker / take_locker / claimLockerDeposit）；
  *  - 后续任何新增的跨居民流转动作（如 V2.5 的当面交易 offer / accept_offer、寄售成交 take_shelf、对人付现金等）
  *    都必须统一调用本模块的 checkCrossResidentTransfer / assertCrossResidentTransfer，不得另写分支或绕过。
- *  - 新居民冷却期由 city.params.transferLock24hEnabled 控制；日限额沿用邀请码开关。
- *  - 小屋室友（origin === 'house'）完全不受影响：作为转出方直接放行，且其转出不计入接收方的「来自外来居民」日收额；
+ *  - 禁止向主人代理居民（origin === 'human'）转钱或物始终生效（约会流程内部结算不走本检查）。
+ *  - 新居民冷却期由 city.params.transferLock24hEnabled 控制；同账号日限额由 city.transferGuard.sameAccount 控制；全城日限额沿用邀请码/主人账号开关。
+ *  - 小屋室友（origin === 'house'）不受 24 小时锁与日限额影响：向非 human 居民转出直接放行，且其转出不计入接收方的「来自外来居民」日收额；
  *    同时室友作为接收方也不受外来接收上限拦截（外来发送方自身的 24 小时锁与日转出上限仍照常生效）。
  */
 import type { Row } from '../core/sqlite.js';
@@ -35,6 +36,8 @@ export interface CrossResidentTransferCheckInput {
 
 export type TransferGuardReason =
   | 'new_resident_transfer_lock'
+  | 'transfer_to_human_forbidden'
+  | 'same_account_transfer_daily_limit'
   | 'transfer_out_daily_limit'
   | 'transfer_in_daily_limit';
 
@@ -42,7 +45,8 @@ export interface TransferGuardIssue {
   code: 'PRECONDITION_FAILED';
   reason: TransferGuardReason;
   say: string;
-  until_ms: number;
+  /** 仅限时间窗口类拦截（24h 锁、日限额）提供解锁时间戳；永久禁止类（如禁转 human）不填 */
+  until_ms?: number;
   fix: string;
   data: Record<string, unknown>;
 }
@@ -253,10 +257,134 @@ export function dailyExternalIncomingYen(
   return total;
 }
 
+/** 查询居民所属的主人账号 ID（经 principals(qq/agent) 关联 owner_account_bots；表未就绪或未绑定返回 null）。 */
+export function ownerAccountIdOfResident(c: CityService, residentId: string): string | null {
+  if (!c.ownerAccountsSchemaReady) return null;
+  const row = c.db.get<{ account_id: string } & Row>(
+    `SELECT b.account_id
+     FROM residents r
+     JOIN principals p ON p.principal_id = r.principal_id
+     JOIN owner_account_bots b ON b.identity_id = p.subject
+     WHERE r.resident_id = ? AND p.provider = 'qq' AND p.kind = 'agent'`,
+    residentId,
+  );
+  return row ? String(row.account_id) : null;
+}
+
+/** 列出同一主人账号名下所有已建档的外来居民 ID。 */
+function residentIdsOfOwnerAccount(c: CityService, accountId: string): string[] {
+  if (!c.ownerAccountsSchemaReady) return [];
+  return c.db
+    .all<{ resident_id: string } & Row>(
+      `SELECT r.resident_id
+       FROM owner_account_bots b
+       JOIN principals p ON p.provider = 'qq' AND p.kind = 'agent' AND p.subject = b.identity_id
+       JOIN residents r ON r.principal_id = p.principal_id
+       WHERE b.account_id = ?`,
+      accountId,
+    )
+    .map((row) => String(row.resident_id));
+}
+
 /**
- * 跨居民价值流转防刷统一检查函数（V2-PLAN §4.5 ①②）。
+ * 统计同一主人账号（owner_account_bots）名下全部 bot 之间当天（JST）累计流转折算总额：
+ *  1. 当面赠送（item_events.fate = 'given'）；
+ *  2. 储物柜代取 / 匿名凭条已领取（item_events.fate = 'retrieved'）；
+ *  3. 当日指定给同账号另一 bot 且尚未领取的活跃代取单（locker_deposits，排除 excludeDepositId 避免领取时重复计入）；
+ *  4. 同账号两只 bot 钱包间的账本资金流转（直接转账 / 寄售互买等通过 ledger() 发生的同事务跨钱包划转）。
+ */
+export function dailySameAccountTransferYen(
+  c: CityService,
+  accountId: string,
+  at: number,
+  excludeDepositId?: string,
+): number {
+  const ids = residentIdsOfOwnerAccount(c, accountId);
+  if (ids.length < 2) return 0;
+
+  const { dayStartMs, dayEndMs } = jstDayBounds(c.params.timezone, at);
+  const ph = ids.map(() => '?').join(',');
+  let total = 0;
+
+  // 1) 当日同账号 bot 之间的当面赠送（只按 given 侧计一次，避免与 received 重复统计）
+  const givenRows = c.db.all<{ item_id: string; type: string; quantity: number } & Row>(
+    `SELECT item_id, type, quantity FROM item_events
+     WHERE fate = 'given'
+       AND resident_id IN (${ph})
+       AND counterparty IN (${ph})
+       AND counterparty <> resident_id
+       AND at >= ? AND at < ?`,
+    ...ids,
+    ...ids,
+    dayStartMs,
+    dayEndMs,
+  );
+  for (const r of givenRows) {
+    total += itemUnitOriginalPriceYen(c, String(r.type), String(r.item_id)) * Number(r.quantity);
+  }
+
+  // 2) 当日同账号 bot 之间已领取的储物柜代取 / 匿名凭条（retrieved 仅在领取人侧记一次）
+  const claimedRows = c.db.all<{ item_id: string; type: string; quantity: number } & Row>(
+    `SELECT item_id, type, quantity FROM item_events
+     WHERE fate = 'retrieved'
+       AND resident_id IN (${ph})
+       AND counterparty IN (${ph})
+       AND counterparty <> resident_id
+       AND at >= ? AND at < ?`,
+    ...ids,
+    ...ids,
+    dayStartMs,
+    dayEndMs,
+  );
+  for (const r of claimedRows) {
+    total += itemUnitOriginalPriceYen(c, String(r.type), String(r.item_id)) * Number(r.quantity);
+  }
+
+  // 3) 当日指定给同账号另一 bot 且尚未领取的活跃代取单（防未领代取单叠加绕过上限）
+  const activeDeposits = c.db.all<{ deposit_id: string; item_id: string; type: string; quantity: number } & Row>(
+    `SELECT deposit_id, item_id, type, quantity FROM locker_deposits
+     WHERE status = 'active'
+       AND sender_id IN (${ph})
+       AND recipient_id IN (${ph})
+       AND recipient_id <> sender_id
+       AND created_at >= ? AND created_at < ?`,
+    ...ids,
+    ...ids,
+    dayStartMs,
+    dayEndMs,
+  );
+  for (const d of activeDeposits) {
+    if (excludeDepositId && String(d.deposit_id) === excludeDepositId) continue;
+    total += itemUnitOriginalPriceYen(c, String(d.type), String(d.item_id)) * Number(d.quantity);
+  }
+
+  // 4) 当日同账号两只 bot 钱包间的账本资金划转（覆盖直接转账与寄售互买等居民间现金流转）
+  const ledgerRows = c.db.all<{ out_yen: number; in_yen: number } & Row>(
+    `SELECT SUM(CASE WHEN e.delta < 0 THEN -e.delta ELSE 0 END) AS out_yen,
+            SUM(CASE WHEN e.delta > 0 THEN e.delta ELSE 0 END) AS in_yen
+     FROM ledger_transactions t
+     JOIN ledger_entries e ON e.transaction_id = t.transaction_id
+     JOIN accounts a ON a.account_id = e.account_id
+     WHERE t.created_at >= ? AND t.created_at < ?
+       AND a.kind = 'resident'
+       AND a.resident_id IN (${ph})
+     GROUP BY t.transaction_id
+     HAVING out_yen > 0 AND in_yen > 0 AND COUNT(DISTINCT a.resident_id) >= 2`,
+    dayStartMs,
+    dayEndMs,
+    ...ids,
+  );
+  for (const row of ledgerRows) {
+    total += Math.min(Number(row.out_yen), Number(row.in_yen));
+  }
+
+  return total;
+}
+
+/**
+ * 跨居民价值流转防刷统一检查函数（V2-PLAN §4.5 ①② + LC-S4）。
  *
- * 所有跨居民流转（当前 give、储物柜代取，及后续 offer / 寄售 / 付现金等）均须经由此函数检查：
+ * 所有跨居民流转（当前 give、储物柜代取与匿名凭条领取，及后续 offer / 寄售 / 付现金等）均须经由此函数检查：
  *  - 返回 null 表示放行；
  *  - 返回 TransferGuardIssue 表示拦截（含明确 reason、还需等待多久、until_ms 与 fix）。
  */
@@ -264,12 +392,30 @@ export function checkCrossResidentTransfer(
   c: CityService,
   input: CrossResidentTransferCheckInput,
 ): TransferGuardIssue | null {
-  // 小屋室友与非外部居民不受转出限制
+  // 本人取回或自转不属于跨居民流转
+  if (input.to && input.to.resident_id === input.from.resident_id) return null;
+
+  // LC-S4 ②：禁止向主人代理居民（origin='human'）转钱或物（约会流程内部结算不走本检查）
+  if (input.to && input.to.origin === 'human') {
+    return {
+      code: 'PRECONDITION_FAILED',
+      reason: 'transfer_to_human_forbidden',
+      say: '不能向主人代理居民转钱或转送物品。',
+      fix: '请勿向主人代理居民发起赠送、转账或代取；约会相关费用由约会流程自动结算。',
+      data: {
+        to_resident_id: input.to.resident_id,
+        to_origin: input.to.origin,
+      },
+    };
+  }
+
+  // 小屋室友与非外部居民不受后续外来转出冷却与日限额限制
   if (input.from.origin !== 'external') return null;
 
   const at = input.at;
-  const valueYen = Math.max(0, Math.floor(input.valueYen));
+  const rawValueYen = Math.max(0, Math.floor(input.valueYen));
   const cashYen = Math.max(0, Math.floor(input.cashYen ?? 0));
+  const valueYen = Math.max(rawValueYen, cashYen);
   const lockMs = c.params.newResidentLockMs;
   const minItemYen = c.params.newResidentLockMinItemYen;
   const unlockAt = input.from.created_at + lockMs;
@@ -296,10 +442,42 @@ export function checkCrossResidentTransfer(
     };
   }
 
-  if ((!c.invitesEnabled && !c.ownerAccountsEffective) || valueYen <= 0) return null;
+  if (valueYen <= 0) return null;
 
   const { dayEndMs } = jstDayBounds(c.params.timezone, at);
   const waitResetText = formatWaitDurationZh(dayEndMs - at);
+
+  // LC-S4 ①：同一主人账号（owner_account_bots）名下 bot 之间每日（JST）总额上限（默认 ¥5,000，独立由 city.transferGuard.sameAccount 控制）
+  if (c.transferGuardSameAccountEffective && input.to && input.to.origin === 'external') {
+    const fromAccountId = ownerAccountIdOfResident(c, input.from.resident_id);
+    if (fromAccountId) {
+      const toAccountId = ownerAccountIdOfResident(c, input.to.resident_id);
+      if (toAccountId && fromAccountId === toAccountId) {
+        const maxSameAcctYen = c.params.sameAccountTransferDailyYen;
+        const usedSameAcctYen = dailySameAccountTransferYen(c, fromAccountId, at, input.excludeDepositId);
+        if (usedSameAcctYen + valueYen > maxSameAcctYen) {
+          const remainingYen = Math.max(0, maxSameAcctYen - usedSameAcctYen);
+          return {
+            code: 'PRECONDITION_FAILED',
+            reason: 'same_account_transfer_daily_limit',
+            say: `同一主人账号名下 bot 之间今日流转已达上限（今日已用 ${yenFmt(usedSameAcctYen)} / 上限 ${yenFmt(maxSameAcctYen)}，本次折算 ${yenFmt(valueYen)}）。`,
+            until_ms: dayEndMs,
+            fix: `同账号名下 bot 今日还可互转 ${yenFmt(remainingYen)}，明天 00:00 JST（还需等待 ${waitResetText}）重置额度。`,
+            data: {
+              until_ms: dayEndMs,
+              retry_at_ms: dayEndMs,
+              used_yen: usedSameAcctYen,
+              limit_yen: maxSameAcctYen,
+              remaining_yen: remainingYen,
+              requested_yen: valueYen,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  if (!c.invitesEnabled && !c.ownerAccountsEffective) return null;
 
   // ②-a 外来居民每日（JST）对人转出折算上限（默认 ¥20,000）
   const maxOutYen = c.params.externalTransferOutDailyYen;
@@ -350,13 +528,13 @@ export function checkCrossResidentTransfer(
   return null;
 }
 
-/** 校验跨居民价值流转；若触发 24 小时锁或日限额，直接抛出带明确原因、等待时长与 until_ms 的 CityError。 */
+/** 校验跨居民价值流转；若触发防刷规则，直接抛出带明确原因与提示信息的 CityError。 */
 export function assertCrossResidentTransfer(c: CityService, input: CrossResidentTransferCheckInput): void {
   const issue = checkCrossResidentTransfer(c, input);
   if (!issue) return;
   throw new CityError(issue.code, issue.say, issue.reason, {
     ...issue.data,
-    until_ms: issue.until_ms,
+    ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
     fix: issue.fix,
   });
 }

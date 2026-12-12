@@ -63,6 +63,7 @@ export interface CityTestOpts {
   ownerAccounts?: CityOptions['ownerAccounts'];
   notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
+  transferGuard?: CityOptions['transferGuard'];
   law?: CityOptions['law'];
   finance?: CityOptions['finance'];
   venue?: CityOptions['venue'];
@@ -239,6 +240,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         ? { notices: { enabled: true } }
         : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
+    ...(opts.transferGuard ? { transferGuard: opts.transferGuard } : {}),
     ...(opts.law
       ? { law: opts.law }
       : !hasExplicitLaw && envLaw
