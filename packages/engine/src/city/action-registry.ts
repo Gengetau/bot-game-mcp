@@ -112,7 +112,7 @@ import {
   createLockerDeposit,
   driftBookToCorner,
   heldItems,
-  hold,
+  holdAccount,
   ledger,
   lockerItems,
   purseOf,
@@ -123,6 +123,7 @@ import {
   takeItems,
   transferItems,
   wallet,
+  walletOfAccount,
   type ItemRow,
   type LockerDepositRow,
 } from './ledger.js';
@@ -187,8 +188,10 @@ import {
   visitById,
   wake,
   wakeForChat,
+  type VisitPlan,
   type VisitRow,
 } from './visits.js';
+import { recordFundingBinding, visitFundingOf } from './wallet-migration.js';
 
 // ───────────────────────── 核心接口（AD-1） ─────────────────────────
 
@@ -396,6 +399,14 @@ function checkInTransit(c: ReadCtx, who: CityResident): Blocker | null {
     return blocker('in_transit', '你还在路上，到了再说。', {
       ...(trip ? { until_ms: trip.ends_at } : {}),
     });
+  }
+  return null;
+}
+
+/** 家用差事访问处于隔离资金账户（bridge_house_errand），禁止在差事中发生个人消费、个人收款或跨账户挪用。 */
+function houseErrandSpendingBlocker(c: ReadCtx, message: string): Blocker | null {
+  if (c.visit && visitFundingOf(c.city, c.visit).funding_mode === 'bridge_house_errand') {
+    return blocker('house_errand_spending_forbidden', message);
   }
   return null;
 }
@@ -1024,6 +1035,12 @@ const travelDef: ActionDef<TravelInput> = {
         ),
       ];
     }
+    if (c.visit && visitFundingOf(c.city, c.visit).funding_mode === 'bridge_house_errand') {
+      const plan = parseJson<VisitPlan>(c.visit.plan_json, {} as VisitPlan);
+      if (resolved.place.id !== plan.destination) {
+        return [blocker('house_errand_spending_forbidden', '家用买菜差事资金隔离中，不能改去与本次差事无关的地点。')];
+      }
+    }
     const issue = preflightStartTrip(c.city, who, resolved.place.id, c.at, c.visit);
     if (issue) {
       return [
@@ -1172,6 +1189,8 @@ const buyDef: ActionDef<BuyInput> = {
     },
   },
   preflight(c, who, input) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
+    if (errandBlock) return [errandBlock];
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
@@ -1223,8 +1242,11 @@ const buyDef: ActionDef<BuyInput> = {
     const good = findGoodAtPlace(placeId, input.sku, c.city.catalogTime(c.at), false)!;
     const qty = parseQtyStrict(input.rawQty, 9);
     const total = good.priceYen * qty;
+    const fb = c.visit
+      ? visitFundingOf(c.city, c.visit)
+      : { funding_mode: 'city_personal' as const, payer: 'self' as const, funding_account: purseOf(who.resident_id) };
     const orderId = c.city.id('ord');
-    const insert = (status: 'pending' | 'completed') =>
+    const insert = (status: 'pending' | 'completed') => {
       c.city.db.run(
         'INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         orderId,
@@ -1239,8 +1261,17 @@ const buyDef: ActionDef<BuyInput> = {
         c.at,
         status === 'completed' ? c.at : null,
       );
+      recordFundingBinding(c.city, {
+        entity_kind: 'order',
+        entity_id: orderId,
+        funding_mode: fb.funding_mode,
+        payer: fb.payer,
+        funding_account: fb.funding_account,
+        created_at: c.at,
+      });
+    };
     if (c.city.failpoints.purchaseUnknown?.({ residentId: who.resident_id, sku: good.sku })) {
-      hold(c.city, who.resident_id, total);
+      holdAccount(c.city, fb.funding_account, total);
       insert('pending');
       c.city.emitTo([who.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, c.at);
       return {
@@ -1250,7 +1281,7 @@ const buyDef: ActionDef<BuyInput> = {
         ...(c.visit && c.receiptId ? { receipt_id: c.receiptId } : {}),
         ...(c.visit ? { item_key: `${orderId}:0` } : {}),
         held_yen: total,
-        purse_yen: wallet(c.city, who.resident_id).balance,
+        purse_yen: walletOfAccount(c.city, fb.funding_account).balance,
       };
     }
     insert('completed');
@@ -1259,7 +1290,7 @@ const buyDef: ActionDef<BuyInput> = {
       `order:${orderId}`,
       'purchase',
       good.assetId ? good.name : itemName(good.type),
-      [[purseOf(who.resident_id), -total], [SHOPS, total]],
+      [[fb.funding_account, -total], [SHOPS, total]],
       c.visit?.visit_id ?? null,
     );
     let itemId: string;
@@ -1740,6 +1771,10 @@ const driftBookDef: ActionDef<DriftBookInput> = {
       if (!cap) {
         return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
       }
+      if (cap.mode === 'shelf') {
+        const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止进行古书寄售收款。');
+        if (errandBlock) return [errandBlock];
+      }
       if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
         const until = nextPlaceOpenMs(c.city, p, c.at);
         return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
@@ -1764,6 +1799,10 @@ const driftBookDef: ActionDef<DriftBookInput> = {
     const cap = findCapability(p, 'book_corner');
     if (!cap) {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
+    }
+    if (cap.mode === 'shelf') {
+      const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止进行古书寄售收款。');
+      if (errandBlock) return [errandBlock];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
       const until = nextPlaceOpenMs(c.city, p, c.at);
@@ -1893,6 +1932,10 @@ const takeBookDef: ActionDef<TakeBookInput> = {
     const cap = findCapability(p, 'book_corner');
     if (!cap) {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以淘取漂流文库本。')];
+    }
+    if (cap.mode === 'shelf') {
+      const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止购买二手架图书。');
+      if (errandBlock) return [errandBlock];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
       const until = nextPlaceOpenMs(c.city, p, c.at);
@@ -2215,7 +2258,7 @@ function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
     doc: docFor(type, { summary: '在晴空金库终端办理。', example: { type } }),
     input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id }) },
     preflight(c, who, input) {
-      const problem = checkFinance(c.city, who, type, input);
+      const problem = checkFinance(c.city, who, type, input, c.visit?.visit_id ?? null);
       return problem ? [blocker(problem.reason, problem.say, { code: problem.code })] : [];
     },
     execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
@@ -2355,7 +2398,7 @@ const fileReportDef: ActionDef<LawReportInput> = {
   },
 };
 
-// 15c. appeal_case（律法申诉：全局动作，不设 needs，受 city.law.enabled 且 schema v22 开关门控）
+// 15c. appeal_case（律法申诉：全局动作，不设 needs，受 city.law.enabled 且 schema v24 开关门控）
 const appealCaseDef: ActionDef<AppealCaseInput> = {
   type: 'appeal_case',
   audience: 'both',
@@ -2447,6 +2490,8 @@ function preflightLegacyBridgeDo(c: ReadCtx, who: CityResident, input?: Partial<
   }
   const costYen = spec.costYen;
   if (costYen > 0) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止消费付费活动。');
+    if (errandBlock) return [errandBlock];
     const can = spendable(c.city, who);
     if (can.yen < costYen) {
       if (wallet(c.city, who.resident_id).available >= costYen) {
@@ -2964,6 +3009,8 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
     },
   },
   preflight(c, who, input) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止参与个人旧物竞拍出价。');
+    if (errandBlock) return [errandBlock];
     if (!input) {
       const venue = checkVenueCapability(c, who, 'auction_house');
       return venue.ok ? [] : [venue.blocker];

@@ -37,15 +37,17 @@ import {
   addPurchasedInstances,
   disposeHeldItem,
   ensurePurse,
+  ensureVisitHouseAccount,
   heldItems,
-  hold,
+  holdAccount,
   ledger,
   moveItemToLocker,
   purseOf,
   sanitizeItemMeta,
-  spendSummary,
+  spendSummaryOfAccount,
   trustedAssetIdOf,
-  wallet,
+  visitHouseAccountOf,
+  walletOfAccount,
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
@@ -53,6 +55,16 @@ import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { announceArrival, placeOpen, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
+import {
+  isHouseWalletFrozen,
+  isHouseWalletMigrated,
+  recordFundingBinding,
+  visitFundingOf,
+  walletProjectionOf,
+  type FundingMode,
+  type FundingPayer,
+  type WalletProjection,
+} from './wallet-migration.js';
 
 export const BRIDGE_PROTOCOL = 'city-bridge/1';
 /** 桥接请求号：比居民动作的请求号宽一些（visit:<visit_id>:d<n>:a<n>） */
@@ -191,7 +203,16 @@ export function wake(c: CityService, visit: VisitRow, reason: string, at: number
 
 /** 随身钱包的一笔支出或收入（只做投影和当天账目展示，不改内核余额）。 */
 export function outboxPurchase(c: CityService, visit: VisitRow, at: number, data: { what: string; yen: number; detail?: Record<string, unknown> }): void {
-  outbox(c, visit, 'purchase', at, { what: data.what, yen: data.yen, purse_yen: wallet(c, visit.resident_id).balance, ...(data.detail ?? {}) });
+  const fb = visitFundingOf(c, visit);
+  outbox(c, visit, 'purchase', at, {
+    what: data.what,
+    yen: data.yen,
+    purse_yen: walletOfAccount(c, fb.funding_account).balance,
+    funding_mode: fb.funding_mode,
+    payer: fb.payer,
+    funding_account: fb.funding_account,
+    ...(data.detail ?? {}),
+  });
 }
 
 /** 桥上一次性活动完成（泡澡/看书/参拜/散步等）。绝不写 body_effect，身体效果由内核按自己的规则计算。 */
@@ -268,12 +289,20 @@ export function outboxActivityFinish(
   );
 }
 
-/** 访问关单后未决订单确认为 failed：钱退回桥接账户，写一条幂等 order_refunded 供内核补回家庭钱包。 */
+/** 访问关单后未决订单确认为 failed：桥接模式钱退回桥接账户并补回家庭钱包；city_personal 直接解锁原个人账户（bridge_refunded=false）。 */
 export function outboxOrderRefunded(
   c: CityService,
   visit: VisitRow,
   at: number,
-  data: { order_id: string; yen: number; all_pending_cleared: boolean },
+  data: {
+    order_id: string;
+    yen: number;
+    all_pending_cleared: boolean;
+    funding_mode?: FundingMode;
+    payer?: FundingPayer;
+    funding_account?: string;
+    bridge_refunded?: boolean;
+  },
 ): string {
   return outbox(c, visit, 'order_refunded', at, data, `${visit.visit_id}:refund:${data.order_id}`);
 }
@@ -592,6 +621,7 @@ export function executeGroceryErrand(
 ): void {
   const fresh = visitById(c, visit.visit_id);
   if (!fresh || fresh.state !== 'active') return;
+  const fb = visitFundingOf(c, fresh);
 
   if (diverted) {
     const missing = errand.items.map((req, lineIndex) => ({
@@ -607,11 +637,13 @@ export function executeGroceryErrand(
       reason: diverted,
       place: arriveAt,
       ...(errand.payer ? { payer: errand.payer } : {}),
+      funding_mode: fb.funding_mode,
+      funding_account: fb.funding_account,
       items: [],
       missing,
       pending: [],
       paid_yen: 0,
-      purse_yen: wallet(c, r.resident_id).balance,
+      purse_yen: walletOfAccount(c, fb.funding_account).balance,
     });
     if (errand.auto_return !== false) {
       const returnReason = `errand_diverted:${diverted}`;
@@ -669,8 +701,8 @@ export function executeGroceryErrand(
         });
         continue;
       }
-      const can = spendable(c, r);
-      const w = wallet(c, r.resident_id);
+      const can = spendable(c, r, fresh);
+      const w = walletOfAccount(c, fb.funding_account);
       const maxAffordable = Math.floor(can.yen / good.priceYen);
       const buyQty = Math.min(req.qty, maxAffordable);
       if (buyQty < req.qty) {
@@ -690,7 +722,7 @@ export function executeGroceryErrand(
       const total = good.priceYen * buyQty;
       const orderId = c.id('ord');
       const itemKey = `${orderId}:${lineIndex}`;
-      const insertOrder = (orderStatus: 'pending' | 'completed') =>
+      const insertOrder = (orderStatus: 'pending' | 'completed') => {
         c.db.run(
           'INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
           orderId,
@@ -705,12 +737,22 @@ export function executeGroceryErrand(
           at,
           orderStatus === 'completed' ? at : null,
         );
+        // 订单创建时固化与本次访问一致的资金模式/付款人/资金账户，避免关单或回迁后再推断
+        recordFundingBinding(c, {
+          entity_kind: 'order',
+          entity_id: orderId,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          created_at: at,
+        });
+      };
 
       if (c.failpoints.purchaseUnknown?.({ residentId: r.resident_id, sku: good.sku })) {
         // 预先分配回执号，确保关单后若确认为 completed，补结算事件与原差事待决条目保持同一回执标识
         const pendingReceiptId = c.id('rcpt');
         const pendingIngredientId = ingredientIdOf(good.type);
-        hold(c, r.resident_id, total);
+        holdAccount(c, fb.funding_account, total);
         insertOrder('pending');
         c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
         pending.push({
@@ -738,7 +780,7 @@ export function executeGroceryErrand(
         `order:${orderId}`,
         'purchase',
         good.assetId ? good.name : itemName(good.type),
-        [[purseOf(r.resident_id), -total], [SHOPS, total]],
+        [[fb.funding_account, -total], [SHOPS, total]],
         fresh.visit_id,
       );
       let engineItemId: string;
@@ -816,11 +858,13 @@ export function executeGroceryErrand(
     status,
     place: arriveAt,
     ...(errand.payer ? { payer: errand.payer } : {}),
+    funding_mode: fb.funding_mode,
+    funding_account: fb.funding_account,
     items,
     missing,
     pending,
     paid_yen: paidYen,
-    purse_yen: wallet(c, r.resident_id).balance,
+    purse_yen: walletOfAccount(c, fb.funding_account).balance,
   });
 
   if (errand.auto_return !== false) {
@@ -861,6 +905,10 @@ export interface Settlement {
   cutoff_seq: number;
   carry_yen: number;
   purse_final_yen: number;
+  funding_mode?: FundingMode;
+  payer?: FundingPayer;
+  funding_account?: string;
+  wallet_projection?: WalletProjection;
   items: {
     engine_item_id: string;
     origin_ref: string | null;
@@ -887,7 +935,8 @@ export interface Settlement {
 export function settle(c: CityService, visit: VisitRow, at: number, opts?: { extraNotes?: readonly string[] }): Settlement {
   const fresh = visitById(c, visit.visit_id)!;
   if (fresh.state !== 'returning' && fresh.state !== 'active') throw new Error(`访问 ${fresh.visit_id} 不在可结算的状态：${fresh.state}`);
-  const w = wallet(c, fresh.resident_id);
+  const fb = visitFundingOf(c, fresh);
+  const w = walletOfAccount(c, fb.funding_account);
   const items: Settlement['items'] = [];
   const notes: string[] = [...(opts?.extraNotes ?? [])];
   for (const it of heldItems(c, fresh.resident_id)) {
@@ -1043,14 +1092,18 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
     actor_id: fresh.actor_id,
     cutoff_seq: c.db.scalar('SELECT COALESCE(MAX(seq), 0) FROM bridge_outbox WHERE visit_id = ?', fresh.visit_id),
     carry_yen: fresh.carry_yen,
-    // 能带回家的钱：被结果未知的交易锁住的那部分留在城里等对账
-    purse_final_yen: w.available,
+    // city_personal 直接花城里个人账户，回家不做桥接清零划回（purse_final_yen 恒为 0）；桥接模式照旧带回可用余额
+    purse_final_yen: fb.funding_mode === 'city_personal' ? 0 : w.available,
+    funding_mode: fb.funding_mode,
+    payer: fb.payer,
+    funding_account: fb.funding_account,
+    ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, fresh.resident_id, at) } : {}),
     items,
     consumed,
     given,
     pending,
     ...(purchases.length > 0 ? { purchases } : {}),
-    spend_summary: spendSummary(c, fresh.visit_id, fresh.resident_id),
+    spend_summary: spendSummaryOfAccount(c, fresh.visit_id, fb.funding_account),
     ...(notes.length > 0 ? { notes } : {}),
     settled_at_ms: at,
   };
@@ -1276,6 +1329,86 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
 
     const open = c.db.get<{ visit_id: string }>("SELECT visit_id FROM visits WHERE actor_id = ? AND state IN ('prepared','active','returning','settling','settled')", member.actor_id);
     if (open) throw cityConflict('这位室友还有一次没结束的访问。', 'visit_open', { visit_id: open.visit_id });
+
+    // 解析并在访问创建时固化 (funding_mode, payer, funding_account)，创建后不可更改
+    let explicitFundingMode: FundingMode | undefined;
+    if (body.funding_mode !== undefined) {
+      if (
+        body.funding_mode !== 'city_personal' &&
+        body.funding_mode !== 'bridge_legacy' &&
+        body.funding_mode !== 'bridge_house_errand'
+      ) {
+        throw cityBadRequest('funding_mode 只能是 city_personal、bridge_legacy 或 bridge_house_errand。', 'bad_funding_mode');
+      }
+      explicitFundingMode = body.funding_mode;
+    }
+    let explicitPayer: 'self' | 'house' | undefined;
+    if (body.payer !== undefined) {
+      if (body.payer !== 'self' && body.payer !== 'house') {
+        throw cityBadRequest('payer 只能是 self 或 house。', 'bad_payer');
+      }
+      explicitPayer = body.payer;
+    }
+    if (explicitPayer !== undefined && errand?.payer !== undefined && explicitPayer !== errand.payer) {
+      throw cityConflict('顶层 payer 与 plan.errand.payer 不一致。', 'payer_mismatch');
+    }
+    const isHouseGroceryErrand = errand?.kind === 'grocery' && errand.payer === 'house';
+    if (!isHouseGroceryErrand && explicitPayer === 'house') {
+      throw cityConflict('只有家用买菜差事（plan.errand.kind=grocery 且 payer=house）才能使用 house 付款。', 'payer_mismatch');
+    }
+    if (isHouseWalletFrozen(c, member.actor_id)) {
+      throw cityConflict('该室友钱包正在迁移或回迁冻结中，暂不能发起新访问。', 'wallet_frozen');
+    }
+    const migrated = isHouseWalletMigrated(c, member.actor_id);
+    let fundingMode: FundingMode;
+    let fundingPayer: FundingPayer;
+    let fundingAccount: string;
+    if (migrated) {
+      if (isHouseGroceryErrand) {
+        if (explicitFundingMode !== undefined && explicitFundingMode !== 'bridge_house_errand') {
+          throw cityConflict('已迁移室友的家用买菜差事必须使用 bridge_house_errand 资金模式。', 'funding_mode_mismatch');
+        }
+        if (explicitPayer !== undefined && explicitPayer !== 'house') {
+          throw cityConflict('家用买菜差事的付款人必须为 house。', 'payer_mismatch');
+        }
+        fundingMode = 'bridge_house_errand';
+        fundingPayer = 'house';
+        fundingAccount = visitHouseAccountOf(visitId);
+      } else {
+        if (explicitFundingMode !== undefined && explicitFundingMode !== 'city_personal') {
+          throw cityConflict('已迁移室友的个人外出必须使用 city_personal 资金模式。', 'funding_mode_mismatch');
+        }
+        if (explicitPayer !== undefined && explicitPayer !== 'self') {
+          throw cityConflict('个人外出的付款人必须为 self。', 'payer_mismatch');
+        }
+        if (carry.yen !== 0) {
+          throw cityConflict(
+            '已迁移室友的个人外出直接花费城里个人账户，carry.yen 必须为 0，不能经桥接带出现金。',
+            'city_personal_nonzero_carry',
+          );
+        }
+        fundingMode = 'city_personal';
+        fundingPayer = 'self';
+        fundingAccount = purseOf(member.resident_id);
+      }
+    } else {
+      if (explicitFundingMode === 'city_personal') {
+        throw cityConflict('该室友钱包尚未迁入晴空都账本，不能使用 city_personal 资金模式。', 'wallet_not_migrated');
+      }
+      if (explicitFundingMode === 'bridge_house_errand') {
+        if (!isHouseGroceryErrand) {
+          throw cityConflict('只有家用买菜差事（plan.errand.payer=house）才能使用 bridge_house_errand 资金模式。', 'funding_mode_mismatch');
+        }
+        fundingMode = 'bridge_house_errand';
+        fundingPayer = 'house';
+        fundingAccount = visitHouseAccountOf(visitId);
+      } else {
+        fundingMode = 'bridge_legacy';
+        fundingPayer = isHouseGroceryErrand ? 'house' : 'self';
+        fundingAccount = purseOf(member.resident_id);
+      }
+    }
+
     const storedPlan: VisitPlan = {
       destination: dest.id,
       start_at_ms: plan.start_at_ms,
@@ -1302,9 +1435,29 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       plan.return_by_ms,
       now,
     );
+    recordFundingBinding(c, {
+      entity_kind: 'visit',
+      entity_id: visitId,
+      funding_mode: fundingMode,
+      payer: fundingPayer,
+      funding_account: fundingAccount,
+      created_at: now,
+    });
     // 兜底：内核 prepare 之后再也没来（既不 commit 也不 abort），到最晚回家时刻这条记录自动作废，不挡她下一次出门
     c.schedule('visit_prepared_expire', `prep:${visitId}`, plan.return_by_ms, { visitId });
-    return { state: 'prepared', payload: { city_catalog_version: CITY_CATALOG_VERSION, mappings_version: MAPPINGS.version, carry_yen: carry.yen, items: items.map((i) => ({ ref: i.ref, engine_type: i.engine_type, qty: i.qty })), plan: storedPlan } };
+    return {
+      state: 'prepared',
+      payload: {
+        city_catalog_version: CITY_CATALOG_VERSION,
+        mappings_version: MAPPINGS.version,
+        carry_yen: carry.yen,
+        funding_mode: fundingMode,
+        payer: fundingPayer,
+        funding_account: fundingAccount,
+        items: items.map((i) => ({ ref: i.ref, engine_type: i.engine_type, qty: i.qty })),
+        plan: storedPlan,
+      },
+    };
   });
 }
 
@@ -1337,8 +1490,18 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     }
     const r = c.mustResident(visit.resident_id);
     ensurePurse(c, r.resident_id);
-    // 钱：桥接系统账户减、随身钱包加。原因键永久唯一，重发不会二次入账
-    ledger(c, `visit:${visitId}:in`, 'visit_in', '出门', [[BRIDGE, -visit.carry_yen], [purseOf(r.resident_id), visit.carry_yen]], visitId);
+    const fb = visitFundingOf(c, visit);
+    // 按创建时固化的 funding_mode 激活资金账户：
+    //  - city_personal：直接花城里 acct:<resident_id>，绝不写 visit:<id>:in 桥接分录；
+    //  - bridge_house_errand：只给本次访问建隔离系统账户 visit-house:<visit_id>，与个人账户物理隔开；
+    //  - bridge_legacy：沿用既有桥接带入 acct:<resident_id>。
+    if (fb.funding_mode === 'bridge_house_errand') {
+      ensureVisitHouseAccount(c, visitId);
+      ledger(c, `visit:${visitId}:in`, 'visit_in', '出门（家用差事）', [[BRIDGE, -visit.carry_yen], [fb.funding_account, visit.carry_yen]], visitId);
+    } else if (fb.funding_mode === 'bridge_legacy') {
+      ledger(c, `visit:${visitId}:in`, 'visit_in', '出门', [[BRIDGE, -visit.carry_yen], [fb.funding_account, visit.carry_yen]], visitId);
+    }
+    const purseYen = fb.funding_mode === 'city_personal' ? walletOfAccount(c, fb.funding_account).balance : visit.carry_yen;
     // 物品：每件带出来的资源一行，记着它在内核里的来历
     const carried = parseJson<CarryItem[]>(visit.carry_items_json, []).map((it) => ({
       ref: it.ref,
@@ -1365,7 +1528,11 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
         payload: {
           transfer_id: transferId,
           domain_epoch: body.domain_epoch,
-          purse_yen: visit.carry_yen,
+          purse_yen: purseYen,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, r.resident_id, now) } : {}),
           return_reserve_yen: 0,
           items: carried,
           trip: null,
@@ -1395,7 +1562,11 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
       payload: {
         transfer_id: transferId,
         domain_epoch: body.domain_epoch,
-        purse_yen: visit.carry_yen,
+        purse_yen: purseYen,
+        funding_mode: fb.funding_mode,
+        payer: fb.payer,
+        funding_account: fb.funding_account,
+        ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, r.resident_id, now) } : {}),
         return_reserve_yen: homeward(trip ? plan.destination : HOUSE_ENTRANCE).fareYen,
         items: carried,
         trip,
@@ -1447,8 +1618,12 @@ export function releaseVisit(c: CityService, visitId: string, body: Record<strin
       throw new CityError('STALE_DOMAIN_EPOCH', '动作权代次是旧的：交回时要用新的代次。', undefined, { domain_epoch: visit.domain_epoch });
     }
     const settlement = parseJson<Settlement>(visit.settlement_json, {} as Settlement);
+    const fb = visitFundingOf(c, visit);
     const final = visit.purse_final_yen ?? 0;
-    ledger(c, `visit:${visitId}:out`, 'visit_out', '回家', [[purseOf(visit.resident_id), -final], [BRIDGE, final]], visitId);
+    // city_personal 回家绝不写 visit:<id>:out，也不清零个人余额；桥接模式从本次访问的 funding_account 划回桥接池
+    if (fb.funding_mode !== 'city_personal') {
+      ledger(c, `visit:${visitId}:out`, 'visit_out', '回家', [[fb.funding_account, -final], [BRIDGE, final]], visitId);
+    }
     for (const it of settlement.items) {
       if (it.fate === 'back') c.db.run("UPDATE items SET state = 'returned', updated_at = ? WHERE item_id = ? AND state = 'held'", now, it.engine_item_id);
       else if (it.fate === 'locker') moveItemToLocker(c, it.engine_item_id, now);
@@ -1460,7 +1635,19 @@ export function releaseVisit(c: CityService, visitId: string, body: Record<strin
     c.db.run('UPDATE visits SET state = ?, released_at = ? WHERE visit_id = ?', state, now, visitId);
     c.db.run('UPDATE house_members SET last_epoch = MAX(last_epoch, ?) WHERE actor_id = ?', body.domain_epoch, visit.actor_id);
     const report = runReconcile(c, 'visit_closed');
-    return { state, payload: { settlement_id: visit.settlement_id, purse_final_yen: final, home_epoch: body.domain_epoch, reconcile_ok: report.ok } };
+    return {
+      state,
+      payload: {
+        settlement_id: visit.settlement_id,
+        purse_final_yen: final,
+        funding_mode: fb.funding_mode,
+        payer: fb.payer,
+        funding_account: fb.funding_account,
+        ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, visit.resident_id, now) } : {}),
+        home_epoch: body.domain_epoch,
+        reconcile_ok: report.ok,
+      },
+    };
   });
 }
 
@@ -1472,6 +1659,7 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
     throw new CityError('NOT_FOUND', '没有这次访问。', 'no_such_visit');
   }
   const r = c.mustResident(visit.resident_id);
+  const fb = visitFundingOf(c, visit);
   const trip = runningTrip(c, r.resident_id);
   const inCity = visit.state === 'active' || visit.state === 'returning';
   return {
@@ -1485,10 +1673,13 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
     transfer_id: visit.transfer_id,
     domain_epoch: visit.domain_epoch,
     carry_yen: visit.carry_yen,
+    funding_mode: fb.funding_mode,
+    payer: fb.payer,
+    funding_account: fb.funding_account,
     plan: parseJson(visit.plan_json, {}),
     return_by_ms: visit.return_by_ms,
     return_reason: visit.return_reason,
-    ...(inCity ? { location: trip ? { in_transit: true, to: trip.to_place, eta_ms: trip.ends_at } : { place: r.place_id }, purse_yen: wallet(c, r.resident_id).balance } : {}),
+    ...(inCity ? { location: trip ? { in_transit: true, to: trip.to_place, eta_ms: trip.ends_at } : { place: r.place_id }, purse_yen: walletOfAccount(c, fb.funding_account).balance } : {}),
     settlement: parseJson(visit.settlement_json, null),
     times: { prepared_at_ms: visit.prepared_at, committed_at_ms: visit.committed_at, returning_at_ms: visit.returning_at, settled_at_ms: visit.settled_at, released_at_ms: visit.released_at, aborted_at_ms: visit.aborted_at },
     receipts: receiptsOf(c, visitId),

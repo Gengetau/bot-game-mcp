@@ -254,6 +254,7 @@ export class CityService {
   readonly lawEnabled: boolean;
   readonly lawAutoEnforceEnabled: boolean;
   readonly lawSchemaReady: boolean;
+  readonly walletMigrationSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -317,12 +318,12 @@ export class CityService {
     return this.lawEnabled && this.lawSchemaReady;
   }
 
-  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v23 才生效。 */
+  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v24 才生效。 */
   get enforcementEffective(): boolean {
     return this.lawEffective && this.enforcementSchemaReady;
   }
 
-  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v23 才生效。 */
+  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v24 才生效。 */
   get autoEnforceEffective(): boolean {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
@@ -350,6 +351,8 @@ export class CityService {
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
     /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
+    /** 钱包回迁阻断检查钩子（供金融存贷/悬赏等模块登记未结清义务检查；返回非空即阻止回迁，绝不抹除余额、债权或托管） */
+    checkWalletRollbackBlockers: [] as ((residentId: string, actorId: string) => { code: string; detail: string }[])[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -478,8 +481,13 @@ export class CityService {
     this.lawSchemaReady =
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
-    this.enforcementSchemaReady =
+    this.walletMigrationSchemaReady =
       this.db.userVersion() >= 23 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      ) === 5;
+    this.enforcementSchemaReady =
+      this.db.userVersion() >= 24 &&
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
       ) === 3;
