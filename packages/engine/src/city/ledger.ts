@@ -29,10 +29,29 @@ export const OWNER_TOPUP = 'sys:owner_topup';
 export const HOUSING = 'sys:housing';
 /** 桥接系统账户：随身钱包的钱从这里来、回这里去（规格 3.5、3.8） */
 export const BRIDGE = 'bridge:ai-house';
+/** 室友钱包一次性迁移与回迁专用桥接对手方账户（不供消费，不混入 bridge:ai-house） */
+export const BRIDGE_WALLET_MIGRATION = 'bridge:house-wallet-migration';
+/** 已迁室友月度零花钱专用发行账户（按发行账户口径允许记负，独立对账，不走 sys:mint 或公共基金） */
+export const HOUSE_ALLOWANCE = 'sys:house_allowance';
 
-export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, HOUSING, BRIDGE] as const;
+export const SYSTEM_ACCOUNTS = [
+  MINT,
+  TRANSIT,
+  SHOPS,
+  AUCTION_ESCROW,
+  OWNER_TOPUP,
+  HOUSING,
+  BRIDGE,
+  BRIDGE_WALLET_MIGRATION,
+  HOUSE_ALLOWANCE,
+] as const;
+
+export const VISIT_HOUSE_ACCOUNT_PREFIX = 'visit-house:';
+const VISIT_HOUSE_ALLOWED_KINDS = new Set(['visit_in', 'visit_out', 'fare', 'purchase', 'order_refund']);
 
 export const purseOf = (residentId: string): string => `acct:${residentId}`;
+export const visitHouseAccountOf = (visitId: string): string => `${VISIT_HOUSE_ACCOUNT_PREFIX}${visitId}`;
+export const isVisitHouseAccount = (accountId: string): boolean => accountId.startsWith(VISIT_HOUSE_ACCOUNT_PREFIX);
 
 export function ensureSystemAccounts(c: CityService): void {
   for (const id of SYSTEM_ACCOUNTS) c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
@@ -40,6 +59,13 @@ export function ensureSystemAccounts(c: CityService): void {
 
 export function ensurePurse(c: CityService, residentId: string): void {
   c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, ?, 'resident', 0)", purseOf(residentId), residentId);
+}
+
+/** 为家用差事访问建按 visit_id 隔离的系统临时账户（kind='system', resident_id=NULL，不违反 accounts.resident_id UNIQUE）。 */
+export function ensureVisitHouseAccount(c: CityService, visitId: string): string {
+  const id = visitHouseAccountOf(visitId);
+  c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
+  return id;
 }
 
 export interface Wallet {
@@ -50,20 +76,29 @@ export interface Wallet {
   available: number;
 }
 
-export function wallet(c: CityService, residentId: string): Wallet {
-  const row = c.db.get<{ balance: number; held: number }>('SELECT balance, held FROM accounts WHERE account_id = ?', purseOf(residentId));
+export function walletOfAccount(c: CityService, accountId: string): Wallet {
+  const row = c.db.get<{ balance: number; held: number }>('SELECT balance, held FROM accounts WHERE account_id = ?', accountId);
   const balance = row?.balance ?? 0;
   const held = row?.held ?? 0;
   return { balance, held, available: balance - held };
+}
+
+export function wallet(c: CityService, residentId: string): Wallet {
+  return walletOfAccount(c, purseOf(residentId));
 }
 
 export function accountBalance(c: CityService, accountId: string): number {
   return c.db.get<{ balance: number }>('SELECT balance FROM accounts WHERE account_id = ?', accountId)?.balance ?? 0;
 }
 
+/** 某账户在账本分录表中的最新游标（最大 entry_id；无分录返回 0），供内核只读投影同步使用。 */
+export function accountLedgerCursor(c: CityService, accountId: string): number {
+  return c.db.scalar('SELECT COALESCE(MAX(entry_id), 0) FROM ledger_entries WHERE account_id = ?', accountId);
+}
+
 /**
  * 记一笔账。entries 合计必须为零；causeKey 永久唯一，重复的原因键不做任何事并返回 false。
- * 居民账户的钱不够（扣完会低于被锁住的额度）时抛 insufficient_funds，整笔不生效。
+ * 居民账户与家用差事隔离账户（visit-house:*）均在事务内显式保证 0 <= held <= balance，不够时抛 insufficient_funds 且整笔不生效。
  */
 export function ledger(
   c: CityService,
@@ -80,14 +115,30 @@ export function ledger(
   }
   if (sum !== 0) throw new Error(`账目不平：${causeKey}`);
   if (c.db.get('SELECT 1 AS x FROM ledger_transactions WHERE cause_key = ?', causeKey)) return false;
-  // 先把每个账户的净变动算清、查够不够，再写交易头：调用方就算接住了「钱不够」，原因键也不会被一笔没发生的交易占掉
+  // 先把每个账户的净变动算清、查够不够及账户用途护栏，再写交易头：调用方就算接住了「钱不够」，原因键也不会被一笔没发生的交易占掉
   const net = new Map<string, number>();
   for (const [account, delta] of entries) net.set(account, (net.get(account) ?? 0) + delta);
   for (const [account, delta] of net) {
+    if (account === BRIDGE_WALLET_MIGRATION && kind !== 'wallet_migration_in' && kind !== 'wallet_migration_rollback') {
+      throw new Error(`专用迁移桥接账户不允许写入 ${kind}：${causeKey}`);
+    }
+    if (account === HOUSE_ALLOWANCE && kind !== 'house_allowance') {
+      throw new Error(`零花钱专用账户不允许写入 ${kind}：${causeKey}`);
+    }
+    if (isVisitHouseAccount(account)) {
+      const boundVisitId = account.slice(VISIT_HOUSE_ACCOUNT_PREFIX.length);
+      if (visitId !== boundVisitId || !VISIT_HOUSE_ALLOWED_KINDS.has(kind)) {
+        throw cityPrecondition('家用差事隔离账户仅限本次差事专用，禁止跨访问或用于个人/金融交易。', 'house_errand_spending_forbidden');
+      }
+    }
     if (delta === 0) continue;
     const acct = c.db.get<{ kind: string; balance: number; held: number }>('SELECT kind, balance, held FROM accounts WHERE account_id = ?', account);
     if (!acct) throw new Error(`没有这个账户：${account}`);
-    if (acct.kind !== 'system' && acct.balance + delta < acct.held) throw cityPrecondition('钱不够。', 'insufficient_funds');
+    // 系统账户里只有 visit-house:* 需要与居民账户一样在代码层强保 0 <= held <= balance（表约束仅覆盖 kind='resident'）
+    const enforceBounds = acct.kind !== 'system' || isVisitHouseAccount(account);
+    if (enforceBounds && (acct.held < 0 || acct.balance + delta < 0 || acct.balance + delta < acct.held)) {
+      throw cityPrecondition('钱不够。', 'insufficient_funds');
+    }
   }
   const { lastInsertRowid } = c.db.run('INSERT INTO ledger_transactions(cause_key, kind, label, visit_id, created_at) VALUES (?,?,?,?,?)', causeKey, kind, label, visitId, c.now());
   for (const [account, delta] of entries) {
@@ -98,27 +149,48 @@ export function ledger(
   return true;
 }
 
-/** 把钱锁住（结果未知的交易）。锁住的钱不能花。 */
+/** 把指定账户上的钱锁住（结果未知的交易）。对居民账户与家用隔离账户均显式保证 0 <= held <= balance。 */
+export function holdAccount(c: CityService, accountId: string, yen: number): void {
+  if (!Number.isSafeInteger(yen) || yen < 0) throw cityPrecondition('冻结金额必须是非负整数。', 'bad_amount');
+  const acct = c.db.get<{ kind: string; balance: number; held: number }>('SELECT kind, balance, held FROM accounts WHERE account_id = ?', accountId);
+  if (!acct) throw new Error(`没有这个账户：${accountId}`);
+  const nextHeld = acct.held + yen;
+  if (acct.balance < 0 || acct.held < 0 || nextHeld > acct.balance || acct.balance - acct.held < yen) {
+    throw cityPrecondition('钱不够。', 'insufficient_funds');
+  }
+  c.db.run('UPDATE accounts SET held = held + ?, revision = revision + 1 WHERE account_id = ?', yen, accountId);
+}
+
+/** 释放指定账户上被锁住的钱。 */
+export function unholdAccount(c: CityService, accountId: string, yen: number): void {
+  if (!Number.isSafeInteger(yen) || yen < 0) throw cityPrecondition('解冻金额必须是非负整数。', 'bad_amount');
+  c.db.run('UPDATE accounts SET held = MAX(0, held - ?), revision = revision + 1 WHERE account_id = ?', yen, accountId);
+}
+
+/** 把居民常驻账户上的钱锁住（结果未知的交易）。锁住的钱不能花。 */
 export function hold(c: CityService, residentId: string, yen: number): void {
-  const w = wallet(c, residentId);
-  if (yen < 0 || w.available < yen) throw cityPrecondition('钱不够。', 'insufficient_funds');
-  c.db.run('UPDATE accounts SET held = held + ?, revision = revision + 1 WHERE account_id = ?', yen, purseOf(residentId));
+  holdAccount(c, purseOf(residentId), yen);
 }
 
 export function unhold(c: CityService, residentId: string, yen: number): void {
-  c.db.run('UPDATE accounts SET held = MAX(0, held - ?), revision = revision + 1 WHERE account_id = ?', yen, purseOf(residentId));
+  unholdAccount(c, purseOf(residentId), yen);
 }
 
-/** 某次访问里随身钱包的收支，按说法归并（结算清单的 spend_summary）。不含出门入账和回家扣回那两笔。 */
-export function spendSummary(c: CityService, visitId: string, residentId: string): { what: string; yen: number }[] {
+/** 某次访问在指定资金账户上的收支，按说法归并（结算清单的 spend_summary）。不含出门入账和回家扣回那两笔。 */
+export function spendSummaryOfAccount(c: CityService, visitId: string, accountId: string): { what: string; yen: number }[] {
   return c.db
     .all<{ label: string; yen: number } & Row>(
       `SELECT t.label AS label, SUM(e.delta) AS yen FROM ledger_entries e JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
        WHERE t.visit_id = ? AND e.account_id = ? AND t.kind NOT IN ('visit_in','visit_out','order_refund') GROUP BY t.label ORDER BY MIN(e.entry_id)`,
       visitId,
-      purseOf(residentId),
+      accountId,
     )
     .map((r) => ({ what: String(r.label), yen: Number(r.yen) }));
+}
+
+/** 某次访问里随身钱包的收支，按说法归并（结算清单的 spend_summary）。不含出门入账和回家扣回那两笔。 */
+export function spendSummary(c: CityService, visitId: string, residentId: string): { what: string; yen: number }[] {
+  return spendSummaryOfAccount(c, visitId, purseOf(residentId));
 }
 
 // ───────────────────────── 物品 ─────────────────────────

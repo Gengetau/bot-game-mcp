@@ -137,6 +137,8 @@ export const cityParamsSchema = z.object({
   lawEnabled: z.boolean().default(false),
   /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
   lawReportDailyLimit: z.number().int().min(1).default(10),
+  /** 室友参与金融资格总开关（供测试/参数覆盖；生产配置以 city.finance.houseEnabled 为准，须与单户已迁移标记同时满足，默认关） */
+  financeHouseEnabled: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

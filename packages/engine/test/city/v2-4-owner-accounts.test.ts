@@ -17,7 +17,8 @@
  * 11. 宿主机 CLI owner-accounts（list 不输出密码哈希、disable 踢会话但 bot 密钥照常可用、enable 恢复、reset-password 强制改密）；
  * 12. 零新增 MCP 工具、DB 与日志零明文秘密审计、新居民 24 小时流转锁（室友豁免）、开关开时门户/connect/join 联动。
  */
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -1706,27 +1707,31 @@ describe('主人账号 11：宿主机 CLI owner-accounts list / disable / enable
     const botKey = String(issued.key);
     const botId = String(issued.bot.identity_id);
 
-    const runCli = (args: string[]): string =>
-      execFileSync(
+    // 异步拉起子进程，避免连续 tsx 冷启动阻塞同进程 HTTP 服务器的事件循环导致 keep-alive 连接 ECONNRESET
+    const execFileAsync = promisify(execFile);
+    const runCli = async (args: string[]): Promise<string> => {
+      const { stdout } = await execFileAsync(
         process.execPath,
         ['--import', 'tsx', join(ENGINE_ROOT, 'src/cli.ts'), 'owner-accounts', ...args, '--db', h.dbPath],
-        { cwd: ENGINE_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        { cwd: ENGINE_ROOT, encoding: 'utf8' },
       );
+      return stdout;
+    };
 
     // 1) list & --json 绝不输出密码哈希
-    const listText = runCli(['list']);
+    const listText = await runCli(['list']);
     expect(listText).toContain('cli_target');
     expect(listText).not.toContain('scrypt$');
     expect(listText).not.toContain('password_hash');
 
-    const listJson = JSON.parse(runCli(['list', '--json']));
+    const listJson = JSON.parse(await runCli(['list', '--json']));
     expect(listJson.accounts).toHaveLength(1);
     expect(listJson.accounts[0]).toMatchObject({ username: 'cli_target', bot_count: 1, disabled: false, disabled_at: null });
     expect(JSON.stringify(listJson)).not.toContain('scrypt$');
     expect(JSON.stringify(listJson)).not.toContain('password_hash');
 
     // 2) disable 踢出账号会话并阻止登录，但 bot MCP 密钥不受影响
-    const disOut = JSON.parse(runCli(['disable', 'cli_target', '--json']));
+    const disOut = JSON.parse(await runCli(['disable', 'cli_target', '--json']));
     expect(disOut.disabled).toBe(true);
     expect(disOut.revoked_sessions).toBe(1);
 
@@ -1742,7 +1747,7 @@ describe('主人账号 11：宿主机 CLI owner-accounts list / disable / enable
     expect(h.auth.identityFromKey(botKey)?.id).toBe(botId);
 
     // 3) enable 恢复登录
-    const enOut = JSON.parse(runCli(['enable', 'cli_target', '--json']));
+    const enOut = JSON.parse(await runCli(['enable', 'cli_target', '--json']));
     expect(enOut.disabled).toBe(false);
     const reLogin = await fetch(`${h.base}/city/api/owner/account/login`, {
       method: 'POST',
@@ -1753,7 +1758,7 @@ describe('主人账号 11：宿主机 CLI owner-accounts list / disable / enable
     const preResetCookie = extractCookiePair(reLogin.headers.get('set-cookie'), OWNER_ACCOUNT_SESSION_COOKIE).pair;
 
     // 4) reset-password 生成一次性临时密码、踢掉旧会话、登录后强制改密前阻止操作 bot
-    const resetOut = JSON.parse(runCli(['reset-password', 'cli_target', '--json']));
+    const resetOut = JSON.parse(await runCli(['reset-password', 'cli_target', '--json']));
     expect(typeof resetOut.temporary_password).toBe('string');
     expect(resetOut.temporary_password.length).toBeGreaterThanOrEqual(12);
     expect(resetOut.must_change_password).toBe(true);

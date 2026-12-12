@@ -31,7 +31,7 @@ import {
   driftBookToCorner,
   expireLockerDeposit,
   heldItems,
-  hold,
+  holdAccount,
   ledger,
   lockerItems,
   purseOf,
@@ -41,8 +41,9 @@ import {
   takeFromLocker,
   takeItems,
   transferItems,
-  unhold,
+  unholdAccount,
   wallet,
+  walletOfAccount,
   type ItemRow,
   type LockerDepositRow,
 } from './ledger.js';
@@ -84,6 +85,7 @@ import {
   type VisitPlan,
   type VisitRow,
 } from './visits.js';
+import { orderFundingOf, recordFundingBinding, visitFundingOf } from './wallet-migration.js';
 
 export const CITY_ACTIONS = [
   'travel',
@@ -157,6 +159,13 @@ function mustBeAtPlace(r: CityResident): string {
   return r.place_id;
 }
 
+/** 家用差事访问使用隔离系统账户 visit-house:<visit_id>，严禁在差事期间发生个人消费、个人收款或跨账户挪用。 */
+function assertNotHouseErrandPersonalAction(c: CityService, visit: VisitRow | null, message: string): void {
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    throw cityPrecondition(message, 'house_errand_spending_forbidden');
+  }
+}
+
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
   // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
@@ -175,6 +184,12 @@ function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit:
     );
   }
   const dest = resolved.place;
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+    if (dest.id !== plan.destination) {
+      throw cityPrecondition('家用买菜差事资金隔离中，不能改去与本次差事无关的地点。', 'house_errand_spending_forbidden');
+    }
+  }
   const trip = startTrip(c, r, dest.id, 'travel', at, visit);
   return {
     status: 'accepted',
@@ -223,6 +238,7 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
 }
 
 function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null, receiptId?: string): Record<string, unknown> {
+  assertNotHouseErrandPersonalAction(c, visit, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
   const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at), false);
@@ -230,20 +246,32 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
   const qty = qtyOf(a.qty, 9);
   const total = good.priceYen * qty;
-  const can = spendable(c, r);
+  const fb = visit
+    ? visitFundingOf(c, visit)
+    : { funding_mode: 'city_personal' as const, payer: 'self' as const, funding_account: purseOf(r.resident_id) };
+  const can = spendable(c, r, visit);
   if (can.yen < total) {
     // 钱是够的，只是动了回程车费就回不了家（规格 F12）
-    if (wallet(c, r.resident_id).available >= total) {
+    if (walletOfAccount(c, fb.funding_account).available >= total) {
       throw cityPrecondition(`买了就回不了家：这要 ¥${total}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen });
     }
     throw cityPrecondition(`钱不够：这要 ¥${total}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', { price_yen: total, spendable_yen: can.yen });
   }
   const orderId = c.id('ord');
-  const insert = (status: 'pending' | 'completed') =>
+  const insert = (status: 'pending' | 'completed') => {
     c.db.run('INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', orderId, r.resident_id, visit?.visit_id ?? null, placeId, good.sku, good.type, qty, total, status, at, status === 'completed' ? at : null);
+    recordFundingBinding(c, {
+      entity_kind: 'order',
+      entity_id: orderId,
+      funding_mode: fb.funding_mode,
+      payer: fb.payer,
+      funding_account: fb.funding_account,
+      created_at: at,
+    });
+  };
   if (c.failpoints.purchaseUnknown?.({ residentId: r.resident_id, sku: good.sku })) {
     // 店家那边的结果不知道：钱先锁住，不花也不退，订单留着等对账（规格 F9）
-    hold(c, r.resident_id, total);
+    holdAccount(c, fb.funding_account, total);
     insert('pending');
     c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
     return {
@@ -253,11 +281,11 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
       ...(visit && receiptId ? { receipt_id: receiptId } : {}),
       ...(visit ? { item_key: `${orderId}:0` } : {}),
       held_yen: total,
-      purse_yen: wallet(c, r.resident_id).balance,
+      purse_yen: walletOfAccount(c, fb.funding_account).balance,
     };
   }
   insert('completed');
-  ledger(c, `order:${orderId}`, 'purchase', good.assetId ? good.name : itemName(good.type), [[purseOf(r.resident_id), -total], [SHOPS, total]], visit?.visit_id ?? null);
+  ledger(c, `order:${orderId}`, 'purchase', good.assetId ? good.name : itemName(good.type), [[fb.funding_account, -total], [SHOPS, total]], visit?.visit_id ?? null);
   let itemId: string;
   if (good.assetId) {
     const ids = addPurchasedInstances(
@@ -621,6 +649,7 @@ function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, vis
   const p = place(placeId)!;
   const what = resolveSelector(c, r, a, 'held');
   if (placeId === 'ryokogai:shiorido') {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止进行古书寄售收款。');
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const res = driftBookToCorner(
       c,
@@ -689,6 +718,7 @@ function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visi
     return raw;
   };
   if (placeId === 'ryokogai:shiorido') {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止购买二手架图书。');
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const itemId = resolveBookId('shelf');
     const row = c.db.get<ItemRow & Row>(
@@ -770,6 +800,7 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
   }
   const costYen = spec.costYen;
   if (costYen > 0) {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止消费付费活动。');
     const can = spendable(c, r);
     if (can.yen < costYen) {
       if (wallet(c, r.resident_id).available >= costYen) {
@@ -1126,13 +1157,18 @@ export function resolvePendingOrder(
     const yen = Number(o.yen);
     const qty = Number(o.quantity);
     const itemTyp = String(o.type);
-    unhold(c, r.resident_id, yen);
+    const fb = orderFundingOf(
+      c,
+      { order_id: orderId, resident_id: r.resident_id, visit_id: visit?.visit_id ?? null, sku: String(o.sku) },
+      visit,
+    );
+    unholdAccount(c, fb.funding_account, yen);
     c.db.run('UPDATE orders SET status = ?, resolved_at = ? WHERE order_id = ?', outcome, now, orderId);
     if (outcome === 'completed') {
       noteHandDripPurchase(c, r.resident_id, String(o.place_id), String(o.sku), now);
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
-      ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
+      ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[fb.funding_account, -yen], [SHOPS, yen]], visit?.visit_id ?? null);
       const rawKernel = kernelItemOf(itemTyp);
       const kernel =
         rawKernel?.kind === 'wardrobe_asset'
@@ -1144,9 +1180,10 @@ export function resolvePendingOrder(
       const resolvedIngredientId =
         ingredientId ?? (kernel?.kind === 'food' || kernel?.kind === 'ingredient' ? kernel.item : null);
       const plan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-      // 仅在原访问明确记录家用买菜差事且付款方为 house 时启用公共入库补结算（order_completed + returned）；
-      // 严禁按商品类型（如 kind === 'ingredient'）推断付款账户，自费闲逛或未声明 house 付款一律保留个人储物柜归属。
-      const isHouseholdErrand = plan?.errand?.kind === 'grocery' && plan.errand.payer === 'house';
+      // 仅在原访问/订单明确固化为家用买菜差事（payer === 'house' 或 funding_mode === 'bridge_house_errand'）时启用公共入库补结算；
+      // 严禁按商品类型（如 kind === 'ingredient'）推断付款账户，自费闲逛或自费差事一律保留个人储物柜归属。
+      const isHouseholdErrand =
+        plan?.errand?.kind === 'grocery' && (fb.payer === 'house' || fb.funding_mode === 'bridge_house_errand');
       const postCloseHomeGrocery = Boolean(
         visit &&
           visitClosed &&
@@ -1240,10 +1277,31 @@ export function resolvePendingOrder(
         });
       }
     } else if (visitClosed) {
-      // 室友已回家关单：解锁的钱从随身钱包划回桥接池，使随身钱包归零，并写 order_refunded 通知内核补回家庭钱包
-      ledger(c, `order:${orderId}:refund_bridge`, 'order_refund', '未决订单退款', [[purseOf(r.resident_id), -yen], [BRIDGE, yen]], visit!.visit_id);
       const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit!.visit_id);
-      outboxOrderRefunded(c, visit!, now, { order_id: orderId, yen, all_pending_cleared: leftPending === 0 });
+      if (fb.funding_mode !== 'city_personal') {
+        // 桥接模式（含旧桥接与家用差事隔离账户）：解锁的钱从原资金账户划回桥接池，使原账户归零，并写 order_refunded 通知内核补回对应钱包
+        ledger(c, `order:${orderId}:refund_bridge`, 'order_refund', '未决订单退款', [[fb.funding_account, -yen], [BRIDGE, yen]], visit!.visit_id);
+        outboxOrderRefunded(c, visit!, now, {
+          order_id: orderId,
+          yen,
+          all_pending_cleared: leftPending === 0,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          bridge_refunded: true,
+        });
+      } else {
+        // city_personal 个人未决订单关单后失败：已直接解锁原个人账户，绝不写 bridge:ai-house 分录，发 bridge_refunded=false 通知内核收口
+        outboxOrderRefunded(c, visit!, now, {
+          order_id: orderId,
+          yen,
+          all_pending_cleared: leftPending === 0,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          bridge_refunded: false,
+        });
+      }
     }
     if (visitClosed) {
       const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit!.visit_id);

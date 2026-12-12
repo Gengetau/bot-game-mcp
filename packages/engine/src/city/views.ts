@@ -76,8 +76,9 @@ import {
   cornerBooksAt,
   heldItems,
   lockerItems,
+  purseOf,
   trustedAssetIdOf,
-  wallet,
+  walletOfAccount,
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, kernelItemOf } from './mappings.js';
@@ -98,6 +99,7 @@ import {
   type TripRow,
 } from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
+import { hasWalletMigrationTables, visitFundingOf } from './wallet-migration.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
 import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
@@ -1054,10 +1056,11 @@ export function selfView(
   const indent = opts.prettyIndent ?? 0;
   const byteLen = (val: unknown): number =>
     Buffer.byteLength(indent > 0 ? JSON.stringify(val, null, indent) : JSON.stringify(val), 'utf8');
-  const w = wallet(c, r.resident_id);
-  const can = spendable(c, r);
   const trip = runningTrip(c, r.resident_id);
   const visit = r.origin === 'house' ? openVisitOf(c, r.resident_id) : undefined;
+  const fundingAccount = visit ? visitFundingOf(c, visit).funding_account : purseOf(r.resident_id);
+  const w = walletOfAccount(c, fundingAccount);
+  const can = spendable(c, r, visit ?? null);
   const inCity = r.in_city === 1;
   const allItems = projectHeldItems(c, r);
   const allLocker = projectLockerItems(c, r);
@@ -1083,7 +1086,18 @@ export function selfView(
     expires_at_ms: d.expires_at,
     has_voucher: d.voucher_hash !== null,
   }));
-  const pending = c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id).map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
+  const pendingRows = hasWalletMigrationTables(c)
+    ? c.db.all<Row>(
+        `SELECT o.order_id, o.type, o.yen
+         FROM orders o
+         LEFT JOIN funding_bindings fb ON fb.entity_kind = 'order' AND fb.entity_id = o.order_id
+         WHERE o.resident_id = ? AND o.status = 'pending' AND COALESCE(fb.funding_account, 'acct:' || o.resident_id) = ?
+         ORDER BY o.created_at`,
+        r.resident_id,
+        fundingAccount,
+      )
+    : c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id);
+  const pending = pendingRows.map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
   const useCapRegistry = c.capabilityRegistryEnabled;
   let allOptions: ViewOption[] | undefined;
   let actions: string[];

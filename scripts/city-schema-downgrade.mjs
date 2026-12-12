@@ -3,6 +3,12 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 18：仅 v19 -> v18（室友钱包迁移资金模式与凭证表回退）。
+ *    1) 门禁：PRAGMA user_version === 19，且 v19 五张资金/迁移表完整存在；
+ *       拒绝存在进行中或未结清家用差事隔离账户（visit-house:* 余额/冻结非零或 bridge_house_errand 非终态访问），
+ *       以及进行中的 city_personal 个人访问（防止旧版 v18 误把个人余额扫回桥接池）；
+ *    2) 保留：降级绝不删除任何资金与凭证表（funding_bindings / house_wallet_states / wallet_migration_vouchers /
+ *       house_allowance_receipts / house_personal_tx_receipts），仅回拨 PRAGMA user_version = 18，重升 v19 无损衔接。
  *  - --to 17：仅 v18 -> v17（律法举报 law_cases 回退）。
  *    1) 门禁：PRAGMA user_version === 18，且 law_cases 表存在；
  *    2) 保留：law_cases 属永久证据快照，降级仅回拨 PRAGMA user_version = 17 而不删表，外键与完整性校验通过，重升 v18 无损衔接。
@@ -81,6 +87,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [18, 19],
   [17, 18],
   [16, 17],
   [15, 16],
@@ -190,7 +197,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -273,6 +280,85 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/**
+ * v19 -> v18 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 19 且 v19 五张资金/迁移表完整存在；
+ *  2) 拒绝存在未结清的家用差事隔离账户（visit-house:* 余额或冻结非零）或非终态 bridge_house_errand / city_personal 访问；
+ *  3) 统计当前资金绑定、迁移凭证、零花钱回执与已迁户数供运维确认。
+ */
+function inspectV19ToV18Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 19) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 5) {
+    throw new Error(
+      'v19 钱包迁移资金表（funding_bindings / house_wallet_states / wallet_migration_vouchers / house_allowance_receipts / house_personal_tx_receipts）缺失，拒绝降级',
+    );
+  }
+  const nonzeroIsolated = Number(
+    db
+      .prepare("SELECT count(*) AS n FROM accounts WHERE account_id LIKE 'visit-house:%' AND (balance <> 0 OR held <> 0)")
+      .get()?.n ?? 0,
+  );
+  if (nonzeroIsolated > 0) {
+    throw new Error(`存在 ${nonzeroIsolated} 个未清零的家用差事隔离账户（visit-house:*），请先结清访问与未决订单后再降级`);
+  }
+  const openHouseErrands = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM visits v
+         JOIN funding_bindings fb ON fb.entity_kind = 'visit' AND fb.entity_id = v.visit_id
+         WHERE fb.funding_mode = 'bridge_house_errand'
+           AND v.state IN ('prepared', 'active', 'returning', 'settling', 'settled', 'reconcile')`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (openHouseErrands > 0) {
+    throw new Error(`存在 ${openHouseErrands} 个未终结的家用差事隔离访问（bridge_house_errand），请先完成交回与对账后再降级`);
+  }
+  const openCityPersonal = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM visits v
+         JOIN funding_bindings fb ON fb.entity_kind = 'visit' AND fb.entity_id = v.visit_id
+         WHERE fb.funding_mode = 'city_personal'
+           AND v.state IN ('prepared', 'active', 'returning', 'settling', 'settled')`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (openCityPersonal > 0) {
+    throw new Error(`存在 ${openCityPersonal} 个进行中的个人钱包访问（city_personal），请先完成返家交回后再降级`);
+  }
+  return {
+    funding_bindings_total: Number(db.prepare('SELECT count(*) AS n FROM funding_bindings').get()?.n ?? 0),
+    migrated_house_members: Number(
+      db.prepare("SELECT count(*) AS n FROM house_wallet_states WHERE status = 'migrated'").get()?.n ?? 0,
+    ),
+    migration_vouchers_total: Number(db.prepare('SELECT count(*) AS n FROM wallet_migration_vouchers').get()?.n ?? 0),
+    allowance_receipts_total: Number(db.prepare('SELECT count(*) AS n FROM house_allowance_receipts').get()?.n ?? 0),
+    personal_tx_receipts_total: Number(db.prepare('SELECT count(*) AS n FROM house_personal_tx_receipts').get()?.n ?? 0),
+  };
+}
+
+/**
+ * 执行 v19 -> v18 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 降级绝不删除任何资金表与凭证表，仅回拨 PRAGMA user_version = 18；
+ *  - 重升 v19 时全部资金绑定、迁移凭证、零花钱回执与账户账本无损衔接。
+ */
+function executeV19ToV18Downgrade(db) {
+  const gate = inspectV19ToV18Gates(db);
+  db.exec('PRAGMA user_version = 18');
+  return { funding_tables_preserved: true, ...gate };
 }
 
 /**
@@ -1693,7 +1779,9 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 17
+      args.to === 18
+        ? inspectV19ToV18Gates(db)
+        : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1731,7 +1819,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 17) {
+      if (args.to === 18) {
+        extraOut = executeV19ToV18Downgrade(db);
+      } else if (args.to === 17) {
         extraOut = executeV18ToV17Downgrade(db);
       } else if (args.to === 16) {
         extraOut = executeV17ToV16Downgrade(db);

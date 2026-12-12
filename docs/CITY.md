@@ -63,6 +63,7 @@
 | `city.ownerPage.enabled` | `false` | V2.4 外来 bot 主人页开关（默认关，且须数据库达到 schema v14 才生效；关着时 `/city/owner` 与 `/city/api/owner/*` 一律返回 404，`/city/connect` 不展示主人页入口，门户页第四块「已经进城了？看看你的 agent」与邀请码兑换结果页仅显示「主人页即将开放」不出链接；开启后挂载主人页与只读令牌接口并在 `/city/connect`、`/city/welcome`、`/city/join` 结果页展示 `/city/owner` 入口）。也可用环境变量 `BOTGAME_CITY_OWNER_PAGE` |
 | `city.ownerAccounts.*` | `{ enabled: false, maxBotsPerAccount: 3, maxDailyIssuesPerAccount: 3, maxKeyResetsPerHour: 3, registerIpPerDay: 3, registerIpPer10Min: 5, loginRatePerMinute: 10, loginLockAfterFailures: 10, loginLockMs: 900000, sessionTtlMs: 604800000, reservedNames: [...] }` | V2.4 外来 bot 主人账号开关与防刷配置（`enabled` 默认关，且**须同时开启 `city.ownerPage.enabled` 并达到 schema v15 才生效**；关着时 `/city/api/owner/account/*` 一律返回 404、`/city/owner` 仅保留密钥直登、其余页面与接口逐字节不变；开启后在 `/city/owner` 并入账号登录/注册、每账号最多领 3 个 `scope=city` 外来 bot 密钥、重置密钥、认领已有外来 bot 与选填 `QR-` 邀请码「引路人」徽章奖励，并与 `/city/join` 共用每日全城新外来身份配额及新居民 24 小时流转锁）。也可用环境变量 `BOTGAME_CITY_OWNER_ACCOUNTS` |
 | `city.notices.enabled` | `false` | 律法 A3 官方签名市政公告开关（默认关，且须数据库达到 schema v17 才生效；关着时管理公告接口 `/city/api/admin/notices*` 鉴权后返回 `409 disabled`，车站/广场视图与 `world_query` 行为逐字节不变；开启后支持管理员与引擎内部签发/吊销带 `authority: 'municipal'` 与 `supersedes_id` 吊销链的市政公告，车站/广场视图展示最近 1–2 条有效公告标题并守 4 KB / 1.5 KB 预算，`world_query what="notices"` 公开只读列出有效公告与近 7 天已作废吊销记录，新增与吊销同步写入 `public_events` 与 `house_inbox`）。也可用环境变量 `BOTGAME_CITY_NOTICES` |
+| `city.finance.houseEnabled` | `false` | 室友金融资格总开关（默认关；开启后仅已将个人钱包迁入城里账本且未冻结、非家用差事隔离态的室友具备金融资格；与按户迁移解耦）。也可用环境变量 `BOTGAME_CITY_FINANCE_HOUSE_ENABLED` |
 | `city.invites.*` | `{ enabled: false, defaultDays: 14, maxDays: 60, maxPerBatch: 20, maxActiveUnused: 50, maxDailyRedemptions: 10, ipPer10Min: 5, ipPerDay: 20, ipLockAfterFailures: 10, ipLockMs: 3600000, reservedNames: [...] }` | 外来者邀请码自助换密钥开关与防刷策略（V2-PLAN §5.2 / §4.5 ①②；`enabled` 默认关；关着时 `/city/join` 与 `/city/api/invite/redeem` 返回 404、管理员不暴露邀请码 MCP 工具、`/city/connect(.txt)` 行为不变；与 `city.ownerAccounts.enabled` 均关时新居民 24 小时锁与日限额不生效，两者同开时共用 `maxDailyRedemptions` 全城每日新外来身份上限；也可用环境变量 `BOTGAME_CITY_INVITES`）。邀请码哈希持久化在 `auth.invitesFile`（默认与 `auth.issuedKeysFile` 同目录 `botgame-invites.json`，不进 `city.db`） |
 | `city.allowedAgents` | 不配 | 城市准入名单：能经 MCP 进城的外部 bot 身份 id（`auth.agents[].id` 和运行时发放密钥登记的 id）。不配则不限制；配了只有名单里的身份能进城和在城里行动；空数组表示外部 bot 一个都进不来（只剩公开视图和桥接）。管理员不豁免。需要密钥模式（`auth.mode` 不是 `open`），否则拒绝启动。和室友无关：她们只经桥接进城 |
 | `city.house` | `[]` | 小屋的室友名单，见下。`actorId` 和 `qqIds` 里的身份都不能重复，重复则拒绝启动 |
@@ -221,7 +222,8 @@ BOTGAME_CITY=1 BOTGAME_CITY_DEDICATED_MCP=1 BOTGAME_CITY_DB=./data/city-dev.db n
 packages/engine/src/city/
   index.ts          createCity：装配所有模块
   service.ts        CityService：写事务（commit）、事件流、定时作业、启动恢复、订阅与等待
-  db.ts             SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，当前 v17：v1 基础表；v2 人类网页会话/控制代次/具名物品；v3 漂流文库本/储物柜凭条/站章/catalog_versions；v4 天象拨盘 weather_overrides*；v5 茶屋牌桌与密封竞拍 venue_* 四表；v6 S2 场所异步留痕 place_traces* 与 house_trace_replies；v7 城市反馈 city_feedback*；v8 外卖 takeout_* 与 house_inbox；v9 主人邀约 owner_* 与 reservations；v10 V2.2 住宅区 residences、home_displays、door_notes、door_events、house_presence，扩充 trips.purpose 支持 go_home，并以 IF NOT EXISTS 保障 house_inbox；v11 V2.0e 邀约点菜扩展 reservations 的 mode / menu_items_json / total_yen / per_head_yen 并放宽 course 可空；v12 V2.0f 到店点菜扩展 reservations.mode='at_table' 与 reservation_orders 明细表；v13 V2.3 持久活动 activities、activity_usage 与预置 place_visits 三表及单人单运行部分唯一索引；v14 V2.4 主人页 owner_sessions、owner_tokens 与 owner_action_log 三表，仅存哈希与 HMAC 指纹；v15 V2.4 主人账号 owner_accounts、owner_account_bots、owner_referrals、owner_account_rewards 与 owner_account_sessions 五表；v16 晴空日报/周报 city_chronicle、chronicle_facts 与 chronicle_notes 三表；v17 律法 A3 官方签名市政公告 official_notices 与吊销链，永不被 prune 删）
+  db.ts             SQLite schema（CITY_SCHEMA，PRAGMA user_version 迁移，当前 v19：v1–v18 既有表；v19 室友钱包迁移五张持久表 funding_bindings、house_wallet_states、wallet_migration_vouchers、house_allowance_receipts、house_personal_tx_receipts 及历史资金绑定回填；栈顶降级 --to 18 保留资金表不删）
+  wallet-migration.ts 室友个人钱包迁移、资金模式绑定（city_personal / bridge_legacy / bridge_house_errand）、按 visit 隔离家用差事账户、迁移入账/撤销/回迁、月度零花钱入账、住家个人消费记账、金融资格判断与只读影子快照/全量回放校验
   notices.ts        律法 A3 官方签名市政公告：管理员与引擎内部签发、吊销与 supersedes 级联链、车站/广场视图投影、world_query what="notices"、public_events 与 house_inbox 同步事件输出（受 city.notices.enabled && schema v17 门控）
   owner-page.ts     V2.4 主人页会话、只读令牌、登录限流/锁定、只读面板视图与增量通知流（/city/owner）
   owner-accounts.ts V2.4 主人账号注册/登录、自助领发与重置 bot 密钥、认领外来 bot、选填邀请码与「引路人」徽章奖励钩子及 CLI 运维操作
@@ -521,6 +523,20 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 | `POST /owner/reservations/:id/finish` | 主动结束已履约约会并结账（按实点或锁定总额扣主人钱包，居民退回餐厅公开区） | `{request_id?}` | 预约详情（`status: settled`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
 | `POST /owner/gifts` | 主人从礼品店买礼物送给关联居民（`in_person` 需 `kept` 约会中当面交付；`next_hour` 下个整点投递） | `{request_id, owner_id, resident_id, item, note?, deliver}` | 礼物回执（`pending`/`delivered`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`disabled`/`not_linked`/`not_in_date`/`bad_item`/`request_conflict`）、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
 | `GET /owner/gifts/by-request/:request_id` | 按送礼时的 `request_id` 只读查礼物单（回包丢失时核对；不受开关影响）。室友的 `owner_gift_delivered` 收件也带原 `request_id` | — | 礼物回执 | `BAD_REQUEST`、`UNAUTHENTICATED`、`NOT_FOUND`（`no_such_request` = 引擎没接这单、没扣款）、`RATE_LIMITED` |
+| `POST /wallet/migration/credit` | 室友个人钱包迁移入账（`voucher_id` 幂等，`bridge:house-wallet-migration -> acct:<resident_id>`，支持 ¥0 迁入） | `{voucher_id, actor_id, amount_yen, epoch?, request_id?, note?}` | 迁移回执（含 `wallet` 投影与 `migrated`） | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`voucher_conflict`/`migration_blocked`/`voucher_revoked`）、`RECOVERING` |
+| `POST /wallet/migration/revoke` | 将从未入账的迁移凭证永久标为 `revoked`（故障恢复防延迟重放） | `{voucher_id, actor_id?, reason?, request_id?}` | 撤销回执 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`voucher_already_applied`）、`RECOVERING` |
+| `POST /wallet/migration/rollback` | 按当前实际可退余额回迁至旧桥接模式（不抹余额债权，有未结清义务则拒） | `{voucher_id, orig_voucher_id, actor_id, amount_yen?, epoch?, reason?, request_id?}` | 回迁回执 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`rollback_blocked`/`voucher_conflict`）、`RECOVERING` |
+| `GET /wallet/migration/vouchers/:voucher_id` | 按凭证号只读查询迁移/回迁/撤销结果 | — | 迁移回执 | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `POST /wallet/allowance` | 给已迁移室友发月度零花钱（`sys:house_allowance -> acct:<resident_id>`，幂等键沿用内核周期键 `allowance:<YYYY-MM>:<actor_id>`） | `{cycle_key, actor_id, amount_yen, label?, request_id?}` | 零花钱回执 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`（`allowance_conflict`/`wallet_not_migrated`）、`RECOVERING` |
+| `GET /wallet/allowance/:cycle_key` | 按周期键只读查询零花钱入账结果 | — | 零花钱回执 | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `POST /wallet/personal/charge` | 已迁移室友在家发生的个人消费扣款（`acct:<resident_id> -> sys:shops`，按 `action_id` 幂等） | `{action_id, actor_id, amount_yen, label?, request_id?}` | 个人交易回执 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`PRECONDITION_FAILED`（`insufficient_funds`）、`RECOVERING` |
+| `POST /wallet/personal/refund` | 对已扣款的在家个人消费执行冲账退款（`sys:shops -> acct:<resident_id>`，按 `action_id` 幂等） | `{action_id, orig_action_id, actor_id, amount_yen?, label?, request_id?}` | 个人交易回执 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`RECOVERING` |
+| `GET /wallet/personal/transactions/:action_id` | 按 `action_id` 只读查询在家个人消费/冲账回执 | — | 个人交易回执 | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `GET /wallet/house/:actor_id` | 查询单户迁移状态、余额投影、金融资格与迁入/回迁阻断清单 | — | 钱包状态详情 | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `POST /wallet/house/:actor_id/freeze` | 冻结单户个人新写入（切换/回迁准备窗口；在途访问与外卖照常完结） | `{reason?}` | 钱包状态详情 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`RECOVERING` |
+| `POST /wallet/house/:actor_id/unfreeze` | 取消单户迁移/回迁冻结 | — | 钱包状态详情 | `BAD_REQUEST`、`NOT_FOUND`、`CONFLICT`、`RECOVERING` |
+| `GET /wallet/house/:actor_id/ledger?after_entry_id=&limit=` | 按 `entry_id` 升序分页读取单户账本流水 | — | 流水与最新余额投影 | `BAD_REQUEST`、`NOT_FOUND`、`RATE_LIMITED` |
+| `GET /wallet/shadow-report?include_replay=1` | 纯只读影子快照与对账评估（可选全量账本回放校验，零写入） | — | 影子核对报告 | `UNAUTHENTICATED`、`RATE_LIMITED` |
 
 回执的格式：`{receipt_id, request_id, visit_id, state, accepted_at_ms, payload, replayed?}`。各操作的 `payload`：
 
@@ -929,12 +945,12 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 | 检查 | 级别 | 代码 |
 |---|---|---|
 | 全部账户余额之和为 0 | 错误 | `ledger_imbalance` |
-| 每次已交接的访问：`visit:<id>:in` 里桥接账户的分录等于 `−carry_yen` | 错误 | `visit_in_mismatch` |
-| 每次已交回的访问：`visit:<id>:out` 里桥接账户的分录等于 `purse_final_yen` | 错误 | `visit_out_mismatch` |
-| 桥接账户余额 = Σ（已交回：带回 − 带出）− Σ（已交接未交回：带出）+ Σ（`order_refund` 退回桥接池） | 错误 | `bridge_balance_mismatch` |
-| 室友不在访问里时，随身钱包只剩被锁住的钱 | 错误 | `purse_not_empty_at_home` |
-| 她在门口等 `release` 时，钱包 = `purse_final_yen` + 被锁住的钱 | 错误 | `purse_mismatch_at_door` |
-| 每个居民被锁住的钱 = 她名下 `pending` 订单的合计 | 错误 | `held_mismatch` |
+| 每次已交接的访问按创建时固化的 `funding_mode` 核对：桥接模式（`bridge_legacy` / `bridge_house_errand`）`visit:<id>:in` 与 `visit:<id>:out` 双向对账，其中 `bridge_house_errand` 必须落隔离系统账户 `visit-house:<visit_id>`；`city_personal` 必须 `carry_yen = 0` 且无 `visit:in/out` 或桥接 `order_refund` | 错误 | `visit_in_mismatch` / `visit_out_mismatch` / `visit_funding_binding_mismatch` / `city_personal_bridge_refund` |
+| 桥接账户 `bridge:ai-house` 余额 = Σ（桥接访问带回 − 带出）+ Σ（桥接 `order_refund`）− Σ（桥接外卖净额） | 错误 | `bridge_balance_mismatch` |
+| 未迁/回迁室友在家时个人随身钱包只剩被锁住的钱、门口等于 `purse_final_yen + held`；已迁室友个人账户守 `0 <= held <= balance`；`visit-house:*` 隔离账户须为 `kind='system'`、`resident_id IS NULL`、关单后净空、门口等于 `purse_final_yen + held` | 错误 | `purse_not_empty_at_home` / `purse_mismatch_at_door` / `resident_account_bounds` / `visit_house_not_empty_after_close` / `visit_house_mismatch_at_door` |
+| 每个资金账户被锁住的钱（居民个人账户与 `visit-house:*` 隔离账户分列）= 其名下 `pending` 订单合计 + 到店点菜预留合计 | 错误 | `held_mismatch` / `house_errand_held_mismatch` / `house_errand_order_mismatch` |
+| 外卖订单（I7）按持久化 `funding_mode` 分账核对扣款与冲账，`bridge:ai-house` 仅计桥接模式净额，`city_personal` 独立核对 `acct:<resident_id>` | 错误 | `takeout_charge_mismatch` / `takeout_refund_mismatch` / `takeout_funding_binding_mismatch` / `takeout_unexpected_refund` / `takeout_order_row_mismatch` / `takeout_orphan_ledger` |
+| 室友钱包迁移来源账户 `bridge:house-wallet-migration` 余额 = `-(迁入总额 - 回迁总额)`，零花钱发行账户 `sys:house_allowance` 余额 = `-零花钱累计发放额`（允许记负） | 错误 | `wallet_migration_balance_mismatch` / `wallet_migration_voucher_mismatch` / `wallet_migration_orphan_ledger` / `house_allowance_balance_mismatch` / `house_allowance_entry_mismatch` / `house_allowance_orphan_ledger` |
 | 室友在访问外不得存在 `state = 'held'` 且数量大于 0 的物品 | 错误 | `carried_item_outside_visit` |
 | 活跃公共代取储物柜（`locker_deposits.status = 'active'`）与 `items` 状态/数量/归属唯一一致 | 错误 | `locker_deposit_mismatch` |
 | V2.2 住处、陈设与家里储物箱一致性（活跃住处房号无冲突、陈设物品 `state='space'`/`quantity=1`/`origin_ref=NULL` 且归属住户、`sealed` 住处不得保留 `home_id` 或陈设、无住户归属或室友名下不得滞留非竞拍 `space` 物品） | 错误 | `residence_home_conflict` / `home_display_orphan` / `home_display_owner_mismatch` / `sealed_residence_has_home` / `sealed_residence_has_display` / `home_space_item_orphan` |
