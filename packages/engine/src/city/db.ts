@@ -1472,6 +1472,39 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
   `,
+  // v22（议事 C1）：第 2 层白名单提案与 48 小时盲投选票（永久保留，永不被 prune 清理）。
+  `
+  CREATE TABLE IF NOT EXISTS civic_proposals (
+    id TEXT PRIMARY KEY,
+    proposer TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('etiquette','culture_vote','civic_grant','venue_tweak')),
+    params_json TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    closes_at INTEGER NOT NULL,
+    veto_until INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('open','passed','failed','vetoed','executed')),
+    tally_json TEXT,
+    resolution_note TEXT NOT NULL DEFAULT '',
+    vetoed_at INTEGER,
+    executed_at INTEGER,
+    CHECK (closes_at > opened_at),
+    CHECK ((status = 'open' AND tally_json IS NULL) OR status <> 'open')
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_proposals_status_time ON civic_proposals(status, closes_at, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_proposer_time ON civic_proposals(proposer, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_veto_due ON civic_proposals(veto_until) WHERE status = 'passed' AND veto_until IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS civic_ballots (
+    proposal_id TEXT NOT NULL REFERENCES civic_proposals(id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    choice TEXT NOT NULL CHECK (choice IN ('yes','no','abstain')),
+    at INTEGER NOT NULL,
+    PRIMARY KEY (proposal_id, resident_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_ballots_resident ON civic_ballots(resident_id, at DESC);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

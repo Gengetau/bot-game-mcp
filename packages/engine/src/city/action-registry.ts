@@ -9,6 +9,15 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import {
+  checkProposeCivic,
+  checkVoteCivic,
+  openCivicVoteCandidates,
+  performProposeCivic,
+  performVoteCivic,
+  type ProposeCivicInput,
+  type VoteCivicInput,
+} from './civic.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
 import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
@@ -259,6 +268,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
+  'propose_civic',
+  'vote_civic',
   'go_home',
   'move_in',
   'move_home',
@@ -338,6 +349,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -2349,6 +2361,86 @@ const fileReportDef: ActionDef<LawReportInput> = {
   },
 };
 
+// 15c. propose_civic（第 2 层白名单社区提案：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+const proposeCivicDef: ActionDef<ProposeCivicInput> = {
+  type: 'propose_civic',
+  audience: 'both',
+  enabled: (c) => c.civicEffective,
+  doc: docFor('propose_civic', {
+    summary: '发起一项第 2 层白名单社区提案（仅限 etiquette / culture_vote / civic_grant / venue_tweak；在籍满 7 天且无处分，每周 1 案，48 小时盲投）。',
+    example: {
+      type: 'propose_civic',
+      kind: 'etiquette',
+      title: '深夜茶屋轻声倡议',
+      text: '晚十点后在茶屋牌桌边尽量轻声交谈，照顾周围看书的邻里。',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        kind: raw.kind,
+        title: raw.title,
+        text: raw.text,
+        params: raw.params,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkProposeCivic(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return performProposeCivic(c.city, who, input, c.at);
+  },
+};
+
+// 15d. vote_civic（第 2 层社区议事 48h 匿名盲投：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+const voteCivicDef: ActionDef<VoteCivicInput> = {
+  type: 'vote_civic',
+  audience: 'both',
+  enabled: (c) => c.civicEffective,
+  doc: docFor('vote_civic', {
+    summary: '对进行中的社区议事提案进行 48 小时盲投（yes / no / abstain，在籍满 24 小时且未被暂停或封禁，每人每案一票，开票前不公开票数）。',
+    example: {
+      type: 'vote_civic',
+      proposal_id: 'civ_…',
+      choice: 'yes',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        proposal_id: raw.proposal_id,
+        choice: raw.choice,
+      };
+    },
+  },
+  candidates(c, who) {
+    return openCivicVoteCandidates(c.city, who, c.at);
+  },
+  preflight(c, who, input) {
+    const issue = checkVoteCivic(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return performVoteCivic(c.city, who, input, c.at);
+  },
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -3417,6 +3509,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
+  proposeCivicDef,
+  voteCivicDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3543,6 +3637,8 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  propose_civic: '发起议事提案',
+  vote_civic: '盲投议事选票',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',
@@ -3643,6 +3739,8 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
     case 'knock':
     case 'leave_note':
       return typeof cand.home === 'string' && cand.home ? cand.home : undefined;
+    case 'vote_civic':
+      return typeof cand.proposal_id === 'string' && cand.proposal_id ? cand.proposal_id : undefined;
     default:
       return undefined;
   }

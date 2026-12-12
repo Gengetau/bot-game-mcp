@@ -11,6 +11,7 @@ export function residentActionRestriction(c: CityService, resident: CityResident
   if (muted_until !== null && muted_until <= c.now()) return;
   const a = action as Record<string, unknown> | undefined;
   if (a?.type === 'say' || a?.type === 'leave_trace' || a?.type === 'leave_note' || a?.type === 'chronicle_note' ||
+      a?.type === 'propose_civic' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book') && a.note !== undefined)) {
