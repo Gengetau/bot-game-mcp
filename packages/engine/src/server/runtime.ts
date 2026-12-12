@@ -83,6 +83,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         ownerPage: config.city.ownerPage,
         ownerAccounts: config.city.ownerAccounts,
         chronicle: config.city.chronicle,
+        finance: config.city.finance,
         notices: config.city.notices,
         invites: { enabled: config.city.invites.enabled },
         law: config.city.law,

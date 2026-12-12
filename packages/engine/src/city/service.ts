@@ -89,6 +89,8 @@ export interface CityOptions {
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
   chronicle?: { enabled?: boolean };
+  /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
+  finance?: { enabled?: boolean; houseEnabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
   notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
@@ -149,6 +151,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   venue_auction_settle: 4,
   home_seal_check: 8,
   reconcile_daily: 9,
+  bank_term_mature: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
   prune: 9,
@@ -179,6 +182,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_check',
   'owner_date_settle',
   'owner_gift_deliver',
+  'bank_term_mature',
   'chronicle_daily',
   'chronicle_weekly',
 ]);
@@ -220,6 +224,9 @@ export class CityService {
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
   readonly chronicleEffective: boolean;
+  readonly financeSchemaReady: boolean;
+  readonly financeEffective: boolean;
+  readonly financeHouseEnabled: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
   readonly invitesEnabled: boolean;
@@ -396,6 +403,9 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_accounts', 'owner_account_bots', 'owner_referrals', 'owner_account_rewards', 'owner_account_sessions')",
       ) === 5;
+    this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
+    this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
+    this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     this.noticesSchemaReady =
