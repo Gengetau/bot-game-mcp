@@ -9,7 +9,7 @@ import { chronicleFact } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isStorable, itemName, itemType } from './catalog.js';
+import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isMementoType, isStorable, itemName, itemType } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import type { CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
@@ -349,9 +349,27 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
   return out;
 }
 
+/** 纪念小物单人持有上限（含随身、储物柜与家里储物箱/陈设位）。 */
+export const MEMENTO_MAX_HELD = 200;
+
+/** 统计居民当前持有的纪念小物总件数（排除已清理与已带回）。 */
+export function mementoQuantity(c: CityService, residentId: string): number {
+  return c.db.scalar(
+    "SELECT COALESCE(SUM(quantity), 0) FROM items WHERE owner_id = ? AND type LIKE 'memento:%' AND state NOT IN ('disposed', 'returned')",
+    residentId,
+  );
+}
+
+function assertMementoSpace(c: CityService, residentId: string, type: string, quantity: number): void {
+  if (isMementoType(type) && mementoQuantity(c, residentId) + quantity > MEMENTO_MAX_HELD) {
+    throw cityPrecondition(`纪念小物持有上限为 ${MEMENTO_MAX_HELD} 件，已满。`, 'memento_limit');
+  }
+}
+
 /** 城里得到的物品（买的、别人送的）：并进身上那一堆。返回物品行编号。 */
 export function addPlain(c: CityService, residentId: string, type: string, qty: number, visitId: string | null, fate: 'acquired' | 'received', counterparty?: string): string {
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('物品数量必须是正整数');
+  assertMementoSpace(c, residentId, type, qty);
   const now = c.now();
   const existing = c.db.get<ItemRow & Row>(
     "SELECT * FROM items WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'held'",
@@ -382,6 +400,7 @@ export function addPlain(c: CityService, residentId: string, type: string, qty: 
 /** 直接把普通堆叠物品发进个人城市储物柜（用于室友返家后未决订单确认为已成交）。 */
 export function addPlainToLocker(c: CityService, residentId: string, type: string, qty: number, visitId: string | null): string {
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('物品数量必须是正整数');
+  assertMementoSpace(c, residentId, type, qty);
   const now = c.now();
   const existing = c.db.get<ItemRow & Row>(
     `SELECT * FROM items
@@ -541,6 +560,9 @@ export function takeItems(
     if ((fate === 'given' || fate === 'sold') && row.borrowed_from !== null) {
       throw cityPrecondition('借来的东西不能转送或出售。', 'item_borrowed');
     }
+    if (fate === 'sold' && isMementoType(row.type)) {
+      throw cityPrecondition('纪念小物不能寄售或回收。', 'memento_not_marketable');
+    }
     const n = Math.min(left, row.quantity);
     c.db.run('UPDATE items SET quantity = quantity - ?, updated_at = ? WHERE item_id = ?', n, now, row.item_id);
     logItem(c, row, visitId, n, fate, extra);
@@ -570,6 +592,7 @@ export function transferItems(
   const now = c.now();
   let left = qty;
   let instanceItemId: string | undefined;
+  if (toResidentId !== fromResidentId) assertMementoSpace(c, toResidentId, rows[0]!.type, qty);
   for (const row of rows) {
     if (left <= 0) break;
     if (row.borrowed_from !== null) {
@@ -977,6 +1000,7 @@ export function driftBookToCorner(
   const held = heldItems(c, residentId);
   const row = what.itemId ? held.find((i) => i.item_id === what.itemId) : held.find((i) => i.type === (what.type ?? ''));
   if (!row) throw cityPrecondition('你身上没有这本书。', 'not_enough_items');
+  if (isMementoType(row.type)) throw cityPrecondition('纪念小物不能寄售或放入漂流角。', 'memento_not_marketable');
   if (row.type !== 'paperback') throw cityPrecondition('只有文库本可以放上古书二手架或漂流角。', 'not_driftable');
   if (row.instance !== 1) throw cityPrecondition('需要先读过或写过批注（instance = 1）的文库本才能漂流或卖入二手架。', 'not_annotated');
   if (row.origin_ref !== null) throw cityPrecondition('从家里带出来的物品不能放入漂流角。', 'carried_from_home');
@@ -1226,6 +1250,7 @@ export function claimLockerDeposit(
 
   // 跨居民代取与匿名凭条领取在写入前统一走防刷检查（LC-S4：防经由匿名凭条绕过同账号/禁转真人/限额）
   if (deposit.sender_id !== claimantId) {
+    assertMementoSpace(c, claimantId, item.type, claimQty);
     const sender = c.resident(deposit.sender_id);
     const claimant = c.resident(claimantId);
     if (sender && claimant) {

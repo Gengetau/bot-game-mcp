@@ -4,6 +4,7 @@
 import { installCivic } from './civic.js';
 import { installFinance } from './finance.js';
 import { installTreats } from './treats.js';
+import { installMicroEvents } from './micro-events.js';
 import { installChronicle } from './chronicle.js';
 import { installActions } from './actions.js';
 import { installActivities } from './activities.js';
@@ -57,6 +58,7 @@ export function createCity(opts: CityOptions): CityService {
     installFinance(c);
     installCivic(c);
     installTreats(c);
+    installMicroEvents(c);
   } catch (e) {
     c.close();
     throw e;
@@ -84,6 +86,7 @@ export * from './law-cases.js';
 export * from './laws.js';
 export * from './ledger.js';
 export * from './mappings.js';
+export * from './micro-events.js';
 export * from './moderation.js';
 export * from './notices.js';
 export * from './owner-accounts.js';

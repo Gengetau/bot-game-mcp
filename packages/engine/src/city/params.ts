@@ -105,6 +105,8 @@ export const cityParamsSchema = z.object({
   financeHouseEnabled: z.boolean().default(false),
   /** 喫茶「灯」待用饮品开关（供测试/参数覆盖；生产配置以 city.treats.enabled 为准，默认关） */
   treatsEnabled: z.boolean().default(false),
+  /** L1 个人微事件与纪念小物开关（供测试/参数覆盖；生产配置以 city.microEvents 为准，默认关） */
+  microEventsEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 主人账号开关（供测试/参数覆盖；生产配置以 city.ownerAccounts.enabled 为准，须同时开启 ownerPage 才生效，默认关） */
