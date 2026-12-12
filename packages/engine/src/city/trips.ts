@@ -34,7 +34,7 @@ import {
 import { recordPlaceVisit } from './activities.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
 import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door.js';
-import { TRANSIT, ledger, purseOf, wallet } from './ledger.js';
+import { TRANSIT, ledger, purseOf, walletOfAccount } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
@@ -55,6 +55,7 @@ import {
   type VisitPlan,
   type VisitRow,
 } from './visits.js';
+import { visitFundingOf } from './wallet-migration.js';
 import { isRainCode, isRaining, weatherOf } from './weather.js';
 
 const MISSED_LAST_TRAIN_NOTE = '错过终电（铁道夜间停运），已按夜间无列车兜底归家，未搭乘停运列车、未扣回程车费。';
@@ -134,10 +135,19 @@ export function contextPlace(c: CityService, r: CityResident): string {
   return runningTrip(c, r.resident_id)?.to_place ?? HOUSE_ENTRANCE;
 }
 
-/** 这位居民现在能花多少钱。室友在访问期间要留出回小屋门口的车费（规格 3.5、3.6）。 */
-export function spendable(c: CityService, r: CityResident): { yen: number; returnReserveYen: number } {
-  const w = wallet(c, r.resident_id);
-  if (r.origin === 'house' && openVisitOf(c, r.resident_id)) {
+/** 本次访问/动作对应的资金账户：室友访问中按创建时固化的 funding_account，其余居民走个人随身钱包。 */
+export function activeFundingAccount(c: CityService, r: CityResident, visit?: VisitRow | null): string {
+  const v = visit !== undefined ? visit : r.origin === 'house' ? (openVisitOf(c, r.resident_id) ?? null) : null;
+  if (v) return visitFundingOf(c, v).funding_account;
+  return purseOf(r.resident_id);
+}
+
+/** 这位居民现在能花多少钱。室友在访问期间要留出回小屋门口的车费（规格 3.5、3.6），并严格按本次访问固化的资金账户计算。 */
+export function spendable(c: CityService, r: CityResident, visit?: VisitRow | null): { yen: number; returnReserveYen: number } {
+  const v = visit !== undefined ? visit : r.origin === 'house' ? (openVisitOf(c, r.resident_id) ?? null) : null;
+  const fundingAccount = v ? visitFundingOf(c, v).funding_account : purseOf(r.resident_id);
+  const w = walletOfAccount(c, fundingAccount);
+  if (r.origin === 'house' && v) {
     const reserve = homeward(contextPlace(c, r)).fareYen;
     return { yen: Math.max(0, w.available - reserve), returnReserveYen: reserve };
   }
@@ -468,7 +478,8 @@ export function preflightStartTrip(
       }
     }
   }
-  const w = wallet(c, r.resident_id);
+  const fundingAccount = activeFundingAccount(c, r, visit);
+  const w = walletOfAccount(c, fundingAccount);
   const reserve = purpose === 'travel' && visit ? homeward(toId).fareYen : 0;
   if (w.available < route.fareYen) {
     return {
@@ -558,7 +569,8 @@ export function startTrip(
         );
       }
     }
-    const w = wallet(c, r.resident_id);
+    const fundingAccount = activeFundingAccount(c, r, visit);
+    const w = walletOfAccount(c, fundingAccount);
     const reserve = visit ? homeward(toId).fareYen : 0;
     if (w.available < route.fareYen) throw cityPrecondition(`车费不够：去${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`, 'insufficient_funds', { fare_yen: route.fareYen });
     if (w.available - route.fareYen < reserve) {
@@ -566,7 +578,8 @@ export function startTrip(
     }
   } else if (purpose === 'go_home') {
     // 外来居民回家走正常票价校验，不复用室友 return 的免兜底分支
-    const w = wallet(c, r.resident_id);
+    const fundingAccount = activeFundingAccount(c, r, visit);
+    const w = walletOfAccount(c, fundingAccount);
     if (w.available < route.fareYen) {
       throw cityPrecondition(
         `回家的车费不够：回${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`,
@@ -642,7 +655,8 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
     return;
   }
   if (leg.mode === 'train' && leg.fare_yen > 0) {
-    const w = wallet(c, r.resident_id);
+    const fundingAccount = activeFundingAccount(c, r, visit);
+    const w = walletOfAccount(c, fundingAccount);
     let pay = leg.fare_yen;
     if (trip.purpose === 'return') {
       // 回程用预留的车费。预留额由规则保证够；万一不够（不该发生），有多少付多少，人照样回家，差额记进日志等对账
@@ -655,7 +669,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
       stopTrip(c, trip, leg.from, leg.depart_at_ms, 'insufficient_fare', visit);
       return;
     }
-    const posted = pay > 0 && ledger(c, `trip:${trip.trip_id}:leg:${n}`, 'fare', '电车', [[purseOf(r.resident_id), -pay], [TRANSIT, pay]], visit?.visit_id ?? null);
+    const posted = pay > 0 && ledger(c, `trip:${trip.trip_id}:leg:${n}`, 'fare', '电车', [[fundingAccount, -pay], [TRANSIT, pay]], visit?.visit_id ?? null);
     if (visit && posted) outboxPurchase(c, visit, leg.depart_at_ms, { what: '电车', yen: -pay, detail: { line: leg.line ?? null, from: leg.from, to: leg.to, rule_version: leg.rule_version, source: 'simulated' } });
     if (visit) progress(c, visit, 'boarded', leg.depart_at_ms, { line: leg.line ?? null, from: leg.from, to: leg.to, eta_ms: leg.arrive_at_ms, fare_yen: pay });
   }

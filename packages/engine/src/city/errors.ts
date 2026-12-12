@@ -372,6 +372,42 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '该申诉已完成审批，无需重复操作。' };
     case 'civic_fund_insufficient':
       return { fix: '市政公益池余额不足以全额退还该笔罚金，请先核对财政余额。' };
+    case 'wallet_not_migrated':
+      return { fix: '该室友个人钱包尚未迁入晴空都账本，请保持旧桥接模式或在完成单户迁移后再试。' };
+    case 'wallet_frozen':
+      return { fix: '该室友钱包当前处于迁移或回迁冻结中，已暂停个人新写入；请等待冻结解除后再试。' };
+    case 'already_migrated':
+      return { fix: '该室友钱包已经迁入晴空都账本，无需重复迁移。' };
+    case 'voucher_conflict':
+      return { fix: '同一个迁移或回迁凭证号不能用于不同的载荷内容；如需重新发起请使用新凭证号。' };
+    case 'voucher_revoked':
+      return { fix: '该迁移凭证已被永久撤销接受资格，不能再用于入账。' };
+    case 'voucher_already_applied':
+      return { fix: '该迁移凭证已经入账生效，不能撤销；如需退回请走正式回迁凭证流程。' };
+    case 'no_such_voucher':
+      return { fix: '城里没有这笔迁移或回迁凭证记录。' };
+    case 'already_rolled_back':
+      return { fix: '原迁移凭证已经完成回迁，不能重复反向搬迁。' };
+    case 'rollback_amount_mismatch':
+      return { fix: '回迁金额必须等于当前城里实际可退余额（且冻结额为 0），不能按迁移时快照金额退回。' };
+    case 'unsettled_obligations':
+      return { fix: '该室友仍有未结清的存款、贷款、托管、未决订单或在途个人业务；请维持冻结并待全部义务结清后再回迁，绝不强制抹账。' };
+    case 'allowance_conflict':
+      return { fix: '同一个零花钱周期键不能用于不同的金额或账户，请核对周期键与金额。' };
+    case 'no_such_allowance':
+      return { fix: '城里没有这个周期键对应的零花钱入账回执。' };
+    case 'funding_mode_mismatch':
+      return { fix: '请求的资金模式与该室友的迁移状态或差事类型不符，已拒绝且不会跨账户兜底。' };
+    case 'payer_mismatch':
+      return { fix: '请求的付款人与差事/订单声明不一致，已拒绝且不会跨账户兜底。' };
+    case 'city_personal_nonzero_carry':
+      return { fix: '已迁室友的个人访问直接从城里常驻账户扣款，不需要也不能携带 bridge carry_yen（carry.yen 必须为 0）。' };
+    case 'house_errand_spending_forbidden':
+      return { fix: '当前处于家用差事隔离访问，仅允许该差事本身消费与交通，禁止个人消费、竞拍或金融操作。' };
+    case 'finance_house_disabled':
+      return { fix: '室友金融功能开关（city.finance.houseEnabled）尚未开启，室友钱包迁移并开闸后开放。' };
+    case 'house_errand_funding_isolated':
+      return { fix: '家用差事访问期间资金与个人账户隔离，不能在差事访问中办理金融业务。' };
     default:
       break;
   }

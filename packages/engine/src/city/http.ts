@@ -168,6 +168,24 @@ import {
 import { areHouseTracesEnabled, cityPulseView, readTraceReplies } from './traces.js';
 import { SELF_VIEW_MAX_BYTES, chatHistory, publicCityView, routePreview, selfView } from './views.js';
 import { BRIDGE_PROTOCOL, abortVisit, commitVisit, describeVisit, prepareVisit, readOutbox, releaseVisit, requestReturn } from './visits.js';
+import {
+  chargeHousePersonal,
+  creditHouseAllowance,
+  creditWalletMigration,
+  describeHouseWallet,
+  freezeHouseWallet,
+  getHouseAllowance,
+  getHousePersonalTx,
+  getMigrationVoucher,
+  houseAllowanceReconcileSummary,
+  inspectWalletShadowSnapshot,
+  readHouseWalletLedger,
+  refundHousePersonal,
+  revokeWalletMigrationVoucher,
+  rollbackWalletMigration,
+  unfreezeHouseWallet,
+  walletMigrationReconcileSummary,
+} from './wallet-migration.js';
 import { adminClearWeatherOverride, adminGetWeather, adminSetWeatherOverride, allWeather, isQingkongMode, weatherAttribution } from './weather.js';
 
 export interface CityHttpInvitesOptions {
@@ -2580,6 +2598,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       city_catalog_version: CITY_CATALOG_VERSION,
       city_text_version: CITY_TEXT_VERSION,
       fare_rule_version: FARE_RULE_VERSION,
+      capabilities: {
+        wallet_migration: c.walletMigrationSchemaReady,
+        wallet_migration_version: 1,
+        finance_house_enabled: c.financeHouseEnabled,
+      },
       mappings: mappingsForBridge(c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective),
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
@@ -2629,7 +2652,47 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       reports: latestReconcile(c, 10),
       takeout: takeoutReconcileSummary(c),
       owner_dates: ownerDatesReconcileSummary(c),
+      wallet_migration: walletMigrationReconcileSummary(c),
+      house_allowance: houseAllowanceReconcileSummary(c),
     })),
+  );
+  // 室友钱包迁移、零花钱发放、住家个人消费记账与只读影子核对接口
+  bridge.post('/wallet/migration/credit', sync((req) => creditWalletMigration(c, body(req))));
+  bridge.post('/wallet/migration/revoke', sync((req) => revokeWalletMigrationVoucher(c, body(req))));
+  bridge.post('/wallet/migration/rollback', sync((req) => rollbackWalletMigration(c, body(req))));
+  bridge.get('/wallet/migration/vouchers/:voucher_id', sync((req) => getMigrationVoucher(c, String(req.params.voucher_id ?? ''))));
+  bridge.post('/wallet/allowance', sync((req) => creditHouseAllowance(c, body(req))));
+  bridge.get('/wallet/allowance/:cycle_key', sync((req) => getHouseAllowance(c, String(req.params.cycle_key ?? ''))));
+  bridge.post('/wallet/personal/charge', sync((req) => chargeHousePersonal(c, body(req))));
+  bridge.post('/wallet/personal/refund', sync((req) => refundHousePersonal(c, body(req))));
+  bridge.get('/wallet/personal/transactions/:action_id', sync((req) => getHousePersonalTx(c, String(req.params.action_id ?? ''))));
+  bridge.get('/wallet/house/:actor_id', sync((req) => describeHouseWallet(c, String(req.params.actor_id ?? ''))));
+  bridge.post('/wallet/house/:actor_id/freeze', sync((req) => freezeHouseWallet(c, String(req.params.actor_id ?? ''), optBody(req))));
+  bridge.post('/wallet/house/:actor_id/unfreeze', sync((req) => unfreezeHouseWallet(c, String(req.params.actor_id ?? ''))));
+  bridge.get(
+    '/wallet/house/:actor_id/ledger',
+    sync((req) => {
+      const afterRaw = req.query.after_entry_id;
+      const afterEntryId = afterRaw === undefined || afterRaw === '' ? 0 : Number(afterRaw);
+      if (!Number.isSafeInteger(afterEntryId) || afterEntryId < 0) {
+        throw cityBadRequest('after_entry_id 必须是非负整数。', 'bad_after_entry_id');
+      }
+      const limitRaw = req.query.limit;
+      const limitNum = limitRaw === undefined || limitRaw === '' ? 50 : Number(limitRaw);
+      if (!Number.isSafeInteger(limitNum) || limitNum < 1 || limitNum > 200) {
+        throw cityBadRequest('limit 必须是 1 到 200 之间的整数。', 'bad_limit');
+      }
+      return readHouseWalletLedger(c, String(req.params.actor_id ?? ''), afterEntryId, limitNum);
+    }),
+  );
+  bridge.get(
+    '/wallet/shadow-report',
+    sync((req) => {
+      const inc = req.query.include_replay ?? req.query.replay;
+      const includeReplay = inc === '1' || inc === 'true';
+      const actorId = typeof req.query.actor_id === 'string' && req.query.actor_id.trim() ? req.query.actor_id.trim() : undefined;
+      return inspectWalletShadowSnapshot(c, { ...(actorId ? { actorId } : {}), includeReplay });
+    }),
   );
   bridge.get('/pulse', sync(() => cityPulseView(c)));
   // V2.0c 外卖与室友家域收件流（house-inbox 不受外卖开关限制）
