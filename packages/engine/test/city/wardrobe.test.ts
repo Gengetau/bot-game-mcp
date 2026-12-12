@@ -90,6 +90,7 @@ describe('外来居民整套衣橱', () => {
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
       const rollback = (to: string) => JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--to', to], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
       expect(() => rollback('19')).toThrow(/仅允许 v20 -> v19/);
+      expect(rollback('21')).toMatchObject({ from_version: 22, to_version: 21, enforcement_audit_preserved: true });
       expect(rollback('20')).toMatchObject({ from_version: 21, to_version: 20, wardrobe_preserved: true });
       const re = makeCity(cfg);
       expect(re.c.db.scalar('SELECT is_worn FROM resident_wardrobe WHERE resident_id = ?', bot.id)).toBe(1);

@@ -64,6 +64,7 @@ export interface CityTestOpts {
   notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
   law?: CityOptions['law'];
+  finance?: CityOptions['finance'];
   venue?: CityOptions['venue'];
   buffs?: boolean;
   house?: HouseMemberConfig[];
@@ -243,6 +244,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitLaw && envLaw
         ? { law: { enabled: true } }
         : {}),
+    ...(opts.finance ? { finance: opts.finance } : {}),
     ...(opts.venue ? { venue: opts.venue } : {}),
     ...(opts.buffs !== undefined ? { buffs: opts.buffs } : {}),
   });

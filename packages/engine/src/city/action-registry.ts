@@ -58,6 +58,11 @@ import {
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import {
+  preflightAppealCase,
+  submitAppealCase,
+  type AppealCaseInput,
+} from './enforcement.js';
 import { preflightLawReport, recordLawCase, type LawReportInput } from './law-cases.js';
 import {
   activeResidenceOf,
@@ -259,6 +264,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
+  'appeal_case',
   'go_home',
   'move_in',
   'move_home',
@@ -338,6 +344,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'appeal_case' && !c.enforcementEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -2349,6 +2356,44 @@ const fileReportDef: ActionDef<LawReportInput> = {
   },
 };
 
+// 15c. appeal_case（律法申诉：全局动作，不设 needs，受 city.law.enabled 且 schema v22 开关门控）
+const appealCaseDef: ActionDef<AppealCaseInput> = {
+  type: 'appeal_case',
+  audience: 'both',
+  enabled: (c) => c.enforcementEffective,
+  doc: docFor('appeal_case', {
+    summary: '被处分居民在处分作出后 7 天内就本人处分提起一次申诉（理由最多 200 字）。',
+    example: {
+      type: 'appeal_case',
+      case_id: 'case_example',
+      reason: '该次发言并无恶意刷屏，请求复核撤销处分。',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        case_id: raw.case_id,
+        enforcement_id: raw.enforcement_id,
+        reason: raw.reason,
+        reason_text: raw.reason_text,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightAppealCase(c.city, who, input, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return { ...submitAppealCase(c.city, who, input, c.at) };
+  },
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -3417,6 +3462,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
+  appealCaseDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3543,6 +3589,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  appeal_case: '提起申诉',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',

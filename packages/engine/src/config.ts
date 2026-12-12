@@ -369,12 +369,13 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
-      /** 律法举报与证据快照（Phase A）开关：默认关；关着时 file_report 不可用、/city/api/admin/cases 与 /city/api/owner/cases 一律 404 */
+      /** 律法举报、四级执法、申诉与 L1 自动处置（Phase A）开关：默认全关 */
       law: z
         .object({
           enabled: z.boolean().default(false),
+          autoEnforce: z.boolean().default(false),
         })
-        .default({ enabled: false }),
+        .default({ enabled: false, autoEnforce: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -443,7 +444,7 @@ export const configSchema = z.object({
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
       notices: { enabled: false },
-      law: { enabled: false },
+      law: { enabled: false, autoEnforce: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -543,7 +544,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_NOTICES !== undefined ||
-    env.BOTGAME_CITY_LAW !== undefined
+    env.BOTGAME_CITY_LAW !== undefined ||
+    env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -690,11 +692,15 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         enabled: env.BOTGAME_CITY_NOTICES === '1' || env.BOTGAME_CITY_NOTICES === 'true',
       };
     }
-    if (env.BOTGAME_CITY_LAW !== undefined) {
-      raw.city.law = {
-        ...(raw.city.law ?? {}),
-        enabled: env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true',
-      };
+    if (env.BOTGAME_CITY_LAW !== undefined || env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined) {
+      raw.city.law = { ...(raw.city.law ?? {}) };
+      if (env.BOTGAME_CITY_LAW !== undefined) {
+        raw.city.law.enabled = env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true';
+      }
+      if (env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined) {
+        raw.city.law.autoEnforce =
+          env.BOTGAME_CITY_LAW_AUTO_ENFORCE === '1' || env.BOTGAME_CITY_LAW_AUTO_ENFORCE === 'true';
+      }
     }
   }
   if (env.BOTGAME_SCRIPTS_DIR !== undefined) raw.scriptsDir = env.BOTGAME_SCRIPTS_DIR || null;

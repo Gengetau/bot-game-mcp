@@ -1165,6 +1165,11 @@ describe('反例：schema 不是什么都放过', () => {
       target_id: '1',
       reason_code: 'ART-999',
     });
+    expectValid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '并无刷屏行为，请求复核' });
+    expectValid('Action', { type: 'appeal_case', enforcement_id: 'enf_abc', reason: '请求复核' });
+    expectInvalid('Action', { type: 'appeal_case', reason: '缺少目标编号' });
+    expectInvalid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '' });
+    expectInvalid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '字'.repeat(201) });
 
     // V2.0e 邀约点菜：OwnerVenueMenuItem / OwnerReservationCreateRequest(mode=menu) / OwnerReservationDetail(mode=menu) 正反例
     const menuItem = {
