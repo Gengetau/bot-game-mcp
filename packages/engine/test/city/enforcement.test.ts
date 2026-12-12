@@ -124,8 +124,8 @@ describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全'
   it('Schema v25：enforcement_log 只增不可改删，永不被 prune 清理，#938 处置与下架均记入且不含原文', () => {
     const t = makeCity({ at: T0, params: { tracesEnabled: true }, law: { enabled: true } });
     cleanups.push(() => t.c.close());
-    expect(CITY_SCHEMA_VERSION).toBe(28);
-    expect(t.c.db.userVersion()).toBe(28);
+    expect(CITY_SCHEMA_VERSION).toBe(29);
+    expect(t.c.db.userVersion()).toBe(29);
 
     const bot = t.bot('被处分者', { entry: 'ryokogai:station', id: 'ext-mod-log' });
     bot.go(KISSA);
@@ -178,7 +178,8 @@ describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全'
     expect(runReconcile(t.c, 'before_v25_downgrade').ok).toBe(true);
     t.c.close();
 
-    // 先由 v26 栈顶降级至 v25，再测试 v25 -> v24 降级与重升
+    // 先由 v29 栈顶降级至 v25，再测试 v25 -> v24 降级与重升
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '28'], { encoding: 'utf8' });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '27'], { encoding: 'utf8' });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '26'], { encoding: 'utf8' });
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '25'], { encoding: 'utf8' });
@@ -194,7 +195,7 @@ describe('律法 A2（#956）：只增执法日志、#938 联动与降级安全'
     const re = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     re.startSync();
     cleanups.push(() => re.close());
-    expect(re.db.userVersion()).toBe(28);
+    expect(re.db.userVersion()).toBe(29);
     expect(re.db.scalar('SELECT COUNT(*) FROM enforcement_log')).toBe(1);
     expect(runReconcile(re, 'after_v25_reupgrade').ok).toBe(true);
   });
