@@ -9,7 +9,7 @@
 import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './civic.js';
 import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
-import { performFinance } from './finance.js';
+import { performEscrow, performFinance } from './finance.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -110,6 +110,8 @@ export const CITY_ACTIONS = [
   'chronicle_note',
   'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'bank_borrow', 'bank_repay',
+  'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
   'file_report',
   'appeal_case',
   'propose_civic',
@@ -886,6 +888,33 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'donate_civic':
       if (!c.financeEffective) throw unknownAction(c, visit !== null);
       return performFinance(c, r, a.type, { kind: a.kind, amount: a.amount, deposit_id: a.deposit_id }, at, visit?.visit_id ?? null);
+    case 'bank_borrow':
+    case 'bank_repay':
+      if (!c.financeCreditEffective) throw unknownAction(c, visit !== null);
+      return performFinance(c, r, a.type, { amount: a.amount, loan_id: a.loan_id }, at, visit?.visit_id ?? null);
+    case 'escrow_post':
+    case 'escrow_claim':
+    case 'escrow_confirm':
+    case 'escrow_cancel':
+      if (!c.financeCreditEffective) throw unknownAction(c, visit !== null);
+      return performEscrow(
+        c,
+        r,
+        a.type,
+        {
+          title: a.title,
+          reward_yen: a.reward_yen,
+          reward: a.reward,
+          place_id: a.place_id,
+          ttl_hours: a.ttl_hours,
+          expires_at: a.expires_at,
+          expires_at_ms: a.expires_at_ms,
+          bounty_id: a.bounty_id,
+          id: a.id,
+        },
+        at,
+        visit?.visit_id ?? null,
+      );
     case 'chronicle_note':
       if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
@@ -957,6 +986,17 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (
+      !c.financeCreditEffective &&
+      (x === 'bank_borrow' ||
+        x === 'bank_repay' ||
+        x === 'escrow_post' ||
+        x === 'escrow_claim' ||
+        x === 'escrow_confirm' ||
+        x === 'escrow_cancel')
+    ) {
+      return false;
+    }
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;

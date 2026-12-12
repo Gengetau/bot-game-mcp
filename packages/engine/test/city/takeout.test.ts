@@ -897,8 +897,8 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
 
     // 2. 用新版（v19）打开自动升级
     const t = makeCity({ dbPath: file, at: jst('2026-11-17', 12, 0), params: { takeoutEnabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(25);
-    expect(t.c.db.userVersion()).toBe(25);
+    expect(CITY_SCHEMA_VERSION).toBe(26);
+    expect(t.c.db.userVersion()).toBe(26);
 
     // 下一单（pending 状态）
     const order = createTakeoutOrder(t.c, {
@@ -910,7 +910,8 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     });
     t.c.close();
 
-    // 先由 v25 栈顶降级至 v8，再验证存在 pending 外卖单时 --to 7 门禁拒绝
+    // 先由 v26 栈顶降级至 v8，再验证存在 pending 外卖单时 --to 7 门禁拒绝
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '25']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '24']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '23']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22']);
@@ -959,7 +960,8 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
     // 旧 v7 引擎拒绝直接打开新版库
     expect(() => new SqliteDb(file, v7Schema)).toThrow(/比这个程序认识的（7）新/);
 
-    // 先由 v25 栈顶逐级降至 v8，再校验 v8 → v7 的全部回退闸门
+    // 先由 v26 栈顶逐级降至 v8，再校验 v8 → v7 的全部回退闸门
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '25']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '24']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '23']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22']);
@@ -1042,7 +1044,7 @@ describe('V2.0c 7：Schema v7 → v8 → v7 → v8 升级与受控降级', () =>
 
     // 再升回新版（v15）：保留旧订单，house_inbox.seq 从 2 继续单调增长
     const t3 = makeCity({ dbPath: file, at: order.eta_ms + 2 * MIN, params: { takeoutEnabled: true } });
-    expect(t3.c.db.userVersion()).toBe(25);
+    expect(t3.c.db.userVersion()).toBe(26);
     expect(getTakeoutOrder(t3.c, order.takeout_id).status).toBe('delivered');
     t3.c.commit(() => appendHouseInbox(t3.c, 'takeout_delivered', { takeout_id: 'tko_next' }, t3.clock.t));
     expect(readHouseInbox(t3.c, 0, 50).items.map((i) => i.seq)).toEqual([1, 2]);

@@ -129,7 +129,7 @@ async function mountBridgeServer(c: CityService): Promise<{ base: string; call: 
 
 describe('室友钱包迁移 1：配置、金融资格与迁移凭证幂等/冲突/撤销', () => {
   it('city.finance.houseEnabled 默认关，支持环境变量覆盖；金融资格须同时满足开关与单户已迁移', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(25);
+    expect(CITY_SCHEMA_VERSION).toBe(26);
     expect(resolveCityParams({}).financeHouseEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.finance).toEqual({ enabled: false, houseEnabled: false });
     expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '1' }).city.finance).toEqual({ enabled: false, houseEnabled: true });
@@ -1010,6 +1010,10 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     };
 
     const stepToV23 = (dbFile: string): void => {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '25'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '24'], {
         encoding: 'utf8',
         stdio: 'pipe',
@@ -1030,7 +1034,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       finance: { enabled: true, houseEnabled: true },
     });
     cErrand.startSync();
-    expect(cErrand.db.userVersion()).toBe(25);
+    expect(cErrand.db.userVersion()).toBe(26);
     creditWalletMigration(cErrand, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
     const nowErrand = cErrand.now();
     prepareVisit(cErrand, {
@@ -1069,7 +1073,6 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     cMig.close();
     stepToV23(fileMig);
 
-    // 无任何活跃访问，但 nia 仍处于 migrated -> 拒绝 --dry-run 与正式降级
     expect(runDryFail(fileMig)).toMatch(/尚未完成成对回迁.*nia\(migrated\)/);
     let realMigratedErr = '';
     try {
@@ -1147,22 +1150,24 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       expect(runDryFail(fileMig)).toMatch(/未结清的室友金库存款/);
       rawDb.exec('DELETE FROM bank_deposits');
 
-      // 3d) 未还清室友周转贷（前向兼容表）
-      rawDb.exec('CREATE TABLE bank_loans(id INTEGER PRIMARY KEY, resident_id TEXT NOT NULL, status TEXT NOT NULL)');
-      rawDb.prepare("INSERT INTO bank_loans(resident_id, status) VALUES (?, 'open')").run(niaId);
+      // 3d) 未还清室友周转贷（v24 已建表，降级回 v23 保留历史表）
+      rawDb
+        .prepare("INSERT INTO bank_loans(resident_id, principal_yen, fee_yen, opened_at, due_at, repaid_yen, status) VALUES (?, 1000, 20, ?, ?, 0, 'open')")
+        .run(niaId, ts, ts + 14 * 24 * HOUR);
       expect(runDryFail(fileMig)).toMatch(/未还清的室友周转贷/);
-      rawDb.exec('DROP TABLE bank_loans');
+      rawDb.exec('DELETE FROM bank_loans');
 
-      // 3e) 未结清室友悬赏托管（前向兼容表）
-      rawDb.exec('CREATE TABLE escrow_bounties(id INTEGER PRIMARY KEY, poster TEXT NOT NULL, claimer TEXT, status TEXT NOT NULL)');
-      rawDb.prepare("INSERT INTO escrow_bounties(poster, claimer, status) VALUES (?, NULL, 'open')").run(niaId);
+      // 3e) 未结清室友悬赏托管（v24 已建表，降级回 v23 保留历史表）
+      rawDb
+        .prepare("INSERT INTO escrow_bounties(poster, title, reward_yen, place_id, status, claimer, created_at, expires_at) VALUES (?, '门禁测试', 500, NULL, 'open', NULL, ?, ?)")
+        .run(niaId, ts, ts + 72 * HOUR);
       expect(runDryFail(fileMig)).toMatch(/未结清的室友悬赏托管/);
-      rawDb.exec('DROP TABLE escrow_bounties');
+      rawDb.exec('DELETE FROM escrow_bounties');
     } finally {
       rawDb.close();
     }
 
-    // 4) 所有已迁户完成成对回迁、仅剩历史数据时，--to 22 放行并保留全部资金/凭证表，重升 v23 无损且对账通过
+    // 4) 所有已迁户完成成对回迁、仅剩历史数据时，--to 22 放行并保留全部资金/凭证表，重升 v24 无损且对账通过
     const dry = JSON.parse(
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '22', '--dry-run'], { encoding: 'utf8' }).trim(),
     );
@@ -1187,7 +1192,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       rolled_back_house_members: 1,
     });
 
-    // 重升 v23：历史迁移/回迁凭证、零花钱回执与住家个人交易回执全部完整留存，对账通过
+    // 重升 v24：历史迁移/回迁凭证、零花钱回执与住家个人交易回执全部完整留存，对账通过
     const cRe = createCity({
       dbPath: fileMig,
       fetchWeather: null,
@@ -1196,7 +1201,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     });
     cRe.startSync();
     cleanups.push(() => cRe.close());
-    expect(cRe.db.userVersion()).toBe(25);
+    expect(cRe.db.userVersion()).toBe(26);
     expect(isHouseWalletMigrated(cRe, 'nia')).toBe(false);
     expect(describeHouseWallet(cRe, 'nia').migration_status).toBe('rolled_back');
     expect(getMigrationVoucher(cRe, 'wallet-migration:e1:nia').amount_yen).toBe(10_000);
