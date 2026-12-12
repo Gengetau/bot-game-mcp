@@ -8,6 +8,7 @@
  *
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
+import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
@@ -829,6 +830,7 @@ export function installTrips(c: CityService): void {
       }
     }
     const r = finishTrip(c, trip, status, at, arriveAt, diverted);
+    if (status !== 'diverted') noteMicroEvent(c, r.resident_id, `arrival:${trip.trip_id}`, 'arrival');
     if (matchedOwnerDateReservationId) {
       onResidentEnteredOwnerRoom(c, matchedOwnerDateReservationId, r, at);
     }

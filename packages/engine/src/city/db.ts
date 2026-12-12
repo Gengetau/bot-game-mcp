@@ -1431,6 +1431,35 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
   CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
   `,
+  `
+  -- v19：个人微事件与幂等业务键；奖励金额在数据库也只能为零。
+  CREATE TABLE IF NOT EXISTS resident_micro_events (
+    event_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    business_key TEXT NOT NULL,
+    template TEXT NOT NULL CHECK (template IN ('activity','arrival','table','auction')),
+    score INTEGER NOT NULL,
+    life_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('missed','pending','settled')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    chosen TEXT CHECK (chosen IN ('keep','remember')),
+    reward_yen INTEGER NOT NULL DEFAULT 0 CHECK (reward_yen = 0),
+    reward_item TEXT,
+    reward_buff TEXT,
+    reward_day TEXT,
+    UNIQUE(resident_id,business_key)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS micro_history ON resident_micro_events(resident_id,created_at DESC) WHERE status!='missed';
+  CREATE INDEX IF NOT EXISTS micro_rewards ON resident_micro_events(resident_id,reward_day) WHERE reward_item IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS resident_micro_state (
+    resident_id TEXT PRIMARY KEY REFERENCES residents(resident_id),
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    misses INTEGER NOT NULL,
+    last_hit INTEGER
+  ) STRICT;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

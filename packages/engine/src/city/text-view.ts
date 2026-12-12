@@ -170,6 +170,10 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
   if (fits()) return assembleDraft(d);
 
+  const microIndex = d.coreLines.findIndex((l) => l.startsWith('彩蛋：'));
+  if (microIndex >= 0) d.coreLines.splice(microIndex, 1);
+  if (fits()) return assembleDraft(d);
+
   while (d.newsLines?.length && !fits()) d.newsLines.pop();
   if (fits()) return assembleDraft(d);
 
@@ -735,6 +739,8 @@ export function renderSelfText(
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
+  const micro = asRec(view.micro);
+  if (micro) coreLines.push(`彩蛋：${sanitizeSingleLineText(micro.title)}（world_query what="micro"）`);
   coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
   if (isPrivateRes) {

@@ -77,6 +77,7 @@ export interface CityOptions {
   capabilityRegistry?: { enabled?: boolean };
   venue?: { automaton?: boolean };
   buffs?: boolean;
+  microEvents?: boolean;
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
@@ -173,6 +174,7 @@ const MAX_JOB_ATTEMPTS = 5;
 const MUST_COMPLETE_JOBS = new Set([
   'trip_leg',
   'activity_finish',
+  'micro_expire',
   'visit_return',
   'takeout_deliver',
   'owner_resv_expire',
@@ -205,6 +207,8 @@ export class CityService {
   readonly capabilityRegistryEnabled: boolean;
   readonly venueAutomatonEnabled: boolean;
   readonly buffsEnabled: boolean;
+  readonly microEffective: boolean;
+  readonly microSchemaReady: boolean;
   readonly activitiesEnabled: boolean;
   readonly activitiesSchemaReady: boolean;
   readonly housingEnabled: boolean;
@@ -375,6 +379,8 @@ export class CityService {
     }
     this.emitter.setMaxListeners(0);
     this.db = openCityDb(opts.dbPath);
+    this.microSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('resident_micro_events','resident_micro_state')") === 2;
+    this.microEffective = this.microSchemaReady && Boolean(opts.microEvents ?? this.params.microEventsEnabled);
     // 兼容旧版本降级回放测试：库表未迁移到 v10/v11/v12 时即使环境变量开了开关也不查询新表/新列
     this.housingSchemaReady =
       this.db.userVersion() >= 10 &&

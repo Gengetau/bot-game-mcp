@@ -96,6 +96,7 @@ export const cityParamsSchema = z.object({
   /** 律法 A3 官方签名市政公告开关（供测试/参数覆盖；生产配置以 city.notices.enabled 为准，默认关） */
   noticesEnabled: z.boolean().default(false),
   chronicleEnabled: z.boolean().default(false),
+  microEventsEnabled: z.boolean().default(false),
   /** 主人页独立网页会话有效期（毫秒），默认 7 天 */
   ownerSessionTtlMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 主人账号开关（供测试/参数覆盖；生产配置以 city.ownerAccounts.enabled 为准，须同时开启 ownerPage 才生效，默认关） */

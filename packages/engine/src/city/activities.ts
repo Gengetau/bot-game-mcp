@@ -12,6 +12,7 @@
  *  - activity_finish 定时作业（优先级 1，进 MUST_COMPLETE_JOBS）：单事务结算，按 ends_at 挑文案，
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
+import { noteMicroEvent } from './micro-events.js';
 import { chronicleFact } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts } from '../core/time.js';
@@ -929,6 +930,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   if (row.kind === 'craft') useBuffHint(c, who.resident_id, evalAt);
   if (row.def_id === 'hiyoriyu:soak') noteSoakComplete(c, who.resident_id, evalAt);
   noteBuffCompletion(c, who.resident_id, evalAt);
+  noteMicroEvent(c, who.resident_id, `activity:${row.activity_id}`, 'activity');
 
   // 记录当日次数（供 V2.5 与统计复用）
   const bizDate = c.today(evalAt);

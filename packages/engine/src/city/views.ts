@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { microHistory } from './micro-events.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -1144,6 +1145,10 @@ export function selfView(
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
+  const micro = microHistory(c, r.resident_id, 1)[0];
+  let microWithBody = true;
+  let showMicro = true;
+  let showMicroBuffs = true;
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1229,7 +1234,8 @@ export function selfView(
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
-      ...(buffs.length ? { buffs } : {}),
+      ...(buffs.length && showMicroBuffs ? { buffs } : {}),
+      ...(micro && showMicro ? { micro: microWithBody ? micro : { ...micro, body: undefined } } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
@@ -1451,6 +1457,12 @@ export function selfView(
       booksCap = 0;
     } else if (tracesCap > 0) {
       tracesCap--;
+    } else if (micro && showMicroBuffs && buffs.length) {
+      showMicroBuffs = false;
+    } else if (micro && microWithBody) {
+      microWithBody = false;
+    } else if (micro && showMicro) {
+      showMicro = false;
     } else if (atNoticeBoard && noticesCap > 0) {
       noticesCap = 0;
     } else if ((depositCap ?? Math.max(lockerPickups.length, lockerDeposits.length)) > 0) {
@@ -1517,6 +1529,14 @@ export function enforceSelfViewBudget(
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
+  if (out.micro && typeof out.micro === 'object') {
+    const micro = { ...out.micro as Record<string, unknown> };
+    delete micro.body;
+    out.micro = micro;
+    if (bytes(out) <= maxBytes) return out;
+    delete out.micro;
+    if (bytes(out) <= maxBytes) return out;
+  }
 
   // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB
   if (Array.isArray(out.blocked) && out.blocked.length > 0) {
