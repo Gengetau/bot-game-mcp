@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 18：仅 v19 -> v18（区域活动收尾后保留历史，只撤销后续调度）。
  *  - --to 17：仅 v18 -> v17（律法举报 law_cases 回退）。
  *    1) 门禁：PRAGMA user_version === 18，且 law_cases 表存在；
  *    2) 保留：law_cases 属永久证据快照，降级仅回拨 PRAGMA user_version = 17 而不删表，外键与完整性校验通过，重升 v18 无损衔接。
@@ -277,9 +278,8 @@ function atomicWriteFsync(targetPath, buf) {
 }
 
 /**
- * v18 -> v17 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
- *  1) 校验 PRAGMA user_version === 18 且 law_cases 表存在；
- *  2) 统计当前案件总数与待处理数供运维确认。
+ * v19 -> v18 回退门禁：先停新场并收尾或取消，确认没有活跃场次、未结参加记录。
+ * 预检和正式写锁内都检查；历史和账本保留，只撤销区域事件调度。
  */
 function inspectRegionRollback(db) {
   if (Number(db.prepare('PRAGMA user_version').get().user_version) !== 19) throw new Error('区域事件降级只允许 v19 → v18');
@@ -290,6 +290,11 @@ function inspectRegionRollback(db) {
   return { region_history_preserved: true };
 }
 
+/**
+ * v18 -> v17 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 18 且 law_cases 表存在；
+ *  2) 统计当前案件总数与待处理数供运维确认。
+ */
 function inspectV18ToV17Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version !== 18) throw new Error(`降级期间 schema 版本改变：${version}`);

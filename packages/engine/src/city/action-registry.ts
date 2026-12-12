@@ -3868,6 +3868,7 @@ export function evaluateViewCapabilities(
     );
   } else {
     actionNames.push('say', 'travel');
+    if (who.origin !== 'human' && regionHere(c, herePlace.id, at, who.origin)?.act) actionNames.push('region_join');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (
       (c.activitiesEffective && placeHasCapability(herePlace, 'activities')) ||

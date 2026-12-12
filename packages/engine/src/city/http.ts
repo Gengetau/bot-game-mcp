@@ -2247,12 +2247,12 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   );
 
   api.get('/admin/region-events', apiSync((req) => {
-    if (!c.regionEventsEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+    if (!c.regionEventsSchemaReady) throw new CityError('NOT_FOUND', '没有这个接口。');
     requireAdminKey(req);
     return listRegionEvents(c);
   }));
   api.post('/admin/region-events/:id/cancel', apiSync((req) => {
-    if (!c.regionEventsEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+    if (!c.regionEventsSchemaReady) throw new CityError('NOT_FOUND', '没有这个接口。');
     requireAdminKey(req);
     requireAdminPostJson(req);
     return cancelRegionEvent(c, String(req.params.id ?? ''));
