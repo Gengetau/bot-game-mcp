@@ -15,6 +15,7 @@
  */
 import { checkCivicReconcile } from './civic.js';
 import { checkFinanceReconcile } from './finance.js';
+import { checkEnforcementReconcile, decayViolationPoints } from './enforcement.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
@@ -398,6 +399,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   // V2.2 住宅区与住处：核对住处状态、陈设位与空间物品归属一致性
   checkHousingReconcile(c, err);
   checkFinanceReconcile(c, err);
+  checkEnforcementReconcile(c, err);
   checkCivicReconcile(c, err);
 
   // V2.3 持久活动：核对进行中活动与 activity_finish 定时作业及居民位置一致性
@@ -471,6 +473,8 @@ function scheduleDaily(c: CityService, now: number): void {
 
 export function installReconcile(c: CityService): void {
   c.jobHandlers.set('reconcile_daily', (_payload, _job, now) => {
+    // 律法 A2：每日检查 30 天无新违规的居民并自动清零违规分
+    decayViolationPoints(c, now);
     runReconcile(c, 'daily');
     scheduleDaily(c, now);
   });

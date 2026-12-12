@@ -144,6 +144,7 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'stop_activity',
   'feedback',
   'file_report',
+  'appeal_case',
   'propose_civic',
   'vote_civic',
 ]);

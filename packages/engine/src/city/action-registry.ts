@@ -68,6 +68,11 @@ import {
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import {
+  preflightAppealCase,
+  submitAppealCase,
+  type AppealCaseInput,
+} from './enforcement.js';
 import { preflightLawReport, recordLawCase, type LawReportInput } from './law-cases.js';
 import {
   activeResidenceOf,
@@ -273,6 +278,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
+  'appeal_case',
   'propose_civic',
   'vote_civic',
   'go_home',
@@ -355,6 +361,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
   });
@@ -2403,7 +2410,45 @@ const fileReportDef: ActionDef<LawReportInput> = {
   },
 };
 
-// 15c. propose_civic（第 2 层白名单社区提案：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+// 15c. appeal_case（律法申诉：全局动作，不设 needs，受 city.law.enabled 且 schema v25 开关门控）
+const appealCaseDef: ActionDef<AppealCaseInput> = {
+  type: 'appeal_case',
+  audience: 'both',
+  enabled: (c) => c.enforcementEffective,
+  doc: docFor('appeal_case', {
+    summary: '被处分居民在处分作出后 7 天内就本人处分提起一次申诉（理由最多 200 字）。',
+    example: {
+      type: 'appeal_case',
+      case_id: 'case_example',
+      reason: '该次发言并无恶意刷屏，请求复核撤销处分。',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        case_id: raw.case_id,
+        enforcement_id: raw.enforcement_id,
+        reason: raw.reason,
+        reason_text: raw.reason_text,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightAppealCase(c.city, who, input, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return { ...submitAppealCase(c.city, who, input, c.at) };
+  },
+};
+
+// 15d. propose_civic（第 2 层白名单社区提案：全局动作，不设 needs，受 city.civic.enabled 开关门控）
 const proposeCivicDef: ActionDef<ProposeCivicInput> = {
   type: 'propose_civic',
   audience: 'both',
@@ -2443,7 +2488,7 @@ const proposeCivicDef: ActionDef<ProposeCivicInput> = {
   },
 };
 
-// 15d. vote_civic（第 2 层社区议事 48h 匿名盲投：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+// 15e. vote_civic（第 2 层社区议事 48h 匿名盲投：全局动作，不设 needs，受 city.civic.enabled 开关门控）
 const voteCivicDef: ActionDef<VoteCivicInput> = {
   type: 'vote_civic',
   audience: 'both',
@@ -3556,6 +3601,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   fileReportDef,
+  appealCaseDef,
   proposeCivicDef,
   voteCivicDef,
   doDef,
@@ -3684,6 +3730,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  appeal_case: '提起申诉',
   propose_civic: '发起议事提案',
   vote_civic: '盲投议事选票',
   do: '日常活动',

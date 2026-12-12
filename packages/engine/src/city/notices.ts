@@ -13,6 +13,11 @@
 import type { Row } from '../core/sqlite.js';
 import { place, type Place } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
+import {
+  formatEnforcementSummariesText,
+  recentEnforcementSummaries,
+  type PublicEnforcementSummary,
+} from './enforcement.js';
 import type { CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { OFFICIAL_NOTICE_FRAME_BAR, OFFICIAL_NOTICE_PREFIX } from './text-guard.js';
@@ -153,6 +158,8 @@ export interface QueryNoticesResult {
   active_count: number;
   revoked_recent_count: number;
   revoked_window_days: number;
+  enforcement_summaries?: PublicEnforcementSummary[];
+  enforcement_summaries_count?: number;
   text: string;
 }
 
@@ -723,6 +730,17 @@ export function queryOfficialNotices(
   const active = activeRows.map((row) => toNoticeView(row, null));
   const revokedRecent = revokedRows.map((row) => toNoticeView(row, getSupersedingRow(c, row.notice_id)));
 
+  const includeEnforcement =
+    c.enforcementSchemaReady &&
+    (c.lawEffective || c.autoEnforceEffective) &&
+    (kind === null || kind === 'enforcement');
+  const enforcementSummaries = includeEnforcement ? recentEnforcementSummaries(c, { limit }, now) : undefined;
+  const baseText = formatNoticesText(active, revokedRecent);
+  const fullText =
+    enforcementSummaries && enforcementSummaries.length > 0
+      ? `${baseText}\n${formatEnforcementSummariesText(enforcementSummaries)}`
+      : baseText;
+
   return {
     world_id: c.worldId,
     at_ms: Math.round(now),
@@ -732,6 +750,35 @@ export function queryOfficialNotices(
     active_count: activeCount,
     revoked_recent_count: revokedCount,
     revoked_window_days: REVOKED_NOTICE_WINDOW_DAYS,
-    text: formatNoticesText(active, revokedRecent),
+    ...(enforcementSummaries !== undefined
+      ? {
+          enforcement_summaries: enforcementSummaries,
+          enforcement_summaries_count: enforcementSummaries.length,
+        }
+      : {}),
+    text: fullText,
+  };
+}
+
+/** 仅开启律法开关、未开启市政公告开关时，world_query what="notices" 仍可用官方公告框返回近 7 天脱敏执法摘要。 */
+export function queryEnforcementNoticesOnly(
+  c: CityService,
+  opts: { limit?: number } = {},
+  now: number = c.now(),
+): QueryNoticesResult {
+  const limit = Math.max(1, Math.min(50, Math.floor(opts.limit ?? 20)));
+  const enforcementSummaries = recentEnforcementSummaries(c, { limit }, now);
+  return {
+    world_id: c.worldId,
+    at_ms: Math.round(now),
+    authority: OFFICIAL_NOTICE_AUTHORITY,
+    active: [],
+    revoked_recent: [],
+    active_count: 0,
+    revoked_recent_count: 0,
+    revoked_window_days: REVOKED_NOTICE_WINDOW_DAYS,
+    enforcement_summaries: enforcementSummaries,
+    enforcement_summaries_count: enforcementSummaries.length,
+    text: formatEnforcementSummariesText(enforcementSummaries),
   };
 }

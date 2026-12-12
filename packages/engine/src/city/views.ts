@@ -10,6 +10,7 @@
  */
 import { npcIssue, npcPresenceAt } from './npcs.js';
 import { wearingName } from './wardrobe.js';
+import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS } from './finance.js';
 import { yesterdayChronicle } from './chronicle.js';
@@ -528,6 +529,9 @@ export function publicCityView(c: CityService): Record<string, unknown> {
       OWNER_PROVIDER,
     ),
     events_today: eventsToday(c, now),
+    ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
+      ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
+      : {}),
     sources: isQingkongMode(c) ? SOURCES.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s)) : SOURCES,
   };
 }
@@ -551,7 +555,7 @@ export function recentChat(c: CityService, residentId: string, placeId: string, 
   return c.db
     .all<Row>(
       `SELECT m.message_id, m.sender_id, m.body, m.sent_at FROM chat_audience a JOIN chat_messages m ON m.message_id = a.message_id
-       WHERE a.resident_id = ? AND m.place_id = ? AND m.sent_at > ? ORDER BY m.message_id DESC LIMIT ?`,
+       WHERE a.resident_id = ? AND m.place_id = ? AND m.sent_at > ? AND length(m.body) > 0 ORDER BY m.message_id DESC LIMIT ?`,
       residentId,
       placeId,
       at - 30 * 60_000,
@@ -565,7 +569,7 @@ export function recentChat(c: CityService, residentId: string, placeId: string, 
 export function chatHistory(c: CityService, residentId: string, before: number | null, limit: number): { messages: Record<string, unknown>[]; next: number | null; untrusted: true } {
   const rows = c.db.all<Row>(
     `SELECT m.message_id, m.place_id, m.sender_id, m.body, m.sent_at FROM chat_audience a JOIN chat_messages m ON m.message_id = a.message_id
-     WHERE a.resident_id = ? AND m.message_id < ? ORDER BY m.message_id DESC LIMIT ?`,
+     WHERE a.resident_id = ? AND m.message_id < ? AND length(m.body) > 0 ORDER BY m.message_id DESC LIMIT ?`,
     residentId,
     before ?? Number.MAX_SAFE_INTEGER,
     limit + 1,

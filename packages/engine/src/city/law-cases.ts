@@ -12,6 +12,7 @@
 import { parseJson, type Param, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { HOUSE_DOOR, homePlace, place } from './catalog.js';
+import { caseEnforcementsAndAppeals } from './enforcement.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, hasHousingTables, residenceOf } from './housing.js';
 import { purseOf, sanitizeItemMeta, type FlyleafEntry, type ItemRow } from './ledger.js';
@@ -1050,7 +1051,10 @@ export function showLawCase(c: CityService, id: string): Record<string, unknown>
   const cid = id.trim();
   const row = cid ? c.db.get<LawCaseDbRow>('SELECT * FROM law_cases WHERE case_id = ?', cid) : undefined;
   if (!row) throw new CityError('NOT_FOUND', `没有编号 ${id} 的案件。`, 'no_such_case');
-  return formatLawCaseRow(row, true);
+  return {
+    ...formatLawCaseRow(row, true),
+    ...(c.enforcementSchemaReady ? caseEnforcementsAndAppeals(c, cid) : {}),
+  };
 }
 
 /** 驳回案件（仅允许 open -> dismissed；已 dismissed 幂等；actioned / appealed / closed 返回 409）。 */
