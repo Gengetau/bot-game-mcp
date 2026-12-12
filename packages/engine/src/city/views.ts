@@ -9,6 +9,7 @@
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
 import { npcIssue, npcPresenceAt } from './npcs.js';
+import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS } from './finance.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -1124,6 +1125,9 @@ export function selfView(
               ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
               ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
             ];
+    // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
+    if (residentActionRestriction(c, r)) allOptions = [];
+    actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
     if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
         npcPresenceAt(c, r.place_id, now).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {

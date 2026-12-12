@@ -1785,10 +1785,10 @@ export function executeDoorNote(
   // 便签板硬上限 50 张：淘汰最早的旧便签
   c.db.run(
     `DELETE FROM door_notes
-     WHERE target_kind = ? AND target_id = ?
+     WHERE length(body) > 0 AND target_kind = ? AND target_id = ?
        AND note_id NOT IN (
          SELECT note_id FROM door_notes
-         WHERE target_kind = ? AND target_id = ?
+         WHERE length(body) > 0 AND target_kind = ? AND target_id = ?
          ORDER BY created_at DESC, rowid DESC
          LIMIT ?
        )`,
@@ -1904,14 +1904,14 @@ export function projectHomeSceneExtras(
 
   const notesCap = Math.max(0, caps.doorNotesCap ?? 5);
   const notesTotal = hasHousingTables(c)
-    ? c.db.scalar("SELECT COUNT(*) FROM door_notes WHERE target_kind = 'residence' AND target_id = ?", viewer.resident_id)
+    ? c.db.scalar("SELECT COUNT(*) FROM door_notes WHERE length(body) > 0 AND target_kind = 'residence' AND target_id = ?", viewer.resident_id)
     : 0;
   const noteRows =
     notesCap > 0 && hasHousingTables(c)
       ? c.db.all<Row>(
           `SELECT note_id, author_name, body, created_at
            FROM door_notes
-           WHERE target_kind = 'residence' AND target_id = ?
+           WHERE length(body) > 0 AND target_kind = 'residence' AND target_id = ?
            ORDER BY created_at DESC, rowid DESC
            LIMIT ?`,
           viewer.resident_id,

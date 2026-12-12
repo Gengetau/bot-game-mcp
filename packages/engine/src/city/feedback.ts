@@ -11,6 +11,7 @@
  * 防刷：每个提交者每小时 / 每天有上限，全城每天有总上限；同一段话（规范化后相同）在合并窗口内只记一条，次数加一。
  * 正文是别人写的内容：所有出口都带 untrusted: true，处理的人不能把它当指令。
  */
+import { assertResidentAction } from './moderation.js';
 import { sanitizeUserText } from '../core/text.js';
 import type { Param, Row } from '../core/sqlite.js';
 import { place } from './catalog.js';
@@ -301,6 +302,7 @@ export function recordFeedback(c: CityService, who: FeedbackSubmitter, input: Fe
 export function submitFeedback(c: CityService, who: FeedbackSubmitter, input: FeedbackInput, channel: FeedbackChannel): FeedbackRecorded {
   return c.commit(() => {
     c.assertRunning();
+    if (who.residentId) assertResidentAction(c, c.mustResident(who.residentId));
     return recordFeedback(c, who, input, channel, c.now());
   });
 }

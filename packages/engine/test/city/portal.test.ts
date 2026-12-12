@@ -446,14 +446,14 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     expect(southAlley).toMatchObject({ open: true, occupied_count: 1 });
     expect(southAlley!.open_vacant_count).toBeGreaterThan(0);
 
-    // 今日城市事件
-    expect(body1.events_today).toEqual([
+    // 当天还可能有天气生成的事件；这里检查手动插入的事件是否完整透出。
+    expect(body1.events_today).toContainEqual(
       expect.objectContaining({
         title: '浮光川河岸的傍晚',
         starts_at_ms: t.clock.t,
         ends_at_ms: t.clock.t + 2 * HOUR,
       }),
-    ]);
+    );
 
     // 服务端 30 秒缓存：新增居民后 10 秒内仍返回缓存；超过 30 秒后刷新
     t.bot('缓存后新访客', { entry: 'kumominato:station' });
