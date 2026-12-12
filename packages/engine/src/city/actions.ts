@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { chooseMicro } from './micro-events.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -103,6 +104,7 @@ export const CITY_ACTIONS = [
   'feedback',
   'chronicle_note',
   'file_report',
+  'micro_choose',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -867,6 +869,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
+    case 'micro_choose':
+      if (!c.microEffective) throw unknownAction(c, visit !== null);
+      return chooseMicro(c, r.resident_id, a.event_id, a.choice);
     case 'file_report':
       // 律法举报（开关门控）：不挑地点、路上也能提，在同一事务内深拷贝目标证据快照
       if (!c.lawEffective) throw unknownAction(c, visit !== null);
@@ -912,6 +917,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'micro_choose' && !c.microEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -1042,6 +1048,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
         type === 'go_home' ||
         type === 'feedback' ||
         (type === 'file_report' && c.lawEffective) ||
+        (type === 'micro_choose' && c.microEffective) ||
         (c.activitiesEffective &&
           (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
       if (visit.state === 'returning' && !allowedWhileReturning) {

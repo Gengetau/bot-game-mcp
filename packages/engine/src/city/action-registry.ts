@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { chooseMicro, microHistory } from './micro-events.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -253,6 +254,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'feedback',
   'chronicle_note',
   'file_report',
+  'micro_choose',
   'go_home',
   'move_in',
   'move_home',
@@ -330,6 +332,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'micro_choose' && !c.microEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -3325,7 +3328,20 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 34 个动作定义清单。 */
+const microChooseDef: ActionDef<{ event_id: unknown; choice: unknown }> = {
+  type: 'micro_choose',
+  enabled: (c) => c.microEffective,
+  doc: docFor('micro_choose', { summary: '选择彩蛋。', example: { type: 'micro_choose', event_id: 'micro_…', choice: 'keep' } }),
+  input: { parse: (raw) => ({ event_id: raw.event_id, choice: raw.choice }) },
+  preflight: (c, who, input) => {
+    const pending = microHistory(c.city, who.resident_id).some((e) =>
+      'choices' in e && (input?.event_id === undefined || input.event_id === e.event_id));
+    return pending ? [] : [blocker('micro_not_pending', '没有待选彩蛋。')];
+  },
+  execute: (c, who, input) => chooseMicro(c.city, who.resident_id, input.event_id, input.choice),
+};
+
+/** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3344,6 +3360,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   feedbackDef,
   chronicleNoteDef,
   fileReportDef,
+  microChooseDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3469,6 +3486,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  micro_choose: '选择彩蛋',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',

@@ -7,6 +7,7 @@
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
+import { microHistory } from '../city/micro-events.js';
 import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -1055,6 +1056,7 @@ function query(
       'history',
       'route',
       'stamps',
+      ...(c.microEffective ? ['micro'] : []),
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.noticesEffective ? ['notices'] : []),
@@ -1165,6 +1167,7 @@ function query(
       if (before === undefined) clearMissedWakes(c, r.resident_id);
       return hist;
     }
+    if (what === 'micro' && c.microEffective) return { micro: microHistory(c, r.resident_id) };
     if (what === 'stamps') return stampBookView(c, r.resident_id);
     throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supportedList}。`, 'not_available', {
       fix: `把 what 改成 ${supportedList} 之一。`,
@@ -1437,6 +1440,7 @@ export function registerCityTools(
   );
 
   const queryWhatList = [
+    ...(deps.city.microEffective ? ['micro'] : []),
     'public',
     'residents',
     'history',

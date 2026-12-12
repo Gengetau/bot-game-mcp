@@ -258,9 +258,20 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
   return out;
 }
 
+export function mementoQuantity(c: CityService, residentId: string): number {
+  return c.db.scalar("SELECT COALESCE(SUM(quantity),0) FROM items WHERE owner_id=? AND type LIKE 'memento:%' AND state NOT IN ('disposed','returned')", residentId);
+}
+
+function assertMementoSpace(c: CityService, residentId: string, type: string, quantity: number): void {
+  if (type.startsWith('memento:') && mementoQuantity(c, residentId) + quantity > 200) {
+    throw cityPrecondition('对方的纪念小物已满。', 'memento_limit');
+  }
+}
+
 /** 城里得到的物品（买的、别人送的）：并进身上那一堆。返回物品行编号。 */
 export function addPlain(c: CityService, residentId: string, type: string, qty: number, visitId: string | null, fate: 'acquired' | 'received', counterparty?: string): string {
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('物品数量必须是正整数');
+  assertMementoSpace(c, residentId, type, qty);
   const now = c.now();
   const existing = c.db.get<ItemRow & Row>(
     "SELECT * FROM items WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'held'",
@@ -479,6 +490,7 @@ export function transferItems(
   const now = c.now();
   let left = qty;
   let instanceItemId: string | undefined;
+  if (toResidentId !== fromResidentId) assertMementoSpace(c, toResidentId, rows[0]!.type, qty);
   for (const row of rows) {
     if (left <= 0) break;
     if (row.borrowed_from !== null) {
@@ -1112,6 +1124,7 @@ export function claimLockerDeposit(
     throw cityPrecondition('储物柜里的物品状态异常。', 'not_enough_items');
   }
 
+  if (claimantId !== deposit.sender_id) assertMementoSpace(c, claimantId, item.type, claimQty);
   c.cancelJob(`locker:${deposit.deposit_id}`);
   c.db.run(
     "UPDATE locker_deposits SET status = 'claimed', resolved_at = ?, claimed_by = ?, voucher_hash = NULL WHERE deposit_id = ?",

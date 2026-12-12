@@ -33,6 +33,12 @@ export function noteSoakComplete(c: CityService, residentId: string, at: number)
   markRefreshed(c, residentId, at);
 }
 
+export function noteMicroBuff(c: CityService, residentId: string, at: number): void {
+  const state = load(c, residentId);
+  applyBuff(state, 'refreshed', at);
+  save(c, residentId, state);
+}
+
 function markRefreshed(c: CityService, residentId: string, at: number): void {
   if (!c.buffsEnabled) return;
   const state = load(c, residentId);
@@ -62,7 +68,7 @@ export function resetBuffCompletion(c: CityService, residentId: string): void {
 }
 
 export function selfBuffs(c: CityService, residentId: string, at: number): { kind: BuffKind; until_ms: number }[] {
-  if (!c.buffsEnabled) return [];
+  if (!c.buffsEnabled && !c.microEffective) return [];
   const state = load(c, residentId);
   return kinds.flatMap((kind) => {
     const until = state[kind]?.until_ms ?? 0;
@@ -72,7 +78,7 @@ export function selfBuffs(c: CityService, residentId: string, at: number): { kin
 
 /** 已成功盖新章或完成手作才可消耗；仅本人收到一次文案。 */
 export function useBuffHint(c: CityService, residentId: string, at: number): string | undefined {
-  if (!c.buffsEnabled) return undefined;
+  if (!c.buffsEnabled && !c.microEffective) return undefined;
   const state = load(c, residentId);
   const pending = kinds.map((kind) => state[kind]).filter((buff): buff is Buff =>
     buff !== undefined && buff.until_ms > at && !buff.hinted,

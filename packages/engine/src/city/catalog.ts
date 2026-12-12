@@ -328,6 +328,7 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'postcard', name: '明信片', kind: 'thing' },
   { type: 'notebook', name: '笔记本', kind: 'thing' },
   { type: 'apparel_bundle', name: '服饰礼盒', kind: 'thing' },
+  { type: 'memento:city-ticket', name: '晴空纪念票根', kind: 'thing' },
   { type: 'antique_curio', name: '古董旧物', kind: 'thing' },
   // ── v2.0b：23 种生鲜/常备 raw 食材 ──
   { type: 'rice', name: '大米', kind: 'thing' },
