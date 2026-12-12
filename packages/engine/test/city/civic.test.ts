@@ -3,12 +3,13 @@
  * 覆盖：开关默认关、4 类白名单校验、第 0 层不可变宪法硬拒、注入与仿冒公告拦截、
  * 提案/投票资格与每周限额、唯一键防重投、48h 盲投零泄票、法定人数与 60% 阈值（弃权不凑数）、
  * 礼仪/文化即时生效（写编年史与城规第 2 层）、24h 否决窗口与管理接口鉴权、拨款复式记账与余额不足失败、
- * venue_tweak 引擎硬夹 [min,max] 与静音窗实效、重启补跑、prune 免疫、视图预算与 v22->v21 栈顶降级。
+ * venue_tweak 引擎硬夹 [min,max] 与静音窗实效、重启补跑、即时/延迟开票口径一致、prune 免疫、视图预算与 v23->v22 栈顶降级。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -23,6 +24,7 @@ import {
   SHOPS,
   enterCity,
   isQuietHoursAt,
+  leaveCity,
   ledgerImbalance,
   queryCivicProposals,
   renderCivicText,
@@ -151,7 +153,7 @@ async function connectMcp(t: CityTest, who: Identity, isAdmin = false) {
 
 describe('晴空都第 2 层议事（EFL-C1）', () => {
   it('默认关闭：动作、world_query(civic) 与管理接口均不可用且不改既有行为', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(22);
+    expect(CITY_SCHEMA_VERSION).toBe(23);
     expect(resolveCityParams({}).civicEnabled).toBe(false);
     const t = makeCity();
     cleanups.push(() => t.c.close());
@@ -557,7 +559,7 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     expect(queryCivicProposals(t.c).active_tweaks.quiet_hours_start?.value).toBe(22);
   });
 
-  it('重启补跑不丢不重（且停机后开票仍保留完整 24h 否决窗）、prune 不删议事表、v22->v21 栈顶降级门禁', () => {
+  it('重启补跑不丢不重（且停机后开票仍保留完整 24h 否决窗）、prune 不删议事表、v23->v22 栈顶降级门禁', () => {
     const dir = makeTmpDir('civic-recover-');
     const dbPath = join(dir, 'city.db');
     const startAt = Date.parse('2026-12-12T08:00:00+09:00');
@@ -579,8 +581,8 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     for (const b of bots) b.act({ type: 'vote_civic', proposal_id: pid, choice: 'yes' });
     t1.c.close();
 
-    // 1. 存在未结提案时拒绝降级到 v21
-    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '21', '--dry-run'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+    // 1. 存在未结提案时拒绝降级到 v22
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22', '--dry-run'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
       .toThrow(/进行中或待否决/);
 
     // 2. 停机 4 天后重启：开票生效进入 passed，但不会越过 24h 否决窗直接扣款
@@ -608,13 +610,125 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     expect(Buffer.byteLength(rendered, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
     t2.c.close();
 
-    // 5. 全部终结后允许 v22 -> v21 降级，保留历史并可无损重升
-    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '21'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-    expect(out).toMatchObject({ from_version: 22, to_version: 21, civic_history_preserved: true, civic_proposals: 1 });
+    // 5. 全部终结后允许 v23 -> v22 降级，清理触发器并保留提案与选票历史，v22 写入无残留依赖且可无损重升
+    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    expect(out).toMatchObject({ from_version: 23, to_version: 22, civic_history_preserved: true, civic_proposals: 1 });
+    const rawV22 = new DatabaseSync(dbPath);
+    try {
+      expect(rawV22.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'civic_%'").get()).toEqual({ n: 0 });
+      // 模拟 v22 引擎更新 residents.last_seen_at，确认无残留 v23 触发器报错
+      rawV22.prepare('UPDATE residents SET last_seen_at = last_seen_at + 1000 WHERE resident_id = ?').run(bots[0]!.id);
+    } finally {
+      rawV22.close();
+    }
     const t3 = makeCivic({ dbPath, at: resumeAt + 36 * DAY, seed: 'civic-reupgrade' });
-    expect(t3.c.db.userVersion()).toBe(22);
+    expect(t3.c.db.userVersion()).toBe(23);
     expect(t3.c.db.scalar('SELECT COUNT(*) FROM civic_proposals WHERE id = ?', pid)).toBe(1);
     expect(runReconcile(t3.c, 'civic_reupgrade').ok).toBe(true);
+  });
+
+  it('同一票面即时开票与延迟开票（期间新增活跃居民、旧居民回流、处分变更）法定人数与结果完全一致', () => {
+    const startAt = Date.parse('2026-12-12T08:00:00+09:00');
+    const setupWorld = (seed: string) => {
+      const t = makeCivic({
+        at: startAt,
+        seed,
+        params: { civicQuorumMin: 3, civicQuorumRatio: 0.25, civicPassRatio: 0.6 },
+      });
+      // 12 名截止时活跃普通居民：max(3, ceil(12 * 0.25)) = 3；若期间多算 1 人以上即升至 4 而翻盘失败
+      const actives = Array.from({ length: 12 }, (_, i) => {
+        const b = t.bot(`活跃${i + 1}`, { entry: BANK });
+        ageResident(t, b.id, 10 * DAY);
+        return b;
+      });
+      // 1 名截止前已停权居民（不应计入）
+      const suspendedBefore = t.bot('截止前停权', { entry: BANK });
+      ageResident(t, suspendedBefore.id, 10 * DAY);
+      // 1 名截止前超 7 日未活跃的离城居民（不应计入）
+      const sleepy = t.bot('截止前沉睡', { entry: BANK, stay: false });
+      leaveCity(t.c, sleepy.id);
+      t.c.commit(() => {
+        t.c.db.run(
+          'UPDATE residents SET created_at = ?, last_seen_at = ? WHERE resident_id = ?',
+          startAt - 20 * DAY,
+          startAt - 10 * DAY,
+          sleepy.id,
+        );
+        t.c.db.run("UPDATE residents SET last_seen_at = ? WHERE origin = 'house'", startAt - 10 * DAY);
+      });
+      t.clock.t = startAt + HOUR;
+      moderateResident(t.c, suspendedBefore.id, 'suspend', null);
+
+      const created = actives[0]!.act({
+        type: 'propose_civic',
+        kind: 'etiquette',
+        title: '延迟开票一致性测试',
+        text: '测试同一票面在即时开票与延迟开票下得到完全相同的法定人数与结果。',
+      });
+      const pid = created.proposal.id as string;
+      const closesAt = created.proposal.closes_at_ms as number;
+      // 3 票赞成：在 12 名活跃居民下刚好满足 quorum = 3 且赞成率 100%
+      for (const voter of actives.slice(0, 3)) {
+        voter.act({ type: 'vote_civic', proposal_id: pid, choice: 'yes' });
+      }
+      return { t, actives, suspendedBefore, sleepy, pid, closesAt };
+    };
+
+    // 对照组 A：截止时刻即时开票
+    const imm = setupWorld('civic-tally-imm');
+    imm.t.clock.t = imm.closesAt;
+    imm.t.c.runDue();
+    const resImm = queryCivicProposals(imm.t.c, { status: 'closed' }).closed.find((p) => p.id === imm.pid)!;
+
+    // 实验组 B：延迟 6 小时开票，期间发生 5 类截止后扰动（不先跑 runDue）
+    const del = setupWorld('civic-tally-del');
+    // 1) 截止后新增 5 名活跃居民（旧实现会把他们计入，令法定人数从 3 涨到 5 而导致失败）
+    del.t.clock.t = del.closesAt + HOUR;
+    for (let i = 0; i < 5; i++) {
+      del.t.bot(`截止后新人${i + 1}`, { entry: BANK });
+    }
+    // 2) 截止前沉睡超 7 日的居民在截止后重新活跃
+    del.t.clock.t = del.closesAt + 2 * HOUR;
+    const sleepyPrincipal = del.t.c.db.get<any>(
+      'SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE principal_id = ?',
+      del.sleepy.principalId,
+    )!;
+    enterCity(del.t.c, sleepyPrincipal);
+    // 3) 截止前本就活跃的居民在截止后再次活跃（覆盖 residents.last_seen_at 为 > closes_at，仍须计入）
+    del.t.clock.t = del.closesAt + 3 * HOUR;
+    const activeAgain = del.actives[4]!;
+    const activePrincipal = del.t.c.db.get<any>(
+      'SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE principal_id = ?',
+      activeAgain.principalId,
+    )!;
+    enterCity(del.t.c, activePrincipal);
+    // 4) 截止前活跃且正常的居民在截止后被停权（截止时具备资格，仍须计入）
+    del.t.clock.t = del.closesAt + 4 * HOUR;
+    moderateResident(del.t.c, del.actives[5]!.id, 'suspend', null);
+    // 5) 截止前停权的居民在截止后恢复（截止时不具备资格，仍须排除）
+    del.t.clock.t = del.closesAt + 5 * HOUR;
+    moderateResident(del.t.c, del.suspendedBefore.id, 'restore', null);
+
+    // 延迟至截止后 6 小时才补跑开票
+    del.t.clock.t = del.closesAt + 6 * HOUR;
+    del.t.c.runDue();
+    const resDel = queryCivicProposals(del.t.c, { status: 'closed' }).closed.find((p) => p.id === del.pid)!;
+
+    expect(resImm.status).toBe('executed');
+    expect(resImm.tally).toMatchObject({
+      yes: 3,
+      no: 0,
+      abstain: 0,
+      participating: 3,
+      active_residents_7d: 12,
+      quorum: 3,
+      quorum_met: true,
+      passed: true,
+      tallied_at_ms: imm.closesAt,
+    });
+    expect(resDel.status).toBe(resImm.status);
+    expect(resDel.executed_at_ms).toBe(resImm.executed_at_ms);
+    expect(resDel.tally).toEqual(resImm.tally);
   });
 
   it('边界变体：delta 硬夹、禁言到期恢复、幂等重放、迟到否决拒收、自定义法定参数与文字视图压力预算', async () => {
