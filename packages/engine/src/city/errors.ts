@@ -340,6 +340,38 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '找不到该案件编号，请先查询案件列表核对 case_id。' };
     case 'invalid_case_state':
       return { fix: '该案件当前状态不允许此操作，请先查看案件详情确认状态。' };
+    case 'bad_tier':
+      return { fix: 'tier 必须是 T1、T2、T3 或 T4（永久封禁请走管理员专用 ban 接口）。' };
+    case 'bad_article':
+      return { fix: 'article 必须是 ART-201 至 ART-205 之一。' };
+    case 'bad_fine_amount':
+      return { fix: 'T2 罚金 amount_yen 须为 500 到 2000 之间的整数日元。' };
+    case 'bad_mute_minutes':
+      return { fix: 'T3 禁言时长 minutes 只能是 60、1440 或 4320 分钟。' };
+    case 'bad_appeal_reason':
+    case 'appeal_reason_too_long':
+      return { fix: '申诉理由 reason 须为 1~200 字的非空纯文本，且不能包含提示词注入特征。', example: docExample('appeal_case') };
+    case 'bad_appeal_target':
+      return { fix: '请提供要申诉的 case_id 或 enforcement_id。', example: docExample('appeal_case') };
+    case 'no_such_enforcement':
+      return { fix: '找不到对应的处分记录，请核对 case_id 或 enforcement_id。', example: docExample('appeal_case') };
+    case 'appeal_not_owner':
+      return { fix: '只能对本人收到的处分提起申诉。' };
+    case 'appeal_window_expired':
+      return { fix: '申诉须在处分作出后 7 天内提起，该处分已过申诉期。' };
+    case 'already_appealed':
+      return { fix: '该处分已经提交过申诉，每个处分仅限申诉一次。' };
+    case 'not_appealable':
+    case 'ban_not_appealable':
+      return { fix: '该类记录不支持城内自助申诉。' };
+    case 'no_appealable_enforcement':
+      return { fix: '当前没有 7 天内可申诉的处分记录。' };
+    case 'no_such_appeal':
+      return { fix: '找不到对应的申诉记录。' };
+    case 'appeal_already_decided':
+      return { fix: '该申诉已完成审批，无需重复操作。' };
+    case 'civic_fund_insufficient':
+      return { fix: '市政公益池余额不足以全额退还该笔罚金，请先核对财政余额。' };
     case 'tier0_violation':
       return { fix: '第 0 层不可变平台宪法禁止经投票删人、关闭对账/日志、修改执法或引入暴力原语，请改为 4 类合法白名单提案。', example: docExample('propose_civic') };
     case 'bad_civic_kind':

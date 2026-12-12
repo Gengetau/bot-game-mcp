@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 24：仅 v25 -> v24（律法 A2 四级执法与申诉回退；保留只增执法审计表 enforcement_log 与 law_appeals，删除 residents.violation_points，重升 v25 无损衔接）。
  *  - --to 23：仅 v24 -> v23（第 2 层议事回退；仅无进行中或待否决提案时允许，保留提案与选票历史，清理议事触发器、清空辅助活跃/状态表并清理残留作业）。
  *  - --to 22：仅 v23 -> v22（室友钱包迁移资金模式与凭证表回退）。
  *    1) 门禁：PRAGMA user_version === 23，且 v23 五张资金/迁移表完整存在；
@@ -94,6 +95,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [24, 25],
   [23, 24],
   [22, 23],
   [21, 22],
@@ -209,7 +211,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -292,6 +294,27 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v25 -> v24 保留只增执法审计表与申诉记录不删除，仅移除 residents.violation_points 以便重升 v25 无损衔接。 */
+function inspectV25ToV24Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 25) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')").get()?.n ?? 0,
+  );
+  if (tables !== 3) {
+    throw new Error('v25 执法审计表（enforcement_log / law_appeals / law_auto_signals）缺失，拒绝降级');
+  }
+  const logs = Number(db.prepare('SELECT count(*) AS n FROM enforcement_log').get()?.n ?? 0);
+  const appeals = Number(db.prepare('SELECT count(*) AS n FROM law_appeals').get()?.n ?? 0);
+  return { enforcement_logs_total: logs, law_appeals_total: appeals };
+}
+
+function executeV25ToV24Downgrade(db) {
+  const gate = inspectV25ToV24Gates(db);
+  db.exec('ALTER TABLE residents DROP COLUMN violation_points; PRAGMA user_version = 24;');
+  return { enforcement_audit_preserved: true, ...gate };
 }
 
 /** v24 -> v23 议事回退：存在进行中或待否决提案时拒绝，已终结提案与选票历史保留供重升，并清理议事触发器、清空辅助活跃/状态表与议事作业。 */
@@ -2033,8 +2056,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 23
-        ? inspectV24ToV23Gates(db)
+      args.to === 24
+        ? inspectV25ToV24Gates(db)
+        : args.to === 23
+          ? inspectV24ToV23Gates(db)
         : args.to === 22
           ? inspectV23ToV22Gates(db)
           : args.to === 21
@@ -2083,7 +2108,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 23) {
+      if (args.to === 24) {
+        extraOut = executeV25ToV24Downgrade(db);
+      } else if (args.to === 23) {
         extraOut = executeV24ToV23Downgrade(db);
       } else if (args.to === 22) {
         extraOut = executeV23ToV22Downgrade(db);

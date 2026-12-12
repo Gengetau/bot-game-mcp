@@ -16,6 +16,7 @@ import {
   CITY_HTTP_STATUS,
   CityError,
   closeLawCase,
+  decideAppealCase,
   dismissLawCase,
   listLawCases,
   parseLawCaseStatusFilter,
@@ -212,6 +213,19 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
     if (!rt.city?.lawEffective) return void res.status(404).json({ error: 'not_found' });
     try {
       closeLawCase(rt.city, String(req.params.id), req.body?.note);
+      res.json(overview());
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  app.post('/api/law-cases/:id/appeal/:decision', (req, res) => {
+    if (!guard(req, res)) return;
+    if (!rt.city?.enforcementEffective) return void res.status(404).json({ error: 'not_found' });
+    const decision = String(req.params.decision);
+    if (decision !== 'accept' && decision !== 'reject') return void res.status(404).json({ error: 'not_found' });
+    try {
+      decideAppealCase(rt.city, String(req.params.id), decision, req.body?.note);
       res.json(overview());
     } catch (e) {
       fail(res, e);

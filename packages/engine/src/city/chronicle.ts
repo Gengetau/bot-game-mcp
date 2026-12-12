@@ -5,6 +5,7 @@
 import { findActivityDef } from './activity-catalog.js';
 import { place } from './catalog.js';
 import { cityBadRequest, cityPrecondition, CityError } from './errors.js';
+import { appendEnforcementLog, buildPublicEnforcementSummary } from './enforcement.js';
 import type { CityService } from './service.js';
 import { hasPromptInjection } from './text-guard.js';
 
@@ -212,8 +213,31 @@ export function hideChronicleNote(c: CityService, id: string): { ok: true } {
   if (!c.chronicleEffective) throw new CityError('NOT_FOUND', '没有这条编者按。', 'chronicle_note_not_found');
   if (!/^[1-9]\d{0,14}$/.test(id)) throw cityBadRequest('编者按编号无效。', 'bad_chronicle_note_id');
   return c.commit(() => {
-    if (!c.db.run('UPDATE chronicle_notes SET hidden_at=COALESCE(hidden_at,?) WHERE id=?', c.now(), Number(id)).changes) {
-      throw new CityError('NOT_FOUND', '没有这条编者按。', 'chronicle_note_not_found');
+    const row = c.db.get<{ resident_id: string; hidden_at: number | null }>(
+      'SELECT resident_id, hidden_at FROM chronicle_notes WHERE id = ?',
+      Number(id),
+    );
+    if (!row) throw new CityError('NOT_FOUND', '没有这条编者按。', 'chronicle_note_not_found');
+    if (row.hidden_at === null) {
+      const now = c.now();
+      c.db.run('UPDATE chronicle_notes SET hidden_at = ? WHERE id = ?', now, Number(id));
+      if (c.enforcementSchemaReady) {
+        appendEnforcementLog(c, {
+          resident_id: row.resident_id,
+          tier: 'T4',
+          action: 'hide',
+          actor: 'admin',
+          public_summary: buildPublicEnforcementSummary({
+            tier: 'T4',
+            action: 'hide',
+            actor: 'admin',
+            targetKind: 'chronicle_note',
+          }),
+          target_kind: 'chronicle_note',
+          target_id: id,
+          created_at: now,
+        });
+      }
     }
     return { ok: true };
   });

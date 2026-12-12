@@ -115,6 +115,10 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(reportDoc).toBeDefined();
     expect(reportDoc!.enabled!(resolveCityParams({ lawEnabled: false }))).toBe(false);
     expect(reportDoc!.enabled!(resolveCityParams({ lawEnabled: true }))).toBe(true);
+    const appealDoc = actionDocOf('appeal_case');
+    expect(appealDoc).toBeDefined();
+    expect(appealDoc!.enabled!(resolveCityParams({ lawEnabled: false }))).toBe(false);
+    expect(appealDoc!.enabled!(resolveCityParams({ lawEnabled: true }))).toBe(true);
     for (const type of ['propose_civic', 'vote_civic']) {
       const civicDoc = actionDocOf(type);
       expect(civicDoc).toBeDefined();
