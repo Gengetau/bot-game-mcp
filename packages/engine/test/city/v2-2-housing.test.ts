@@ -844,6 +844,6 @@ describe('V2.2 Schema v10 迁移与 --to 9 退物降级脚本演练', () => {
     const fk = dbV9.prepare('PRAGMA foreign_key_check').all();
     expect(fk).toEqual([]);
     dbV9.close();
-    expect(CITY_SCHEMA.migrations).toHaveLength(19);
+    expect(CITY_SCHEMA.migrations).toHaveLength(20);
   });
 });
