@@ -296,6 +296,9 @@ function renderDashboard(view, isAccountBot = false) {
     } else if (loc.in_city && !loc.in_transit) {
       locDetail.appendChild(makeEl('span', '', '同处在场：暂无他人'));
     }
+    if (resident && typeof resident.outfit === 'string' && resident.outfit) {
+      locDetail.appendChild(makeEl('span', '', `穿着：${resident.outfit}`));
+    }
     if (resident && resident.last_seen_at_ms) {
       locDetail.appendChild(makeEl('span', '', `最近活跃：${fmtTime(resident.last_seen_at_ms)}`));
     }

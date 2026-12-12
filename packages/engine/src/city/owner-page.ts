@@ -16,6 +16,7 @@
  *     - 会话与只读令牌库内只存 SHA-256 哈希（token_hash），只读令牌仅在生成/轮换响应中显示一次；
  *     - MCP 密钥作废或轮换后，关联的所有主人会话与只读令牌即刻失效。
  */
+import { wearingName } from './wardrobe.js';
 import { contentIsHidden } from './moderation.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256 } from '../core/ids.js';
@@ -545,6 +546,8 @@ export function recordExternalActionOutcome(
   const { type, summary } = summarizeExternalAction(action);
   // NPC 的回复和被拒的输入都不收录到主人动作回顾，避免绕过私有事件边界。
   if (type === 'talk_npc') return;
+  // 衣橱动作和回执仅供居民本人，主人页只接收当前公开款式。
+  if (type === 'unpack_bundle' || type === 'wear_outfit') return;
   if (outcome.ok) {
     const detail = outcome.detail ?? {};
     c.db.run(
@@ -733,6 +736,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
   const runningAct = projectRunningActivityForSelf(c, r.resident_id);
   const w = wallet(c, r.resident_id);
   const can = spendable(c, r);
+  const outfit = wearingName(c, r);
   return {
     at_ms: now,
     local_time: c.clock(now),
@@ -744,6 +748,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
       id: r.resident_id,
       name: r.name,
       ...(r.bio ? { bio: r.bio } : {}),
+      ...(outfit ? { outfit } : {}),
       in_city: r.in_city === 1,
       last_seen_at_ms: r.last_seen_at,
     },
@@ -910,6 +915,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       seenReq.add(reqId);
       const resp = parseJson<Record<string, unknown>>(String(row.response ?? '{}'), {});
       if (typeof resp.npc_id === 'string' && typeof resp.line === 'string') continue;
+      if (Object.hasOwn(resp, 'outfit')) continue;
       if (isIntimateReceiptResponse(c, resp)) continue;
       const status = typeof resp.status === 'string' ? resp.status : 'completed';
       const inferredType =
@@ -1744,6 +1750,7 @@ export function ownerStatusCardView(c: CityService, r: CityResident): Record<str
   const now = c.now();
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   const loc = buildLocationSnapshot(c, r, now);
+  const outfit = wearingName(c, r);
 
   // 只使用已有公开静帧（不做私有静帧卷）；站在丝绒私语或隐藏节点时不返回静帧
   let stillPlaceId: string | null = null;
@@ -1808,6 +1815,7 @@ export function ownerStatusCardView(c: CityService, r: CityResident): Record<str
       id: r.resident_id,
       name: r.name,
       ...(r.bio ? { bio: r.bio } : {}),
+      ...(outfit ? { outfit } : {}),
       in_city: r.in_city === 1,
       last_seen_at_ms: r.last_seen_at,
     },

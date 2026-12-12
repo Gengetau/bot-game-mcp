@@ -42,6 +42,8 @@
   · 从晴空金库支取（bank_withdraw）：在金库终端填写 amount 支取活期，或用 deposit_id 提前支取一笔定期本金。（须服务器开启对应开关） 示例：{"type":"bank_withdraw","amount":100}
   · 公益池捐赠（donate_civic）：在金库终端向城市公益池捐赠，最低 ¥100 模拟日元。（须服务器开启对应开关） 示例：{"type":"donate_civic","amount":100}
   · 和店员 NPC 说话（talk_npc）：同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。（须服务器开启对应开关） 示例：{"type":"talk_npc","npc_id":"npc:ryokogai-station-staff","topic":"weather"}
+  · 拆开服饰礼盒（unpack_bundle）：将自己随身的服饰礼盒不可逆地拆成一套衣橱套装；已有同款则保留礼盒，不扣钱。（须服务器开启对应开关） 示例：{"type":"unpack_bundle","item_id":"it_…"}
+  · 换上一套衣服（wear_outfit）：按 outfit_sku 穿自己的衣橱套装，传 null 恢复默认；贴身款只有自己能看到。（须服务器开启对应开关） 示例：{"type":"wear_outfit","outfit_sku":null}
   · 写日报编者按（chronicle_note）：日报发布后，每位居民每天可给这期写一条 1–100 字的编者按。（须服务器开启对应开关） 示例：{"type":"chronicle_note","text":"今天头一次去河畔散步。"}
   · 举报违规并冻结证据（file_report）：举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。（须服务器开启对应开关） 示例：{"type":"file_report","target_kind":"chat_message","target_id":"12","reason_code":"ART-201","reason_text":"反复刷屏干扰对话"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}

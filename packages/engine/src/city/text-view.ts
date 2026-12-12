@@ -117,6 +117,7 @@ interface TextDraft {
   coreLines: string[];
   ambianceLine?: string | null;
   npcLine?: string;
+  outfitLine?: string | null;
   noticeLines?: string[];
   newsLines?: string[];
   welcomeLine: string | null;
@@ -138,6 +139,7 @@ function assembleDraft(d: TextDraft): string {
     ...(d.ambianceLine ? [d.ambianceLine] : []),
     ...restCore,
     ...(d.npcLine ? [d.npcLine] : []),
+    ...(d.outfitLine ? [d.outfitLine] : []),
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
   if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
@@ -158,6 +160,7 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
     ...(draft.npcLine ? { npcLine: draft.npcLine } : {}),
+    ...(draft.outfitLine ? { outfitLine: draft.outfitLine } : {}),
     ...(draft.noticeLines ? { noticeLines: [...draft.noticeLines] } : {}),
     ...(draft.newsLines ? { newsLines: [...draft.newsLines] } : {}),
     welcomeLine: draft.welcomeLine,
@@ -175,6 +178,9 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
 
   delete d.npcLine;
   if (fits()) return assembleDraft(d);
+  d.outfitLine = null;
+  if (fits()) return assembleDraft(d);
+
   while (d.newsLines?.length && !fits()) d.newsLines.pop();
   if (fits()) return assembleDraft(d);
 
@@ -927,11 +933,13 @@ export function renderSelfText(
     const line = sanitizeSingleLineText(npc?.line);
     return name && line ? [`${name}（店员 NPC）「${line}」`] : [];
   });
+  const outfit = sanitizeSingleLineText(view.outfit);
   return fitToBudget(
     {
       header,
       coreLines,
       ...(npcLines.length ? { npcLine: `NPC：${npcLines.join('；')}` } : {}),
+      ...(outfit ? { outfitLine: `穿着：${outfit}` } : {}),
       ...(ambianceLine ? { ambianceLine } : {}),
       ...(noticeLines.length > 0 ? { noticeLines } : {}),
       welcomeLine: buildWelcomeLine(view),
