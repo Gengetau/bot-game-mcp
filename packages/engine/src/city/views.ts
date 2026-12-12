@@ -8,6 +8,9 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { wearingName } from './wardrobe.js';
+import { residentActionRestriction } from './moderation.js';
+import { BANK_TERMINALS } from './finance.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -528,11 +531,16 @@ export function publicCityView(c: CityService): Record<string, unknown> {
   };
 }
 
+function publicWardrobeCard(c: CityService, r: CityResident) {
+  const name = wearingName(c, r);
+  return { ...card(r), ...(name ? { outfit: name } : {}) };
+}
+
 /** 城里此刻在公开地点的居民名录。 */
-export function cityDirectory(c: CityService): { id: string; name: string; bio?: string; untrusted: true; place: string }[] {
-  const out: { id: string; name: string; bio?: string; untrusted: true; place: string }[] = [];
+export function cityDirectory(c: CityService): (ReturnType<typeof publicWardrobeCard> & { place: string })[] {
+  const out: (ReturnType<typeof publicWardrobeCard> & { place: string })[] = [];
   for (const p of publicPlaces(c.publicPlaceFilter())) {
-    for (const r of c.presentAt(p.id)) out.push({ ...card(r), place: p.id });
+    for (const r of c.presentAt(p.id)) out.push({ ...publicWardrobeCard(c, r), place: p.id });
   }
   return out;
 }
@@ -657,7 +665,7 @@ export function sceneView(
       const allPeers = canSee ? c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id) : [];
       const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
       const people = peerSlice.map((r) =>
-        opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : card(r),
+        opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r),
       );
       const dateOrder = canSee
         ? projectPrivateRoomDateOrder(c, placeId, viewer.resident_id, opts.dateOrdersCap ?? 20)
@@ -748,7 +756,7 @@ export function sceneView(
   const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
   const people = peerSlice.map((r) => {
     // 即使在紧预算 compactPeople 模式下仍保留 untrusted: true，避免玩家自定昵称丢失不可信标记
-    const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : card(r);
+    const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r);
     if (!c.activitiesEffective) return base;
     const focus = projectFocusForScenePerson(c, r, opts.compactPeople === true);
     return focus ? { ...base, ...focus } : base;
@@ -784,6 +792,7 @@ export function sceneView(
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
+  const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -799,6 +808,7 @@ export function sceneView(
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     ...(ambiance ? { ambiance } : {}),
+    ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1131,6 +1141,9 @@ export function selfView(
               ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
               ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
             ];
+    // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
+    if (residentActionRestriction(c, r)) allOptions = [];
+    actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
   }
   const control =
@@ -1158,6 +1171,7 @@ export function selfView(
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
+  const outfit = wearingName(c, r, true);
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1244,6 +1258,7 @@ export function selfView(
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
       ...(buffs.length ? { buffs } : {}),
+      ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
@@ -1530,6 +1545,8 @@ export function enforceSelfViewBudget(
   delete out.note;
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
+  if (bytes(out) <= maxBytes) return out;
+  delete out.outfit;
   if (bytes(out) <= maxBytes) return out;
 
   // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB

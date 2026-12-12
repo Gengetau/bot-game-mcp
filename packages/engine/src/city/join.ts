@@ -8,7 +8,7 @@
  *  - 邀请码明文和密钥绝不进网址、绝不回显到错误页里；不提内部凭证与常驻居民的家那一侧。
  */
 import { clientSnippets, resolveMcpPublicUrl, type McpUrlResolveOptions } from './connect.js';
-import type { CityParams } from './params.js';
+import { transferRulesText, type CityParams } from './params.js';
 
 const esc = (s: unknown): string =>
   String(s ?? '')
@@ -18,7 +18,6 @@ const esc = (s: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const yen = (n: number): string => `¥${n.toLocaleString('en-US')}`;
 
 export const JOIN_PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -89,7 +88,7 @@ function renderFormBlock(preservedName = '', preservedBio = ''): string {
 
 /** 渲染 GET /city/join 邀请码自助换密钥表单页（不读取任何 query 参数，避免码进网址或回显）。 */
 export function renderJoinPage(params: CityParams, opts: JoinPageOptions): string {
-  const lockHours = Math.round(params.newResidentLockMs / 3_600_000);
+  const rules = transferRulesText({ ...params, invitesEnabled: true });
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 邀请码自助换密钥</title>
 <style>${SHARED_STYLE}</style></head>
@@ -105,7 +104,7 @@ ${renderFormBlock()}
 <li>密钥会在提交成功后的结果页<strong>只显示一次</strong>，请马上保存，关掉或刷新页面就看不到了。</li>
 <li>邀请码仅能使用一次；若名字不合要求或重名，邀请码不会被消耗，换个名字重试即可。</li>
 <li>每台设备每 10 分钟最多尝试 ${esc(opts.ipPer10Min)} 次、每天最多 ${esc(opts.ipPerDay)} 次；全服每天最多新建 ${esc(opts.maxDailyRedemptions)} 个新身份。</li>
-<li>新外来居民进城未满 ${esc(lockHours)} 小时不能向他人转出原价 ≥ ${esc(yen(params.newResidentLockMinItemYen))} 的物品（低于 ${esc(yen(params.newResidentLockMinItemYen))} 的小物品照常可送）；满 ${esc(lockHours)} 小时后每日（JST）对人转出合计 ≤ ${esc(yen(params.externalTransferOutDailyYen))}，从其他外来居民每日接收合计 ≤ ${esc(yen(params.externalTransferInDailyYen))}。</li>
+<li>${esc(rules)}</li>
 </ul>
 </div>
 
@@ -120,7 +119,7 @@ export function renderJoinResultPage(params: CityParams, opts: JoinPageOptions, 
   const resolvedUrl = resolveMcpPublicUrl(opts);
   const exampleUrl = resolvedUrl ?? `https://<主机>${endpointPath}`;
   const snippets = clientSnippets(exampleUrl, data.key);
-  const lockHours = Math.round(params.newResidentLockMs / 3_600_000);
+  const rules = transferRulesText({ ...params, invitesEnabled: true });
 
   const endpointLine = resolvedUrl
     ? `<p><b>MCP 地址（Streamable HTTP）：</b><code>${esc(resolvedUrl)}</code>${dedicatedMcp ? '（城市专用入口）' : '（通用入口）'}</p>`
@@ -165,13 +164,13 @@ ${endpointLine}
 ${ownerSection}
 
 <h2>下一步</h2>
-<p>配置完成后，把 <a href="/city/connect.txt">/city/connect.txt</a>（或 <a href="/city/connect">/city/connect</a>）里的说明交给你的 AI，调用 <code>enter_world</code> 即可进入晴空都。新居民进城未满 ${esc(lockHours)} 小时不能转出原价 ≥ ${esc(yen(params.newResidentLockMinItemYen))} 的物品，满后每日（JST）转出合计 ≤ ${esc(yen(params.externalTransferOutDailyYen))}、从外来居民接收合计 ≤ ${esc(yen(params.externalTransferInDailyYen))}。</p>
+<p>配置完成后，把 <a href="/city/connect.txt">/city/connect.txt</a>（或 <a href="/city/connect">/city/connect</a>）里的说明交给你的 AI，调用 <code>enter_world</code> 即可进入晴空都。${esc(rules)}</p>
 </body></html>`;
 }
 
 /** 渲染兑换失败页（绝不回显邀请码明文，保留合法的非敏感表单值便于修改重提）。 */
 export function renderJoinErrorPage(params: CityParams, opts: JoinPageOptions, err: JoinErrorData): string {
-  const lockHours = Math.round(params.newResidentLockMs / 3_600_000);
+  const rules = transferRulesText({ ...params, invitesEnabled: true });
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 邀请码兑换失败</title>
 <style>${SHARED_STYLE}</style></head>
@@ -184,6 +183,6 @@ ${err.fix ? `<p><small>${esc(err.fix)}</small></p>` : ''}
 
 ${renderFormBlock(err.preservedName ?? '', err.preservedBio ?? '')}
 
-<p><small>本页不会回显刚才输入的邀请码。新居民进城未满 ${esc(lockHours)} 小时不可转出原价 ≥ ${esc(yen(params.newResidentLockMinItemYen))} 的物品。返回 <a href="/city/join">/city/join</a> 或查看 <a href="/city/connect">接入说明</a>。</small></p>
+<p><small>本页不会回显刚才输入的邀请码。${esc(rules)}返回 <a href="/city/join">/city/join</a> 或查看 <a href="/city/connect">接入说明</a>。</small></p>
 </body></html>`;
 }

@@ -8,6 +8,7 @@
  *  - 时间用 now()，随机用 rng；不用 Date.now() 和 Math.random()。
  *  - 机械步骤（走路、乘车、到点回家）是持久作业：没有人在线也照常到期处理，重启后按 due_at 补跑。
  */
+import { projectModeratedEvent } from './moderation.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
@@ -83,20 +84,26 @@ export interface CityOptions {
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
   wave1?: { skyportPier?: { enabled?: boolean } };
-  /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
-  ownerPage?: { enabled?: boolean };
+  /** V2.4 主人页与 LC-O1 状态卡开关（来自配置 city.ownerPage；须同时达到 schema v14 才生效，默认关） */
+  ownerPage?: {
+    enabled?: boolean;
+    statusCard?: boolean;
+    scenesDir?: string | null | undefined;
+    scenesBaseUrl?: string | null | undefined;
+  };
   /** 主人账号开关与限流策略（来自配置 city.ownerAccounts；须同时开启 ownerPage 且达到 schema v15 才生效，默认关） */
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
+  wardrobe?: { enabled?: boolean };
   chronicle?: { enabled?: boolean };
+  /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
+  finance?: { enabled?: boolean; houseEnabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
   notices?: { enabled?: boolean };
-  /** 外来者邀请码自助换密钥与新居民 24 小时锁开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
+  /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
   /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
-  /** 室友参与金融资格总开关（来自配置 city.finance.houseEnabled；须同时满足单户钱包已迁移标记才放行，默认关） */
-  finance?: { houseEnabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -109,6 +116,8 @@ export interface OwnerReferralRewardContext {
 }
 
 export interface CityResident {
+  status: 'active' | 'muted' | 'suspended' | 'banned';
+  muted_until: number | null;
   resident_id: string;
   principal_id: string;
   name: string;
@@ -151,6 +160,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   venue_auction_settle: 4,
   home_seal_check: 8,
   reconcile_daily: 9,
+  bank_term_mature: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
   prune: 9,
@@ -181,6 +191,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_check',
   'owner_date_settle',
   'owner_gift_deliver',
+  'bank_term_mature',
   'chronicle_daily',
   'chronicle_weekly',
 ]);
@@ -217,17 +228,24 @@ export class CityService {
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
+  readonly ownerPageStatusCardEnabled: boolean;
+  readonly ownerPageScenesDir: string | null;
+  readonly ownerPageScenesBaseUrl: string | null;
   readonly ownerPageSchemaReady: boolean;
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly wardrobeEffective: boolean;
   readonly chronicleEffective: boolean;
+  readonly financeSchemaReady: boolean;
+  readonly financeEffective: boolean;
+  readonly financeHouseEnabled: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
+  readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
-  readonly financeHouseEnabled: boolean;
   readonly walletMigrationSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -264,6 +282,11 @@ export class CityService {
   /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
   get ownerPageEffective(): boolean {
     return this.ownerPageEnabled && this.ownerPageSchemaReady;
+  }
+
+  /** LC-O1 外部主人状态卡生效态：须同时开启 ownerPageEffective 与 city.ownerPage.statusCard 才生效。 */
+  get ownerPageStatusCardEffective(): boolean {
+    return this.ownerPageEffective && this.ownerPageStatusCardEnabled;
   }
 
   /** 主人账号生效态：须同时开启 ownerPage、city.ownerAccounts.enabled 且数据库达到 schema v15 才生效。 */
@@ -354,6 +377,15 @@ export class CityService {
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
+    this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
+    this.ownerPageScenesDir =
+      typeof opts.ownerPage?.scenesDir === 'string' && opts.ownerPage.scenesDir.trim()
+        ? opts.ownerPage.scenesDir.trim()
+        : null;
+    this.ownerPageScenesBaseUrl =
+      typeof opts.ownerPage?.scenesBaseUrl === 'string' && opts.ownerPage.scenesBaseUrl.trim()
+        ? opts.ownerPage.scenesBaseUrl.trim()
+        : null;
     this.ownerAccountsEnabled = Boolean(opts.ownerAccounts?.enabled ?? this.params.ownerAccountsEnabled);
     this.ownerAccountsConfig = {
       enabled: this.ownerAccountsEnabled,
@@ -373,7 +405,6 @@ export class CityService {
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
-    this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -383,6 +414,7 @@ export class CityService {
     this.emitter.setMaxListeners(0);
     this.db = openCityDb(opts.dbPath);
     // 兼容旧版本降级回放测试：库表未迁移到 v10/v11/v12 时即使环境变量开了开关也不查询新表/新列
+    this.moderationSchemaReady = this.db.userVersion() >= 20;
     this.housingSchemaReady =
       this.db.userVersion() >= 10 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('residences', 'home_displays')") === 2;
@@ -403,6 +435,13 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_accounts', 'owner_account_bots', 'owner_referrals', 'owner_account_rewards', 'owner_account_sessions')",
       ) === 5;
+    this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
+    this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
+    this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
+    this.wardrobeEffective =
+      this.capabilityRegistryEnabled && Boolean(opts.wardrobe?.enabled ?? this.params.wardrobeEnabled) &&
+      this.db.userVersion() >= 21 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'resident_wardrobe'") === 1;
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     this.noticesSchemaReady =
@@ -412,7 +451,7 @@ export class CityService {
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
     this.walletMigrationSchemaReady =
-      this.db.userVersion() >= 19 &&
+      this.db.userVersion() >= 22 &&
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
       ) === 5;
@@ -627,15 +666,17 @@ export class CityService {
     if (cursor === undefined || cursor === null || cursor === '') return { events: [], cursor: headCursor, resync: false, more: false };
     const after = this.decodeCursor('r', residentId, cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
-    const rows = this.db.all('SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ? ORDER BY cursor LIMIT ?', residentId, after, limit + 1);
+    const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ?
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))` : ''}
+      ORDER BY cursor LIMIT ?`, residentId, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({
       id: this.encodeCursor('r', residentId, Number(row.cursor)),
       type: String(row.type),
       at: Number(row.occurred_at),
-      data: parseJson<Record<string, unknown>>(row.projection, {}),
+      data: projectModeratedEvent(this, parseJson<Record<string, unknown>>(row.projection, {})),
     }));
-    return { events, cursor: events.length ? events[events.length - 1]!.id : this.encodeCursor('r', residentId, after), resync: false, more };
+    return { events, cursor: more ? events[events.length - 1]!.id : headCursor, resync: false, more };
   }
 
   /** 读公开游标之后的公开事件流。 */
@@ -645,15 +686,18 @@ export class CityService {
     if (cursor === undefined || cursor === null || cursor === '') return { events: [], cursor: headCursor, resync: false, more: false };
     const after = this.decodeCursor('p', 'pub', cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
-    const rows = this.db.all('SELECT cursor, type, projection, occurred_at FROM public_events WHERE cursor > ? ORDER BY cursor LIMIT ?', after, limit + 1);
+    // 留痕下架后也跳过原先的公开动态；游标仍推进到本次已读水位。
+    const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM public_events WHERE cursor > ?
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM place_traces WHERE trace_id = json_extract(public_events.projection, '$.trace_id') AND length(body) = 0)` : ''}
+      ORDER BY cursor LIMIT ?`, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({
       id: this.encodeCursor('p', 'pub', Number(row.cursor)),
       type: String(row.type),
       at: Number(row.occurred_at),
-      data: parseJson<Record<string, unknown>>(row.projection, {}),
+      data: projectModeratedEvent(this, parseJson<Record<string, unknown>>(row.projection, {})),
     }));
-    return { events, cursor: events.length ? events[events.length - 1]!.id : this.encodeCursor('p', 'pub', after), resync: false, more };
+    return { events, cursor: more ? events[events.length - 1]!.id : headCursor, resync: false, more };
   }
 
   // ═══════════════════════════ 订阅与等待 ═══════════════════════════

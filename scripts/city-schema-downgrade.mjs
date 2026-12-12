@@ -3,12 +3,15 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
- *  - --to 18：仅 v19 -> v18（室友钱包迁移资金模式与凭证表回退）。
- *    1) 门禁：PRAGMA user_version === 19，且 v19 五张资金/迁移表完整存在；
+ *  - --to 21：仅 v22 -> v21（室友钱包迁移资金模式与凭证表回退）。
+ *    1) 门禁：PRAGMA user_version === 22，且 v22 五张资金/迁移表完整存在；
  *       拒绝存在进行中或未结清家用差事隔离账户（visit-house:* 余额/冻结非零或 bridge_house_errand 非终态访问），
- *       以及进行中的 city_personal 个人访问（防止旧版 v18 误把个人余额扫回桥接池）；
+ *       以及进行中的 city_personal 个人访问（防止旧版 v21 误把个人余额扫回桥接池）；
  *    2) 保留：降级绝不删除任何资金与凭证表（funding_bindings / house_wallet_states / wallet_migration_vouchers /
- *       house_allowance_receipts / house_personal_tx_receipts），仅回拨 PRAGMA user_version = 18，重升 v19 无损衔接。
+ *       house_allowance_receipts / house_personal_tx_receipts），仅回拨 PRAGMA user_version = 21，重升 v22 无损衔接。
+ *  - --to 20：仅 v21 -> v20（整套衣橱回退，原表保留）。
+ *  - --to 19：仅 v20 -> v19。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
+ *  - --to 18：v19 金库回退，仅无未结存款与金库/托管余额时允许，保留历史。
  *  - --to 17：仅 v18 -> v17（律法举报 law_cases 回退）。
  *    1) 门禁：PRAGMA user_version === 18，且 law_cases 表存在；
  *    2) 保留：law_cases 属永久证据快照，降级仅回拨 PRAGMA user_version = 17 而不删表，外键与完整性校验通过，重升 v18 无损衔接。
@@ -87,6 +90,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [21, 22],
+  [20, 21],
+  [19, 20],
   [18, 19],
   [17, 18],
   [16, 17],
@@ -197,7 +203,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -282,15 +288,39 @@ function atomicWriteFsync(targetPath, buf) {
   }
 }
 
+/** v21 -> v20 不回填已拆礼盒，保留衣橱原表与穿戴状态供重升。 */
+function inspectV21ToV20Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 21) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const rows = Number(db.prepare('SELECT count(*) AS n FROM resident_wardrobe').get()?.n ?? 0);
+  return { wardrobe_outfits: rows };
+}
+
+function executeV21ToV20Downgrade(db) {
+  const gate = inspectV21ToV20Gates(db);
+  db.exec('PRAGMA user_version = 20');
+  return { wardrobe_preserved: true, ...gate };
+}
+
+/** 旧引擎不会执行处置规则，只有全部处置解除才可回退。审计表冻结保留。 */
+function inspectV20ToV19Gates(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version !== 20) throw new Error('当前不是 v20。');
+  if (db.prepare("SELECT 1 FROM residents WHERE status <> 'active' LIMIT 1").get() ||
+      db.prepare("SELECT 1 FROM content_moderation WHERE operation = 'hide' AND seq IN (SELECT MAX(seq) FROM content_moderation GROUP BY kind, target_id) LIMIT 1").get()) {
+    throw new Error('仍有居民或内容处置，旧引擎无法执行这些限制。');
+  }
+  return { moderation_audit_preserved: true };
+}
+
 /**
- * v19 -> v18 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
- *  1) 校验 PRAGMA user_version === 19 且 v19 五张资金/迁移表完整存在；
+ * v22 -> v21 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 22 且 v22 五张资金/迁移表完整存在；
  *  2) 拒绝存在未结清的家用差事隔离账户（visit-house:* 余额或冻结非零）或非终态 bridge_house_errand / city_personal 访问；
  *  3) 统计当前资金绑定、迁移凭证、零花钱回执与已迁户数供运维确认。
  */
-function inspectV19ToV18Gates(db) {
+function inspectV22ToV21Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  if (version !== 19) throw new Error(`降级期间 schema 版本改变：${version}`);
+  if (version !== 22) throw new Error(`降级期间 schema 版本改变：${version}`);
   const tables = Number(
     db
       .prepare(
@@ -300,7 +330,7 @@ function inspectV19ToV18Gates(db) {
   );
   if (tables !== 5) {
     throw new Error(
-      'v19 钱包迁移资金表（funding_bindings / house_wallet_states / wallet_migration_vouchers / house_allowance_receipts / house_personal_tx_receipts）缺失，拒绝降级',
+      'v22 钱包迁移资金表（funding_bindings / house_wallet_states / wallet_migration_vouchers / house_allowance_receipts / house_personal_tx_receipts）缺失，拒绝降级',
     );
   }
   const nonzeroIsolated = Number(
@@ -351,13 +381,13 @@ function inspectV19ToV18Gates(db) {
 }
 
 /**
- * 执行 v19 -> v18 降级（须在 BEGIN IMMEDIATE 事务内调用）：
- *  - 降级绝不删除任何资金表与凭证表，仅回拨 PRAGMA user_version = 18；
- *  - 重升 v19 时全部资金绑定、迁移凭证、零花钱回执与账户账本无损衔接。
+ * 执行 v22 -> v21 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 降级绝不删除任何资金表与凭证表，仅回拨 PRAGMA user_version = 21；
+ *  - 重升 v22 时全部资金绑定、迁移凭证、零花钱回执与账户账本无损衔接。
  */
-function executeV19ToV18Downgrade(db) {
-  const gate = inspectV19ToV18Gates(db);
-  db.exec('PRAGMA user_version = 18');
+function executeV22ToV21Downgrade(db) {
+  const gate = inspectV22ToV21Gates(db);
+  db.exec('PRAGMA user_version = 21');
   return { funding_tables_preserved: true, ...gate };
 }
 
@@ -366,6 +396,21 @@ function executeV19ToV18Downgrade(db) {
  *  1) 校验 PRAGMA user_version === 18 且 law_cases 表存在；
  *  2) 统计当前案件总数与待处理数供运维确认。
  */
+/** v19 回退：旧引擎无法继续服务存款。仅无未结存款、且金库和托管清零时可回退。 */
+function inspectV19ToV18Gates(db) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 19) throw new Error('当前不是 v19。');
+  if (db.prepare("SELECT 1 FROM bank_deposits WHERE status='open' LIMIT 1").get() ||
+      db.prepare("SELECT 1 FROM accounts WHERE account_id IN ('sys:bank_vault','sys:escrow') AND balance<>0").get()) {
+    throw new Error('存在未结存款、金库或托管余额，旧引擎无法服务，拒绝降级。');
+  }
+  return { finance_history_preserved: true };
+}
+function executeV19ToV18Downgrade(db) {
+  const gate = inspectV19ToV18Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind='bank_term_mature'; PRAGMA user_version=18;");
+  return gate;
+}
+
 function inspectV18ToV17Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version !== 18) throw new Error(`降级期间 schema 版本改变：${version}`);
@@ -1779,9 +1824,15 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 18
-        ? inspectV19ToV18Gates(db)
-        : args.to === 17
+      args.to === 21
+        ? inspectV22ToV21Gates(db)
+        : args.to === 20
+          ? inspectV21ToV20Gates(db)
+          : args.to === 19
+            ? inspectV20ToV19Gates(db)
+            : args.to === 18
+              ? inspectV19ToV18Gates(db)
+              : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1819,7 +1870,14 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 18) {
+      if (args.to === 21) {
+        extraOut = executeV22ToV21Downgrade(db);
+      } else if (args.to === 20) {
+        extraOut = executeV21ToV20Downgrade(db);
+      } else if (args.to === 19) {
+        extraOut = inspectV20ToV19Gates(db);
+        db.exec("ALTER TABLE residents DROP COLUMN muted_until; ALTER TABLE residents DROP COLUMN status; PRAGMA user_version = 19;");
+      } else if (args.to === 18) {
         extraOut = executeV19ToV18Downgrade(db);
       } else if (args.to === 17) {
         extraOut = executeV18ToV17Downgrade(db);

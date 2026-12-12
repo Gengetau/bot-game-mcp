@@ -33,7 +33,7 @@ import {
   walletOfAccount,
 } from './ledger.js';
 import { evaluateReconcile } from './reconcile.js';
-import type { CityService } from './service.js';
+import type { CityResident, CityService } from './service.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
 export type FundingMode = 'city_personal' | 'bridge_legacy' | 'bridge_house_errand';
@@ -241,7 +241,7 @@ function assertWalletMigrationReady(c: CityService): void {
   }
 }
 
-/** 是否存在 v19 资金表（兼容降级至 v18 但保留资金表的只读检查）。 */
+/** 是否存在 v22 资金表（兼容降级至 v21 但保留资金表的只读检查）。 */
 export function hasWalletMigrationTables(c: CityService): boolean {
   return (
     c.db.scalar(
@@ -507,7 +507,8 @@ export function isHouseWalletFrozen(c: CityService, actorOrResidentId: string): 
  */
 export function checkHouseFinanceEligibility(
   c: CityService,
-  residentId: string,
+  residentOrId: string | Pick<CityResident, 'resident_id' | 'origin'>,
+  visitId?: string | null,
 ):
   | { eligible: true }
   | {
@@ -515,14 +516,28 @@ export function checkHouseFinanceEligibility(
       reason: 'finance_house_disabled' | 'wallet_not_migrated' | 'wallet_frozen' | 'house_errand_funding_isolated';
       message: string;
     } {
-  const r = c.resident(residentId);
+  const r = typeof residentOrId === 'string' ? c.resident(residentOrId) : residentOrId;
   if (!r || r.origin !== 'house') return { eligible: true };
+  const residentId = r.resident_id;
   if (!c.financeHouseEnabled) {
     return {
       eligible: false,
       reason: 'finance_house_disabled',
       message: '室友金融功能暂未开放（室友钱包迁移后开放）。',
     };
+  }
+  if (visitId) {
+    const explicitVisit = c.db.get<{ visit_id: string; resident_id: string; plan_json: string }>(
+      'SELECT visit_id, resident_id, plan_json FROM visits WHERE visit_id = ?',
+      visitId,
+    );
+    if (explicitVisit && visitFundingOf(c, explicitVisit).funding_mode === 'bridge_house_errand') {
+      return {
+        eligible: false,
+        reason: 'house_errand_funding_isolated',
+        message: '当前处于家用差事隔离访问，禁止在差事访问中办理个人金融业务。',
+      };
+    }
   }
   const openVisit = c.db.get<{ visit_id: string; resident_id: string; plan_json: string }>(
     "SELECT visit_id, resident_id, plan_json FROM visits WHERE resident_id = ? AND state IN ('active','returning')",
@@ -553,12 +568,20 @@ export function checkHouseFinanceEligibility(
   return { eligible: true };
 }
 
-export function isHouseFinanceEligible(c: CityService, residentId: string): boolean {
-  return checkHouseFinanceEligibility(c, residentId).eligible;
+export function isHouseFinanceEligible(
+  c: CityService,
+  residentOrId: string | Pick<CityResident, 'resident_id' | 'origin'>,
+  visitId?: string | null,
+): boolean {
+  return checkHouseFinanceEligibility(c, residentOrId, visitId).eligible;
 }
 
-export function assertHouseFinanceEligible(c: CityService, residentId: string): void {
-  const res = checkHouseFinanceEligibility(c, residentId);
+export function assertHouseFinanceEligible(
+  c: CityService,
+  residentOrId: string | Pick<CityResident, 'resident_id' | 'origin'>,
+  visitId?: string | null,
+): void {
+  const res = checkHouseFinanceEligibility(c, residentOrId, visitId);
   if (!res.eligible) {
     throw cityPrecondition(res.message, res.reason);
   }

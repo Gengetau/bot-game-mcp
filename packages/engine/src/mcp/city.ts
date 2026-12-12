@@ -7,6 +7,7 @@
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
+import { treasuryView } from '../city/finance.js';
 import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -1057,6 +1058,7 @@ function query(
       'stamps',
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
+      ...(c.financeEffective ? ['treasury'] : []),
       ...(c.noticesEffective ? ['notices'] : []),
       'guide',
       'laws',
@@ -1069,6 +1071,7 @@ function query(
     }
     // 公开视图、编年史、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
     if (what === 'public') return publicCityView(c);
+    if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'notices' && c.noticesEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
@@ -1444,6 +1447,7 @@ export function registerCityTools(
     'stamps',
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
+    ...(deps.city.financeEffective ? ['treasury'] : []),
     ...(deps.city.noticesEffective ? ['notices'] : []),
     'guide',
     'laws',
@@ -1470,6 +1474,7 @@ export function registerCityTools(
       title: '查城里的资料',
       description:
         `${queryDescriptionParts.join('；')}。` +
+        (deps.city.financeEffective ? 'treasury=公开财政面板（公益池、近七日分录分类与全城存款总额）。' : '') +
         (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
       inputSchema: {
         what: z

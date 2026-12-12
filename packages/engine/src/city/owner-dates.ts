@@ -19,6 +19,7 @@
  *  - 通用居民支持：owner_links、订位与送礼支持任意合法居民（小屋室友及外部居民），不写死室友集合；
  *    仅室友写 house_inbox，外部居民写私有事件流 resident_events。
  */
+import { assertResidentAction } from './moderation.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import { localParts, localToUtc } from '../core/time.js';
@@ -1095,6 +1096,7 @@ export function createOwnerPrincipal(c: CityService, body: Record<string, unknow
     let created = false;
     let ownerResidentId: string;
     if (ownerResident) {
+      assertResidentAction(c, ownerResident);
       ownerResidentId = ownerResident.resident_id;
       if (ownerResident.name !== displayName) {
         c.db.run(
@@ -1196,6 +1198,7 @@ export function topupOwnerWallet(c: CityService, body: Record<string, unknown>):
     }
 
     const owner = resolveOwner(c, body.owner_id);
+    assertResidentAction(c, c.mustResident(owner.resident_id));
     ensurePurse(c, owner.resident_id);
     ledger(
       c,
@@ -1466,6 +1469,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
     if (!owner || !resident || !hasOwnerLink(c, owner.resident_id, resident.resident_id)) {
       throw cityConflict('居民与主人未建立关联。', 'not_linked');
     }
+    assertResidentAction(c, c.mustResident(owner.resident_id));
 
     const p = place(placeId);
     if (!p || p.hidden || !p.reservation) {
@@ -1711,6 +1715,7 @@ export function confirmOwnerReservation(
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
+    assertResidentAction(c, c.mustResident(row.owner_id));
     if (row.status === 'held' && Number(row.hold_until) <= now) {
       // 提交过期落盘后再在事务外抛 409 too_late，防止回滚撤销过期状态
       expireHeldReservation(c, row.reservation_id, now);
@@ -1783,6 +1788,7 @@ export function cancelOwnerReservation(
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
+    assertResidentAction(c, c.mustResident(row.owner_id));
     if (row.status === 'cancelled') {
       return rowToReservationDetail(c, row);
     }
@@ -1827,6 +1833,7 @@ export function arriveOwnerReservation(
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
+    assertResidentAction(c, c.mustResident(row.owner_id));
     const owner = c.mustResident(row.owner_id);
     if (
       row.status === 'kept' ||
@@ -1944,6 +1951,7 @@ export function addOwnerReservationOrder(
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
+    assertResidentAction(c, c.mustResident(orderedBy === 'resident' ? row.resident_id : row.owner_id));
 
     // 若调用方显式传入 owner_id / resident_id，核对其与本场预约一致，防止跨单误点
     if (body.owner_id !== undefined && body.owner_id !== null) {
@@ -2201,6 +2209,7 @@ export function finishOwnerReservation(
     if (!row) {
       throw new CityError('NOT_FOUND', '找不到这条订位记录。', 'no_such_reservation');
     }
+    assertResidentAction(c, c.mustResident(row.owner_id));
     if (row.status === 'settled') {
       return rowToReservationDetail(c, row);
     }
@@ -2468,6 +2477,7 @@ export function createOwnerGift(c: CityService, body: Record<string, unknown>): 
     if (!owner || !res || !hasOwnerLink(c, owner.resident_id, res.resident_id)) {
       throw cityConflict('居民与主人未建立关联。', 'not_linked');
     }
+    assertResidentAction(c, c.mustResident(owner.resident_id));
 
     const rawItem = typeof body.item === 'string' ? body.item.trim() : '';
     if (!rawItem) {

@@ -20,6 +20,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { localToUtc } from '../../src/core/time.js';
 import { loadConfig } from '../../src/config.js';
 import { CITY_SCHEMA_VERSION } from '../../src/city/db.js';
+import { moderateResident } from '../../src/city/moderation.js';
 import { renderCityPage } from '../../src/city/http.js';
 import {
   SHOPS,
@@ -118,7 +119,7 @@ function setupOwner(
 
 describe('V2.0f 1：开关 city.ownerDates.atTable.enabled、schema v12 与独立性', () => {
   it('schema 升级至 v12，配置默认 false，支持 BOTGAME_CITY_OWNER_DATES_AT_TABLE，依赖父开关且与 menu 互不依赖', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(19);
+    expect(CITY_SCHEMA_VERSION).toBe(22);
 
     const defCfg = loadConfig(undefined, {});
     expect(defCfg.city.ownerDates).toEqual({
@@ -698,6 +699,11 @@ describe('V2.0f 3：双方多轮加点、校验、锁价、零点菜结算与桥
       // 菜单改价（dishA 涨成奇数价格）后第 2 轮室友加点：第 1 轮单价锁住不变，第 2 轮锁定新价，且室友自点不回声发 house_inbox
       const newPriceA = origA + 501;
       dishA.priceYen = newPriceA;
+      moderateResident(t.c, t.residentOf('nia'), 'suspend', null);
+      rejects(() => addOwnerReservationOrder(t.c, resv.reservation_id, {
+        request_id: 'multi-suspended-order', ordered_by: 'resident', items: [{ id: dishA.id, qty: 1 }],
+      }), 'FORBIDDEN', 'resident_suspended');
+      moderateResident(t.c, t.residentOf('nia'), 'restore', null);
       const r2 = addOwnerReservationOrder(t.c, resv.reservation_id, {
         request_id: 'multi-round-2',
         ordered_by: 'resident',

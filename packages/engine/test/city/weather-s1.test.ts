@@ -477,17 +477,19 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(19);
+    expect(CITY_SCHEMA_VERSION).toBe(22);
     c1.close();
 
-    // 000000) 真实最新版库不允许跳级降到 v13 / v12，先逐级栈顶降级。
+    // 000000) 不允许跳级；先从 v22 逐个回退至 v14。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '13'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '12'], { stdio: 'pipe' })).toThrow();
     const checkV15 = new DatabaseSync(dbPath);
-    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 });
+    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 22 });
     checkV15.close();
-    const out18 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '18'], { encoding: 'utf8' });
-    expect(JSON.parse(out18.trim())).toMatchObject({ ok: true, from_version: 19, to_version: 18 });
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '21']);
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '20']);
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '19']);
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '18']);
     const out17 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '17'], { encoding: 'utf8' });
     expect(JSON.parse(out17.trim())).toMatchObject({ ok: true, from_version: 18, to_version: 17 });
     const out16 = execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '16'], { encoding: 'utf8' });
