@@ -29,7 +29,20 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { adminListCivicProposals, adminPendingCivicProposals, adminVetoCivicProposal } from './civic.js';
 import { moderateContent, moderateResident } from './moderation.js';
+import {
+  ENFORCEMENT_ACTORS,
+  ENFORCEMENT_TIERS,
+  PUBLIC_ENFORCEMENT_WINDOW_DAYS,
+  decideAppealCase,
+  enforceResident,
+  formatEnforcementSummariesText,
+  listEnforcementLogs,
+  recentEnforcementSummaries,
+  type EnforcementActor,
+  type EnforcementTierLog,
+} from './enforcement.js';
 import { chronicleView, hideChronicleNote } from './chronicle.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -156,6 +169,24 @@ import {
 import { areHouseTracesEnabled, cityPulseView, readTraceReplies } from './traces.js';
 import { SELF_VIEW_MAX_BYTES, chatHistory, publicCityView, routePreview, selfView } from './views.js';
 import { BRIDGE_PROTOCOL, abortVisit, commitVisit, describeVisit, prepareVisit, readOutbox, releaseVisit, requestReturn } from './visits.js';
+import {
+  chargeHousePersonal,
+  creditHouseAllowance,
+  creditWalletMigration,
+  describeHouseWallet,
+  freezeHouseWallet,
+  getHouseAllowance,
+  getHousePersonalTx,
+  getMigrationVoucher,
+  houseAllowanceReconcileSummary,
+  inspectWalletShadowSnapshot,
+  readHouseWalletLedger,
+  refundHousePersonal,
+  revokeWalletMigrationVoucher,
+  rollbackWalletMigration,
+  unfreezeHouseWallet,
+  walletMigrationReconcileSummary,
+} from './wallet-migration.js';
 import { adminClearWeatherOverride, adminGetWeather, adminSetWeatherOverride, allWeather, isQingkongMode, weatherAttribution } from './weather.js';
 
 export interface CityHttpInvitesOptions {
@@ -2256,11 +2287,67 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }));
 
   }
+  // 律法 A2：近 7 天公开脱敏执法公示（不含违规原文与居民编号）
+  api.get(
+    '/enforcements',
+    apiSync((req) => {
+      if (!c.enforcementSchemaReady || (!c.lawEffective && !c.autoEnforceEffective)) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      const q = req.query as Record<string, unknown>;
+      const limit = Number(q.limit ?? 20);
+      const now = c.now();
+      const items = recentEnforcementSummaries(c, { ...(Number.isFinite(limit) ? { limit } : {}) }, now);
+      return {
+        world_id: c.worldId,
+        at_ms: now,
+        window_days: PUBLIC_ENFORCEMENT_WINDOW_DAYS,
+        count: items.length,
+        items,
+        text: formatEnforcementSummariesText(items),
+      };
+    }),
+  );
+
+  // 律法 A2：四级统一执法接口（须排在 /admin/residents/:id/:op 通用路由之前）
+  api.post(
+    '/admin/residents/:id/enforce',
+    apiSync((req) => {
+      if (!c.enforcementEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const body = requireAdminPostJson(req);
+      return enforceResident(c, String(req.params.id), body, opts.revokeIssued);
+    }),
+  );
   api.post('/admin/residents/:id/:op', apiSync((req) => {
     requireAdminKey(req);
     const body = requireAdminPostJson(req);
     return moderateResident(c, String(req.params.id), String(req.params.op), body.muted_until, opts.revokeIssued);
   }));
+  api.get(
+    '/admin/enforcements',
+    apiSync((req) => {
+      if (!c.enforcementSchemaReady || (!c.lawEffective && !c.autoEnforceEffective)) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const residentId = typeof q.resident_id === 'string' && q.resident_id.trim() ? q.resident_id.trim() : undefined;
+      const caseId = typeof q.case_id === 'string' && q.case_id.trim() ? q.case_id.trim() : undefined;
+      const tierRaw = typeof q.tier === 'string' ? q.tier.trim().toUpperCase() : undefined;
+      const tier = tierRaw && (ENFORCEMENT_TIERS as readonly string[]).includes(tierRaw) ? (tierRaw as EnforcementTierLog) : undefined;
+      const actorRaw = typeof q.actor === 'string' ? q.actor.trim().toLowerCase() : undefined;
+      const actor = actorRaw && (ENFORCEMENT_ACTORS as readonly string[]).includes(actorRaw) ? (actorRaw as EnforcementActor) : undefined;
+      const limit = Number(q.limit ?? 50);
+      return listEnforcementLogs(c, {
+        ...(residentId ? { residentId } : {}),
+        ...(caseId ? { caseId } : {}),
+        ...(tier ? { tier } : {}),
+        ...(actor ? { actor } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
   api.post('/admin/content/:kind/:id/:op', apiSync((req) => {
     const actor = c.ownerKeyFingerprint(requireAdminKey(req));
     requireAdminPostJson(req);
@@ -2428,6 +2515,51 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       return { ok: true, case: closeLawCase(c, String(req.params.id ?? ''), b.note) };
     }),
   );
+  api.post(
+    '/admin/cases/:id/appeal/:decision',
+    apiSync((req) => {
+      if (!c.enforcementEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const decision = String(req.params.decision ?? '');
+      if (decision !== 'accept' && decision !== 'reject') {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      const b = requireAdminPostJson(req);
+      return decideAppealCase(c, String(req.params.id ?? ''), decision, b.note);
+    }),
+  );
+
+  // 第 2 层社区议事（civic.ts，受 city.civic.enabled 开关门控）：待否决列表、管理员检视与否决
+  api.get(
+    '/admin/civic/pending',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      return adminPendingCivicProposals(c);
+    }),
+  );
+  api.get(
+    '/admin/civic',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const q = req.query as Record<string, unknown>;
+      const limit = Number(q.limit ?? 50);
+      return adminListCivicProposals(c, {
+        ...(q.status !== undefined ? { status: q.status } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+      });
+    }),
+  );
+  api.post(
+    '/admin/civic/:id/veto',
+    apiSync((req) => {
+      if (!c.civicEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireAdminKey(req);
+      const b = requireAdminPostJson(req);
+      return adminVetoCivicProposal(c, String(req.params.id ?? ''), b.reason ?? b.note);
+    }),
+  );
 
   api.use((_req, res) => {
     res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
@@ -2499,6 +2631,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       city_catalog_version: CITY_CATALOG_VERSION,
       city_text_version: CITY_TEXT_VERSION,
       fare_rule_version: FARE_RULE_VERSION,
+      capabilities: {
+        wallet_migration: c.walletMigrationSchemaReady,
+        wallet_migration_version: 1,
+        finance_house_enabled: c.financeHouseEnabled,
+      },
       mappings: mappingsForBridge(c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective),
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
@@ -2548,7 +2685,47 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       reports: latestReconcile(c, 10),
       takeout: takeoutReconcileSummary(c),
       owner_dates: ownerDatesReconcileSummary(c),
+      wallet_migration: walletMigrationReconcileSummary(c),
+      house_allowance: houseAllowanceReconcileSummary(c),
     })),
+  );
+  // 室友钱包迁移、零花钱发放、住家个人消费记账与只读影子核对接口
+  bridge.post('/wallet/migration/credit', sync((req) => creditWalletMigration(c, body(req))));
+  bridge.post('/wallet/migration/revoke', sync((req) => revokeWalletMigrationVoucher(c, body(req))));
+  bridge.post('/wallet/migration/rollback', sync((req) => rollbackWalletMigration(c, body(req))));
+  bridge.get('/wallet/migration/vouchers/:voucher_id', sync((req) => getMigrationVoucher(c, String(req.params.voucher_id ?? ''))));
+  bridge.post('/wallet/allowance', sync((req) => creditHouseAllowance(c, body(req))));
+  bridge.get('/wallet/allowance/:cycle_key', sync((req) => getHouseAllowance(c, String(req.params.cycle_key ?? ''))));
+  bridge.post('/wallet/personal/charge', sync((req) => chargeHousePersonal(c, body(req))));
+  bridge.post('/wallet/personal/refund', sync((req) => refundHousePersonal(c, body(req))));
+  bridge.get('/wallet/personal/transactions/:action_id', sync((req) => getHousePersonalTx(c, String(req.params.action_id ?? ''))));
+  bridge.get('/wallet/house/:actor_id', sync((req) => describeHouseWallet(c, String(req.params.actor_id ?? ''))));
+  bridge.post('/wallet/house/:actor_id/freeze', sync((req) => freezeHouseWallet(c, String(req.params.actor_id ?? ''), optBody(req))));
+  bridge.post('/wallet/house/:actor_id/unfreeze', sync((req) => unfreezeHouseWallet(c, String(req.params.actor_id ?? ''))));
+  bridge.get(
+    '/wallet/house/:actor_id/ledger',
+    sync((req) => {
+      const afterRaw = req.query.after_entry_id;
+      const afterEntryId = afterRaw === undefined || afterRaw === '' ? 0 : Number(afterRaw);
+      if (!Number.isSafeInteger(afterEntryId) || afterEntryId < 0) {
+        throw cityBadRequest('after_entry_id 必须是非负整数。', 'bad_after_entry_id');
+      }
+      const limitRaw = req.query.limit;
+      const limitNum = limitRaw === undefined || limitRaw === '' ? 50 : Number(limitRaw);
+      if (!Number.isSafeInteger(limitNum) || limitNum < 1 || limitNum > 200) {
+        throw cityBadRequest('limit 必须是 1 到 200 之间的整数。', 'bad_limit');
+      }
+      return readHouseWalletLedger(c, String(req.params.actor_id ?? ''), afterEntryId, limitNum);
+    }),
+  );
+  bridge.get(
+    '/wallet/shadow-report',
+    sync((req) => {
+      const inc = req.query.include_replay ?? req.query.replay;
+      const includeReplay = inc === '1' || inc === 'true';
+      const actorId = typeof req.query.actor_id === 'string' && req.query.actor_id.trim() ? req.query.actor_id.trim() : undefined;
+      return inspectWalletShadowSnapshot(c, { ...(actorId ? { actorId } : {}), includeReplay });
+    }),
   );
   bridge.get('/pulse', sync(() => cityPulseView(c)));
   // V2.0c 外卖与室友家域收件流（house-inbox 不受外卖开关限制）

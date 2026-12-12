@@ -335,6 +335,12 @@ export const configSchema = z.object({
         .default({ skyportPier: { enabled: false } }),
       /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
+      /** 跨居民流转防套利补强开关（LC-S4）：默认关；开启 sameAccount 后对同主人账号名下 bot 互转施加每日总额上限 */
+      transferGuard: z
+        .object({
+          sameAccount: z.boolean().default(false),
+        })
+        .default({ sameAccount: false }),
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
         .object({
@@ -378,8 +384,15 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
-      /** 律法举报与证据快照（Phase A）开关：默认关；关着时 file_report 不可用、/city/api/admin/cases 与 /city/api/owner/cases 一律 404 */
+      /** 律法举报、四级执法、申诉与 L1 自动处置（Phase A）开关：默认全关 */
       law: z
+        .object({
+          enabled: z.boolean().default(false),
+          autoEnforce: z.boolean().default(false),
+        })
+        .default({ enabled: false, autoEnforce: false }),
+      /** 第 2 层社区议事（白名单提案 + 48h 盲投 + 24h 否决窗）开关：默认关；关着时提案/投票动作、world_query(civic) 与管理接口均不可用 */
+      civic: z
         .object({
           enabled: z.boolean().default(false),
         })
@@ -434,6 +447,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
+      transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
       ownerAccounts: {
         enabled: false,
@@ -454,7 +468,8 @@ export const configSchema = z.object({
       finance: { enabled: false, houseEnabled: false },
       treats: { enabled: false },
       notices: { enabled: false },
-      law: { enabled: false },
+      law: { enabled: false, autoEnforce: false },
+      civic: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -543,6 +558,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
     env.BOTGAME_CITY_INVITES !== undefined ||
+    env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
@@ -555,7 +571,10 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_NOTICES !== undefined ||
-    env.BOTGAME_CITY_LAW !== undefined
+    env.BOTGAME_CITY_LAW !== undefined ||
+    env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined ||
+    env.BOTGAME_CITY_CIVIC !== undefined ||
+    env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -645,6 +664,14 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         enabled: env.BOTGAME_CITY_INVITES === '1' || env.BOTGAME_CITY_INVITES === 'true',
       };
     }
+    if (env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined) {
+      raw.city.transferGuard = {
+        ...(raw.city.transferGuard ?? {}),
+        sameAccount:
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === '1' ||
+          env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT === 'true',
+      };
+    }
     if (
       env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
       env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined
@@ -708,10 +735,27 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         enabled: env.BOTGAME_CITY_NOTICES === '1' || env.BOTGAME_CITY_NOTICES === 'true',
       };
     }
-    if (env.BOTGAME_CITY_LAW !== undefined) {
-      raw.city.law = {
-        ...(raw.city.law ?? {}),
-        enabled: env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true',
+    if (env.BOTGAME_CITY_LAW !== undefined || env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined) {
+      raw.city.law = { ...(raw.city.law ?? {}) };
+      if (env.BOTGAME_CITY_LAW !== undefined) {
+        raw.city.law.enabled = env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true';
+      }
+      if (env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined) {
+        raw.city.law.autoEnforce =
+          env.BOTGAME_CITY_LAW_AUTO_ENFORCE === '1' || env.BOTGAME_CITY_LAW_AUTO_ENFORCE === 'true';
+      }
+    }
+    if (env.BOTGAME_CITY_CIVIC !== undefined) {
+      raw.city.civic = {
+        ...(raw.city.civic ?? {}),
+        enabled: env.BOTGAME_CITY_CIVIC === '1' || env.BOTGAME_CITY_CIVIC === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
+      raw.city.finance = {
+        ...(raw.city.finance ?? {}),
+        houseEnabled:
+          env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' || env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true',
       };
     }
   }

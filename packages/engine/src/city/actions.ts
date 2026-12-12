@@ -6,9 +6,10 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './civic.js';
 import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
-import { performFinance } from './finance.js';
+import { performEscrow, performFinance } from './finance.js';
 import { performClaimTreat, performLeaveTreat } from './treats.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -19,6 +20,7 @@ import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, find
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
+import { pruneLawAutoSignals, recordAutoEnforceOutcome, submitAppealCase } from './enforcement.js';
 import { recordLawCase } from './law-cases.js';
 import {
   BRIDGE,
@@ -35,7 +37,7 @@ import {
   driftBookToCorner,
   expireLockerDeposit,
   heldItems,
-  hold,
+  holdAccount,
   ledger,
   lockerItems,
   purseOf,
@@ -45,8 +47,9 @@ import {
   takeFromLocker,
   takeItems,
   transferItems,
-  unhold,
+  unholdAccount,
   wallet,
+  walletOfAccount,
   type ItemRow,
   type LockerDepositRow,
 } from './ledger.js';
@@ -64,7 +67,6 @@ import { doLeaveTrace, pruneTraces } from './traces.js';
 import {
   assertCrossResidentTransfer,
   estimateHeldItemsOriginalValue,
-  estimateLockerDepositOriginalValue,
 } from './transfer-guard.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
@@ -88,6 +90,7 @@ import {
   type VisitPlan,
   type VisitRow,
 } from './visits.js';
+import { orderFundingOf, recordFundingBinding, visitFundingOf } from './wallet-migration.js';
 
 export const CITY_ACTIONS = [
   'travel',
@@ -108,9 +111,14 @@ export const CITY_ACTIONS = [
   'chronicle_note',
   'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'bank_borrow', 'bank_repay',
+  'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
   'leave_treat',
   'claim_treat',
   'file_report',
+  'appeal_case',
+  'propose_civic',
+  'vote_civic',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -165,6 +173,13 @@ function mustBeAtPlace(r: CityResident): string {
   return r.place_id;
 }
 
+/** 家用差事访问使用隔离系统账户 visit-house:<visit_id>，严禁在差事期间发生个人消费、个人收款或跨账户挪用。 */
+function assertNotHouseErrandPersonalAction(c: CityService, visit: VisitRow | null, message: string): void {
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    throw cityPrecondition(message, 'house_errand_spending_forbidden');
+  }
+}
+
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
   // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
@@ -183,6 +198,12 @@ function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit:
     );
   }
   const dest = resolved.place;
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+    if (dest.id !== plan.destination) {
+      throw cityPrecondition('家用买菜差事资金隔离中，不能改去与本次差事无关的地点。', 'house_errand_spending_forbidden');
+    }
+  }
   const trip = startTrip(c, r, dest.id, 'travel', at, visit);
   return {
     status: 'accepted',
@@ -231,6 +252,7 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
 }
 
 function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null, receiptId?: string): Record<string, unknown> {
+  assertNotHouseErrandPersonalAction(c, visit, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
   const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at), false);
@@ -238,20 +260,32 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
   const qty = qtyOf(a.qty, 9);
   const total = good.priceYen * qty;
-  const can = spendable(c, r);
+  const fb = visit
+    ? visitFundingOf(c, visit)
+    : { funding_mode: 'city_personal' as const, payer: 'self' as const, funding_account: purseOf(r.resident_id) };
+  const can = spendable(c, r, visit);
   if (can.yen < total) {
     // 钱是够的，只是动了回程车费就回不了家（规格 F12）
-    if (wallet(c, r.resident_id).available >= total) {
+    if (walletOfAccount(c, fb.funding_account).available >= total) {
       throw cityPrecondition(`买了就回不了家：这要 ¥${total}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen });
     }
     throw cityPrecondition(`钱不够：这要 ¥${total}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', { price_yen: total, spendable_yen: can.yen });
   }
   const orderId = c.id('ord');
-  const insert = (status: 'pending' | 'completed') =>
+  const insert = (status: 'pending' | 'completed') => {
     c.db.run('INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', orderId, r.resident_id, visit?.visit_id ?? null, placeId, good.sku, good.type, qty, total, status, at, status === 'completed' ? at : null);
+    recordFundingBinding(c, {
+      entity_kind: 'order',
+      entity_id: orderId,
+      funding_mode: fb.funding_mode,
+      payer: fb.payer,
+      funding_account: fb.funding_account,
+      created_at: at,
+    });
+  };
   if (c.failpoints.purchaseUnknown?.({ residentId: r.resident_id, sku: good.sku })) {
     // 店家那边的结果不知道：钱先锁住，不花也不退，订单留着等对账（规格 F9）
-    hold(c, r.resident_id, total);
+    holdAccount(c, fb.funding_account, total);
     insert('pending');
     c.emitTo([r.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, at);
     return {
@@ -261,11 +295,11 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
       ...(visit && receiptId ? { receipt_id: receiptId } : {}),
       ...(visit ? { item_key: `${orderId}:0` } : {}),
       held_yen: total,
-      purse_yen: wallet(c, r.resident_id).balance,
+      purse_yen: walletOfAccount(c, fb.funding_account).balance,
     };
   }
   insert('completed');
-  ledger(c, `order:${orderId}`, 'purchase', good.assetId ? good.name : itemName(good.type), [[purseOf(r.resident_id), -total], [SHOPS, total]], visit?.visit_id ?? null);
+  ledger(c, `order:${orderId}`, 'purchase', good.assetId ? good.name : itemName(good.type), [[fb.funding_account, -total], [SHOPS, total]], visit?.visit_id ?? null);
   let itemId: string;
   if (good.assetId) {
     const ids = addPurchasedInstances(
@@ -435,16 +469,7 @@ function doStoreLocker(c: CityService, r: CityResident, a: Action, visit: VisitR
   const issueVoucher = a.voucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
     const at = c.now();
-    // 储物柜指定他人代取或签发可转交凭条属于跨居民价值流转，统一走 checkCrossResidentTransfer 防绕过
-    if ((recipientId && recipientId !== r.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c, r.resident_id, what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c, { from: r, to: targetResident, valueYen, at });
-        }
-      }
-    }
+    // 跨居民防刷检查（含 24h 锁、禁转 human、同账号限额与日限额）由 createLockerDeposit 统一执行
     const created = createLockerDeposit(
       c,
       r.resident_id,
@@ -479,21 +504,7 @@ function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRo
   const depositId = typeof a.deposit_id === 'string' ? a.deposit_id.trim() : '';
   if (voucher || depositId) {
     const at = c.now();
-    const dep = voucher
-      ? c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(voucher))
-      : c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', depositId);
-    if (dep && dep.status === 'active' && dep.expires_at > at && dep.sender_id !== r.resident_id) {
-      const sender = c.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c, {
-          from: sender,
-          to: r,
-          valueYen: estimateLockerDepositOriginalValue(c, dep),
-          excludeDepositId: dep.deposit_id,
-          at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行
     const claimed = claimLockerDeposit(
       c,
       r.resident_id,
@@ -629,6 +640,7 @@ function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, vis
   const p = place(placeId)!;
   const what = resolveSelector(c, r, a, 'held');
   if (placeId === 'ryokogai:shiorido') {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止进行古书寄售收款。');
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const res = driftBookToCorner(
       c,
@@ -697,6 +709,7 @@ function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visi
     return raw;
   };
   if (placeId === 'ryokogai:shiorido') {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止购买二手架图书。');
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const itemId = resolveBookId('shelf');
     const row = c.db.get<ItemRow & Row>(
@@ -778,6 +791,7 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
   }
   const costYen = spec.costYen;
   if (costYen > 0) {
+    assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止消费付费活动。');
     const can = spendable(c, r);
     if (can.yen < costYen) {
       if (wallet(c, r.resident_id).available >= costYen) {
@@ -877,6 +891,33 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'donate_civic':
       if (!c.financeEffective) throw unknownAction(c, visit !== null);
       return performFinance(c, r, a.type, { kind: a.kind, amount: a.amount, deposit_id: a.deposit_id }, at, visit?.visit_id ?? null);
+    case 'bank_borrow':
+    case 'bank_repay':
+      if (!c.financeCreditEffective) throw unknownAction(c, visit !== null);
+      return performFinance(c, r, a.type, { amount: a.amount, loan_id: a.loan_id }, at, visit?.visit_id ?? null);
+    case 'escrow_post':
+    case 'escrow_claim':
+    case 'escrow_confirm':
+    case 'escrow_cancel':
+      if (!c.financeCreditEffective) throw unknownAction(c, visit !== null);
+      return performEscrow(
+        c,
+        r,
+        a.type,
+        {
+          title: a.title,
+          reward_yen: a.reward_yen,
+          reward: a.reward,
+          place_id: a.place_id,
+          ttl_hours: a.ttl_hours,
+          expires_at: a.expires_at,
+          expires_at_ms: a.expires_at_ms,
+          bounty_id: a.bounty_id,
+          id: a.id,
+        },
+        at,
+        visit?.visit_id ?? null,
+      );
     case 'leave_treat':
       if (!c.treatsEffective) throw unknownAction(c, visit !== null);
       return performLeaveTreat(c, r, { sku: a.sku, note: a.note, signed: a.signed }, at, visit?.visit_id ?? null);
@@ -906,6 +947,28 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
           at,
         ),
       };
+    case 'appeal_case':
+      // 律法申诉（开关门控）：被处分居民于处分后 7 天内可申诉一次，暂停期间也保留申诉通道
+      if (!c.enforcementEffective) throw unknownAction(c, visit !== null);
+      return {
+        ...submitAppealCase(
+          c,
+          r,
+          {
+            case_id: a.case_id,
+            enforcement_id: a.enforcement_id,
+            reason: a.reason,
+            reason_text: a.reason_text,
+          },
+          at,
+        ),
+      };
+    case 'propose_civic':
+      if (!c.civicEffective) throw unknownAction(c, visit !== null);
+      return performProposeCivic(c, r, { kind: a.kind, title: a.title, text: a.text, params: a.params }, at);
+    case 'vote_civic':
+      if (!c.civicEffective) throw unknownAction(c, visit !== null);
+      return performVoteCivic(c, r, { proposal_id: a.proposal_id, choice: a.choice }, at);
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -932,11 +995,24 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (
+      !c.financeCreditEffective &&
+      (x === 'bank_borrow' ||
+        x === 'bank_repay' ||
+        x === 'escrow_post' ||
+        x === 'escrow_claim' ||
+        x === 'escrow_confirm' ||
+        x === 'escrow_cancel')
+    ) {
+      return false;
+    }
     if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'appeal_case' && !c.enforcementEffective) return false;
+    if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -985,8 +1061,13 @@ export function cityCommand(
         throw new CityError('FORBIDDEN', '主人桥接身份不能通过公开动作接口行动。', 'owner_principal_restricted');
       }
       if (r.origin === 'house') throw new CityError('ENTRY_VIA_HOME_ONLY', '小屋的室友在城里的动作只能由小屋那边代行。');
-      if (!r.in_city) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
-      if (opts.clientId !== undefined || r.controller_id !== null) {
+      const isAppealWhileSuspended =
+        c.enforcementEffective &&
+        r.status === 'suspended' &&
+        Boolean(action && typeof action === 'object' && !Array.isArray(action) && (action as Action).type === 'appeal_case');
+      // T4 暂停后会立即失效租约（in_city=0），但仍须保留 7 天内通过 appeal_case 申诉的通道（且不续期在场租约）
+      if (!r.in_city && !isAppealWhileSuspended) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
+      if (!isAppealWhileSuspended && (opts.clientId !== undefined || r.controller_id !== null)) {
         if (!opts.clientId || r.controller_id !== opts.clientId) {
           throw cityControlLost(r.control_epoch);
         }
@@ -1001,11 +1082,16 @@ export function cityCommand(
       attempted = subject;
       const result = perform(c, r, action, now, null, subject);
       rateNote(c, subject, 'act', now);
-      // AD-2：重新读取 perform 后的 present_until 并取 Math.max，避免持久活动续到 ends_at 的长租约被截短回默认租约
-      const curPresentUntil = c.mustResident(residentId).present_until;
-      const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
-      c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
-      c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
+      if (c.autoEnforceEffective) {
+        recordAutoEnforceOutcome(c, r, action, { ok: true, at: now });
+      }
+      if (!isAppealWhileSuspended && r.in_city) {
+        // AD-2：重新读取 perform 后的 present_until 并取 Math.max，避免持久活动续到 ends_at 的长租约被截短回默认租约
+        const curPresentUntil = c.mustResident(residentId).present_until;
+        const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
+        c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
+        c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
+      }
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };
       c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);
       if (c.ownerPageEffective && r.origin === 'external') {
@@ -1027,12 +1113,19 @@ export function cityCommand(
       const subject: string | null = attempted;
       const shouldRateNote = subject !== null && e.reason !== 'traces_disabled' && e.reason !== 'house_traces_disabled';
       const shouldOwnerLog = c.ownerPageEffective && c.status === 'running' && e.code !== 'RECOVERING';
-      if (shouldRateNote || shouldOwnerLog) {
+      const shouldAutoEnforce = c.autoEnforceEffective && c.status === 'running' && e.code !== 'RECOVERING';
+      if (shouldRateNote || shouldOwnerLog || shouldAutoEnforce) {
         try {
           c.commit(() => {
             const now = c.now();
             if (shouldRateNote && subject !== null) rateNote(c, subject, 'act', now);
             if (shouldOwnerLog) recordExternalActionOutcome(c, residentId, requestId, action, { ok: false, error: e, at: now });
+            if (shouldAutoEnforce) {
+              const targetRes = c.resident(residentId);
+              if (targetRes && targetRes.status !== 'banned' && !isOwnerBridgeResident(c, targetRes.resident_id)) {
+                recordAutoEnforceOutcome(c, targetRes, action, { ok: false, error: e, at: now });
+              }
+            }
           });
         } catch {
           /* 记不上就算了：数据库不可写时本来也做不了动作 */
@@ -1074,6 +1167,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
         type === 'go_home' ||
         type === 'feedback' ||
         (type === 'file_report' && c.lawEffective) ||
+        (type === 'appeal_case' && c.enforcementEffective) ||
         (c.activitiesEffective &&
           (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
       if (visit.state === 'returning' && !allowedWhileReturning) {
@@ -1084,11 +1178,29 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
       clearChatWake(c, visit);
       const result = perform(c, r, body.action, now, visitById(c, visitId)!, subject, receiptId);
       rateNote(c, subject, 'act', now);
+      if (c.autoEnforceEffective) {
+        recordAutoEnforceOutcome(c, r, body.action, { ok: true, at: now });
+      }
       c.db.run('UPDATE residents SET last_seen_at = ? WHERE resident_id = ?', now, r.resident_id);
       return { state: visitById(c, visitId)!.state, payload: result };
     });
   } catch (e) {
-    if (e instanceof CityError) c.metrics.rejected++;
+    if (e instanceof CityError) {
+      c.metrics.rejected++;
+      if (c.autoEnforceEffective && c.status === 'running' && e.code !== 'RECOVERING') {
+        try {
+          c.commit(() => {
+            const v = visitById(c, visitId);
+            const r = v ? c.resident(v.resident_id) : undefined;
+            if (r && r.status !== 'banned') {
+              recordAutoEnforceOutcome(c, r, body.action, { ok: false, error: e, at: c.now() });
+            }
+          });
+        } catch {
+          /* 数据库不可写时跳过 */
+        }
+      }
+    }
     throw e;
   }
 }
@@ -1157,13 +1269,18 @@ export function resolvePendingOrder(
     const yen = Number(o.yen);
     const qty = Number(o.quantity);
     const itemTyp = String(o.type);
-    unhold(c, r.resident_id, yen);
+    const fb = orderFundingOf(
+      c,
+      { order_id: orderId, resident_id: r.resident_id, visit_id: visit?.visit_id ?? null, sku: String(o.sku) },
+      visit,
+    );
+    unholdAccount(c, fb.funding_account, yen);
     c.db.run('UPDATE orders SET status = ?, resolved_at = ? WHERE order_id = ?', outcome, now, orderId);
     if (outcome === 'completed') {
       noteHandDripPurchase(c, r.resident_id, String(o.place_id), String(o.sku), now);
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
-      ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[purseOf(r.resident_id), -yen], [SHOPS, yen]], visit?.visit_id ?? null);
+      ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[fb.funding_account, -yen], [SHOPS, yen]], visit?.visit_id ?? null);
       const rawKernel = kernelItemOf(itemTyp);
       const kernel =
         rawKernel?.kind === 'wardrobe_asset'
@@ -1175,9 +1292,10 @@ export function resolvePendingOrder(
       const resolvedIngredientId =
         ingredientId ?? (kernel?.kind === 'food' || kernel?.kind === 'ingredient' ? kernel.item : null);
       const plan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-      // 仅在原访问明确记录家用买菜差事且付款方为 house 时启用公共入库补结算（order_completed + returned）；
-      // 严禁按商品类型（如 kind === 'ingredient'）推断付款账户，自费闲逛或未声明 house 付款一律保留个人储物柜归属。
-      const isHouseholdErrand = plan?.errand?.kind === 'grocery' && plan.errand.payer === 'house';
+      // 仅在原访问/订单明确固化为家用买菜差事（payer === 'house' 或 funding_mode === 'bridge_house_errand'）时启用公共入库补结算；
+      // 严禁按商品类型（如 kind === 'ingredient'）推断付款账户，自费闲逛或自费差事一律保留个人储物柜归属。
+      const isHouseholdErrand =
+        plan?.errand?.kind === 'grocery' && (fb.payer === 'house' || fb.funding_mode === 'bridge_house_errand');
       const postCloseHomeGrocery = Boolean(
         visit &&
           visitClosed &&
@@ -1271,10 +1389,31 @@ export function resolvePendingOrder(
         });
       }
     } else if (visitClosed) {
-      // 室友已回家关单：解锁的钱从随身钱包划回桥接池，使随身钱包归零，并写 order_refunded 通知内核补回家庭钱包
-      ledger(c, `order:${orderId}:refund_bridge`, 'order_refund', '未决订单退款', [[purseOf(r.resident_id), -yen], [BRIDGE, yen]], visit!.visit_id);
       const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit!.visit_id);
-      outboxOrderRefunded(c, visit!, now, { order_id: orderId, yen, all_pending_cleared: leftPending === 0 });
+      if (fb.funding_mode !== 'city_personal') {
+        // 桥接模式（含旧桥接与家用差事隔离账户）：解锁的钱从原资金账户划回桥接池，使原账户归零，并写 order_refunded 通知内核补回对应钱包
+        ledger(c, `order:${orderId}:refund_bridge`, 'order_refund', '未决订单退款', [[fb.funding_account, -yen], [BRIDGE, yen]], visit!.visit_id);
+        outboxOrderRefunded(c, visit!, now, {
+          order_id: orderId,
+          yen,
+          all_pending_cleared: leftPending === 0,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          bridge_refunded: true,
+        });
+      } else {
+        // city_personal 个人未决订单关单后失败：已直接解锁原个人账户，绝不写 bridge:ai-house 分录，发 bridge_refunded=false 通知内核收口
+        outboxOrderRefunded(c, visit!, now, {
+          order_id: orderId,
+          yen,
+          all_pending_cleared: leftPending === 0,
+          funding_mode: fb.funding_mode,
+          payer: fb.payer,
+          funding_account: fb.funding_account,
+          bridge_refunded: false,
+        });
+      }
     }
     if (visitClosed) {
       const leftPending = c.db.scalar("SELECT COUNT(*) FROM orders WHERE visit_id = ? AND status = 'pending'", visit!.visit_id);
@@ -1332,7 +1471,10 @@ export function installActions(c: CityService): void {
     pruneTraces(c, now);
     // 仅在住处开关生效时清理门前流水（栖光馆门前流水与 inbox 在内部再受 houseDoorEffective 门控）
     if (c.housingEffective) pruneHousingDoorData(c, now);
-    // 律法证据快照（law_cases）永久留存，绝不在此清理。
+    // 律法证据快照（law_cases）、只增执法日志（enforcement_log）、申诉（law_appeals）与社区议事记录（civic_proposals / civic_ballots）永久留存，绝不在此清理；
+    // 仅清理 48 小时前的瞬态 L1 自动处置滑动信号，并裁剪远早于最早待开票窗口的活跃索引，避免长期无界增长。
+    pruneLawAutoSignals(c, now);
+    pruneCivicSeenHistory(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

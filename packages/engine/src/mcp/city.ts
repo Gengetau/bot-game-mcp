@@ -7,7 +7,8 @@
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
-import { treasuryView } from '../city/finance.js';
+import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
+import { bountiesView, treasuryView } from '../city/finance.js';
 import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -48,6 +49,7 @@ import {
   parseLawSection,
   publicCityView,
   publicPlace,
+  queryEnforcementNoticesOnly,
   queryHomes,
   queryOfficialNotices,
   recentCityUpdates,
@@ -1050,6 +1052,7 @@ function query(
     const c = deps.city;
     assertCityWorldId(rawArgs.world_id);
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
+    const noticesReadable = c.noticesEffective || (c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective));
     const supportedList = [
       'public',
       'residents',
@@ -1059,7 +1062,9 @@ function query(
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.financeEffective ? ['treasury'] : []),
-      ...(c.noticesEffective ? ['notices'] : []),
+      ...(c.financeCreditEffective ? ['bounties'] : []),
+      ...(noticesReadable ? ['notices'] : []),
+      ...(c.civicEffective ? ['civic'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1072,13 +1077,37 @@ function query(
     // 公开视图、编年史、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
     if (what === 'public') return publicCityView(c);
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
+    if (what === 'bounties' && c.financeCreditEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'bounties', limit: 20 }, { allowNumericString: true });
+      return bountiesView(c, {
+        ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
+        ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+    }
     if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
-    if (what === 'notices' && c.noticesEffective) {
+    if (what === 'notices' && noticesReadable) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
-      return queryOfficialNotices(c, {
+      if (c.noticesEffective) {
+        return queryOfficialNotices(c, {
+          ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      }
+      return queryEnforcementNoticesOnly(c, { ...(limit !== undefined ? { limit } : {}) });
+    }
+    if (what === 'civic' && c.civicEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'civic', limit: 20 }, { allowNumericString: true });
+      const format = parseViewFormat(rawArgs.format, 'json');
+      const view = queryCivicProposals(c, {
+        ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
         ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
+      if (format === 'json') return view;
+      const text = renderCivicText(view, SELF_TEXT_MAX_BYTES);
+      if (format === 'text') return rawToolResult([text]);
+      return rawToolResult([JSON.stringify(view, null, 2), text]);
     }
     if (what === 'laws') {
       const section = parseLawSection(rawArgs.section);
@@ -1086,6 +1115,7 @@ function query(
       const view = cityLawsView({
         worldId: c.worldId,
         ...(section ? { section } : {}),
+        ...(c.civicEffective ? { tier2Items: adoptedCivicLaws(c) } : {}),
       });
       if (format === 'json') return view;
       const text = renderLawsText(view, LAWS_TEXT_MAX_BYTES);
@@ -1439,6 +1469,8 @@ export function registerCityTools(
     () => leave(deps, ctx, me()),
   );
 
+  const noticesReadable =
+    deps.city.noticesEffective || (deps.city.enforcementSchemaReady && (deps.city.lawEffective || deps.city.autoEnforceEffective));
   const queryWhatList = [
     'public',
     'residents',
@@ -1448,7 +1480,9 @@ export function registerCityTools(
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
     ...(deps.city.financeEffective ? ['treasury'] : []),
-    ...(deps.city.noticesEffective ? ['notices'] : []),
+    ...(deps.city.financeCreditEffective ? ['bounties'] : []),
+    ...(noticesReadable ? ['notices'] : []),
+    ...(deps.city.civicEffective ? ['civic'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1461,8 +1495,11 @@ export function registerCityTools(
     ...(deps.city.housingEffective
       ? ['homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）']
       : []),
-    ...(deps.city.noticesEffective
-      ? ['notices=查看官方签名市政公告（有效公告与近 7 天已作废吊销记录，可选 kind 筛选，不用进城也能看）']
+    ...(noticesReadable
+      ? ['notices=查看官方签名市政公告与近 7 天脱敏执法公示（可选 kind 筛选，不用进城也能看）']
+      : []),
+    ...(deps.city.civicEffective
+      ? ['civic=查看第 2 层社区议事（进行中盲投提案不含票数，已结束含开票结果，可选 status/kind/limit/format，不用进城也能看）']
       : []),
     'guide=分节城市指南与最近更新（可选 section）',
     'laws=晴空都成文城规第 0/1/2 层（不用进城也能看，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"，文字版 <=1.5KB）',
@@ -1475,6 +1512,7 @@ export function registerCityTools(
       description:
         `${queryDescriptionParts.join('；')}。` +
         (deps.city.financeEffective ? 'treasury=公开财政面板（公益池、近七日分录分类与全城存款总额）。' : '') +
+        (deps.city.financeCreditEffective ? 'bounties=生活悬赏列表（可选 status、place_id、limit，不用进城即可看）。' : '') +
         (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
       inputSchema: {
         what: z
@@ -1487,18 +1525,31 @@ export function registerCityTools(
           .any()
           .optional()
           .describe(
-            deps.city.noticesEffective
-              ? 'history / notices 返回条数（1~50，history 默认 30、notices 默认 20）'
+            [
+              'history',
+              ...(deps.city.noticesEffective ? ['notices'] : []),
+              ...(deps.city.civicEffective ? ['civic'] : []),
+            ].length > 1
+              ? `${[
+                  'history',
+                  ...(deps.city.noticesEffective ? ['notices'] : []),
+                  ...(deps.city.civicEffective ? ['civic'] : []),
+                ].join(' / ')} 返回条数（1~50，history 默认 30${deps.city.noticesEffective ? '、notices 默认 20' : ''}${deps.city.civicEffective ? '、civic 默认 20' : ''}）`
               : 'history 返回条数（1~50，默认 30）',
           ),
         from: z.any().optional().describe('route：起点地点编号或地点名'),
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
+        ...(deps.city.financeCreditEffective
+          ? {
+              place_id: z.any().optional().describe('bounties：可选按地点编号筛选悬赏'),
+            }
+          : {}),
         ...(deps.city.chronicleEffective
           ? { date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期') }
           : {}),
-        ...(deps.city.chronicleEffective || deps.city.noticesEffective
+        ...(deps.city.chronicleEffective || deps.city.noticesEffective || deps.city.civicEffective
           ? {
               kind: z
                 .any()
@@ -1509,12 +1560,37 @@ export function registerCityTools(
                     ...(deps.city.noticesEffective
                       ? ['notices：可选公告类别筛选（law / disaster / fund_report / rumor_correction / enforcement / civic_result）']
                       : []),
+                    ...(deps.city.civicEffective
+                      ? ['civic：可选提案类别筛选（etiquette / culture_vote / civic_grant / venue_tweak）']
+                      : []),
+                  ].join('；'),
+                ),
+            }
+          : {}),
+        ...(deps.city.financeCreditEffective || deps.city.civicEffective
+          ? {
+              status: z
+                .any()
+                .optional()
+                .describe(
+                  [
+                    ...(deps.city.financeCreditEffective
+                      ? ['bounties：可选悬赏状态筛选（open / claimed / delivered / all，默认 open）']
+                      : []),
+                    ...(deps.city.civicEffective ? ['civic：可选状态筛选（all / open / closed，默认 all）'] : []),
                   ].join('；'),
                 ),
             }
           : {}),
         section: z.any().optional().describe('guide：可选指南章节编号；laws：可选 tier0 / tier1 / tier2 分节查看全文'),
-        format: z.any().optional().describe('laws：返回格式 text（<=1.5KB 排版文字）/ json（默认）/ both'),
+        format: z
+          .any()
+          .optional()
+          .describe(
+            deps.city.civicEffective
+              ? 'laws / civic：返回格式 text（<=1.5KB 排版文字）/ json（默认）/ both'
+              : 'laws：返回格式 text（<=1.5KB 排版文字）/ json（默认）/ both',
+          ),
       },
       readOnly: true,
     },

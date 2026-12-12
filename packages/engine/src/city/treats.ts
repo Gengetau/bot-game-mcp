@@ -15,6 +15,7 @@ import type { CityResident, CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { checkCrossResidentTransfer, formatWaitDurationZh, type TransferGuardIssue } from './transfer-guard.js';
 import { placeOpen, spendable } from './trips.js';
+import { checkHouseFinanceEligibility } from './wallet-migration.js';
 
 export const KISSA_TOMOSHIBI = 'ryokogai:kissa-tomoshibi';
 export const MAX_TREAT_PRICE_YEN = 980;
@@ -157,13 +158,18 @@ function parseSigned(raw: unknown): { ok: true; signed: boolean } | { ok: false;
   return { ok: true, signed: raw };
 }
 
-function checkBaseGate(c: CityService, who: CityResident, at: number): TreatIssue | null {
+function checkBaseGate(c: CityService, who: CityResident, at: number, visitId?: string | null): TreatIssue | null {
   if (!c.treatsEffective) {
     return issue('unknown_action', '待用饮品暂未开放。', { code: 'BAD_REQUEST' });
   }
-  // 室友随身钱迁移前与 #949 共用 city.finance.houseEnabled 门控，避免桥接钱包与托管退款冲突。
-  if (who.origin === 'house' && !c.financeHouseEnabled) {
-    return issue('house_finance_disabled', '室友钱包迁移后开放。');
+  // 室友随身钱迁移前与 #949 / #978 共用单户金融资格门控，避免桥接/未迁/冻结/家用差事访问与待用饮品托管退款冲突。
+  if (who.origin === 'house') {
+    const elig = checkHouseFinanceEligibility(c, who, visitId);
+    if (!elig.eligible) {
+      return elig.reason === 'finance_house_disabled'
+        ? issue('house_finance_disabled', '室友钱包迁移后开放。')
+        : issue(elig.reason, elig.message);
+    }
   }
   if (who.trip_id || who.place_id !== KISSA_TOMOSHIBI) {
     return issue('treat_place_required', '请先到喫茶「灯」再办理待用饮品。', {
@@ -183,8 +189,9 @@ export function checkLeaveTreat(
   who: CityResident,
   at: number,
   raw?: LeaveTreatInput,
+  visitId?: string | null,
 ): TreatIssue | null {
-  const base = checkBaseGate(c, who, at);
+  const base = checkBaseGate(c, who, at, visitId);
   if (base) return base;
 
   const drinks = treatDrinksAtKissa(c, at);
@@ -244,8 +251,8 @@ interface ClaimSelection {
 }
 
 /** 按 FIFO 从未领取且未过期的待用饮品中挑出当前居民可领的一杯，跳过本人/同账号/受流转护栏限制的杯。 */
-function selectClaimableTreat(c: CityService, who: CityResident, at: number): ClaimSelection {
-  const base = checkBaseGate(c, who, at);
+function selectClaimableTreat(c: CityService, who: CityResident, at: number, visitId?: string | null): ClaimSelection {
+  const base = checkBaseGate(c, who, at, visitId);
   if (base) return { treat: null, blocker: base };
 
   const { dayStartMs, dayEndMs } = dayBounds(c.params.timezone, at);
@@ -351,8 +358,8 @@ function selectClaimableTreat(c: CityService, who: CityResident, at: number): Cl
 }
 
 /** 纯只读预检：领一杯待用饮品。 */
-export function checkClaimTreat(c: CityService, who: CityResident, at: number): TreatIssue | null {
-  return selectClaimableTreat(c, who, at).blocker;
+export function checkClaimTreat(c: CityService, who: CityResident, at: number, visitId?: string | null): TreatIssue | null {
+  return selectClaimableTreat(c, who, at, visitId).blocker;
 }
 
 function scheduleTreatExpire(c: CityService, treatId: string, expiresAt: number): void {
@@ -367,7 +374,7 @@ export function performLeaveTreat(
   at: number,
   visitId: string | null,
 ): Record<string, unknown> {
-  const err = checkLeaveTreat(c, who, at, raw);
+  const err = checkLeaveTreat(c, who, at, raw, visitId);
   if (err) throw treatIssueToError(err);
 
   const sku = String(raw.sku).trim();
@@ -429,7 +436,7 @@ export function performClaimTreat(
   at: number,
   visitId: string | null,
 ): Record<string, unknown> {
-  const sel = selectClaimableTreat(c, who, at);
+  const sel = selectClaimableTreat(c, who, at, visitId);
   if (sel.blocker || !sel.treat) throw treatIssueToError(sel.blocker!);
   const treat = sel.treat;
   const priceYen = Number(treat.price_yen);
@@ -555,7 +562,7 @@ function refundExpiredTreat(c: CityService, treatId: string, now: number): boole
   return true;
 }
 
-/** 安装待用饮品的到期退款作业与重启恢复钩子（只要库已到 v23 均安装，关开关后已留的杯仍照常到期退款）。 */
+/** 安装待用饮品的到期退款作业、重启恢复钩子与钱包回迁阻断检查（只要库已到 v27 均安装，关开关后已留的杯仍照常到期退款）。 */
 export function installTreats(c: CityService): void {
   if (!c.treatsSchemaReady) return;
   c.jobHandlers.set('treat_expire', (payload, _job, now) => {
@@ -569,6 +576,14 @@ export function installTreats(c: CityService): void {
     )) {
       scheduleTreatExpire(c, String(r.treat_id), Number(r.expires_at));
     }
+  });
+  // 已迁室友仍有未领/未退待用饮品时阻止钱包回迁，避免 7 天到期退款写入已回迁户个人账户。
+  c.hooks.checkWalletRollbackBlockers.push((residentId) => {
+    const pending = c.db.scalar(
+      'SELECT COUNT(*) FROM suspended_treats WHERE giver_id = ? AND claimed_at IS NULL AND refunded_at IS NULL',
+      residentId,
+    );
+    return pending > 0 ? [{ code: 'unsettled_treats', detail: `存在 ${pending} 杯未结清待用饮品` }] : [];
   });
 }
 

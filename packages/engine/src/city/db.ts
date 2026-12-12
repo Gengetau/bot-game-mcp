@@ -1491,7 +1491,338 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
   `,
-  // v23（喫茶「灯」待用饮品）：记录预付待用饮品与领取/满 7 天原路退款状态，资金托管在 sys:treats。
+  // v23（室友个人钱包迁移）：
+  //  - funding_bindings：访问 / 订单 / 外卖 / 邀约 / 主人礼物创建时固化资金模式、付款人与资金账户，创建后不可修改；
+  //  - house_wallet_states：每户室友钱包迁移与冻结状态；
+  //  - wallet_migration_vouchers：迁移入账、撤销与回迁的永久幂等凭证回执；
+  //  - house_allowance_receipts：已迁室友月度零花钱入账的永久幂等回执；
+  //  - house_personal_tx_receipts：已迁室友住家场景个人消费与冲账的永久幂等回执。
+  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v22 保留全部资金表不删，重升 v23 无损衔接。
+  `
+  CREATE TABLE IF NOT EXISTS funding_bindings (
+    entity_kind TEXT NOT NULL CHECK (entity_kind IN ('visit', 'order', 'takeout_order', 'reservation', 'owner_gift')),
+    entity_id TEXT NOT NULL,
+    funding_mode TEXT NOT NULL CHECK (funding_mode IN ('city_personal', 'bridge_legacy', 'bridge_house_errand')),
+    payer TEXT NOT NULL CHECK (payer IN ('self', 'house', 'owner')),
+    funding_account TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS funding_bindings_account ON funding_bindings(funding_account, entity_kind);
+  CREATE INDEX IF NOT EXISTS funding_bindings_mode ON funding_bindings(entity_kind, funding_mode);
+  CREATE TRIGGER IF NOT EXISTS funding_bindings_no_update
+    BEFORE UPDATE ON funding_bindings
+  BEGIN
+    SELECT RAISE(ABORT, 'funding_bindings is immutable');
+  END;
+
+  CREATE TABLE IF NOT EXISTS house_wallet_states (
+    actor_id TEXT PRIMARY KEY REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL UNIQUE REFERENCES residents(resident_id),
+    status TEXT NOT NULL DEFAULT 'unmigrated' CHECK (status IN ('unmigrated', 'frozen', 'migrated', 'rollback_frozen', 'rolled_back')),
+    migrated_epoch TEXT,
+    migrated_voucher_id TEXT,
+    migrated_at INTEGER,
+    frozen_at INTEGER,
+    freeze_reason TEXT,
+    rolled_back_voucher_id TEXT,
+    rolled_back_at INTEGER,
+    updated_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+
+  CREATE TABLE IF NOT EXISTS wallet_migration_vouchers (
+    voucher_id TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    direction TEXT NOT NULL CHECK (direction IN ('credit', 'rollback')),
+    status TEXT NOT NULL CHECK (status IN ('applied', 'revoked')),
+    epoch TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen >= 0),
+    orig_voucher_id TEXT REFERENCES wallet_migration_vouchers(voucher_id),
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS wallet_migration_vouchers_actor ON wallet_migration_vouchers(actor_id, created_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS wallet_migration_vouchers_orig_rollback
+    ON wallet_migration_vouchers(orig_voucher_id)
+    WHERE direction = 'rollback' AND status = 'applied' AND orig_voucher_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS house_allowance_receipts (
+    cycle_key TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen > 0),
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER NOT NULL REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_allowance_receipts_actor ON house_allowance_receipts(actor_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS house_personal_tx_receipts (
+    action_id TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('charge', 'refund')),
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen > 0),
+    orig_action_id TEXT REFERENCES house_personal_tx_receipts(action_id),
+    label TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER NOT NULL REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_personal_tx_receipts_actor ON house_personal_tx_receipts(actor_id, created_at);
+
+  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v23 绑定，支持降级回 v22 后无损重升）
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'visit',
+    v.visit_id,
+    'bridge_legacy',
+    CASE WHEN json_valid(v.plan_json) = 1 AND json_extract(v.plan_json, '$.errand.payer') = 'house' THEN 'house' ELSE 'self' END,
+    'acct:' || v.resident_id,
+    v.prepared_at
+  FROM visits v;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'takeout_order',
+    t.takeout_id,
+    'bridge_legacy',
+    t.payer,
+    'bridge:ai-house',
+    t.created_at
+  FROM takeout_orders t;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'order',
+    o.order_id,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN 'bridge_legacy'
+      WHEN o.visit_id IS NOT NULL THEN 'bridge_legacy'
+      ELSE 'city_personal'
+    END,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN t.payer
+      WHEN v.visit_id IS NOT NULL AND json_valid(v.plan_json) = 1 AND json_extract(v.plan_json, '$.errand.payer') = 'house' THEN 'house'
+      ELSE 'self'
+    END,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN 'bridge:ai-house'
+      ELSE 'acct:' || o.resident_id
+    END,
+    o.created_at
+  FROM orders o
+  LEFT JOIN takeout_orders t ON t.order_id = o.order_id
+  LEFT JOIN visits v ON v.visit_id = o.visit_id;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'reservation',
+    r.reservation_id,
+    'city_personal',
+    'owner',
+    'acct:' || r.owner_id,
+    r.created_at
+  FROM reservations r;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'owner_gift',
+    g.gift_id,
+    'city_personal',
+    'owner',
+    'acct:' || g.owner_id,
+    g.created_at
+  FROM owner_gift_orders g;
+  `,
+  // v24（议事 C1）：第 2 层白名单提案、48 小时盲投选票（永久保留，永不被 prune 清理），
+  // 以及截止时刻近 7 日活跃居民与处置资格的历史索引，确保延迟开票口径与即时开票一致。
+  `
+  CREATE TABLE IF NOT EXISTS civic_proposals (
+    id TEXT PRIMARY KEY,
+    proposer TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('etiquette','culture_vote','civic_grant','venue_tweak')),
+    params_json TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    closes_at INTEGER NOT NULL,
+    veto_until INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('open','passed','failed','vetoed','executed')),
+    tally_json TEXT,
+    resolution_note TEXT NOT NULL DEFAULT '',
+    vetoed_at INTEGER,
+    executed_at INTEGER,
+    CHECK (closes_at > opened_at),
+    CHECK ((status = 'open' AND tally_json IS NULL) OR status <> 'open')
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_proposals_status_time ON civic_proposals(status, closes_at, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_proposer_time ON civic_proposals(proposer, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS civic_proposals_veto_due ON civic_proposals(veto_until) WHERE status = 'passed' AND veto_until IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS civic_ballots (
+    proposal_id TEXT NOT NULL REFERENCES civic_proposals(id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    choice TEXT NOT NULL CHECK (choice IN ('yes','no','abstain')),
+    at INTEGER NOT NULL,
+    PRIMARY KEY (proposal_id, resident_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_ballots_resident ON civic_ballots(resident_id, at DESC);
+
+  CREATE TABLE IF NOT EXISTS civic_resident_seen (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, seen_at)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_resident_seen_at ON civic_resident_seen(seen_at);
+  INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+    SELECT resident_id, last_seen_at FROM residents;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_ins
+    AFTER INSERT ON residents
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_fwd
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at >= OLD.last_seen_at
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (OLD.resident_id, OLD.last_seen_at), (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_back
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at < OLD.last_seen_at
+    BEGIN
+      DELETE FROM civic_resident_seen
+      WHERE resident_id = NEW.resident_id AND seen_at > NEW.last_seen_at;
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+
+  CREATE TABLE IF NOT EXISTS civic_resident_status_log (
+    seq INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    status TEXT NOT NULL CHECK (status IN ('active','muted','suspended','banned')),
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_status_log_res_at ON civic_resident_status_log(resident_id, at DESC, seq DESC);
+  `,
+  // v25（律法 A2）：违规分、只增执法日志（enforcement_log）、申诉表（law_appeals）与 L1 自动处置滑动信号（law_auto_signals）。
+  // enforcement_log 与 law_appeals 永不被 prune 清理；触发器保证 enforcement_log 严格只增不可改删。
+  `
+  ALTER TABLE residents ADD COLUMN violation_points INTEGER NOT NULL DEFAULT 0 CHECK (violation_points >= 0);
+
+  CREATE TABLE IF NOT EXISTS enforcement_log (
+    id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    tier TEXT NOT NULL CHECK (tier IN ('T1','T2','T3','T4','L1')),
+    article TEXT NOT NULL DEFAULT '',
+    case_id TEXT REFERENCES law_cases(case_id),
+    action TEXT NOT NULL CHECK (action IN ('remind','fine','mute','suspend','ban','hide','restore')),
+    amount_yen INTEGER CHECK (amount_yen IS NULL OR amount_yen >= 0),
+    until INTEGER,
+    actor TEXT NOT NULL CHECK (actor IN ('admin','auto')),
+    public_summary TEXT NOT NULL,
+    target_kind TEXT,
+    target_id TEXT,
+    ref_enforcement_id TEXT REFERENCES enforcement_log(id),
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS enforcement_log_resident ON enforcement_log(resident_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS enforcement_log_time ON enforcement_log(created_at DESC);
+  CREATE INDEX IF NOT EXISTS enforcement_log_case ON enforcement_log(case_id) WHERE case_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS enforcement_log_ref ON enforcement_log(ref_enforcement_id) WHERE ref_enforcement_id IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS enforcement_log_no_update
+    BEFORE UPDATE ON enforcement_log
+    BEGIN
+      SELECT RAISE(ABORT, 'enforcement_log is append-only');
+    END;
+  CREATE TRIGGER IF NOT EXISTS enforcement_log_no_delete
+    BEFORE DELETE ON enforcement_log
+    BEGIN
+      SELECT RAISE(ABORT, 'enforcement_log is append-only');
+    END;
+
+  CREATE TABLE IF NOT EXISTS law_appeals (
+    appeal_id TEXT PRIMARY KEY,
+    enforcement_id TEXT NOT NULL UNIQUE REFERENCES enforcement_log(id),
+    case_id TEXT REFERENCES law_cases(case_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected')),
+    decision_note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS law_appeals_case ON law_appeals(case_id) WHERE case_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS law_appeals_resident ON law_appeals(resident_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS law_appeals_status ON law_appeals(status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS law_auto_signals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN ('injection','chat_attempt','trace_attempt','transfer_guard')),
+    business_date TEXT NOT NULL,
+    place_id TEXT,
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS law_auto_signals_lookup ON law_auto_signals(resident_id, kind, at);
+  CREATE INDEX IF NOT EXISTS law_auto_signals_day ON law_auto_signals(resident_id, kind, business_date, at);
+  `,
+  // v26（晴空金库 B2b）：微型周转贷（bank_loans）与生活悬赏托管（escrow_bounties）；资金仍全部经复式账本记账。
+  `
+  CREATE TABLE IF NOT EXISTS bank_loans (
+    id INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    principal_yen INTEGER NOT NULL CHECK (principal_yen > 0 AND principal_yen <= 10000),
+    fee_yen INTEGER NOT NULL CHECK (fee_yen >= 0 AND fee_yen < principal_yen),
+    opened_at INTEGER NOT NULL,
+    due_at INTEGER NOT NULL CHECK (due_at > opened_at),
+    repaid_yen INTEGER NOT NULL DEFAULT 0 CHECK (repaid_yen >= 0 AND repaid_yen <= principal_yen),
+    closed_at INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('open','overdue','repaid')),
+    CHECK ((status='repaid' AND closed_at IS NOT NULL AND repaid_yen = principal_yen)
+        OR (status IN ('open','overdue') AND closed_at IS NULL AND repaid_yen < principal_yen))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS bank_loans_one_active ON bank_loans(resident_id) WHERE status IN ('open','overdue');
+  CREATE INDEX IF NOT EXISTS bank_loans_due ON bank_loans(due_at, id) WHERE status = 'open';
+  CREATE INDEX IF NOT EXISTS bank_loans_resident ON bank_loans(resident_id, status, due_at);
+
+  CREATE TABLE IF NOT EXISTS escrow_bounties (
+    id INTEGER PRIMARY KEY,
+    poster TEXT NOT NULL REFERENCES residents(resident_id),
+    title TEXT NOT NULL,
+    reward_yen INTEGER NOT NULL CHECK (reward_yen > 0 AND reward_yen <= 5000),
+    place_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('open','claimed','delivered','done','expired','cancelled')),
+    claimer TEXT REFERENCES residents(resident_id),
+    created_at INTEGER NOT NULL,
+    claimed_at INTEGER,
+    expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
+    resolved_at INTEGER,
+    CHECK (claimer IS NULL OR claimer <> poster),
+    CHECK ((status IN ('open','cancelled') AND claimer IS NULL)
+        OR (status IN ('claimed','delivered','done') AND claimer IS NOT NULL)
+        OR (status = 'expired')),
+    CHECK ((status IN ('open','claimed','delivered') AND resolved_at IS NULL)
+        OR (status IN ('done','expired','cancelled') AND resolved_at IS NOT NULL))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS escrow_bounties_status_exp ON escrow_bounties(status, expires_at, id);
+  CREATE INDEX IF NOT EXISTS escrow_bounties_poster_time ON escrow_bounties(poster, created_at DESC);
+  CREATE INDEX IF NOT EXISTS escrow_bounties_claimer_time ON escrow_bounties(claimer, resolved_at DESC) WHERE claimer IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS escrow_bounties_place ON escrow_bounties(place_id, status, created_at DESC) WHERE place_id IS NOT NULL;
+  `,
+  // v27（喫茶「灯」待用饮品）：记录预付待用饮品与领取/满 7 天原路退款状态，资金托管在 sys:treats。
   `
   CREATE TABLE IF NOT EXISTS suspended_treats (
     treat_id TEXT PRIMARY KEY,

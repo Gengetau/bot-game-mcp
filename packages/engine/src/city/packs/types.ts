@@ -85,7 +85,7 @@ export interface NpcSpec {
   breakAt: number;
   routeVia?: string;
   routePlaceId?: string;
-  lines: Readonly<Record<NpcLinePool, readonly string[]>>;
+  lines: Readonly<Record<NpcLinePool, readonly string[]>> & { readonly treat?: readonly string[] };
 }
 
 export interface CityContentPack {

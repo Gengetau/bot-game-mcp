@@ -48,6 +48,7 @@ import {
   visitById,
   type VisitRow,
 } from './visits.js';
+import { visitFundingOf } from './wallet-migration.js';
 import { weatherOf } from './weather.js';
 
 export interface ActivityRow {
@@ -143,6 +144,9 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'stop_activity',
   'feedback',
   'file_report',
+  'appeal_case',
+  'propose_civic',
+  'vote_civic',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */
@@ -602,9 +606,16 @@ export function preflightPersistentDo(
     }
   }
 
-  // 费用校验（走 spendable()，室友自动扣留回程车费）
+  // 费用校验（走 spendable()，室友自动扣留回程车费；家用差事隔离访问禁止付费活动）
   const costYen = def.costYen ?? 0;
   if (costYen > 0) {
+    if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+      return {
+        code: 'PRECONDITION_FAILED',
+        reason: 'house_errand_spending_forbidden',
+        say: '家用差事访问中禁止消费付费活动。',
+      };
+    }
     const can = spendable(c, who);
     if (can.yen < costYen) {
       if (wallet(c, who.resident_id).available >= costYen) {
@@ -668,6 +679,9 @@ export function executePersistentDo(
   const costYen = def.costYen ?? 0;
 
   if (costYen > 0) {
+    if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+      throw new CityError('PRECONDITION_FAILED', '家用差事访问中禁止消费付费活动。', 'house_errand_spending_forbidden');
+    }
     ledger(
       c,
       `activity:${activityId}:fee`,

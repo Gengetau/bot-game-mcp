@@ -10,8 +10,9 @@
  */
 import { npcIssue, npcPresenceAt } from './npcs.js';
 import { wearingName } from './wardrobe.js';
+import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
-import { BANK_TERMINALS } from './finance.js';
+import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js';
 import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -81,8 +82,9 @@ import {
   cornerBooksAt,
   heldItems,
   lockerItems,
+  purseOf,
   trustedAssetIdOf,
-  wallet,
+  walletOfAccount,
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, kernelItemOf } from './mappings.js';
@@ -103,6 +105,7 @@ import {
   type TripRow,
 } from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
+import { hasWalletMigrationTables, isHouseFinanceEligible, visitFundingOf } from './wallet-migration.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
 import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
@@ -527,6 +530,9 @@ export function publicCityView(c: CityService): Record<string, unknown> {
       OWNER_PROVIDER,
     ),
     events_today: eventsToday(c, now),
+    ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
+      ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
+      : {}),
     sources: isQingkongMode(c) ? SOURCES.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s)) : SOURCES,
   };
 }
@@ -550,7 +556,7 @@ export function recentChat(c: CityService, residentId: string, placeId: string, 
   return c.db
     .all<Row>(
       `SELECT m.message_id, m.sender_id, m.body, m.sent_at FROM chat_audience a JOIN chat_messages m ON m.message_id = a.message_id
-       WHERE a.resident_id = ? AND m.place_id = ? AND m.sent_at > ? ORDER BY m.message_id DESC LIMIT ?`,
+       WHERE a.resident_id = ? AND m.place_id = ? AND m.sent_at > ? AND length(m.body) > 0 ORDER BY m.message_id DESC LIMIT ?`,
       residentId,
       placeId,
       at - 30 * 60_000,
@@ -564,7 +570,7 @@ export function recentChat(c: CityService, residentId: string, placeId: string, 
 export function chatHistory(c: CityService, residentId: string, before: number | null, limit: number): { messages: Record<string, unknown>[]; next: number | null; untrusted: true } {
   const rows = c.db.all<Row>(
     `SELECT m.message_id, m.place_id, m.sender_id, m.body, m.sent_at FROM chat_audience a JOIN chat_messages m ON m.message_id = a.message_id
-     WHERE a.resident_id = ? AND m.message_id < ? ORDER BY m.message_id DESC LIMIT ?`,
+     WHERE a.resident_id = ? AND m.message_id < ? AND length(m.body) > 0 ORDER BY m.message_id DESC LIMIT ?`,
     residentId,
     before ?? Number.MAX_SAFE_INTEGER,
     limit + 1,
@@ -601,6 +607,7 @@ export function sceneView(
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
     dropNpcs?: boolean;
+    dropBounties?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -780,7 +787,7 @@ export function sceneView(
   const baseActions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
   const treatsAvailable = c.treatsEffective && placeId === KISSA_TOMOSHIBI ? countAvailableTreats(c, placeId, at) : null;
   const actions =
-    treatsAvailable !== null && (viewer.origin !== 'house' || c.financeHouseEnabled)
+    treatsAvailable !== null && (viewer.origin !== 'house' || isHouseFinanceEligible(c, viewer))
       ? [...baseActions, 'leave_treat', 'claim_treat']
       : baseActions;
   const traces = projectPlaceTraces(c, viewer, placeId, at, opts.tracesCap ?? 3, opts.includeTraces);
@@ -799,7 +806,10 @@ export function sceneView(
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
-  const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at);
+  const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at, viewer);
+  const bounties = c.financeCreditEffective && !opts.dropBounties
+    ? placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at)
+    : [];
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -818,6 +828,7 @@ export function sceneView(
     ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
     ...(npcs.length ? { npcs } : {}),
+    ...(bounties.length ? { bounties } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1075,10 +1086,11 @@ export function selfView(
   const indent = opts.prettyIndent ?? 0;
   const byteLen = (val: unknown): number =>
     Buffer.byteLength(indent > 0 ? JSON.stringify(val, null, indent) : JSON.stringify(val), 'utf8');
-  const w = wallet(c, r.resident_id);
-  const can = spendable(c, r);
   const trip = runningTrip(c, r.resident_id);
   const visit = r.origin === 'house' ? openVisitOf(c, r.resident_id) : undefined;
+  const fundingAccount = visit ? visitFundingOf(c, visit).funding_account : purseOf(r.resident_id);
+  const w = walletOfAccount(c, fundingAccount);
+  const can = spendable(c, r, visit ?? null);
   const inCity = r.in_city === 1;
   const allItems = projectHeldItems(c, r);
   const allLocker = projectLockerItems(c, r);
@@ -1104,7 +1116,18 @@ export function selfView(
     expires_at_ms: d.expires_at,
     has_voucher: d.voucher_hash !== null,
   }));
-  const pending = c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id).map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
+  const pendingRows = hasWalletMigrationTables(c)
+    ? c.db.all<Row>(
+        `SELECT o.order_id, o.type, o.yen
+         FROM orders o
+         LEFT JOIN funding_bindings fb ON fb.entity_kind = 'order' AND fb.entity_id = o.order_id
+         WHERE o.resident_id = ? AND o.status = 'pending' AND COALESCE(fb.funding_account, 'acct:' || o.resident_id) = ?
+         ORDER BY o.created_at`,
+        r.resident_id,
+        fundingAccount,
+      )
+    : c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id);
+  const pending = pendingRows.map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
   const useCapRegistry = c.capabilityRegistryEnabled;
   let allOptions: ViewOption[] | undefined;
   let actions: string[];
@@ -1124,7 +1147,7 @@ export function selfView(
           ? [...placeActions, 'leave_trace']
           : placeActions;
     const hereActions =
-      c.treatsEffective && r.place_id === KISSA_TOMOSHIBI && (r.origin !== 'house' || c.financeHouseEnabled)
+      c.treatsEffective && r.place_id === KISSA_TOMOSHIBI && (r.origin !== 'house' || isHouseFinanceEligible(c, r, visit?.visit_id ?? null))
         ? [...withTraceActions, 'leave_treat', 'claim_treat']
         : withTraceActions;
     const canBridgeDo =
@@ -1147,7 +1170,7 @@ export function selfView(
     actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
     if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
-        npcPresenceAt(c, r.place_id, now).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {
+        npcPresenceAt(c, r.place_id, now, r).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {
       actions.push('talk_npc');
     }
   }
@@ -1177,6 +1200,7 @@ export function selfView(
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
   const outfit = wearingName(c, r, true);
+  const loan = activeLoanView(c, r.resident_id, now);
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1192,6 +1216,7 @@ export function selfView(
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
   let dropHereNpcs = false;
+  let dropHereBounties = false;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
@@ -1267,6 +1292,7 @@ export function selfView(
       ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
+      ...(loan ? { loan } : {}),
       items,
       ...(items.length < allItems.length ? { items_truncated: allItems.length - items.length } : {}),
       ...(itemsPaged
@@ -1321,6 +1347,7 @@ export function selfView(
               ...(dropHereActivities ? { dropActivities: true } : {}),
               dropChronicle: dropHereChronicle,
               dropNpcs: dropHereNpcs,
+              dropBounties: dropHereBounties,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1406,6 +1433,8 @@ export function selfView(
       dropHereActivities = true;
     } else if (c.activitiesEffective && !dropHereFamiliarity && herePlaceObj && !herePlaceObj.hidden) {
       dropHereFamiliarity = true;
+    } else if (c.financeCreditEffective && !dropHereBounties && herePlaceObj) {
+      dropHereBounties = true;
     } else if (atNoticeBoard && noticesCap > 1) {
       // 预算紧张时先保留最近 1 条官方市政公告标题，极端紧预算下再降为 0
       noticesCap = 1;

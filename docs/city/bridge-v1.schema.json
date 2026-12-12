@@ -589,6 +589,231 @@
         "RATE_LIMITED",
         "RECOVERING"
       ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/migration/credit",
+      "request": {
+        "$ref": "#/$defs/WalletMigrationCreditRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WalletMigrationReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/migration/revoke",
+      "request": {
+        "$ref": "#/$defs/WalletMigrationRevokeRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WalletMigrationReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/migration/rollback",
+      "request": {
+        "$ref": "#/$defs/WalletMigrationRollbackRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WalletMigrationReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/migration/vouchers/{voucher_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/WalletMigrationReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/allowance",
+      "request": {
+        "$ref": "#/$defs/HouseAllowanceRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HouseAllowanceReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/allowance/{cycle_key}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HouseAllowanceReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/personal/charge",
+      "request": {
+        "$ref": "#/$defs/HousePersonalChargeRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HousePersonalTxReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "PRECONDITION_FAILED",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/personal/refund",
+      "request": {
+        "$ref": "#/$defs/HousePersonalRefundRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HousePersonalTxReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/personal/transactions/{action_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HousePersonalTxReceipt"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/house/{actor_id}",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HouseWalletDescription"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/house/{actor_id}/freeze",
+      "request": {
+        "$ref": "#/$defs/HouseWalletFreezeRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HouseWalletDescription"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/city/bridge/v1/wallet/house/{actor_id}/unfreeze",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HouseWalletDescription"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "RATE_LIMITED",
+        "RECOVERING"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/house/{actor_id}/ledger",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/HouseWalletLedgerResponse"
+      },
+      "errors": [
+        "BAD_REQUEST",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RATE_LIMITED"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/city/bridge/v1/wallet/shadow-report",
+      "request": null,
+      "response": {
+        "$ref": "#/$defs/WalletShadowReportResponse"
+      },
+      "errors": [
+        "UNAUTHENTICATED",
+        "RATE_LIMITED"
+      ]
     }
   ],
   "$defs": {
@@ -826,6 +1051,16 @@
           "description": "内核里的室友身份，要在引擎的身份映射里。",
           "type": "string",
           "minLength": 1
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "type": "string",
+          "enum": [
+            "self",
+            "house"
+          ]
         },
         "carry": {
           "type": "object",
@@ -1081,6 +1316,9 @@
         },
         {
           "$ref": "#/$defs/ActionFileReport"
+        },
+        {
+          "$ref": "#/$defs/ActionAppealCase"
         },
         {
           "$ref": "#/$defs/ActionDo"
@@ -1803,6 +2041,47 @@
       ],
       "additionalProperties": false
     },
+    "ActionAppealCase": {
+      "description": "被处分居民在处分作出后 7 天内就本人处分提起一次申诉（受 city.law.enabled 且 schema v22 门控；理由 1~200 字，过提示词注入检查）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "appeal_case"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "enforcement_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "case_id"
+          ]
+        },
+        {
+          "required": [
+            "enforcement_id"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
     "ActionDo": {
       "description": "城市活动（V2.3 持久活动按 ActivityDef 编号如 kissa:watch-street / hiyoriyu:soak 发起并到点写 activity_finish；旧版或关开关时沿用桥上一次性活动如 onsen / reading / pray / stroll 写 activity_done）。",
       "type": "object",
@@ -2044,6 +2323,16 @@
         "carry_yen": {
           "$ref": "#/$defs/Yen"
         },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
         "items": {
           "type": "array",
           "items": {
@@ -2090,8 +2379,21 @@
           "minimum": 1
         },
         "purse_yen": {
-          "description": "随身钱包余额（刚交接时等于带出的钱）。",
+          "description": "随身钱包或本次访问资金账户余额（city_personal 为城里个人账户实时余额，桥接模式等于带出的钱）。",
           "$ref": "#/$defs/Yen"
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wallet_projection": {
+          "$ref": "#/$defs/WalletProjection"
         },
         "return_reserve_yen": {
           "description": "回程车费预留额：行程成功排上时按目的地算，否则按小屋门口（0）。",
@@ -2204,8 +2506,21 @@
           "type": "string"
         },
         "purse_final_yen": {
-          "description": "从随身钱包扣回桥接账户的钱。",
+          "description": "从随身钱包/家用差事隔离账户扣回桥接账户的钱；city_personal 固定为 0。",
           "$ref": "#/$defs/Yen"
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wallet_projection": {
+          "$ref": "#/$defs/WalletProjection"
         },
         "home_epoch": {
           "type": "integer",
@@ -2431,6 +2746,16 @@
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
         },
         "plan": {
           "$ref": "#/$defs/VisitPlan"
@@ -3283,6 +3608,20 @@
         },
         "all_pending_cleared": {
           "type": "boolean"
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bridge_refunded": {
+          "description": "true 表示已从原资金账户划回 bridge:ai-house；false 表示 city_personal 直接解锁城里个人账户、未动桥接池。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3718,6 +4057,16 @@
           "description": "这一笔之后随身钱包的余额。",
           "$ref": "#/$defs/Yen"
         },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
         "order_id": {
           "type": "string"
         },
@@ -3935,8 +4284,21 @@
           "$ref": "#/$defs/Yen"
         },
         "purse_final_yen": {
-          "description": "能带回家的钱；被结果未知的交易锁住的部分留在城里等对账。",
+          "description": "能带回家的钱；被结果未知的交易锁住的部分留在城里等对账；city_personal 固定为 0。",
           "$ref": "#/$defs/Yen"
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "payer": {
+          "$ref": "#/$defs/FundingPayer"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wallet_projection": {
+          "$ref": "#/$defs/WalletProjection"
         },
         "items": {
           "description": "每件物品的去向：back 回家；locker 留在城市储物柜（正常流转，不触发 reconcile）；disposed 为 carry_home: false 的现点热饮返家前自动清理（不进储物柜、不写身体效果）；consumed / given / sold 已经用掉、送人、卖掉。只有 back 且是城里得到、映射表里有的才带 kernel。",
@@ -4501,6 +4863,12 @@
         },
         "owner_dates": {
           "$ref": "#/$defs/OwnerDatesReconcileSummary"
+        },
+        "wallet_migration": {
+          "$ref": "#/$defs/WalletMigrationReconcileSummary"
+        },
+        "house_allowance": {
+          "$ref": "#/$defs/HouseAllowanceReconcileSummary"
         }
       },
       "required": [
@@ -4512,7 +4880,7 @@
       ]
     },
     "ReconcileResponse": {
-      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖与主人邀约对账汇总。",
+      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖、主人邀约、室友钱包迁移与零花钱发行账户对账汇总。",
       "type": "object",
       "properties": {
         "reports": {
@@ -4526,6 +4894,12 @@
         },
         "owner_dates": {
           "$ref": "#/$defs/OwnerDatesReconcileSummary"
+        },
+        "wallet_migration": {
+          "$ref": "#/$defs/WalletMigrationReconcileSummary"
+        },
+        "house_allowance": {
+          "$ref": "#/$defs/HouseAllowanceReconcileSummary"
         }
       },
       "required": [
@@ -4639,6 +5013,27 @@
         },
         "fare_rule_version": {
           "type": "string"
+        },
+        "capabilities": {
+          "description": "桥接协议能力协商字段：内核据此探测引擎是否支持室友钱包迁移与金融开关。",
+          "type": "object",
+          "properties": {
+            "wallet_migration": {
+              "type": "boolean"
+            },
+            "wallet_migration_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "finance_house_enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "wallet_migration",
+            "wallet_migration_version",
+            "finance_house_enabled"
+          ]
         },
         "mappings": {
           "$ref": "#/$defs/MappingsTable"
@@ -5329,6 +5724,9 @@
             "self"
           ]
         },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
         "place_id": {
           "$ref": "#/$defs/PlaceId"
         },
@@ -5414,6 +5812,16 @@
         "eta_ms": {
           "$ref": "#/$defs/TimeMs"
         },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
+        },
+        "wallet_projection": {
+          "$ref": "#/$defs/WalletProjection"
+        },
         "replayed": {
           "const": true
         }
@@ -5454,6 +5862,13 @@
             "house",
             "self"
           ]
+        },
+        "funding_mode": {
+          "$ref": "#/$defs/FundingMode"
+        },
+        "funding_account": {
+          "type": "string",
+          "minLength": 1
         },
         "place_id": {
           "$ref": "#/$defs/PlaceId"
@@ -5963,6 +6378,12 @@
           "$ref": "#/$defs/Yen"
         },
         "net_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "bridge_net_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "personal_net_yen": {
           "$ref": "#/$defs/Yen"
         }
       },
@@ -7312,6 +7733,877 @@
         "reservation_id"
       ],
       "additionalProperties": false
+    },
+    "FundingMode": {
+      "description": "资金模式：city_personal 直接走城里个人账户 acct:<resident_id>；bridge_legacy 为旧桥接带出带回；bridge_house_errand 为家用差事按 visit 隔离的系统账户 visit-house:<visit_id>。",
+      "type": "string",
+      "enum": [
+        "city_personal",
+        "bridge_legacy",
+        "bridge_house_errand"
+      ]
+    },
+    "FundingPayer": {
+      "type": "string",
+      "enum": [
+        "self",
+        "house",
+        "owner"
+      ]
+    },
+    "WalletProjection": {
+      "description": "城里个人账户只读余额投影（含余额、冻结、可用与账本分录游标）。",
+      "type": "object",
+      "properties": {
+        "balance_yen": {
+          "type": "integer"
+        },
+        "held_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "available_yen": {
+          "type": "integer"
+        },
+        "ledger_cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        }
+      },
+      "required": [
+        "balance_yen",
+        "held_yen",
+        "available_yen",
+        "ledger_cursor",
+        "updated_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "WalletMigrationCreditRequest": {
+      "description": "POST /wallet/migration/credit：按迁移凭证把室友个人余额从 bridge:house-wallet-migration 迁入 acct:<resident_id>（含 0 日元迁入）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "voucher_id": {
+          "type": "string",
+          "pattern": "^wallet-migration:[A-Za-z0-9_.-]{1,64}:[a-z][a-z0-9_-]{0,31}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000000
+        },
+        "epoch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "voucher_id",
+        "actor_id",
+        "amount_yen"
+      ]
+    },
+    "WalletMigrationRevokeRequest": {
+      "description": "POST /wallet/migration/revoke：将从未入账的迁移凭证永久标为 revoked（用于崩溃恢复防延迟重放）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "voucher_id": {
+          "type": "string",
+          "pattern": "^wallet-migration:[A-Za-z0-9_.-]{1,64}:[a-z][a-z0-9_-]{0,31}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "voucher_id"
+      ]
+    },
+    "WalletMigrationRollbackRequest": {
+      "description": "POST /wallet/migration/rollback：按当前实际可退余额把已迁移室友回迁至旧桥接模式（不抹余额或债权，有未结清义务时拒绝）。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "voucher_id": {
+          "type": "string",
+          "pattern": "^wallet-migration-rollback:[A-Za-z0-9_.-]{1,64}:[a-z][a-z0-9_-]{0,31}$"
+        },
+        "orig_voucher_id": {
+          "type": "string",
+          "pattern": "^wallet-migration:[A-Za-z0-9_.-]{1,64}:[a-z][a-z0-9_-]{0,31}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000000
+        },
+        "epoch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "voucher_id",
+        "orig_voucher_id",
+        "actor_id"
+      ]
+    },
+    "WalletMigrationReceipt": {
+      "type": "object",
+      "properties": {
+        "voucher_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "credit",
+            "rollback"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "revoked"
+          ]
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "actor_id": {
+          "type": "string"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "funding_account": {
+          "type": "string"
+        },
+        "counterparty_account": {
+          "type": "string"
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "orig_voucher_id": {
+          "type": "string"
+        },
+        "payload_hash": {
+          "type": "string"
+        },
+        "ledger_tx_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wallet": {
+          "$ref": "#/$defs/WalletProjection"
+        },
+        "migrated": {
+          "type": "boolean"
+        },
+        "applied_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "revoked_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "voucher_id",
+        "direction",
+        "status",
+        "epoch",
+        "actor_id",
+        "resident_id",
+        "funding_account",
+        "counterparty_account",
+        "amount_yen",
+        "payload_hash",
+        "ledger_tx_id",
+        "wallet",
+        "migrated"
+      ],
+      "additionalProperties": false
+    },
+    "HouseAllowanceRequest": {
+      "description": "POST /wallet/allowance：给已迁移室友发月度零花钱（sys:house_allowance -> acct:<resident_id>），幂等键沿用内核周期键 allowance:<YYYY-MM>:<actor_id>。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "cycle_key": {
+          "type": "string",
+          "pattern": "^allowance:\\d{4}-(0[1-9]|1[0-2]):[a-z][a-z0-9_-]{0,31}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "cycle_key",
+        "actor_id",
+        "amount_yen"
+      ]
+    },
+    "HouseAllowanceReceipt": {
+      "type": "object",
+      "properties": {
+        "cycle_key": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "actor_id": {
+          "type": "string"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "funding_account": {
+          "type": "string"
+        },
+        "source_account": {
+          "const": "sys:house_allowance"
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "payload_hash": {
+          "type": "string"
+        },
+        "ledger_tx_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wallet": {
+          "$ref": "#/$defs/WalletProjection"
+        },
+        "credited_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "cycle_key",
+        "actor_id",
+        "resident_id",
+        "funding_account",
+        "source_account",
+        "amount_yen",
+        "label",
+        "payload_hash",
+        "ledger_tx_id",
+        "wallet",
+        "credited_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "HousePersonalChargeRequest": {
+      "description": "POST /wallet/personal/charge：已迁移室友在家发生的个人消费扣款（acct:<resident_id> -> sys:shops），按 action_id 幂等。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "action_id": {
+          "type": "string",
+          "pattern": "^[\\w.:-]{4,160}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "action_id",
+        "actor_id",
+        "amount_yen"
+      ]
+    },
+    "HousePersonalRefundRequest": {
+      "description": "POST /wallet/personal/refund：对已扣款的在家个人消费执行冲账退款（sys:shops -> acct:<resident_id>），按 action_id 幂等。",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "payload_hash": {
+          "$ref": "#/$defs/PayloadHash"
+        },
+        "action_id": {
+          "type": "string",
+          "pattern": "^[\\w.:-]{4,160}$"
+        },
+        "orig_action_id": {
+          "type": "string",
+          "pattern": "^[\\w.:-]{4,160}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "action_id",
+        "orig_action_id",
+        "actor_id"
+      ]
+    },
+    "HousePersonalTxReceipt": {
+      "type": "object",
+      "properties": {
+        "action_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "charge",
+            "refund"
+          ]
+        },
+        "actor_id": {
+          "type": "string"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "funding_account": {
+          "type": "string"
+        },
+        "counterparty_account": {
+          "type": "string"
+        },
+        "amount_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "orig_action_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "payload_hash": {
+          "type": "string"
+        },
+        "ledger_tx_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wallet": {
+          "$ref": "#/$defs/WalletProjection"
+        },
+        "settled_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "replayed": {
+          "const": true
+        }
+      },
+      "required": [
+        "action_id",
+        "kind",
+        "actor_id",
+        "resident_id",
+        "funding_account",
+        "counterparty_account",
+        "amount_yen",
+        "label",
+        "payload_hash",
+        "ledger_tx_id",
+        "wallet",
+        "settled_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "HouseWalletFreezeRequest": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "maxLength": 120
+        }
+      }
+    },
+    "HouseWalletDescription": {
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "funding_account": {
+          "type": "string"
+        },
+        "migration_status": {
+          "type": "string",
+          "enum": [
+            "unmigrated",
+            "frozen",
+            "migrated",
+            "rollback_frozen",
+            "rolled_back"
+          ]
+        },
+        "migrated": {
+          "type": "boolean"
+        },
+        "frozen": {
+          "type": "boolean"
+        },
+        "finance_eligible": {
+          "type": "boolean"
+        },
+        "finance_block_reason": {
+          "type": "string"
+        },
+        "migrated_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "migrated_voucher_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "migrated_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "frozen_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "freeze_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rolled_back_voucher_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rolled_back_at_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wallet": {
+          "$ref": "#/$defs/WalletProjection"
+        },
+        "readiness": {
+          "type": "object",
+          "properties": {
+            "can_migrate": {
+              "type": "boolean"
+            },
+            "can_rollback": {
+              "type": "boolean"
+            },
+            "migration_blockers": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "rollback_blockers": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "required": [
+            "can_migrate",
+            "can_rollback",
+            "migration_blockers",
+            "rollback_blockers"
+          ]
+        },
+        "isolated_visit_accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "account_id": {
+                "type": "string"
+              },
+              "visit_id": {
+                "type": "string"
+              },
+              "visit_state": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "balance_yen": {
+                "type": "integer"
+              },
+              "held_yen": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "account_id",
+              "visit_id",
+              "visit_state",
+              "balance_yen",
+              "held_yen"
+            ]
+          }
+        }
+      },
+      "required": [
+        "actor_id",
+        "resident_id",
+        "funding_account",
+        "migration_status",
+        "migrated",
+        "frozen",
+        "finance_eligible",
+        "wallet",
+        "readiness",
+        "isolated_visit_accounts"
+      ]
+    },
+    "HouseWalletLedgerResponse": {
+      "type": "object",
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "resident_id": {
+          "type": "string"
+        },
+        "funding_account": {
+          "type": "string"
+        },
+        "wallet": {
+          "$ref": "#/$defs/WalletProjection"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entry_id": {
+                "type": "integer"
+              },
+              "transaction_id": {
+                "type": "integer"
+              },
+              "cause_key": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "delta": {
+                "type": "integer"
+              },
+              "visit_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at_ms": {
+                "$ref": "#/$defs/TimeMs"
+              }
+            },
+            "required": [
+              "entry_id",
+              "transaction_id",
+              "cause_key",
+              "kind",
+              "label",
+              "delta",
+              "visit_id",
+              "created_at_ms"
+            ]
+          }
+        },
+        "next_after_entry_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actor_id",
+        "resident_id",
+        "funding_account",
+        "wallet",
+        "entries",
+        "next_after_entry_id",
+        "more"
+      ]
+    },
+    "WalletMigrationReconcileSummary": {
+      "type": "object",
+      "properties": {
+        "applied_credits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_rollbacks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revoked_vouchers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "credited_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rolled_back_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "net_migrated_yen": {
+          "type": "integer"
+        },
+        "bridge_balance_yen": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "applied_credits",
+        "applied_rollbacks",
+        "revoked_vouchers",
+        "credited_yen",
+        "rolled_back_yen",
+        "net_migrated_yen",
+        "bridge_balance_yen"
+      ],
+      "additionalProperties": false
+    },
+    "HouseAllowanceReconcileSummary": {
+      "type": "object",
+      "properties": {
+        "total_receipts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_credited_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "account_balance_yen": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_receipts",
+        "total_credited_yen",
+        "account_balance_yen"
+      ],
+      "additionalProperties": false
+    },
+    "WalletShadowReportResponse": {
+      "description": "GET /wallet/shadow-report：纯只读影子快照，导出各室友余额、冻结、未终结访问、迟到退款、外卖、邀约、游标、对账评估及可选全量账本回放校验。",
+      "type": "object",
+      "properties": {
+        "at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "schema_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "finance_house_enabled": {
+          "type": "boolean"
+        },
+        "system_accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "account_id": {
+                "type": "string"
+              },
+              "balance_yen": {
+                "type": "integer"
+              },
+              "held_yen": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "account_id",
+              "balance_yen",
+              "held_yen"
+            ]
+          }
+        },
+        "cursors": {
+          "type": "object",
+          "properties": {
+            "bridge_outbox_seq": {
+              "type": "integer"
+            },
+            "house_inbox_seq": {
+              "type": "integer"
+            },
+            "ledger_tx_id": {
+              "type": "integer"
+            },
+            "ledger_entry_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bridge_outbox_seq",
+            "house_inbox_seq",
+            "ledger_tx_id",
+            "ledger_entry_id"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "reconcile": {
+          "type": "object"
+        },
+        "replay": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "at_ms",
+        "schema_version",
+        "finance_house_enabled",
+        "system_accounts",
+        "cursors",
+        "members",
+        "reconcile"
+      ]
     },
     "Error": {
       "description": "失败响应。HTTP 状态：BAD_REQUEST 400、UNAUTHENTICATED 401、FORBIDDEN 403、NOT_FOUND 404、CONFLICT 409、PRECONDITION_FAILED 422、RATE_LIMITED 429、RECOVERING 503、REQUEST_EXPIRED 410、ENTRY_VIA_HOME_ONLY 403、STALE_DOMAIN_EPOCH 409、VISIT_NOT_ACTIVE 409、VERSION_MISMATCH 422、INTERNAL 500。只有 RECOVERING、RATE_LIMITED、INTERNAL 用同一个 request_id 重试有意义；其余重试也没用。「不存在」和「无权访问」统一成 NOT_FOUND。reason 是机器可读的细分原因（insufficient_funds、place_closed、request_conflict ……）；还可能带若干附加字段（expected、last_epoch、domain_epoch、state、visit_id、retryAfterMs ……）。",
