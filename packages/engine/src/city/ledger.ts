@@ -14,6 +14,11 @@ import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import type { CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
+import {
+  assertCrossResidentTransfer,
+  estimateHeldItemsOriginalValue,
+  estimateLockerDepositOriginalValue,
+} from './transfer-guard.js';
 
 /** 外部 bot 首次进城的发放来源 */
 export const MINT = 'sys:mint';
@@ -1021,10 +1026,33 @@ export function createLockerDeposit(
   // 代取寄存每次锁定单行 item_id（instance=1 原地入柜；instance=0 拆分专用寄存行）
   const plainRows = candidates.filter((i) => i.instance === 0);
   const plainTotal = plainRows.reduce((n, i) => n + i.quantity, 0);
-  let lockedItemId: string;
-  if (what.itemId && candidates[0]!.instance === 1) {
-    const exact = candidates[0]!;
+  const useExactInstance = Boolean(what.itemId && candidates[0]!.instance === 1);
+  if (useExactInstance) {
     if (qty !== 1) throw cityBadRequest('具名实例物品一次只能寄存 1 件。', 'bad_quantity');
+  } else if (plainTotal < qty) {
+    if (qty !== 1) throw cityBadRequest('具名实例物品一次只能寄存 1 件。', 'bad_quantity');
+    if (!candidates.find((i) => i.instance === 1)) {
+      throw cityPrecondition('你身上没有这么多可寄存的物品。', 'not_enough_items');
+    }
+  }
+
+  // 跨居民代取或匿名凭条建单在写入前统一走防刷检查（与 preflightStationStoreLocker 同顺序，防绕过）
+  if ((opts.recipientId && opts.recipientId !== senderId) || (opts.issueVoucher === true && !opts.recipientId)) {
+    const sender = c.resident(senderId);
+    const target = opts.recipientId ? (c.resident(opts.recipientId) ?? null) : null;
+    if (sender) {
+      assertCrossResidentTransfer(c, {
+        from: sender,
+        to: target,
+        valueYen: estimateHeldItemsOriginalValue(c, senderId, what, qty),
+        at,
+      });
+    }
+  }
+
+  let lockedItemId: string;
+  if (useExactInstance) {
+    const exact = candidates[0]!;
     lockedItemId = exact.item_id;
     c.db.run("UPDATE items SET state = 'locker', visit_id = ?, updated_at = ? WHERE item_id = ?", opts.visitId, at, lockedItemId);
     logItem(c, exact, opts.visitId, 1, 'stored', opts.recipientId ? { counterparty: opts.recipientId } : {});
@@ -1049,9 +1077,7 @@ export function createLockerDeposit(
     );
     logItem(c, { item_id: lockedItemId, owner_id: senderId, type: targetType, origin_ref: null }, opts.visitId, qty, 'stored', opts.recipientId ? { counterparty: opts.recipientId } : {});
   } else {
-    if (qty !== 1) throw cityBadRequest('具名实例物品一次只能寄存 1 件。', 'bad_quantity');
-    const inst = candidates.find((i) => i.instance === 1);
-    if (!inst) throw cityPrecondition('你身上没有这么多可寄存的物品。', 'not_enough_items');
+    const inst = candidates.find((i) => i.instance === 1)!;
     lockedItemId = inst.item_id;
     c.db.run("UPDATE items SET state = 'locker', visit_id = ?, updated_at = ? WHERE item_id = ?", opts.visitId, at, lockedItemId);
     logItem(c, inst, opts.visitId, 1, 'stored', opts.recipientId ? { counterparty: opts.recipientId } : {});
@@ -1118,6 +1144,21 @@ export function claimLockerDeposit(
   const item = c.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ?', deposit.item_id);
   if (!item || item.state !== 'locker' || item.quantity < claimQty) {
     throw cityPrecondition('储物柜里的物品状态异常。', 'not_enough_items');
+  }
+
+  // 跨居民代取与匿名凭条领取在写入前统一走防刷检查（LC-S4：防经由匿名凭条绕过同账号/禁转真人/限额）
+  if (deposit.sender_id !== claimantId) {
+    const sender = c.resident(deposit.sender_id);
+    const claimant = c.resident(claimantId);
+    if (sender && claimant) {
+      assertCrossResidentTransfer(c, {
+        from: sender,
+        to: claimant,
+        valueYen: estimateLockerDepositOriginalValue(c, deposit),
+        excludeDepositId: deposit.deposit_id,
+        at,
+      });
+    }
   }
 
   c.cancelJob(`locker:${deposit.deposit_id}`);

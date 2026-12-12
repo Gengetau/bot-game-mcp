@@ -96,6 +96,10 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '对方此刻不在这个地点，请先看视图里 here.people 列出的在场居民编号。', example: docExample('give') };
     case 'new_resident_transfer_lock':
       return { fix: '进城未满 24 小时不能向其他居民转出原价 ≥ ¥1,000 的物品或现金，请等到解锁时刻（until_ms）后再试；期间可照常赠送低于 ¥1,000 的小物品。' };
+    case 'transfer_to_human_forbidden':
+      return { fix: '不能向主人代理居民转钱或转送物品；约会相关费用由约会流程自动结算。' };
+    case 'same_account_transfer_daily_limit':
+      return { fix: '同一主人账号名下 bot 之间今日流转折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
     case 'transfer_out_daily_limit':
       return { fix: '今日对其他居民的转出折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
     case 'transfer_in_daily_limit':

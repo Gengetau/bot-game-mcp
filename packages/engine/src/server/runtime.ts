@@ -87,6 +87,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         finance: config.city.finance,
         notices: config.city.notices,
         invites: { enabled: config.city.invites.enabled },
+        transferGuard: config.city.transferGuard,
         law: config.city.law,
         house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),
         log,

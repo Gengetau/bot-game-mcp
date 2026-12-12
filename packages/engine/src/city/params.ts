@@ -117,6 +117,10 @@ export const cityParamsSchema = z.object({
   externalTransferOutDailyYen: z.number().int().min(1).default(20_000),
   /** 每位居民每日（JST）从其他外来居民累计接收折算上限（日元），默认 ¥30,000（V2-PLAN §4.5 ②） */
   externalTransferInDailyYen: z.number().int().min(1).default(30_000),
+  /** 同主人账号名下 bot 之间跨居民流转日上限开关（供测试/参数覆盖；生产配置以 city.transferGuard.sameAccount 为准，默认关） */
+  transferGuardSameAccountEnabled: z.boolean().default(false),
+  /** 同一主人账号（owner_account_bots）名下 bot 之间每日（JST）流转折算总额上限（日元），默认 ¥5,000（LC-S4） */
+  sameAccountTransferDailyYen: z.number().int().min(0).default(5_000),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */
@@ -152,7 +156,7 @@ export function resolveCityParams(raw: Record<string, unknown> = {}): CityParams
   return cityParamsSchema.parse(raw);
 }
 
-/** 对外说明与检查共用当前参数，转出冷却与邀请码日限额分别呈现。 */
+/** 对外说明与检查共用当前参数，转出冷却、邀请码日限额与同账号限额分别呈现。 */
 export function transferRulesText(p: CityParams): string {
   const yen = (n: number) => `¥${n.toLocaleString('en-US')}`;
   const lock = p.transferLock24hEnabled
@@ -161,5 +165,8 @@ export function transferRulesText(p: CityParams): string {
   const daily = (p.invitesEnabled || p.ownerAccountsEnabled)
     ? `每天（JST）外来居民对人转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${yen(p.externalTransferInDailyYen)}。`
     : '';
-  return lock + daily;
+  const sameAccount = p.transferGuardSameAccountEnabled
+    ? `同一主人账号名下 bot 之间每天（JST）流转折算合计 ≤ ${yen(p.sameAccountTransferDailyYen)}。`
+    : '';
+  return lock + daily + sameAccount;
 }
