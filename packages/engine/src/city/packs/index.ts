@@ -56,5 +56,11 @@ export function validateContentPack(pack: CityContentPack): string[] {
       problems.push(`内容包 ${pack.packId} 公共空间场所 ${p.id} 不得直接挂虚构商业商品`);
     }
   }
+  const npcIds = new Set<string>();
+  for (const npc of pack.npcs ?? []) {
+    if (!/^npc:[a-z0-9-]+$/.test(npc.id) || npcIds.has(npc.id)) problems.push(`内容包 ${pack.packId} NPC 编号非法或重复：${npc.id}`);
+    npcIds.add(npc.id);
+    if (new Set(Object.values(npc.lines).flat()).size < 40) problems.push(`NPC ${npc.id} 固定台词少于 40 句`);
+  }
   return problems;
 }

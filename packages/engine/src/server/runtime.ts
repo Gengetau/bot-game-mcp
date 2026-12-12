@@ -82,6 +82,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         wave1: config.city.wave1,
         ownerPage: config.city.ownerPage,
         ownerAccounts: config.city.ownerAccounts,
+        npc: config.city.npc,
         wardrobe: config.city.wardrobe,
         chronicle: config.city.chronicle,
         finance: config.city.finance,

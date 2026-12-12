@@ -241,7 +241,7 @@ function assertWalletMigrationReady(c: CityService): void {
   }
 }
 
-/** 是否存在 v22 资金表（兼容降级至 v21 但保留资金表的只读检查）。 */
+/** 是否存在 v23 资金表（兼容降级至 v22 但保留资金表的只读检查）。 */
 export function hasWalletMigrationTables(c: CityService): boolean {
   return (
     c.db.scalar(

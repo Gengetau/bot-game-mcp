@@ -1472,13 +1472,32 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
   `,
-  // v22（室友个人钱包迁移）：
+  // v22（活城 N1）：只保留居民与 NPC 的数量、时刻及白名单标签。
+  `
+  CREATE TABLE IF NOT EXISTS npc_memory_slots (
+    npc_id TEXT NOT NULL CHECK (npc_id LIKE 'npc:%'),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_count INTEGER NOT NULL CHECK (visit_count >= 0),
+    familiarity_tier INTEGER NOT NULL CHECK (familiarity_tier BETWEEN 0 AND 3),
+    tier_upgraded_at INTEGER NOT NULL,
+    fav_item_id TEXT CHECK (fav_item_id IN ('paperback','coffee')),
+    last_topic_tag TEXT NOT NULL CHECK (last_topic_tag IN ('greet','weather','book','drink','table','event','station','chronicle')),
+    last_seen_at INTEGER NOT NULL,
+    round_count INTEGER NOT NULL CHECK (round_count BETWEEN 1 AND 3),
+    cooldown_until INTEGER NOT NULL,
+    day_key INTEGER NOT NULL,
+    daily_rounds INTEGER NOT NULL CHECK (daily_rounds >= 1),
+    PRIMARY KEY (npc_id, resident_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
+  `,
+  // v23（室友个人钱包迁移）：
   //  - funding_bindings：访问 / 订单 / 外卖 / 邀约 / 主人礼物创建时固化资金模式、付款人与资金账户，创建后不可修改；
   //  - house_wallet_states：每户室友钱包迁移与冻结状态；
   //  - wallet_migration_vouchers：迁移入账、撤销与回迁的永久幂等凭证回执；
   //  - house_allowance_receipts：已迁室友月度零花钱入账的永久幂等回执；
   //  - house_personal_tx_receipts：已迁室友住家场景个人消费与冲账的永久幂等回执。
-  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v21 保留全部资金表不删，重升 v22 无损衔接。
+  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v22 保留全部资金表不删，重升 v23 无损衔接。
   `
   CREATE TABLE IF NOT EXISTS funding_bindings (
     entity_kind TEXT NOT NULL CHECK (entity_kind IN ('visit', 'order', 'takeout_order', 'reservation', 'owner_gift')),
@@ -1560,7 +1579,7 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS house_personal_tx_receipts_actor ON house_personal_tx_receipts(actor_id, created_at);
 
-  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v22 绑定，支持降级回 v21 后无损重升）
+  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v23 绑定，支持降级回 v22 后无损重升）
   INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
   SELECT
     'visit',
