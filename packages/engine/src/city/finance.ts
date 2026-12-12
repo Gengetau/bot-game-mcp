@@ -3,6 +3,7 @@ import { CityError, cityPrecondition } from './errors.js';
 import { accountBalance, BANK_VAULT, CIVIC_FUND, CIVIC_ESCROW, ledger, purseOf } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 import { spendable } from './trips.js';
+import { checkHouseFinanceEligibility } from './wallet-migration.js';
 
 export const BANK_TERMINALS = new Set(['hiyorizaka:station', 'ryokogai:station', 'kumominato:station']);
 const DAY = 86_400_000;
@@ -35,12 +36,19 @@ function term(c: CityService, resident: string, id: number): Deposit | undefined
   return c.db.get<Deposit>("SELECT * FROM bank_deposits WHERE id=? AND resident_id=? AND kind='term7' AND status='open'", id, resident);
 }
 
-/** 复用室友返程预留 / 挂起资金规则；预检与执行都不允许在站外办理。 */
+/** 复用室友返程预留 / 挂起资金与单户钱包迁移资格规则；预检与执行都不允许在站外或未授权状态办理。 */
 export function checkFinance(
-  c: CityService, who: CityResident, type: FinanceAction, raw?: FinanceInput,
+  c: CityService, who: CityResident, type: FinanceAction, raw?: FinanceInput, visitId?: string | null,
 ): Issue | null {
   if (!c.financeEffective) return issue('unknown_action', '晴空金库未开放。', 'BAD_REQUEST');
-  if (who.origin === 'house' && !c.financeHouseEnabled) return issue('house_finance_disabled', '室友钱包迁移后开放。');
+  if (who.origin === 'house') {
+    const elig = checkHouseFinanceEligibility(c, who, visitId);
+    if (!elig.eligible) {
+      // 全局室友金融总开关关闭时沿用主干既有错误码 house_finance_disabled，单户未迁/冻结/家用差事原因原样透传
+      const reason = elig.reason === 'finance_house_disabled' ? 'house_finance_disabled' : elig.reason;
+      return issue(reason, elig.message);
+    }
+  }
   if (who.trip_id || !who.place_id || !BANK_TERMINALS.has(who.place_id)) {
     return issue('bank_terminal_required', '请到日和坂站、棱光街站或云港站的晴空金库终端办理。');
   }
@@ -127,9 +135,9 @@ function settleBatch(c: CityService, due: number): void {
 }
 
 export function performFinance(c: CityService, who: CityResident, type: FinanceAction, raw: FinanceInput, at: number, visitId: string | null) {
-  const gate = checkFinance(c, who, type);
+  const gate = checkFinance(c, who, type, undefined, visitId);
   if (gate) throw new CityError(gate.code, gate.say, gate.reason);
-  const invalid = checkFinance(c, who, type, raw);
+  const invalid = checkFinance(c, who, type, raw, visitId);
   if (invalid) throw new CityError(invalid.code, invalid.say, invalid.reason);
   const acct = purseOf(who.resident_id);
   const amount = yen(raw.amount);

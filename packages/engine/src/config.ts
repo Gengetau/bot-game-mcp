@@ -554,7 +554,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_NOTICES !== undefined ||
-    env.BOTGAME_CITY_LAW !== undefined
+    env.BOTGAME_CITY_LAW !== undefined ||
+    env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -716,6 +717,13 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.law = {
         ...(raw.city.law ?? {}),
         enabled: env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
+      raw.city.finance = {
+        ...(raw.city.finance ?? {}),
+        houseEnabled:
+          env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' || env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true',
       };
     }
   }

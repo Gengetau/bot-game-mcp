@@ -1532,8 +1532,8 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     };
 
     const t1 = makeCity({ dbPath: file, at: jst('2026-11-17', 17, 45), ownerDates: { enabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(22);
-    expect(t1.c.db.userVersion()).toBe(22);
+    expect(CITY_SCHEMA_VERSION).toBe(23);
+    expect(t1.c.db.userVersion()).toBe(23);
 
     const owner = setupOwner(t1, { topupYen: 80_000, tag: 'dg' });
     const startAt = jst('2026-11-17', 18, 0);
@@ -1607,7 +1607,8 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     raw4.prepare('UPDATE residents SET place_id = NULL WHERE resident_id = ?').run(claireRow.resident_id);
     raw4.close();
 
-    // 先由 v18 栈顶降级至 v17、v16、v15、v14、v13、v12、v11、v10、v9，再验证 v9 -> v8 正式放行
+    // 先由 v23 栈顶降级至 v9，再验证 v9 -> v8 正式放行
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '21']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '20']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '19']);
@@ -1681,9 +1682,9 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     expect(v8Db.scalar('SELECT COUNT(*) FROM owner_links')).toBe(2);
     v8Db.close();
 
-    // 重升回最新版（v15）：历史钱包余额与账目原样保留且对账通过
+    // 重升回最新版（v19）：历史钱包余额与账目原样保留且对账通过
     const t4 = makeCity({ dbPath: file, at: jst('2026-11-17', 18, 10), ownerDates: { enabled: true } });
-    expect(t4.c.db.userVersion()).toBe(22);
+    expect(t4.c.db.userVersion()).toBe(23);
     expect(getOwnerWallet(t4.c, owner.owner_id).balance_yen).toBe(80_000 - 2500);
     expect(runReconcile(t4.c, 'reupgrade-v9').ok).toBe(true);
     t4.c.close();
