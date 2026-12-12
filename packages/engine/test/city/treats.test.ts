@@ -485,11 +485,11 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
   });
 
   it('Schema v27 降级 --to 26：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(28);
+    expect(CITY_SCHEMA_VERSION).toBe(29);
     const dir = makeTmpDir('treats-downgrade-');
     const dbPath = join(dir, 'city.db');
-    const downgrade = (extra: string[]) =>
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '26', ...extra], {
+    const downgrade = (to: string, extra: string[] = []) =>
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', to, ...extra], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -498,13 +498,14 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       const a = botAtKissa(t, '降级甲');
       const b = botAtKissa(t, '降级乙');
       a.act({ type: 'leave_treat', sku: 'coffee' });
-      // v28 必须先逐级回到 v27，再检验 v27 的待用饮品门禁。
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27']);
-      expect(() => downgrade(['--dry-run'])).toThrow(/未领取待用饮品|sys:treats/);
+      // 先从 v29 栈顶逐级降到 v27，再校验 v27 -> v26 门禁
+      expect(JSON.parse(downgrade('28'))).toMatchObject({ from_version: 29, to_version: 28, micro_history_preserved: true });
+      expect(JSON.parse(downgrade('27'))).toMatchObject({ from_version: 28, to_version: 27, region_history_preserved: true });
+      expect(() => downgrade('26', ['--dry-run'])).toThrow(/未领取待用饮品|sys:treats/);
       b.act({ type: 'claim_treat' });
       t.c.close();
 
-      expect(JSON.parse(downgrade([]))).toMatchObject({
+      expect(JSON.parse(downgrade('26'))).toMatchObject({
         from_version: 27,
         to_version: 26,
         treats_history_preserved: true,
@@ -512,7 +513,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
 
       const re = makeTreats({ dbPath, seed: 'treats-reupgrade' });
       try {
-        expect(re.c.db.userVersion()).toBe(28);
+        expect(re.c.db.userVersion()).toBe(29);
         expect(re.c.db.scalar('SELECT COUNT(*) FROM suspended_treats')).toBe(1);
         expect(runReconcile(re.c, 'treats_rollback_reupgrade').ok).toBe(true);
       } finally {

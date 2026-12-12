@@ -80,7 +80,7 @@ async function genTools(): Promise<void> {
   const manager = new GameManager({ registry });
   const auth = new Authenticator({ mode: 'open', adminKeys: [], agents: [] }, manager);
   // 晴空都的工具只在开了城市时注册；文档里一并列出，所以这里开一个内存里的城市
-  const city = createCity({ dbPath: ':memory:', fetchWeather: null, chronicle: { enabled: true }, finance: { enabled: true }, civic: { enabled: true }, treats: { enabled: true } });
+  const city = createCity({ dbPath: ':memory:', fetchWeather: null, chronicle: { enabled: true }, finance: { enabled: true }, civic: { enabled: true }, treats: { enabled: true }, microEvents: true });
   const deps = {
     manager,
     auth,

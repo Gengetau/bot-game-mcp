@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 28：仅 v29 -> v28（个人微事件回退；仅无待选彩蛋时允许，保留历史表，清理残留 micro_expire 作业）。
  *  - --to 27：仅 v28 -> v27（区域活动结清后回退，保留历史）。
  *  - --to 26：仅 v27 -> v26（喫茶「灯」待用饮品回退；仅无未领取待用饮品且 sys:treats 托管余额清零时允许，保留历史表）。
  *  - --to 25：仅 v26 -> v25（周转贷与悬赏托管回退；仅无未结清贷款、未结清悬赏且托管户归零时允许，保留历史表）。
@@ -98,6 +99,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [28, 29],
   [27, 28],
   [26, 27],
   [25, 26],
@@ -217,7 +219,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -300,6 +302,27 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v29 -> v28 回退：存在待选微事件时拒绝降级；历史表与状态原样保留供无损重升，清理残留 micro_expire 作业。 */
+function inspectV29ToV28Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 29) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('resident_micro_events', 'resident_micro_state')").get()?.n ?? 0,
+  );
+  if (tables !== 2) throw new Error('v29 个人微事件表缺失，拒绝降级。');
+  if (db.prepare("SELECT 1 FROM resident_micro_events WHERE status = 'pending' LIMIT 1").get()) {
+    throw new Error('存在待选个人微事件，请关闭微事件开关并等待待选彩蛋结算后再降级。');
+  }
+  const total = Number(db.prepare('SELECT count(*) AS n FROM resident_micro_events').get()?.n ?? 0);
+  return { micro_history_preserved: true, micro_events_total: total };
+}
+
+function executeV29ToV28Downgrade(db) {
+  const gate = inspectV29ToV28Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind = 'micro_expire'; PRAGMA user_version = 28;");
+  return gate;
 }
 
 /** v28 -> v27 只在活动和待付款项均结清后允许；已结历史全保留。 */
@@ -2119,10 +2142,12 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 27
-        ? inspectV28ToV27Gates(db)
-        : args.to === 26
-        ? inspectV27ToV26Gates(db)
+      args.to === 28
+        ? inspectV29ToV28Gates(db)
+        : args.to === 27
+          ? inspectV28ToV27Gates(db)
+          : args.to === 26
+            ? inspectV27ToV26Gates(db)
         : args.to === 25
           ? inspectV26ToV25Gates(db)
           : args.to === 24
@@ -2177,7 +2202,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 27) {
+      if (args.to === 28) {
+        extraOut = executeV29ToV28Downgrade(db);
+      } else if (args.to === 27) {
         extraOut = inspectV28ToV27Gates(db);
         db.exec("UPDATE scheduled_jobs SET status='cancelled' WHERE kind IN ('dyn_tick','dyn_phase') AND status='pending'");
         db.exec('PRAGMA user_version = 27');

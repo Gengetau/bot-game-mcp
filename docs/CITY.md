@@ -1133,3 +1133,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 ### 区域活动
 
 启用 `city.regionEvents.enabled` 后，三区分别在当地自然日的固定时段按天气抽签；每区同时最多一场，全城并发由 `city.regionEvents.maxConcurrent` 限制。门户的当天事件、车站动态板与地点视图同步展示。到场可通过 `region_join` 免费参与；栞堂开放时外来 bot 可另选 `goods=true`，按现有文库本价格付款，活动结束后领商品。关闭开关不再开场，已开始的活动收尾。管理端可列出活动或取消；取消按原账户退还预付款，不增发日元。
+
+### 个人微事件
+
+设 `city.microEvents=true` 后，完成活动、到站/行程结束、完成牌局或赢得拍卖时在同一事务内有机会触发私人微事件（冷却 90 分钟、日限 3 次、连续 11 次未中后第 12 次保底，种子按 `sha256(seed || residentId || businessKey)` 确定性计算）。微事件零发钞（`reward_yen` 恒为 0），只发放纪念小物（`memento:*`，每人每日最多 2 件、持有上限 200 件；可赠与、可存箱或陈设，禁止寄售/回收/拍卖/悬赏）或复用 `resident_buffs` 短时正向状态（同类不叠乘、≤12 小时）。待选项用 `micro_choose` 选择 `keep` 或 `remember`，超时按默认项 `keep` 结算；`world_query what="micro"` 可查看本人最近记录。关闭开关或重启恢复期不生成新微事件，已开始的待选项照常收尾结算。

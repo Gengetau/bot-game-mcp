@@ -390,6 +390,11 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'pressed_flower', name: '押花', kind: 'thing' },
   { type: 'sea_glass', name: '海玻璃', kind: 'thing' },
   { type: 'bookmark_leaf', name: '干叶书签', kind: 'thing' },
+  // ── LC-E1：个人微事件纪念小物（无价、可赠与、可存箱或陈设，禁寄售/回收/拍卖/悬赏） ──
+  { type: 'memento:city-ticket', name: '晴空纪念票根', kind: 'thing' },
+  { type: 'memento:station-stub', name: '站台旧车票', kind: 'thing' },
+  { type: 'memento:tea-coaster', name: '茶屋纸杯垫', kind: 'thing' },
+  { type: 'memento:auction-tag', name: '落槌编号签', kind: 'thing' },
 ];
 
 export const GIFT_ITEM_TYPES = [
@@ -413,6 +418,8 @@ export const itemType = (type: string): ItemType | undefined => ITEM_BY_TYPE.get
 export const itemName = (type: string): string => ITEM_BY_TYPE.get(type)?.name ?? type;
 export const isCarryHome = (type: string): boolean => ITEM_BY_TYPE.get(type)?.carry_home !== false;
 export const isStorable = (type: string): boolean => isCarryHome(type);
+/** 纪念小物统一以 memento: 前缀识别，禁寄售/回收/拍卖/悬赏，单人持有上限 200 件。 */
+export const isMementoType = (type: string): boolean => type.startsWith('memento:');
 
 export interface Good {
   sku: string;

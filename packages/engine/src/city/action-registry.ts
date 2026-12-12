@@ -74,6 +74,7 @@ import {
   itemName,
   itemType,
   isExitVisible,
+  isMementoType,
   isStorable,
   place,
   placeHasAnyCapability,
@@ -129,6 +130,7 @@ import {
   type SetDoorplateInput,
 } from './housing-door.js';
 import {
+  MEMENTO_MAX_HELD,
   SHOPS,
   activeLockerDepositsForRecipient,
   addPlain,
@@ -144,6 +146,7 @@ import {
   holdAccount,
   ledger,
   lockerItems,
+  mementoQuantity,
   purseOf,
   sanitizeItemMeta,
   storeToLocker,
@@ -157,6 +160,7 @@ import {
   type LockerDepositRow,
 } from './ledger.js';
 import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
+import { checkMicroChoice, chooseMicro, hasPendingMicro, pendingMicroOf } from './micro-events.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
@@ -293,6 +297,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'micro_choose',
   'talk_npc',
   'unpack_bundle',
   'wear_outfit',
@@ -371,6 +376,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
+    if (x === 'micro_choose' && !c.microEffective) return false;
     if (
       house &&
       (x === 'update_profile' ||
@@ -910,6 +916,9 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
       return [blocker('not_enough_items', '储物柜里的物品状态异常。')];
     }
     if (deposit.sender_id !== who.resident_id) {
+      if (isMementoType(item.type) && mementoQuantity(c.city, who.resident_id) + deposit.quantity > MEMENTO_MAX_HELD) {
+        return [blocker('memento_limit', `纪念小物持有上限为 ${MEMENTO_MAX_HELD} 件，已满。`)];
+      }
       const sender = c.city.resident(deposit.sender_id);
       if (sender) {
         const valueYen = estimateLockerDepositOriginalValue(c.city, deposit);
@@ -1546,6 +1555,9 @@ const giveDef: ActionDef<GiveInput> = {
       }
       left -= Math.min(left, row.quantity);
     }
+    if (isMementoType(resolved.type) && mementoQuantity(c.city, to.resident_id) + qtyRes.qty > MEMENTO_MAX_HELD) {
+      return [blocker('memento_limit', `纪念小物持有上限为 ${MEMENTO_MAX_HELD} 件，已满。`)];
+    }
     // 统一走跨居民价值流转检查（V2-PLAN §4.5 ①②：24 小时锁与 JST 日限额；开关关时自动放行，室友不受影响）
     const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, resolved.what, qtyRes.qty);
     const guardIssue = checkCrossResidentTransfer(c.city, { from: who, to, valueYen, at: c.at });
@@ -1834,6 +1846,7 @@ const driftBookDef: ActionDef<DriftBookInput> = {
         ? held.find((i) => i.item_id === sel.what.itemId)
         : held.find((i) => i.type === (sel.what.type ?? ''));
       if (!row) return [blocker('not_enough_items', '你身上没有这本书。')];
+      if (isMementoType(row.type)) return [blocker('memento_not_marketable', '纪念小物不能寄售或放入漂流角。')];
       if (row.type !== 'paperback') return [blocker('not_driftable', '只有文库本可以放上古书二手架或漂流角。')];
       if (row.instance !== 1) return [blocker('not_annotated', '需要先读过或写过批注（instance = 1）的文库本才能漂流或卖入二手架。')];
       if (row.origin_ref !== null) return [blocker('carried_from_home', '从家里带出来的物品不能放入漂流角。')];
@@ -3710,6 +3723,31 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
+const microChooseDef: ActionDef<{ event_id: unknown; choice: unknown }> = {
+  type: 'micro_choose',
+  audience: 'both',
+  enabled: (c) => c.microEffective,
+  doc: docFor('micro_choose', {
+    summary: '对本人待选彩蛋选择 keep（收下纪念小物）或 remember（获得正向小状态），超时按 keep 结算，无日元奖励。',
+    example: { type: 'micro_choose', event_id: 'micro_…', choice: 'keep' },
+  }),
+  input: {
+    parse(raw) {
+      return { event_id: raw.event_id, choice: raw.choice };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkMicroChoice(c.city, who.resident_id, input);
+    return issue ? [blocker(issue.reason, issue.say, { code: issue.code })] : [];
+  },
+  candidates(c, who) {
+    return pendingMicroOf(c.city, who.resident_id).map((p) => ({ event_id: p.event_id, choice: 'keep' }));
+  },
+  execute(c, who, input) {
+    return chooseMicro(c.city, who.resident_id, input.event_id, input.choice);
+  },
+};
+
 const regionJoinDef: ActionDef<{ event_id: unknown; goods: unknown }> = {
   type: 'region_join',
   enabled: (c) => c.regionEventsEffective,
@@ -3745,6 +3783,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  microChooseDef,
   talkNpcDef,
   unpackBundleDef,
   wearOutfitDef,
@@ -3884,6 +3923,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  micro_choose: '选择彩蛋',
   region_join: '参加区域活动',
   appeal_case: '提起申诉',
   propose_civic: '发起议事提案',
@@ -4218,6 +4258,17 @@ export function evaluateViewCapabilities(
         }
       }
     }
+    // 在途允许结算本人待选微事件（不依赖地点）
+    if (c.microEffective) {
+      const pending = pendingMicroOf(c, who.resident_id)[0];
+      if (pending) {
+        options.push({
+          type: 'micro_choose',
+          summary: viewSummaryFor(microChooseDef),
+          example: { type: 'micro_choose', event_id: pending.event_id, choice: 'keep' },
+        });
+      }
+    }
     // 室友 returning 期间 visitAct 放行 say（以及活动开关开启后的只读与吃喝），用 say 触发 in_transit 以保持原因码严格一致
     const probeDef = visit?.state === 'returning' ? sayDef : travelDef;
     const probeExample =
@@ -4331,6 +4382,7 @@ export function evaluateViewCapabilities(
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
   if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at, who).length > 0) actionNames.push('talk_npc');
+  if (c.microEffective && hasPendingMicro(c, who.resident_id)) actionNames.push('micro_choose');
   if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {

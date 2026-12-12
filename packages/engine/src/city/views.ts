@@ -15,6 +15,7 @@ import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js';
 import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
 import { yesterdayChronicle } from './chronicle.js';
+import { hasPendingMicro, microHistory } from './micro-events.js';
 import { regionHere, regionStationBoard } from './region-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -1180,6 +1181,9 @@ export function selfView(
         npcPresenceAt(c, r.place_id, now, r).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {
       actions.push('talk_npc');
     }
+    if (c.microEffective && inCity && hasPendingMicro(c, r.resident_id) && !residentActionRestriction(c, r, { type: 'micro_choose' })) {
+      actions.push('micro_choose');
+    }
   }
   const control =
     r.origin === 'house'
@@ -1206,6 +1210,9 @@ export function selfView(
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
+  const micro = microHistory(c, r.resident_id, 1)[0];
+  let microWithBody = true;
+  let showMicro = true;
   const eventHere = herePlaceObj ? regionHere(c, herePlaceObj.id, now, r.origin) : undefined;
   const hasRegionBoard = herePlaceObj?.type === 'station' && Boolean(regionStationBoard(c, herePlaceObj.area, now));
   let regionWithAct = true;
@@ -1302,6 +1309,7 @@ export function selfView(
       ...(runningAct ? { activity: runningAct } : {}),
       ...(buffs.length && showRegionBuffs ? { buffs } : {}),
       ...(eventHere && showRegion ? { event_here: regionWithAct ? eventHere : { ...eventHere, act: undefined, price_yen: undefined } } : {}),
+      ...(micro && showMicro ? { micro: microWithBody ? micro : { ...micro, body: undefined } } : {}),
       ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
@@ -1536,8 +1544,12 @@ export function selfView(
       showRegionBuffs = false;
     } else if (eventHere?.act && regionWithAct) {
       regionWithAct = false;
+    } else if (micro && microWithBody) {
+      microWithBody = false;
     } else if ((eventHere || hasRegionBoard) && showRegion) {
       showRegion = false;
+    } else if (micro && showMicro) {
+      showMicro = false;
     } else if (atNoticeBoard && noticesCap > 0) {
       noticesCap = 0;
     } else if ((depositCap ?? Math.max(lockerPickups.length, lockerDeposits.length)) > 0) {
@@ -1616,14 +1628,27 @@ export function enforceSelfViewBudget(
     delete event.price_yen;
     out.event_here = event;
     if (bytes(out) <= maxBytes) return out;
+  }
+  if (out.micro && typeof out.micro === 'object') {
+    const micro = { ...(out.micro as Record<string, unknown>) };
+    delete micro.body;
+    out.micro = micro;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (out.event_here) {
     delete out.event_here;
+    if (bytes(out) <= maxBytes) return out;
   }
   if (out.here && typeof out.here === 'object' && 'region_board' in out.here) {
     const here = { ...out.here as Record<string, unknown> };
     delete here.region_board;
     out.here = here;
+    if (bytes(out) <= maxBytes) return out;
   }
-  if (bytes(out) <= maxBytes) return out;
+  if (out.micro) {
+    delete out.micro;
+    if (bytes(out) <= maxBytes) return out;
+  }
   delete out.outfit;
   if (bytes(out) <= maxBytes) return out;
 

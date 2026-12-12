@@ -140,6 +140,7 @@ it('恢复不补开错过的场次；降级保留历史并清除定时作业', (
   expect(c.db.scalar("SELECT COUNT(*) FROM city_events WHERE def_id LIKE 'region:%'")).toBe(0);
   c.close();
   const script=new URL('../../../../scripts/city-schema-downgrade.mjs',import.meta.url);
+  expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','28'],{encoding:'utf8'}))).toMatchObject({micro_history_preserved:true});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','27'],{encoding:'utf8'}))).toMatchObject({region_history_preserved:true});
   const restored=createCity({dbPath,fetchWeather:async()=>[],now:()=>when(17,25),params});
   restored.startSync();
@@ -199,18 +200,20 @@ it('v28 栈顶门禁拒绝未结活动，退款后逐层回退且历史保留', 
   const balance = t.balance(purseOf(a.id));
   expect(a.act({ type:'region_join', event_id:e.event_id, goods:true }).paid_yen).toBe(800);
   const script = new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url);
-  const downgrade = (...args: string[]) => execFileSync(process.execPath,
-    [script.pathname, '--db', dbPath, '--to', '27', ...args], { encoding:'utf8', stdio:['ignore','pipe','pipe'] });
-  expect(() => downgrade('--dry-run')).toThrow(/关闭新活动|区域活动/);
+  const downgradeTo = (to: string, ...args: string[]) => execFileSync(process.execPath,
+    [script.pathname, '--db', dbPath, '--to', to, ...args], { encoding:'utf8', stdio:['ignore','pipe','pipe'] });
+  expect(t.c.db.userVersion()).toBe(29);
+  expect(JSON.parse(downgradeTo('28'))).toMatchObject({ from_version:29, to_version:28, micro_history_preserved:true });
+  expect(() => downgradeTo('27', '--dry-run')).toThrow(/关闭新活动|区域活动/);
   expect(t.c.db.userVersion()).toBe(28);
   expect(t.balance(purseOf(a.id))).toBe(balance - 800);
   expect(cancelRegionEvent(t.c, e.event_id).refunded_yen).toBe(800);
   expect(t.balance(purseOf(a.id))).toBe(balance);
   t.c.close();
-  expect(JSON.parse(downgrade())).toMatchObject({ from_version:28, to_version:27, region_history_preserved:true });
+  expect(JSON.parse(downgradeTo('27'))).toMatchObject({ from_version:28, to_version:27, region_history_preserved:true });
   const re = createCity({ dbPath, fetchWeather:async()=>[], now:()=>when(19,4), params });
   re.startSync();
-  expect(re.db.userVersion()).toBe(28);
+  expect(re.db.userVersion()).toBe(29);
   expect(listRegionEvents(re).events[0]?.status).toBe('cancelled');
   expect(accountBalance(re, purseOf(a.id))).toBe(balance);
   expect(ledgerImbalance(re)).toBe(0);
