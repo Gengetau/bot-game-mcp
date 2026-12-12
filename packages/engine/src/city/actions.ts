@@ -12,6 +12,7 @@ import { projectReceiptContent, receiptContentRefs, assertResidentAction } from 
 import { performEscrow, performFinance } from './finance.js';
 import { performClaimTreat, performLeaveTreat } from './treats.js';
 import { writeChronicleNote } from './chronicle.js';
+import { chooseMicro } from './micro-events.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
@@ -109,6 +110,7 @@ export const CITY_ACTIONS = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'micro_choose',
   'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'bank_borrow', 'bank_repay',
@@ -927,6 +929,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'chronicle_note':
       if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
+    case 'micro_choose':
+      if (!c.microEffective) throw unknownAction(c, visit !== null);
+      return chooseMicro(c, r.resident_id, a.event_id, a.choice);
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
@@ -1008,6 +1013,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     }
     if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
+    if (x === 'micro_choose' && !c.microEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
@@ -1168,6 +1174,7 @@ export function visitAct(c: CityService, visitId: string, body: Record<string, u
         type === 'feedback' ||
         (type === 'file_report' && c.lawEffective) ||
         (type === 'appeal_case' && c.enforcementEffective) ||
+        (type === 'micro_choose' && c.microEffective) ||
         (c.activitiesEffective &&
           (type === 'consume' || type === 'read_item' || type === 'inspect_item' || type === 'auction_view'));
       if (visit.state === 'returning' && !allowedWhileReturning) {

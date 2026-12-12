@@ -2,7 +2,7 @@
 import { parseJson } from '../core/sqlite.js';
 import type { CityService } from './service.js';
 
-type BuffKind = 'refreshed' | 'inspired';
+export type BuffKind = 'refreshed' | 'inspired';
 interface Buff { until_ms: number; hinted: boolean }
 interface BuffState { oneCompletion?: boolean; refreshed?: Buff; inspired?: Buff }
 const HOURS: Record<BuffKind, number> = { refreshed: 6, inspired: 12 };
@@ -31,6 +31,13 @@ export function noteHandDripPurchase(c: CityService, residentId: string, place: 
 
 export function noteSoakComplete(c: CityService, residentId: string, at: number): void {
   markRefreshed(c, residentId, at);
+}
+
+/** 个人微事件写入的正向小状态：复用 resident_buffs，同类只刷新不叠乘，最长 12 小时，不写账本。 */
+export function noteMicroBuff(c: CityService, residentId: string, kind: BuffKind, at: number): void {
+  const state = load(c, residentId);
+  applyBuff(state, kind, at);
+  save(c, residentId, state);
 }
 
 function markRefreshed(c: CityService, residentId: string, at: number): void {
@@ -62,7 +69,7 @@ export function resetBuffCompletion(c: CityService, residentId: string): void {
 }
 
 export function selfBuffs(c: CityService, residentId: string, at: number): { kind: BuffKind; until_ms: number }[] {
-  if (!c.buffsEnabled) return [];
+  if (!c.buffsEnabled && !c.microEffective) return [];
   const state = load(c, residentId);
   return kinds.flatMap((kind) => {
     const until = state[kind]?.until_ms ?? 0;
@@ -72,7 +79,7 @@ export function selfBuffs(c: CityService, residentId: string, at: number): { kin
 
 /** 已成功盖新章或完成手作才可消耗；仅本人收到一次文案。 */
 export function useBuffHint(c: CityService, residentId: string, at: number): string | undefined {
-  if (!c.buffsEnabled) return undefined;
+  if (!c.buffsEnabled && !c.microEffective) return undefined;
   const state = load(c, residentId);
   const pending = kinds.map((kind) => state[kind]).filter((buff): buff is Buff =>
     buff !== undefined && buff.until_ms > at && !buff.hinted,

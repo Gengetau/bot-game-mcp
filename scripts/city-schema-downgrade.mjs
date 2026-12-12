@@ -97,6 +97,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [27, 28],
   [26, 27],
   [25, 26],
   [24, 25],
@@ -215,7 +216,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -298,6 +299,27 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v28 -> v27 回退：存在待选微事件时拒绝降级；历史表与状态原样保留供无损重升，清理残留 micro_expire 作业。 */
+function inspectV28ToV27Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 28) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('resident_micro_events', 'resident_micro_state')").get()?.n ?? 0,
+  );
+  if (tables !== 2) throw new Error('v28 个人微事件表缺失，拒绝降级。');
+  if (db.prepare("SELECT 1 FROM resident_micro_events WHERE status = 'pending' LIMIT 1").get()) {
+    throw new Error('存在待选个人微事件，请关闭微事件开关并等待待选彩蛋结算后再降级。');
+  }
+  const total = Number(db.prepare('SELECT count(*) AS n FROM resident_micro_events').get()?.n ?? 0);
+  return { micro_history_preserved: true, micro_events_total: total };
+}
+
+function executeV28ToV27Downgrade(db) {
+  const gate = inspectV28ToV27Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind = 'micro_expire'; PRAGMA user_version = 27;");
+  return gate;
 }
 
 /** v27 -> v26 回退：旧引擎无法继续服务待用饮品托管与 7 天退款。仅无未领取待用饮品且 sys:treats 清零时可回退，历史表保留供重升。 */
@@ -2107,8 +2129,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 26
-        ? inspectV27ToV26Gates(db)
+      args.to === 27
+        ? inspectV28ToV27Gates(db)
+        : args.to === 26
+          ? inspectV27ToV26Gates(db)
         : args.to === 25
           ? inspectV26ToV25Gates(db)
           : args.to === 24
@@ -2163,7 +2187,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 26) {
+      if (args.to === 27) {
+        extraOut = executeV28ToV27Downgrade(db);
+      } else if (args.to === 26) {
         extraOut = executeV27ToV26Downgrade(db);
       } else if (args.to === 25) {
         extraOut = executeV26ToV25Downgrade(db);

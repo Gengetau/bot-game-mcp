@@ -78,6 +78,8 @@ export interface CityOptions {
   capabilityRegistry?: { enabled?: boolean };
   venue?: { automaton?: boolean };
   buffs?: boolean;
+  /** L1 个人微事件与纪念小物开关（来自配置 city.microEvents；未设时回退 params.microEventsEnabled，默认关） */
+  microEvents?: boolean;
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
@@ -172,6 +174,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   bank_loan_due: 7,
   escrow_bounty_expire: 7,
   treat_expire: 7,
+  micro_expire: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
   civic_tally: 7,
@@ -208,6 +211,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'bank_loan_due',
   'escrow_bounty_expire',
   'treat_expire',
+  'micro_expire',
   'chronicle_daily',
   'chronicle_weekly',
   'civic_tally',
@@ -264,6 +268,8 @@ export class CityService {
   readonly financeHouseEnabled: boolean;
   readonly treatsSchemaReady: boolean;
   readonly treatsEffective: boolean;
+  readonly microSchemaReady: boolean;
+  readonly microEffective: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
   readonly moderationSchemaReady: boolean;
@@ -507,6 +513,10 @@ export class CityService {
       this.db.userVersion() >= 27 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'suspended_treats'") === 1;
     this.treatsEffective = this.treatsSchemaReady && Boolean(opts.treats?.enabled ?? this.params.treatsEnabled);
+    this.microSchemaReady =
+      this.db.userVersion() >= 28 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('resident_micro_events','resident_micro_state')") === 2;
+    this.microEffective = this.microSchemaReady && Boolean(opts.microEvents ?? this.params.microEventsEnabled);
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     this.noticesSchemaReady =

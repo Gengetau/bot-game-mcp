@@ -1848,6 +1848,41 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS suspended_treats_claimed_by
     ON suspended_treats(claimed_by, claimed_at) WHERE claimed_by IS NOT NULL;
   `,
+  // v28（LC-E1 个人微事件）：幂等业务键记录与冷却/日限/保底状态表；reward_yen 在数据库层写死为 0。
+  `
+  CREATE TABLE IF NOT EXISTS resident_micro_events (
+    event_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    business_key TEXT NOT NULL,
+    template TEXT NOT NULL CHECK (template IN ('activity','arrival','table','auction')),
+    score INTEGER NOT NULL,
+    life_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('missed','pending','settled')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    settled_at INTEGER,
+    chosen TEXT CHECK (chosen IN ('keep','remember')),
+    reward_yen INTEGER NOT NULL DEFAULT 0 CHECK (reward_yen = 0),
+    reward_item TEXT,
+    reward_buff TEXT,
+    reward_day TEXT,
+    UNIQUE(resident_id, business_key)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS micro_history
+    ON resident_micro_events(resident_id, created_at DESC) WHERE status != 'missed';
+  CREATE INDEX IF NOT EXISTS micro_rewards
+    ON resident_micro_events(resident_id, reward_day) WHERE reward_item IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS micro_life_date
+    ON resident_micro_events(resident_id, life_date, score DESC, created_at DESC) WHERE status != 'missed';
+
+  CREATE TABLE IF NOT EXISTS resident_micro_state (
+    resident_id TEXT PRIMARY KEY REFERENCES residents(resident_id),
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    misses INTEGER NOT NULL,
+    last_hit INTEGER
+  ) STRICT;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

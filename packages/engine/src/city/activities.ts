@@ -13,6 +13,7 @@
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
 import { chronicleFact } from './chronicle.js';
+import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts } from '../core/time.js';
 import {
@@ -147,6 +148,7 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'appeal_case',
   'propose_civic',
   'vote_civic',
+  'micro_choose',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */
@@ -943,6 +945,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   if (row.kind === 'craft') useBuffHint(c, who.resident_id, evalAt);
   if (row.def_id === 'hiyoriyu:soak') noteSoakComplete(c, who.resident_id, evalAt);
   noteBuffCompletion(c, who.resident_id, evalAt);
+  noteMicroEvent(c, who.resident_id, `activity:${row.activity_id}`, 'activity');
 
   // 记录当日次数（供 V2.5 与统计复用）
   const bizDate = c.today(evalAt);

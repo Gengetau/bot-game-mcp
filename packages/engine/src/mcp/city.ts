@@ -10,6 +10,7 @@
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { chronicleView } from '../city/chronicle.js';
+import { microHistory } from '../city/micro-events.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -1059,6 +1060,7 @@ function query(
       'history',
       'route',
       'stamps',
+      ...(c.microEffective ? ['micro'] : []),
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.financeEffective ? ['treasury'] : []),
@@ -1197,6 +1199,10 @@ function query(
       // 读最新页后清零漏唤醒计数，视图不再重复提醒
       if (before === undefined) clearMissedWakes(c, r.resident_id);
       return hist;
+    }
+    if (what === 'micro' && c.microEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 20, { what: 'micro', limit: 10 }, { allowNumericString: true });
+      return { micro: microHistory(c, r.resident_id, limit ?? 10) };
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
     throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supportedList}。`, 'not_available', {
@@ -1477,6 +1483,7 @@ export function registerCityTools(
     'history',
     'route',
     'stamps',
+    ...(deps.city.microEffective ? ['micro'] : []),
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
     ...(deps.city.financeEffective ? ['treasury'] : []),
@@ -1513,7 +1520,8 @@ export function registerCityTools(
         `${queryDescriptionParts.join('；')}。` +
         (deps.city.financeEffective ? 'treasury=公开财政面板（公益池、近七日分录分类与全城存款总额）。' : '') +
         (deps.city.financeCreditEffective ? 'bounties=生活悬赏列表（可选 status、place_id、limit，不用进城即可看）。' : '') +
-        (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
+        (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : '') +
+        (deps.city.microEffective ? 'micro=本人近期个人微事件记录（可选 limit）。' : ''),
       inputSchema: {
         what: z
           .any()
