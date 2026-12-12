@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { performViaRegistry } from '../../src/city/action-registry.js';
 import { apparelWindowForPlace, type ApparelCatalogEntry } from '../../src/city/apparel-catalog.js';
 import { addPurchasedInstances, heldItems, ledgerImbalance } from '../../src/city/ledger.js';
-import { ownerFullView, ownerNowView } from '../../src/city/owner-page.js';
+import { ownerFullView, ownerNowView, ownerStatusCardView } from '../../src/city/owner-page.js';
 import { renderSelfText } from '../../src/city/text-view.js';
 import { cityDirectory } from '../../src/city/views.js';
 import { makeCity, rejects, type CityTest } from './helpers.js';
@@ -47,6 +47,7 @@ describe('外来居民整套衣橱', () => {
     const t = makeCity({ params: { wardrobeEnabled: true, capabilityRegistryEnabled: true } });
     const bot = t.bot('换装测试', { entry: station });
     const peer = t.bot('路过测试', { entry: station });
+    const statusCard = () => ownerStatusCardView(t.c, t.c.mustResident(bot.id));
     const owner = (full = false) => (full ? ownerFullView : ownerNowView)(t.c, {
       kind: full ? 'session' : 'token', tokenHash: 'fixture', keyFingerprint: 'fixture',
       identity: { id: 'fixture', name: '测试' }, principal: null, resident: t.c.mustResident(bot.id),
@@ -56,12 +57,13 @@ describe('外来居民整套衣橱', () => {
     wear(regular.sku);
     expect(cityDirectory(t.c).find((p) => p.id === bot.id)?.outfit).toBe(regular.name);
     expect((owner().resident as Record<string, unknown>).outfit).toBe(regular.name);
+    expect((statusCard().resident as Record<string, unknown>).outfit).toBe(regular.name);
     wear(intimate.sku);
     wear(intimate.sku);
     expect(t.c.db.scalar('SELECT COUNT(*) FROM resident_wardrobe WHERE resident_id = ? AND is_worn = 1', bot.id)).toBe(1);
     expect(bot.view().outfit).toBe(intimate.name);
     expect(t.c.db.scalar('SELECT COUNT(*) FROM resident_wardrobe WHERE resident_id = ?', bot.id)).toBe(2);
-    for (const payload of [peer.view(), owner(), owner(true), cityDirectory(t.c)]) {
+    for (const payload of [peer.view(), owner(), owner(true), statusCard(), cityDirectory(t.c)]) {
       expect(JSON.stringify(payload)).not.toContain(intimate.name);
       expect(JSON.stringify(payload)).not.toContain(intimate.sku);
     }
@@ -74,7 +76,7 @@ describe('外来居民整套衣橱', () => {
     expect(bot.view().outfit).toBeUndefined();
   });
 
-  it('只允许从 v20 栈顶回退 v19，保留衣橱和已消耗礼盒的历史', () => {
+  it('只允许从 v21 栈顶回退 v20，保留衣橱和已消耗礼盒的历史', () => {
     const dir = mkdtempSync(join(tmpdir(), 'wardrobe-rollback-'));
     try {
       const dbPath = join(dir, 'city.db');
@@ -87,8 +89,8 @@ describe('外来居民整套衣橱', () => {
       t.c.close();
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
       const rollback = (to: string) => JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--to', to], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-      expect(() => rollback('18')).toThrow(/仅允许 v19 -> v18/);
-      expect(rollback('19')).toMatchObject({ from_version: 20, to_version: 19, wardrobe_preserved: true });
+      expect(() => rollback('19')).toThrow(/仅允许 v20 -> v19/);
+      expect(rollback('20')).toMatchObject({ from_version: 21, to_version: 20, wardrobe_preserved: true });
       const re = makeCity(cfg);
       expect(re.c.db.scalar('SELECT is_worn FROM resident_wardrobe WHERE resident_id = ?', bot.id)).toBe(1);
       expect(re.c.db.scalar("SELECT COUNT(*) FROM item_events WHERE item_id = ? AND fate = 'consumed'", item_id)).toBe(1);

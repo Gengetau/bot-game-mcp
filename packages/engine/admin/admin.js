@@ -295,3 +295,16 @@ try {
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 15000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+$('city-moderation').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = new FormData(/** @type {HTMLFormElement} */ (event.currentTarget));
+  const path = ['kind', 'id', 'op'].map(k => encodeURIComponent(String(form.get(k)).trim())).join('/');
+  if (form.get('op') === 'ban' && !confirm('封禁后已发密钥会立即失效。确定执行？')) return;
+  try {
+    await api('/api/city/' + path, {});
+    toast('城市处置已完成。');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), true);
+  }
+});

@@ -17,15 +17,26 @@
  *     - MCP 密钥作废或轮换后，关联的所有主人会话与只读令牌即刻失效。
  */
 import { wearingName } from './wardrobe.js';
+import { contentIsHidden } from './moderation.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
+import { localToUtc, nextDate } from '../core/time.js';
 import type { VerifiedBotKey } from '../mcp/auth.js';
 import { findActivityDef } from './activity-catalog.js';
 import { projectRunningActivityForSelf, type ActivityResultPayload } from './activities.js';
-import { area as areaById, homePlace, itemName, place, publicPlace } from './catalog.js';
+import { selfBuffs } from './buffs.js';
+import {
+  area as areaById,
+  homePlace,
+  itemName,
+  place,
+  publicPlace,
+  residentialDistrict,
+  station as stationById,
+} from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
-import { activeResidenceOf, residenceViewFor } from './housing.js';
+import { activeResidenceOf, hasHousingTables, residenceViewFor } from './housing.js';
 import { formatHomeBoxItemSummary, homeBoxItems } from './housing-door.js';
 import {
   activeLockerDepositsBySender,
@@ -35,12 +46,26 @@ import {
   purseOf,
   wallet,
 } from './ledger.js';
+import {
+  INTIMATE_LEDGER_NEUTRAL_LABEL,
+  INTIMATE_PLACE_GENERALIZED,
+  isIntimateActionLogRow,
+  isIntimateActionPayload,
+  isIntimateItem,
+  isIntimateLedgerRow,
+  isIntimatePlaceId,
+  isIntimateReceiptResponse,
+} from './owner-privacy.js';
+import { resolvePublicPlaceStill } from './owner-scenes.js';
 import { isHouseIdentity, type CityPrincipal } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampBookView } from './stamps.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { runningTrip, spendable, tripView } from './trips.js';
 import { chatHistory, formatHeldItemSummary, formatLockerItemSummary } from './views.js';
+import { weatherBrief } from './weather.js';
+
+export { isIntimateItem } from './owner-privacy.js';
 
 export const OWNER_SESSION_COOKIE = 'city_owner_session';
 export const OWNER_TOKEN_PREFIX = 'bgot_';
@@ -516,6 +541,8 @@ export function recordExternalActionOutcome(
   if (!c.ownerPageEffective) return;
   const r = c.resident(residentId);
   if (!r || r.origin !== 'external') return;
+  // S2 隐私：涉及 intimate 服饰或丝绒私语的动作不写入主人动作日志（读时另有二次兜底拦截历史记录）
+  if (isIntimateActionPayload(c, action, r.place_id)) return;
   const { type, summary } = summarizeExternalAction(action);
   // 衣橱动作和回执仅供居民本人，主人页只接收当前公开款式。
   if (type === 'unpack_bundle' || type === 'wear_outfit') return;
@@ -557,9 +584,12 @@ export function recordExternalActionOutcome(
 
 // ───────────────────────── 主人页只读视图投影（口径 = world_view） ─────────────────────────
 
-/** 安全解析对这位居民可见的地点展示名：只认公开地点或本人当前有效私有住处，绝不暴露隐藏节点或他人住处。 */
+/** 安全解析对这位居民可见的地点展示名：只认公开地点或本人当前有效私有住处，绝不暴露隐藏节点、他人住处或私密精品店。 */
 function visiblePlaceLabel(c: CityService, r: CityResident, placeId: string | null): { id: string; name: string; area: string; area_name: string } | null {
   if (!placeId) return null;
+  if (isIntimatePlaceId(placeId)) {
+    return { ...INTIMATE_PLACE_GENERALIZED };
+  }
   const pub = publicPlace(placeId, c.publicPlaceFilter());
   if (pub) {
     return { id: pub.id, name: pub.name, area: pub.area, area_name: areaById(pub.area)?.name ?? pub.area };
@@ -584,6 +614,20 @@ function readMissedWakesReadOnly(c: CityService, residentId: string): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+function scrubTripForOwner(tv: ReturnType<typeof tripView>): Record<string, unknown> {
+  const scrubPlaceId = (pid: string): string => (isIntimatePlaceId(pid) ? INTIMATE_PLACE_GENERALIZED.id : pid);
+  return {
+    ...tv,
+    from: scrubPlaceId(tv.from),
+    to: scrubPlaceId(tv.to),
+    legs: tv.legs.map((leg) => ({
+      ...leg,
+      from: scrubPlaceId(leg.from),
+      to: scrubPlaceId(leg.to),
+    })),
+  };
+}
+
 function buildLocationSnapshot(c: CityService, r: CityResident, now: number): {
   in_city: boolean;
   in_transit: boolean;
@@ -594,7 +638,7 @@ function buildLocationSnapshot(c: CityService, r: CityResident, now: number): {
   const inCity = r.in_city === 1;
   const trip = runningTrip(c, r.resident_id);
   if (trip) {
-    const tv = tripView(trip, c, now);
+    const tv = scrubTripForOwner(tripView(trip, c, now));
     const toInfo = visiblePlaceLabel(c, r, trip.to_place);
     const fromInfo = visiblePlaceLabel(c, r, trip.from_place);
     return {
@@ -611,7 +655,7 @@ function buildLocationSnapshot(c: CityService, r: CityResident, now: number): {
   }
   const placeInfo = visiblePlaceLabel(c, r, r.place_id);
   let herePeople: Array<{ id: string; name: string }> = [];
-  if (inCity && placeInfo) {
+  if (inCity && placeInfo && !isIntimatePlaceId(r.place_id)) {
     const p = place(placeInfo.id);
     if (p && !p.hidden) {
       herePeople = c
@@ -720,7 +764,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
 function recentLedgerForResident(c: CityService, residentId: string, limit = 20): Array<Record<string, unknown>> {
   return c.db
     .all<Row>(
-      `SELECT e.entry_id, t.transaction_id, t.kind, t.label, e.delta, t.created_at
+      `SELECT e.entry_id, t.transaction_id, t.cause_key, t.kind, t.label, e.delta, t.created_at
        FROM ledger_entries e
        JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
        WHERE e.account_id = ?
@@ -729,13 +773,30 @@ function recentLedgerForResident(c: CityService, residentId: string, limit = 20)
       purseOf(residentId),
       limit,
     )
-    .map((row) => ({
-      entry_id: Number(row.entry_id),
-      kind: String(row.kind),
-      label: String(row.label),
-      delta_yen: Number(row.delta),
-      at_ms: Number(row.created_at),
-    }));
+    .map((row) => {
+      const rawLabel = String(row.label);
+      // S2 隐私：intimate 服饰与丝绒私语店内购买的流水金额照常保留（账本零和），摘要折叠成中性词
+      const folded = isIntimateLedgerRow(c, {
+        cause_key: String(row.cause_key ?? ''),
+        kind: String(row.kind ?? ''),
+        label: rawLabel,
+      });
+      return {
+        entry_id: Number(row.entry_id),
+        kind: String(row.kind),
+        label: folded ? INTIMATE_LEDGER_NEUTRAL_LABEL : rawLabel,
+        delta_yen: Number(row.delta),
+        at_ms: Number(row.created_at),
+      };
+    });
+}
+
+function filterYieldsForOwner(c: CityService, rawYields: unknown): unknown[] {
+  if (!Array.isArray(rawYields)) return [];
+  return rawYields.filter((y) => {
+    if (!y || typeof y !== 'object') return true;
+    return !isIntimateItem(y, c);
+  });
 }
 
 function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8): Array<Record<string, unknown>> {
@@ -754,7 +815,7 @@ function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8)
       const def = findActivityDef(String(row.def_id));
       const res = parseJson<Partial<ActivityResultPayload>>(String(row.result_json ?? '{}'), {});
       const pl = visiblePlaceLabel(c, r, String(row.place_id));
-      const yields = Array.isArray(res.yields) ? res.yields : [];
+      const yields = filterYieldsForOwner(c, res.yields);
       const together = Array.isArray(res.together_with) ? res.together_with : [];
       return {
         activity_id: String(row.activity_id),
@@ -777,6 +838,7 @@ function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8)
 function recentActionsForResident(c: CityService, residentId: string, limit = 20): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   const seenReq = new Set<string>();
+  const fetchLimit = Math.max(limit * 5, 100);
   if (c.ownerPageSchemaReady) {
     const rows = c.db.all<Row>(
       `SELECT log_id, request_id, action_type, action_summary, ok, status, error_code, reason, say, fix, detail_json, at
@@ -785,17 +847,43 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
        ORDER BY log_id DESC
        LIMIT ?`,
       residentId,
-      limit,
+      fetchLimit,
     );
     for (const row of rows) {
       const reqId = String(row.request_id);
       seenReq.add(reqId);
+      if (
+        isIntimateActionLogRow(c, residentId, {
+          request_id: reqId,
+          action_type: String(row.action_type ?? ''),
+          action_summary: String(row.action_summary ?? ''),
+          say: row.say === null ? null : String(row.say),
+          fix: row.fix === null ? null : String(row.fix),
+          detail_json: row.detail_json === null ? null : String(row.detail_json),
+        })
+      ) {
+        continue;
+      }
       const ok = Number(row.ok) === 1;
+      let summary = String(row.action_summary);
+      const kind = row.action_type === 'leave_trace' ? 'trace' : row.action_type === 'leave_note' ? 'door_note' : null;
+      if (ok && kind && c.moderationSchemaReady) {
+        let id = parseJson<Record<string, unknown>>(String(row.detail_json), {}).content_id;
+        if (!id) {
+          // 升级前的日志只有请求号；回执也过期时，只展示动作名。
+          const path = kind === 'trace' ? '$.trace.trace_id' : '$.note.note_id';
+          id = c.db.get<Row>(
+            'SELECT json_extract(response, ?) AS id FROM request_receipts WHERE resident_id = ? AND request_id = ? AND created_at = ?',
+            path, residentId, reqId, Number(row.at),
+          )?.id;
+        }
+        if (!id || contentIsHidden(c, kind, id)) summary = String(row.action_type);
+      }
       out.push({
         log_id: Number(row.log_id),
         request_id: reqId,
         action_type: String(row.action_type),
-        summary: String(row.action_summary),
+        summary,
         ok,
         ...(row.status ? { status: String(row.status) } : {}),
         ...(!ok && row.error_code ? { error_code: String(row.error_code) } : {}),
@@ -804,9 +892,10 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
         ...(!ok && row.fix ? { fix: String(row.fix) } : {}),
         at_ms: Number(row.at),
       });
+      if (out.length >= limit) break;
     }
   }
-  // 补全升级前 24 小时内已有回执的成功动作（严格只查本人 request_receipts，按 request_id 去重）
+  // 补全升级前 24 小时内已有回执的成功动作（严格只查本人 request_receipts，按 request_id 去重并过滤 intimate）
   if (out.length < limit) {
     const receipts = c.db.all<Row>(
       `SELECT request_id, response, created_at
@@ -815,7 +904,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
        ORDER BY created_at DESC
        LIMIT ?`,
       residentId,
-      limit,
+      fetchLimit,
     );
     for (const row of receipts) {
       if (out.length >= limit) break;
@@ -824,6 +913,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       seenReq.add(reqId);
       const resp = parseJson<Record<string, unknown>>(String(row.response ?? '{}'), {});
       if (Object.hasOwn(resp, 'outfit')) continue;
+      if (isIntimateReceiptResponse(c, resp)) continue;
       const status = typeof resp.status === 'string' ? resp.status : 'completed';
       const inferredType =
         resp.trip
@@ -875,37 +965,53 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
       ...(c.lawEffective ? { law_enabled: true } : {}),
     };
   }
-  const held = heldItems(c, r.resident_id).map((i) => formatHeldItemSummary(i, r));
-  const locker = lockerItems(c, r.resident_id).map((i) => formatLockerItemSummary(i));
-  const lockerPickups = activeLockerDepositsForRecipient(c, r.resident_id, 10).map((d) => ({
-    deposit_id: d.deposit_id,
-    item_id: d.item_id,
-    type: d.type,
-    name: itemName(d.type),
-    qty: d.quantity,
-    from_name: c.resident(d.sender_id)?.name ?? '',
-    place_id: d.place_id,
-    expires_at_ms: d.expires_at,
-    has_voucher: d.voucher_hash !== null,
-  }));
-  const lockerDeposits = activeLockerDepositsBySender(c, r.resident_id, 10).map((d) => ({
-    deposit_id: d.deposit_id,
-    item_id: d.item_id,
-    type: d.type,
-    name: itemName(d.type),
-    qty: d.quantity,
-    ...(d.recipient_id ? { recipient_name: c.resident(d.recipient_id)?.name ?? '' } : {}),
-    place_id: d.place_id,
-    expires_at_ms: d.expires_at,
-    has_voucher: d.voucher_hash !== null,
-  }));
-  const homeBox = c.housingEffective ? homeBoxItems(c, r.resident_id).map((i) => formatHomeBoxItemSummary(i)) : [];
+  // S2 隐私：所有物品清单过滤 intimate 服饰与丝绒私语店内购买，不暴露条目也不暴露隐藏计数
+  const held = heldItems(c, r.resident_id)
+    .filter((i) => !isIntimateItem(i, c))
+    .map((i) => formatHeldItemSummary(i, r));
+  const locker = lockerItems(c, r.resident_id)
+    .filter((i) => !isIntimateItem(i, c))
+    .map((i) => formatLockerItemSummary(i));
+  const lockerPickups = activeLockerDepositsForRecipient(c, r.resident_id, 50)
+    .filter((d) => !isIntimateItem({ item_id: d.item_id, type: d.type, place_id: d.place_id }, c))
+    .slice(0, 10)
+    .map((d) => ({
+      deposit_id: d.deposit_id,
+      item_id: d.item_id,
+      type: d.type,
+      name: itemName(d.type),
+      qty: d.quantity,
+      from_name: c.resident(d.sender_id)?.name ?? '',
+      place_id: d.place_id,
+      expires_at_ms: d.expires_at,
+      has_voucher: d.voucher_hash !== null,
+    }));
+  const lockerDeposits = activeLockerDepositsBySender(c, r.resident_id, 50)
+    .filter((d) => !isIntimateItem({ item_id: d.item_id, type: d.type, place_id: d.place_id }, c))
+    .slice(0, 10)
+    .map((d) => ({
+      deposit_id: d.deposit_id,
+      item_id: d.item_id,
+      type: d.type,
+      name: itemName(d.type),
+      qty: d.quantity,
+      ...(d.recipient_id ? { recipient_name: c.resident(d.recipient_id)?.name ?? '' } : {}),
+      place_id: d.place_id,
+      expires_at_ms: d.expires_at,
+      has_voucher: d.voucher_hash !== null,
+    }));
+  const visibleHomeBoxRows = c.housingEffective
+    ? homeBoxItems(c, r.resident_id).filter((i) => !isIntimateItem(i, c))
+    : [];
+  const homeBox = visibleHomeBoxRows.map((i) => formatHomeBoxItemSummary(i));
 
   const resView = residenceViewFor(c, r, now);
   const ownedRow = resView && resView.status === 'active' ? activeResidenceOf(c, r.resident_id) : undefined;
   const residence = resView
     ? {
         ...resView,
+        // 封存住处的冻结物品计数同样不计入 intimate 物品
+        ...(resView.status === 'sealed' ? { frozen_items_count: visibleHomeBoxRows.length } : {}),
         ...(ownedRow
           ? {
               doorplate_note: ownedRow.doorplate_note,
@@ -923,6 +1029,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     const placeInfo = visiblePlaceLabel(c, r, placeId);
     return {
       ...m,
+      ...(isIntimatePlaceId(placeId) && placeInfo ? { place: placeInfo.id } : {}),
       ...(placeInfo ? { place_name: placeInfo.name } : {}),
       untrusted: true as const,
     };
@@ -989,9 +1096,13 @@ function projectResidentEventToNotify(
     const from = (data.from && typeof data.from === 'object' ? data.from : {}) as Record<string, unknown>;
     const fromName = String(from.name ?? '某位居民');
     const item = (data.item && typeof data.item === 'object' ? data.item : {}) as Record<string, unknown>;
+    const placeId = typeof data.place === 'string' ? data.place : '';
+    // S2 隐私：收到 intimate 服饰或在丝绒私语收礼时，对主人通知流完全隐身
+    if (isIntimatePlaceId(placeId) || isIntimateItem(item, c)) {
+      return null;
+    }
     const itemLabel = String(item.name ?? item.type ?? '物品');
     const qty = typeof item.qty === 'number' ? item.qty : 1;
-    const placeId = typeof data.place === 'string' ? data.place : '';
     const pl = visiblePlaceLabel(c, r, placeId);
     return {
       id,
@@ -1008,7 +1119,9 @@ function projectResidentEventToNotify(
   }
   if (type === 'activity_finish') {
     const actName = String(data.name ?? data.def_id ?? '活动');
-    const placeName = String(data.place_name ?? '');
+    const rawPlace = typeof data.place === 'string' ? data.place : '';
+    const pl = rawPlace ? visiblePlaceLabel(c, r, rawPlace) : null;
+    const placeName = pl?.name ?? String(data.place_name ?? '');
     return {
       id,
       kind: 'activity_finished',
@@ -1018,10 +1131,10 @@ function projectResidentEventToNotify(
         activity_id: data.activity_id,
         def_id: data.def_id,
         name: actName,
-        place: data.place,
+        place: pl?.id ?? data.place,
         place_name: placeName,
         text: data.text,
-        yields: Array.isArray(data.yields) ? data.yields : [],
+        yields: filterYieldsForOwner(c, data.yields),
         together_with: Array.isArray(data.together_with) ? data.together_with : [],
       },
     };
@@ -1115,6 +1228,7 @@ export function ownerNotifyView(
 
   const placeholders = NOTIFY_EVENT_TYPES.map(() => '?').join(',');
   const candidates: CandidateNotify[] = [];
+  const scanBatch = Math.max(limit * 4, 80);
 
   if (initialLatestMode) {
     const evRows = c.db
@@ -1126,7 +1240,7 @@ export function ownerNotifyView(
          LIMIT ?`,
         r.resident_id,
         ...NOTIFY_EVENT_TYPES,
-        limit,
+        scanBatch,
       )
       .reverse();
     for (const row of evRows) {
@@ -1145,16 +1259,28 @@ export function ownerNotifyView(
     if (c.ownerPageSchemaReady) {
       const logRows = c.db
         .all<Row>(
-          `SELECT log_id, action_type, action_summary, reason, say, fix, detail_json, at
+          `SELECT log_id, request_id, action_type, action_summary, reason, say, fix, detail_json, at
            FROM owner_action_log
            WHERE resident_id = ? AND ok = 0 AND reason IN ('insufficient_funds', 'return_fare_reserved')
            ORDER BY log_id DESC
            LIMIT ?`,
           r.resident_id,
-          limit,
+          scanBatch,
         )
         .reverse();
       for (const row of logRows) {
+        if (
+          isIntimateActionLogRow(c, r.resident_id, {
+            request_id: row.request_id === null ? null : String(row.request_id),
+            action_type: String(row.action_type ?? ''),
+            action_summary: String(row.action_summary ?? ''),
+            say: row.say === null ? null : String(row.say),
+            fix: row.fix === null ? null : String(row.fix),
+            detail_json: row.detail_json === null ? null : String(row.detail_json),
+          })
+        ) {
+          continue;
+        }
         const logId = Number(row.log_id);
         const at = Number(row.at);
         const say = String(row.say ?? '余额不足。');
@@ -1192,65 +1318,98 @@ export function ownerNotifyView(
     };
   }
 
-  // 增量模式：从 (evAfter, logAfter) 向后取最多 limit + 1 条合并排序
-  const evRows = c.db.all<Row>(
-    `SELECT cursor, type, projection, occurred_at
-     FROM resident_events
-     WHERE resident_id = ? AND cursor > ? AND type IN (${placeholders})
-     ORDER BY cursor ASC
-     LIMIT ?`,
-    r.resident_id,
-    evAfter,
-    ...NOTIFY_EVENT_TYPES,
-    limit + 1,
-  );
-  for (const row of evRows) {
-    const evCursor = Number(row.cursor);
-    const at = Number(row.occurred_at);
-    const item = projectResidentEventToNotify(
-      c,
-      r,
-      evCursor,
-      String(row.type),
-      parseJson<Record<string, unknown>>(row.projection, {}),
-      at,
-    );
-    if (item) candidates.push({ source: 'ev', seq: evCursor, at, item });
-  }
-  if (c.ownerPageSchemaReady) {
-    const logRows = c.db.all<Row>(
-      `SELECT log_id, action_type, action_summary, reason, say, fix, detail_json, at
-       FROM owner_action_log
-       WHERE resident_id = ? AND log_id > ? AND ok = 0 AND reason IN ('insufficient_funds', 'return_fare_reserved')
-       ORDER BY log_id ASC
+  // 增量模式：从 (evAfter, logAfter) 向后分批扫描直到收齐 limit + 1 条可见条目或扫完，确保隐身条目不卡游标、不露计数
+  let evScanAfter = evAfter;
+  let evVisibleCount = 0;
+  for (;;) {
+    const evRows = c.db.all<Row>(
+      `SELECT cursor, type, projection, occurred_at
+       FROM resident_events
+       WHERE resident_id = ? AND cursor > ? AND type IN (${placeholders})
+       ORDER BY cursor ASC
        LIMIT ?`,
       r.resident_id,
-      logAfter,
-      limit + 1,
+      evScanAfter,
+      ...NOTIFY_EVENT_TYPES,
+      scanBatch,
     );
-    for (const row of logRows) {
-      const logId = Number(row.log_id);
-      const at = Number(row.at);
-      const say = String(row.say ?? '余额不足。');
-      candidates.push({
-        source: 'log',
-        seq: logId,
+    if (evRows.length === 0) break;
+    for (const row of evRows) {
+      const evCursor = Number(row.cursor);
+      evScanAfter = evCursor;
+      const at = Number(row.occurred_at);
+      const item = projectResidentEventToNotify(
+        c,
+        r,
+        evCursor,
+        String(row.type),
+        parseJson<Record<string, unknown>>(row.projection, {}),
         at,
-        item: {
-          id: `log:${logId}`,
-          kind: 'insufficient_funds',
-          at_ms: at,
-          summary: say,
-          data: {
-            action_type: String(row.action_type),
-            action_summary: String(row.action_summary),
-            reason: String(row.reason),
-            say,
-            ...(row.fix ? { fix: String(row.fix) } : {}),
-            ...parseJson<Record<string, unknown>>(row.detail_json, {}),
+      );
+      if (item) {
+        candidates.push({ source: 'ev', seq: evCursor, at, item });
+        evVisibleCount += 1;
+        if (evVisibleCount >= limit + 1) break;
+      }
+    }
+    if (evVisibleCount >= limit + 1 || evRows.length < scanBatch) break;
+  }
+
+  if (c.ownerPageSchemaReady) {
+    let logScanAfter = logAfter;
+    let logVisibleCount = 0;
+    for (;;) {
+      const logRows = c.db.all<Row>(
+        `SELECT log_id, request_id, action_type, action_summary, reason, say, fix, detail_json, at
+         FROM owner_action_log
+         WHERE resident_id = ? AND log_id > ? AND ok = 0 AND reason IN ('insufficient_funds', 'return_fare_reserved')
+         ORDER BY log_id ASC
+         LIMIT ?`,
+        r.resident_id,
+        logScanAfter,
+        scanBatch,
+      );
+      if (logRows.length === 0) break;
+      for (const row of logRows) {
+        const logId = Number(row.log_id);
+        logScanAfter = logId;
+        if (
+          isIntimateActionLogRow(c, r.resident_id, {
+            request_id: row.request_id === null ? null : String(row.request_id),
+            action_type: String(row.action_type ?? ''),
+            action_summary: String(row.action_summary ?? ''),
+            say: row.say === null ? null : String(row.say),
+            fix: row.fix === null ? null : String(row.fix),
+            detail_json: row.detail_json === null ? null : String(row.detail_json),
+          })
+        ) {
+          continue;
+        }
+        const at = Number(row.at);
+        const say = String(row.say ?? '余额不足。');
+        candidates.push({
+          source: 'log',
+          seq: logId,
+          at,
+          item: {
+            id: `log:${logId}`,
+            kind: 'insufficient_funds',
+            at_ms: at,
+            summary: say,
+            data: {
+              action_type: String(row.action_type),
+              action_summary: String(row.action_summary),
+              reason: String(row.reason),
+              say,
+              ...(row.fix ? { fix: String(row.fix) } : {}),
+              ...parseJson<Record<string, unknown>>(row.detail_json, {}),
+            },
           },
-        },
-      });
+        });
+        logVisibleCount += 1;
+        if (logVisibleCount >= limit + 1) break;
+      }
+      if (logVisibleCount >= limit + 1 || logRows.length < scanBatch) break;
     }
   }
   candidates.sort((a, b) => a.at - b.at || (a.source === b.source ? a.seq - b.seq : a.source === 'ev' ? -1 : 1));
@@ -1283,4 +1442,395 @@ export function parseOwnerNotifyLimit(raw: unknown): number {
     throw cityBadRequest('limit 必须是 1 到 50 之间的整数。', 'bad_limit');
   }
   return n;
+}
+
+// ───────────────────────── LC-O1 外部主人只读状态卡 + 私有公寓只读 ─────────────────────────
+
+/** 越权、不存在 id、室友与真人一律返回完全一致的 403 错误体（防枚举）。 */
+export function forbiddenOwnerStatusCardError(): CityError {
+  return new CityError('FORBIDDEN', '无权查看该居民状态卡。', 'resident_forbidden');
+}
+
+const BUFF_LABELS: Record<string, string> = {
+  refreshed: '神清气爽',
+  inspired: '灵感在线',
+};
+
+function projectStatusCardWeather(c: CityService, areaId: string | null): Record<string, unknown> | null {
+  if (!areaId) return null;
+  const raw = weatherBrief(c, areaId);
+  if (!raw) return null;
+  // 剥离管理员拨盘备注等内部运维字段，只保留公开天气信息
+  return {
+    area: raw.area,
+    area_name: raw.area_name,
+    text: raw.text,
+    temp_c: raw.temp_c,
+    rain: raw.rain === true,
+    ...(raw.rain_expected_at_ms !== undefined ? { rain_expected_at_ms: raw.rain_expected_at_ms } : {}),
+    observed_at_ms: raw.observed_at_ms,
+    source: raw.source,
+    status: raw.status,
+    ...(raw.breeze_level ? { breeze_level: raw.breeze_level } : {}),
+    ...(raw.tomorrow_daytime ? { tomorrow_daytime: raw.tomorrow_daytime } : {}),
+  };
+}
+
+interface StatusCardHighlight {
+  kind: 'activity' | 'stamp' | 'purchase' | 'visit' | 'city_event';
+  at_ms: number;
+  text: string;
+  place_id?: string;
+  place_name?: string;
+}
+
+/** 汇总今日（世界时区自然日）已发生的公开动态 1–3 条：只读引擎状态，严禁包含 intimate / 丝绒私语 / 隐藏地点或私聊。 */
+function collectTodayPublicHighlights(c: CityService, r: CityResident, now: number): StatusCardHighlight[] {
+  const today = c.today(now);
+  const dayStartMs = localToUtc(c.params.timezone, today, 0, 0);
+  const dayEndMs = localToUtc(c.params.timezone, nextDate(today, 1), 0, 0);
+  const filter = c.publicPlaceFilter();
+  const candidates: StatusCardHighlight[] = [];
+
+  // 1. 今日完成的公开地点活动（排除 home: 私有活动与隐藏/私密地点）
+  if (c.activitiesSchemaReady) {
+    const actRows = c.db.all<Row>(
+      `SELECT def_id, place_id, finished_at, result_json
+       FROM activities
+       WHERE resident_id = ? AND status = 'completed' AND finished_at >= ? AND finished_at < ?
+       ORDER BY finished_at DESC
+       LIMIT 6`,
+      r.resident_id,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of actRows) {
+      const defId = String(row.def_id);
+      if (defId.startsWith('home:')) continue;
+      const pid = String(row.place_id ?? '');
+      if (isIntimatePlaceId(pid)) continue;
+      const pub = publicPlace(pid, filter);
+      if (!pub || pub.hidden) continue;
+      const def = findActivityDef(defId);
+      const res = parseJson<Partial<ActivityResultPayload>>(String(row.result_json ?? '{}'), {});
+      const name = typeof res.name === 'string' && res.name ? res.name : (def?.name ?? defId);
+      candidates.push({
+        kind: 'activity',
+        at_ms: Number(row.finished_at),
+        text: `在${pub.name}完成了「${name}」`,
+        place_id: pub.id,
+        place_name: pub.name,
+      });
+    }
+  }
+
+  // 2. 今日盖下的车站纪念章
+  const stampRows = c.db.all<Row>(
+    `SELECT station_id, place_id, stamped_at
+     FROM resident_stamps
+     WHERE resident_id = ? AND stamped_at >= ? AND stamped_at < ?
+     ORDER BY stamped_at DESC
+     LIMIT 5`,
+    r.resident_id,
+    dayStartMs,
+    dayEndMs,
+  );
+  for (const row of stampRows) {
+    const pid = String(row.place_id ?? '');
+    const pub = publicPlace(pid, filter);
+    const st = stationById(String(row.station_id ?? ''));
+    const label = pub?.name ?? st?.name ?? '车站';
+    candidates.push({
+      kind: 'stamp',
+      at_ms: Number(row.stamped_at),
+      text: `在${label}盖下了车站纪念章`,
+      ...(pub ? { place_id: pub.id, place_name: pub.name } : {}),
+    });
+  }
+
+  // 3. 今日在公开地点完成的非 intimate 消费
+  const orderRows = c.db.all<Row>(
+    `SELECT place_id, sku, type, quantity, created_at
+     FROM orders
+     WHERE resident_id = ? AND status = 'completed' AND created_at >= ? AND created_at < ?
+     ORDER BY created_at DESC
+     LIMIT 10`,
+    r.resident_id,
+    dayStartMs,
+    dayEndMs,
+  );
+  for (const row of orderRows) {
+    const pid = String(row.place_id ?? '');
+    if (isIntimatePlaceId(pid)) continue;
+    const pub = publicPlace(pid, filter);
+    if (!pub || pub.hidden) continue;
+    const sku = String(row.sku ?? '');
+    const type = String(row.type ?? '');
+    if (isIntimateItem({ sku, type, place_id: pid }, c)) continue;
+    const qty = Number(row.quantity ?? 1);
+    const itemLabel = itemName(type);
+    candidates.push({
+      kind: 'purchase',
+      at_ms: Number(row.created_at),
+      text: `在${pub.name}买了${itemLabel}${qty > 1 ? ` ×${qty}` : ''}`,
+      place_id: pub.id,
+      place_name: pub.name,
+    });
+  }
+
+  // 4. 今日去过的公开地点（排除隐藏/住宅/丝绒私语）
+  if (c.activitiesSchemaReady) {
+    const visitRows = c.db.all<Row>(
+      `SELECT place_id, last_visit_at
+       FROM place_visits
+       WHERE resident_id = ? AND last_visit_at >= ? AND last_visit_at < ?
+       ORDER BY last_visit_at DESC
+       LIMIT 10`,
+      r.resident_id,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of visitRows) {
+      const pid = String(row.place_id ?? '');
+      if (isIntimatePlaceId(pid)) continue;
+      const pub = publicPlace(pid, filter);
+      if (!pub || pub.hidden) continue;
+      candidates.push({
+        kind: 'visit',
+        at_ms: Number(row.last_visit_at),
+        text: `去过${pub.name}`,
+        place_id: pub.id,
+        place_name: pub.name,
+      });
+    }
+  }
+
+  // 按时间降序去重（优先保留更具体的活动/盖章/消费动态），最多 3 条；不足 3 条时补充今日已开始的公开城市事件
+  candidates.sort((a, b) => b.at_ms - a.at_ms);
+  const picked: StatusCardHighlight[] = [];
+  const seenKey = new Set<string>();
+  for (const item of candidates) {
+    if (picked.length >= 3) break;
+    const dedupe = `${item.kind}:${item.place_id ?? ''}:${item.text}`;
+    if (seenKey.has(dedupe)) continue;
+    seenKey.add(dedupe);
+    picked.push(item);
+  }
+
+  if (picked.length < 3) {
+    const evRows = c.db.all<Row>(
+      `SELECT title, place_id, starts_at
+       FROM city_events
+       WHERE business_date = ? AND starts_at <= ?
+       ORDER BY starts_at DESC
+       LIMIT 5`,
+      today,
+      now,
+    );
+    for (const row of evRows) {
+      if (picked.length >= 3) break;
+      const pid = row.place_id === null ? '' : String(row.place_id);
+      if (isIntimatePlaceId(pid)) continue;
+      const pub = pid ? publicPlace(pid, filter) : undefined;
+      const title = String(row.title ?? '').trim();
+      if (!title) continue;
+      const dedupe = `city_event:${title}`;
+      if (seenKey.has(dedupe)) continue;
+      seenKey.add(dedupe);
+      picked.push({
+        kind: 'city_event',
+        at_ms: Number(row.starts_at),
+        text: title,
+        ...(pub ? { place_id: pub.id, place_name: pub.name } : {}),
+      });
+    }
+  }
+
+  return picked;
+}
+
+/** 读取本人私有公寓的陈设位列表（附带 origin_json 供 S2 intimate 过滤，严格只读）。 */
+function ownerHomeDisplaysFiltered(c: CityService, residentId: string): Array<Record<string, unknown>> {
+  if (!hasHousingTables(c)) return [];
+  const rows = c.db.all<Row>(
+    `SELECT d.slot, d.item_id, d.is_public, d.placed_at, i.type, i.instance, i.origin_json, i.meta_json
+     FROM home_displays d
+     JOIN items i ON i.item_id = d.item_id
+     WHERE d.resident_id = ?
+     ORDER BY d.slot ASC`,
+    residentId,
+  );
+  const out: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    if (
+      isIntimateItem(
+        {
+          item_id: String(row.item_id),
+          type: String(row.type),
+          origin_json: row.origin_json === null ? null : String(row.origin_json),
+          meta_json: row.meta_json === null ? null : String(row.meta_json),
+        },
+        c,
+      )
+    ) {
+      continue;
+    }
+    const rawMeta =
+      Number(row.instance) === 1 && row.meta_json
+        ? parseJson<Record<string, unknown> | null>(String(row.meta_json), null)
+        : null;
+    let meta: Record<string, unknown> | undefined;
+    if (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) {
+      const m: Record<string, unknown> = { untrusted: true };
+      if (typeof rawMeta.title === 'string' && rawMeta.title) {
+        m.title = truncateChars(sanitizeSingleLineText(rawMeta.title), 18);
+      }
+      if (typeof rawMeta.reading_progress === 'number') m.reading_progress = rawMeta.reading_progress;
+      if (Array.isArray(rawMeta.flyleaf) && rawMeta.flyleaf.length > 0) m.flyleaf_count = rawMeta.flyleaf.length;
+      meta = m;
+    }
+    out.push({
+      slot: Number(row.slot),
+      item_id: String(row.item_id),
+      type: String(row.type),
+      name: itemName(String(row.type)),
+      is_public: Number(row.is_public) === 1,
+      placed_at_ms: Number(row.placed_at),
+      ...(meta ? { meta } : {}),
+    });
+  }
+  return out;
+}
+
+/** 读取本人私有公寓只读快照（门牌、陈设、储物箱，全部过滤 intimate；无住所返回 null）。 */
+function buildOwnerReadOnlyResidence(c: CityService, r: CityResident): Record<string, unknown> | null {
+  if (!c.housingEffective) return null;
+  const owned = activeResidenceOf(c, r.resident_id);
+  if (!owned) return null;
+  const hp = homePlace(owned.home_id);
+  const spec = hp?.homeSpec;
+  if (!hp || !spec) return null;
+  const dist = residentialDistrict(spec.districtId);
+  const displays = ownerHomeDisplaysFiltered(c, r.resident_id);
+  const homeBox = homeBoxItems(c, r.resident_id)
+    .filter((i) => !isIntimateItem(i, c))
+    .map((i) => formatHomeBoxItemSummary(i));
+
+  return {
+    home_id: owned.home_id,
+    district_id: spec.districtId,
+    district_name: dist?.name ?? spec.districtId,
+    building_name: dist?.buildingName ?? '',
+    area: hp.area,
+    area_name: areaById(hp.area)?.name ?? hp.area,
+    floor: spec.floor,
+    window_view: spec.windowView,
+    at_home: r.in_city === 1 && !r.trip_id && r.place_id === owned.home_id,
+    doorplate: {
+      label: spec.doorplate,
+      note: owned.doorplate_note,
+      anonymous: owned.doorplate_anonymous === 1,
+      notes_open: owned.notes_open === 1,
+    },
+    displays,
+    home_box: homeBox,
+  };
+}
+
+/**
+ * GET /city/api/owner/residents/:id/status-card：
+ * 外部主人只读状态卡（严格只读引擎状态，绝不读 world-kernel，绝不修改任何状态）：
+ * 包含当前地点名 + 已有公开静帧 WebP 地址、天气、正在做的活动、生效软增益、钱包余额、
+ * 今日已发生的公开动态 1–3 条，以及有住所时的私有公寓只读快照（门牌、陈设、储物箱，全部过滤 intimate）。
+ */
+export function ownerStatusCardView(c: CityService, r: CityResident): Record<string, unknown> {
+  const now = c.now();
+  const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
+  const loc = buildLocationSnapshot(c, r, now);
+  const outfit = wearingName(c, r);
+
+  // 只使用已有公开静帧（不做私有静帧卷）；站在丝绒私语或隐藏节点时不返回静帧
+  let stillPlaceId: string | null = null;
+  if (!loc.in_transit && r.place_id && !isIntimatePlaceId(r.place_id)) {
+    const pub = publicPlace(r.place_id, c.publicPlaceFilter());
+    if (pub && !pub.hidden) {
+      stillPlaceId = pub.id;
+    } else {
+      const hp = homePlace(r.place_id);
+      if (hp?.homeSpec) {
+        const owned = activeResidenceOf(c, r.resident_id);
+        if (owned && owned.home_id === hp.id) {
+          stillPlaceId = hp.homeSpec.hubPlaceId;
+        }
+      }
+    }
+  }
+  const sceneStill = resolvePublicPlaceStill(c, stillPlaceId, now);
+
+  // 推算天气对应片区：当前地点 > 在途目标/起点 > 默认云港
+  let weatherArea: string | null = loc.place?.area ?? null;
+  if (!weatherArea && loc.in_transit) {
+    const trip = runningTrip(c, r.resident_id);
+    if (trip) {
+      weatherArea = place(trip.to_place)?.area ?? place(trip.from_place)?.area ?? null;
+    }
+  }
+  if (!weatherArea && r.place_id) {
+    weatherArea = place(r.place_id)?.area ?? null;
+  }
+  if (!weatherArea) weatherArea = 'kumominato';
+
+  const runningActRaw = projectRunningActivityForSelf(c, r.resident_id);
+  const runningAct = runningActRaw
+    ? (() => {
+        const rawPlace = runningActRaw.place_id;
+        if (rawPlace && isIntimatePlaceId(rawPlace)) {
+          return {
+            ...runningActRaw,
+            place_id: INTIMATE_PLACE_GENERALIZED.id,
+          };
+        }
+        return runningActRaw;
+      })()
+    : null;
+
+  const buffs = selfBuffs(c, r.resident_id, now).map((b) => ({
+    kind: b.kind,
+    label: BUFF_LABELS[b.kind] ?? b.kind,
+    until_ms: b.until_ms,
+  }));
+
+  const w = wallet(c, r.resident_id);
+  const can = spendable(c, r);
+
+  return {
+    at_ms: now,
+    date: c.today(now),
+    local_time: c.clock(now),
+    timezone: displayTimezone,
+    resident: {
+      id: r.resident_id,
+      name: r.name,
+      ...(r.bio ? { bio: r.bio } : {}),
+      ...(outfit ? { outfit } : {}),
+      in_city: r.in_city === 1,
+      last_seen_at_ms: r.last_seen_at,
+    },
+    location: {
+      ...loc,
+      place_name: loc.place?.name ?? null,
+      still_url: sceneStill?.url ?? null,
+      scene_still: sceneStill,
+    },
+    weather: projectStatusCardWeather(c, weatherArea),
+    activity: runningAct,
+    buffs,
+    wallet: {
+      yen: w.balance,
+      held_yen: w.held,
+      spendable_yen: can.yen,
+    },
+    today_highlights: collectTodayPublicHighlights(c, r, now),
+    residence: buildOwnerReadOnlyResidence(c, r),
+  };
 }

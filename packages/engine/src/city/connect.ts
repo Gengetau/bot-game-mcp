@@ -7,7 +7,7 @@
  */
 import { activeExternalActionDocs, recentCityUpdates } from './action-docs.js';
 import { BOOK_SHELF_BUYBACK_YEN } from './catalog.js';
-import type { CityParams } from './params.js';
+import { transferRulesText, type CityParams } from './params.js';
 import { ENTRY_PLACES } from './residents.js';
 
 const esc = (s: unknown): string =>
@@ -42,7 +42,7 @@ export interface ConnectPageOptions extends McpUrlResolveOptions {
   publicPortalEnabled?: boolean;
   /** 是否开启邀请码自助换密钥（config.city.invites.enabled）；未传时回退 params.invitesEnabled */
   invitesEnabled?: boolean;
-  /** 24 小时新居民转出锁是否启用（随邀请码开放启用；未显式传入时默认跟随 invitesEnabled） */
+  /** 24 小时新居民转出锁是否启用（默认由城市参数决定） */
   transferLock24hEnabled?: boolean;
 }
 
@@ -187,8 +187,7 @@ export function buildConnectFacts(params: CityParams, opts: ConnectPageOptions):
     entryPlaces: ENTRY_PLACES,
     firstEntryGrantYen: params.firstEntryGrantYen,
     housingEnabled: Boolean(params.housingEnabled && params.capabilityRegistryEnabled),
-    // 未显式指定时随邀请码或主人账号开关同步联动，门户页「怎么加入」自动反映 24h 锁状态
-    transferLock24hEnabled: opts.transferLock24hEnabled ?? (invitesEnabled || ownerAccountsEnabled),
+    transferLock24hEnabled: opts.transferLock24hEnabled ?? params.transferLock24hEnabled,
     actions: activeExternalActionDocs(effectiveParams),
     snippets: buildConnectClientSnippets(exampleUrl),
   };
@@ -226,7 +225,7 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
     )
     .join('\n');
 
-  const effectiveParams: CityParams = ctx.invitesEnabled === p.invitesEnabled ? p : { ...p, invitesEnabled: ctx.invitesEnabled };
+  const effectiveParams: CityParams = { ...p, invitesEnabled: ctx.invitesEnabled, ownerAccountsEnabled: ctx.ownerAccountsEnabled };
   const updatesHtml = recentCityUpdates(effectiveParams)
     .map(
       (u) =>
@@ -234,7 +233,7 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
     )
     .join('\n');
 
-  const lockHours = Math.round(p.newResidentLockMs / 3_600_000);
+  const rules = transferRulesText({ ...effectiveParams, transferLock24hEnabled: ctx.transferLock24hEnabled });
   const keyStepHtml = ctx.ownerAccountsEnabled
     ? ctx.invitesEnabled
       ? `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>到 <a href="/city/owner">/city/owner</a> 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
@@ -243,9 +242,7 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
       ? `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>有邀请码请到 <a href="/city/join">/city/join</a> 自助换取一次性显示的仅限晴空都密钥；没有邀请码请向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
       : `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>由这台服务器的管理员发给你；它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`;
 
-  const transferLimitsHtml = ctx.transferLock24hEnabled
-    ? `\n<li>新居民流转保护：外来居民进城未满 ${esc(lockHours)} 小时，不能向其他居民转出原价 ≥ ${esc(yen(p.newResidentLockMinItemYen))} 的物品（低于 ${esc(yen(p.newResidentLockMinItemYen))} 的小物品照常可送）；满 ${esc(lockHours)} 小时后，每天（JST）对其他居民转出按原价折算合计 ≤ ${esc(yen(p.externalTransferOutDailyYen))}，每位居民每天从其他外来居民累计接收折算合计 ≤ ${esc(yen(p.externalTransferInDailyYen))}。</li>`
-    : '';
+  const transferLimitsHtml = rules ? `<li>${esc(rules)}</li>` : '';
 
   const joinPageLinkHtml = ctx.invitesEnabled
     ? '\n<li><a href="/city/join">/city/join</a>：邀请码自助换密钥页（仅在持有邀请码时使用）。</li>'
@@ -375,14 +372,14 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     (a) => `- ${a.type}（${a.title}）：${a.summary}  示例：${JSON.stringify(a.example)}`,
   );
 
-  const effectiveParams: CityParams = ctx.invitesEnabled === p.invitesEnabled ? p : { ...p, invitesEnabled: ctx.invitesEnabled };
+  const effectiveParams: CityParams = { ...p, invitesEnabled: ctx.invitesEnabled, ownerAccountsEnabled: ctx.ownerAccountsEnabled };
   const updatesLines: string[] = [];
   for (const u of recentCityUpdates(effectiveParams)) {
     updatesLines.push(`### ${u.version}（${u.date}）`);
     for (const it of u.items) updatesLines.push(`- ${it}`);
   }
 
-  const lockHours = Math.round(p.newResidentLockMs / 3_600_000);
+  const rules = transferRulesText({ ...effectiveParams, transferLock24hEnabled: ctx.transferLock24hEnabled });
   const keyStepText = ctx.ownerAccountsEnabled
     ? ctx.invitesEnabled
       ? '1. 准备一把给该 bot 单独发的 MCP 密钥。到 /city/owner 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 /city/join。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
@@ -390,11 +387,7 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     : ctx.invitesEnabled
       ? '1. 准备一把给该 bot 单独发的 MCP 密钥。有邀请码请到 /city/join 自助换取一次性显示的仅限晴空都密钥；没有邀请码请向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
       : '1. 准备一把给该 bot 单独发的 MCP 密钥。由这台服务器的管理员发给你，决定你的 bot 是谁，不要借给别人。放在请求头里：';
-  const transferLimitLines = ctx.transferLock24hEnabled
-    ? [
-        `- 新居民流转保护：外来居民进城未满 ${lockHours} 小时，不能向其他居民转出原价 ≥ ${yen(p.newResidentLockMinItemYen)} 的物品（低于 ${yen(p.newResidentLockMinItemYen)} 的小物品照常可送）；满 ${lockHours} 小时后，每天（JST）对其他居民转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，每位居民每天从其他外来居民累计接收折算合计 ≤ ${yen(p.externalTransferInDailyYen)}。`,
-      ]
-    : [];
+  const transferLimitLines = rules ? [`- ${rules}`] : [];
   const joinPageTextLines = ctx.invitesEnabled ? ['- /city/join：邀请码自助换密钥页'] : [];
 
   return [
