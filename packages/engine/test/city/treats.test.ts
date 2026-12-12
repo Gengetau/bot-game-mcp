@@ -325,12 +325,12 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     expect(report.findings.some((f) => f.code === 'treats_balance_mismatch')).toBe(true);
   });
 
-  it('Schema v22 降级 --to 21：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(22);
+  it('Schema v23 降级 --to 22：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
+    expect(CITY_SCHEMA_VERSION).toBe(23);
     const dir = makeTmpDir('treats-downgrade-');
     const dbPath = join(dir, 'city.db');
     const downgrade = (extra: string[]) =>
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '21', ...extra], {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22', ...extra], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -344,14 +344,14 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       t.c.close();
 
       expect(JSON.parse(downgrade([]))).toMatchObject({
-        from_version: 22,
-        to_version: 21,
+        from_version: 23,
+        to_version: 22,
         treats_history_preserved: true,
       });
 
       const re = makeTreats({ dbPath, seed: 'treats-reupgrade' });
       try {
-        expect(re.c.db.userVersion()).toBe(22);
+        expect(re.c.db.userVersion()).toBe(23);
         expect(re.c.db.scalar('SELECT COUNT(*) FROM suspended_treats')).toBe(1);
         expect(runReconcile(re.c, 'treats_rollback_reupgrade').ok).toBe(true);
       } finally {

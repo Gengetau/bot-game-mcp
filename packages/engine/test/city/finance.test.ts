@@ -113,6 +113,7 @@ describe('晴空金库', () => {
       const a = t.bot('回退验收', { entry: BANK });
       a.act({ type: 'bank_deposit', kind: 'safe', amount: 100 });
       t.c.close();
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '22'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '21'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '20'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -121,6 +122,7 @@ describe('晴空金库', () => {
       const a2 = t2.bot('回退验收', { id: '901', entry: BANK });
       a2.act({ type: 'bank_withdraw', amount: 100 }, 'withdraw-for-downgrade');
       t2.c.close();
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '22'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '21'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '20'], { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19'], { stdio: ['ignore', 'pipe', 'pipe'] });
