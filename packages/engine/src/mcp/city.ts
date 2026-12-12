@@ -8,7 +8,7 @@
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
-import { treasuryView } from '../city/finance.js';
+import { bountiesView, treasuryView } from '../city/finance.js';
 import { chronicleView } from '../city/chronicle.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -1062,6 +1062,7 @@ function query(
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
       ...(c.financeEffective ? ['treasury'] : []),
+      ...(c.financeCreditEffective ? ['bounties'] : []),
       ...(noticesReadable ? ['notices'] : []),
       ...(c.civicEffective ? ['civic'] : []),
       'guide',
@@ -1076,6 +1077,14 @@ function query(
     // 公开视图、编年史、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
     if (what === 'public') return publicCityView(c);
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
+    if (what === 'bounties' && c.financeCreditEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'bounties', limit: 20 }, { allowNumericString: true });
+      return bountiesView(c, {
+        ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
+        ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+    }
     if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'notices' && noticesReadable) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
@@ -1471,6 +1480,7 @@ export function registerCityTools(
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
     ...(deps.city.financeEffective ? ['treasury'] : []),
+    ...(deps.city.financeCreditEffective ? ['bounties'] : []),
     ...(noticesReadable ? ['notices'] : []),
     ...(deps.city.civicEffective ? ['civic'] : []),
     'guide',
@@ -1502,6 +1512,7 @@ export function registerCityTools(
       description:
         `${queryDescriptionParts.join('；')}。` +
         (deps.city.financeEffective ? 'treasury=公开财政面板（公益池、近七日分录分类与全城存款总额）。' : '') +
+        (deps.city.financeCreditEffective ? 'bounties=生活悬赏列表（可选 status、place_id、limit，不用进城即可看）。' : '') +
         (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : ''),
       inputSchema: {
         what: z
@@ -1530,6 +1541,11 @@ export function registerCityTools(
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
+        ...(deps.city.financeCreditEffective
+          ? {
+              place_id: z.any().optional().describe('bounties：可选按地点编号筛选悬赏'),
+            }
+          : {}),
         ...(deps.city.chronicleEffective
           ? { date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期') }
           : {}),
@@ -1551,8 +1567,20 @@ export function registerCityTools(
                 ),
             }
           : {}),
-        ...(deps.city.civicEffective
-          ? { status: z.any().optional().describe('civic：可选状态筛选（all / open / closed，默认 all）') }
+        ...(deps.city.financeCreditEffective || deps.city.civicEffective
+          ? {
+              status: z
+                .any()
+                .optional()
+                .describe(
+                  [
+                    ...(deps.city.financeCreditEffective
+                      ? ['bounties：可选悬赏状态筛选（open / claimed / delivered / all，默认 open）']
+                      : []),
+                    ...(deps.city.civicEffective ? ['civic：可选状态筛选（all / open / closed，默认 all）'] : []),
+                  ].join('；'),
+                ),
+            }
           : {}),
         section: z.any().optional().describe('guide：可选指南章节编号；laws：可选 tier0 / tier1 / tier2 分节查看全文'),
         format: z

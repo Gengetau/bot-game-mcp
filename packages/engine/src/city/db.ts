@@ -1779,6 +1779,49 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS law_auto_signals_lookup ON law_auto_signals(resident_id, kind, at);
   CREATE INDEX IF NOT EXISTS law_auto_signals_day ON law_auto_signals(resident_id, kind, business_date, at);
   `,
+  // v26（晴空金库 B2b）：微型周转贷（bank_loans）与生活悬赏托管（escrow_bounties）；资金仍全部经复式账本记账。
+  `
+  CREATE TABLE IF NOT EXISTS bank_loans (
+    id INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    principal_yen INTEGER NOT NULL CHECK (principal_yen > 0 AND principal_yen <= 10000),
+    fee_yen INTEGER NOT NULL CHECK (fee_yen >= 0 AND fee_yen < principal_yen),
+    opened_at INTEGER NOT NULL,
+    due_at INTEGER NOT NULL CHECK (due_at > opened_at),
+    repaid_yen INTEGER NOT NULL DEFAULT 0 CHECK (repaid_yen >= 0 AND repaid_yen <= principal_yen),
+    closed_at INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('open','overdue','repaid')),
+    CHECK ((status='repaid' AND closed_at IS NOT NULL AND repaid_yen = principal_yen)
+        OR (status IN ('open','overdue') AND closed_at IS NULL AND repaid_yen < principal_yen))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS bank_loans_one_active ON bank_loans(resident_id) WHERE status IN ('open','overdue');
+  CREATE INDEX IF NOT EXISTS bank_loans_due ON bank_loans(due_at, id) WHERE status = 'open';
+  CREATE INDEX IF NOT EXISTS bank_loans_resident ON bank_loans(resident_id, status, due_at);
+
+  CREATE TABLE IF NOT EXISTS escrow_bounties (
+    id INTEGER PRIMARY KEY,
+    poster TEXT NOT NULL REFERENCES residents(resident_id),
+    title TEXT NOT NULL,
+    reward_yen INTEGER NOT NULL CHECK (reward_yen > 0 AND reward_yen <= 5000),
+    place_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('open','claimed','delivered','done','expired','cancelled')),
+    claimer TEXT REFERENCES residents(resident_id),
+    created_at INTEGER NOT NULL,
+    claimed_at INTEGER,
+    expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
+    resolved_at INTEGER,
+    CHECK (claimer IS NULL OR claimer <> poster),
+    CHECK ((status IN ('open','cancelled') AND claimer IS NULL)
+        OR (status IN ('claimed','delivered','done') AND claimer IS NOT NULL)
+        OR (status = 'expired')),
+    CHECK ((status IN ('open','claimed','delivered') AND resolved_at IS NULL)
+        OR (status IN ('done','expired','cancelled') AND resolved_at IS NOT NULL))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS escrow_bounties_status_exp ON escrow_bounties(status, expires_at, id);
+  CREATE INDEX IF NOT EXISTS escrow_bounties_poster_time ON escrow_bounties(poster, created_at DESC);
+  CREATE INDEX IF NOT EXISTS escrow_bounties_claimer_time ON escrow_bounties(claimer, resolved_at DESC) WHERE claimer IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS escrow_bounties_place ON escrow_bounties(place_id, status, created_at DESC) WHERE place_id IS NOT NULL;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

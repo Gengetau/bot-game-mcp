@@ -12,7 +12,7 @@ import { npcIssue, npcPresenceAt } from './npcs.js';
 import { wearingName } from './wardrobe.js';
 import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
-import { BANK_TERMINALS } from './finance.js';
+import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -606,6 +606,7 @@ export function sceneView(
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
     dropNpcs?: boolean;
+    dropBounties?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -800,6 +801,9 @@ export function sceneView(
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at);
+  const bounties = c.financeCreditEffective && !opts.dropBounties
+    ? placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at)
+    : [];
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -817,6 +821,7 @@ export function sceneView(
     ...(ambiance ? { ambiance } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(npcs.length ? { npcs } : {}),
+    ...(bounties.length ? { bounties } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1184,6 +1189,7 @@ export function selfView(
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
   const outfit = wearingName(c, r, true);
+  const loan = activeLoanView(c, r.resident_id, now);
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1199,6 +1205,7 @@ export function selfView(
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
   let dropHereNpcs = false;
+  let dropHereBounties = false;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
@@ -1274,6 +1281,7 @@ export function selfView(
       ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
+      ...(loan ? { loan } : {}),
       items,
       ...(items.length < allItems.length ? { items_truncated: allItems.length - items.length } : {}),
       ...(itemsPaged
@@ -1328,6 +1336,7 @@ export function selfView(
               ...(dropHereActivities ? { dropActivities: true } : {}),
               dropChronicle: dropHereChronicle,
               dropNpcs: dropHereNpcs,
+              dropBounties: dropHereBounties,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1413,6 +1422,8 @@ export function selfView(
       dropHereActivities = true;
     } else if (c.activitiesEffective && !dropHereFamiliarity && herePlaceObj && !herePlaceObj.hidden) {
       dropHereFamiliarity = true;
+    } else if (c.financeCreditEffective && !dropHereBounties && herePlaceObj) {
+      dropHereBounties = true;
     } else if (atNoticeBoard && noticesCap > 1) {
       // 预算紧张时先保留最近 1 条官方市政公告标题，极端紧预算下再降为 0
       noticesCap = 1;

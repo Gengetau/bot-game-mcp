@@ -167,6 +167,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   home_seal_check: 8,
   reconcile_daily: 9,
   bank_term_mature: 7,
+  bank_loan_due: 7,
+  escrow_bounty_expire: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
   civic_tally: 7,
@@ -200,6 +202,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_settle',
   'owner_gift_deliver',
   'bank_term_mature',
+  'bank_loan_due',
+  'escrow_bounty_expire',
   'chronicle_daily',
   'chronicle_weekly',
   'civic_tally',
@@ -251,6 +255,8 @@ export class CityService {
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
   readonly financeEffective: boolean;
+  readonly financeCreditSchemaReady: boolean;
+  readonly financeCreditEffective: boolean;
   readonly financeHouseEnabled: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
@@ -479,6 +485,10 @@ export class CityService {
       ) === 5;
     this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
     this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
+    this.financeCreditSchemaReady =
+      this.db.userVersion() >= 26 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('bank_loans','escrow_bounties')") === 2;
+    this.financeCreditEffective = this.financeEffective && this.financeCreditSchemaReady;
     this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
     this.npcEffective = Boolean(opts.npc?.enabled ?? this.params.npcEnabled) && this.db.userVersion() >= 22 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='npc_memory_slots'") === 1;
