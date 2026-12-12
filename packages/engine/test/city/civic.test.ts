@@ -3,7 +3,7 @@
  * 覆盖：开关默认关、4 类白名单校验、第 0 层不可变宪法硬拒、注入与仿冒公告拦截、
  * 提案/投票资格与每周限额、唯一键防重投、48h 盲投零泄票、法定人数与 60% 阈值（弃权不凑数）、
  * 礼仪/文化即时生效（写编年史与城规第 2 层）、24h 否决窗口与管理接口鉴权、拨款复式记账与余额不足失败、
- * venue_tweak 引擎硬夹 [min,max] 与静音窗实效、重启补跑、即时/延迟开票口径一致、prune 免疫、视图预算与 v23->v22 栈顶降级。
+ * venue_tweak 引擎硬夹 [min,max] 与静音窗实效、重启补跑、即时/延迟开票口径一致、prune 免疫、视图预算与 v24->v23 栈顶降级。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -153,7 +153,7 @@ async function connectMcp(t: CityTest, who: Identity, isAdmin = false) {
 
 describe('晴空都第 2 层议事（EFL-C1）', () => {
   it('默认关闭：动作、world_query(civic) 与管理接口均不可用且不改既有行为', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(23);
+    expect(CITY_SCHEMA_VERSION).toBe(24);
     expect(resolveCityParams({}).civicEnabled).toBe(false);
     const t = makeCity();
     cleanups.push(() => t.c.close());
@@ -559,7 +559,7 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     expect(queryCivicProposals(t.c).active_tweaks.quiet_hours_start?.value).toBe(22);
   });
 
-  it('重启补跑不丢不重（且停机后开票仍保留完整 24h 否决窗）、prune 不删议事表、v23->v22 栈顶降级门禁', () => {
+  it('重启补跑不丢不重（且停机后开票仍保留完整 24h 否决窗）、prune 不删议事表、v24->v23 栈顶降级门禁', () => {
     const dir = makeTmpDir('civic-recover-');
     const dbPath = join(dir, 'city.db');
     const startAt = Date.parse('2026-12-12T08:00:00+09:00');
@@ -581,8 +581,8 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     for (const b of bots) b.act({ type: 'vote_civic', proposal_id: pid, choice: 'yes' });
     t1.c.close();
 
-    // 1. 存在未结提案时拒绝降级到 v22
-    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22', '--dry-run'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+    // 1. 存在未结提案时拒绝降级到 v23
+    expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '23', '--dry-run'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
       .toThrow(/进行中或待否决/);
 
     // 2. 停机 4 天后重启：开票生效进入 passed，但不会越过 24h 否决窗直接扣款
@@ -610,19 +610,19 @@ describe('晴空都第 2 层议事（EFL-C1）', () => {
     expect(Buffer.byteLength(rendered, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
     t2.c.close();
 
-    // 5. 全部终结后允许 v23 -> v22 降级，清理触发器并保留提案与选票历史，v22 写入无残留依赖且可无损重升
-    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-    expect(out).toMatchObject({ from_version: 23, to_version: 22, civic_history_preserved: true, civic_proposals: 1 });
-    const rawV22 = new DatabaseSync(dbPath);
+    // 5. 全部终结后允许 v24 -> v23 降级，清理触发器并保留提案与选票历史，v23 写入无残留依赖且可无损重升
+    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '23'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    expect(out).toMatchObject({ from_version: 24, to_version: 23, civic_history_preserved: true, civic_proposals: 1 });
+    const rawV23 = new DatabaseSync(dbPath);
     try {
-      expect(rawV22.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'civic_%'").get()).toEqual({ n: 0 });
-      // 模拟 v22 引擎更新 residents.last_seen_at，确认无残留 v23 触发器报错
-      rawV22.prepare('UPDATE residents SET last_seen_at = last_seen_at + 1000 WHERE resident_id = ?').run(bots[0]!.id);
+      expect(rawV23.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'civic_%'").get()).toEqual({ n: 0 });
+      // 模拟 v23 引擎更新 residents.last_seen_at，确认无残留 v24 触发器报错
+      rawV23.prepare('UPDATE residents SET last_seen_at = last_seen_at + 1000 WHERE resident_id = ?').run(bots[0]!.id);
     } finally {
-      rawV22.close();
+      rawV23.close();
     }
     const t3 = makeCivic({ dbPath, at: resumeAt + 36 * DAY, seed: 'civic-reupgrade' });
-    expect(t3.c.db.userVersion()).toBe(23);
+    expect(t3.c.db.userVersion()).toBe(24);
     expect(t3.c.db.scalar('SELECT COUNT(*) FROM civic_proposals WHERE id = ?', pid)).toBe(1);
     expect(runReconcile(t3.c, 'civic_reupgrade').ok).toBe(true);
   });

@@ -22,9 +22,19 @@ import {
   type Place,
 } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
-import { BRIDGE, SHOPS, ledger } from './ledger.js';
+import { BRIDGE, SHOPS, ensurePurse, ledger, purseOf, wallet } from './ledger.js';
 import type { CityService } from './service.js';
 import { BRIDGE_REQUEST_ID_RE, bridgePayloadHash } from './visits.js';
+import {
+  isHouseWalletFrozen,
+  isHouseWalletMigrated,
+  orderFundingOf,
+  recordFundingBinding,
+  takeoutFundingOf,
+  walletProjectionOf,
+  type FundingMode,
+  type WalletProjection,
+} from './wallet-migration.js';
 import { isRaining } from './weather.js';
 
 /** 外卖最长送达时限（90 分钟）；超过此时限未送达则改 failed 并全额冲账退款。 */
@@ -91,6 +101,9 @@ export interface TakeoutOrderReceipt {
   delivery_fee_yen: number;
   total_yen: number;
   eta_ms: number;
+  funding_mode?: FundingMode;
+  funding_account?: string;
+  wallet_projection?: WalletProjection;
   replayed?: true;
 }
 
@@ -101,6 +114,8 @@ export interface TakeoutOrderDetail {
   resident_id: string;
   actor_id: string;
   payer: 'house' | 'self';
+  funding_mode?: FundingMode;
+  funding_account?: string;
   place_id: string;
   lines: TakeoutOrderLine[];
   subtotal_yen: number;
@@ -122,6 +137,8 @@ export interface TakeoutReconcileSummary {
   charged_yen: number;
   refunded_yen: number;
   net_yen: number;
+  bridge_net_yen?: number;
+  personal_net_yen?: number;
 }
 
 interface TakeoutOrderRow {
@@ -360,7 +377,8 @@ function parseOrderLines(
   return { lines, totalQty, subtotalYen };
 }
 
-function rowToOrderDetail(row: TakeoutOrderRow): TakeoutOrderDetail {
+function rowToOrderDetail(c: CityService, row: TakeoutOrderRow): TakeoutOrderDetail {
+  const fb = takeoutFundingOf(c, row);
   return {
     takeout_id: row.takeout_id,
     order_id: row.order_id,
@@ -368,6 +386,8 @@ function rowToOrderDetail(row: TakeoutOrderRow): TakeoutOrderDetail {
     resident_id: row.caller_resident_id,
     actor_id: row.actor_id,
     payer: row.payer,
+    funding_mode: fb.funding_mode,
+    funding_account: fb.funding_account,
     place_id: row.place_id,
     lines: parseJson<TakeoutOrderLine[]>(row.lines_json, []),
     subtotal_yen: Number(row.subtotal_yen),
@@ -407,6 +427,7 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
         throw cityConflict('这个请求号已经用于另一笔不同的外卖订单。', 'request_conflict');
       }
       c.metrics.replays++;
+      const fb = takeoutFundingOf(c, existing);
       return {
         takeout_id: existing.takeout_id,
         request_id: existing.request_id,
@@ -416,6 +437,8 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
         delivery_fee_yen: Number(existing.delivery_fee_yen),
         total_yen: Number(existing.total_yen),
         eta_ms: Number(existing.eta_ms),
+        funding_mode: fb.funding_mode,
+        funding_account: fb.funding_account,
         replayed: true as const,
       };
     }
@@ -430,6 +453,48 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
     const payer = body.payer;
     if (payer !== 'house' && payer !== 'self') {
       throw cityBadRequest('payer 只能是 house 或 self。', 'bad_payer');
+    }
+    let explicitFundingMode: FundingMode | undefined;
+    if (body.funding_mode !== undefined) {
+      if (
+        body.funding_mode !== 'city_personal' &&
+        body.funding_mode !== 'bridge_legacy' &&
+        body.funding_mode !== 'bridge_house_errand'
+      ) {
+        throw cityBadRequest('funding_mode 只能是 city_personal、bridge_legacy 或 bridge_house_errand。', 'bad_funding_mode');
+      }
+      explicitFundingMode = body.funding_mode;
+    }
+    const migrated = isHouseWalletMigrated(c, member.actor_id);
+    const frozen = isHouseWalletFrozen(c, member.actor_id);
+    let fundingMode: FundingMode;
+    let fundingAccount: string;
+    if (payer === 'self') {
+      if (frozen) {
+        throw cityConflict('该室友钱包正在迁移或回迁冻结中，暂不能发起自费外卖下单。', 'wallet_frozen');
+      }
+      if (migrated) {
+        if (explicitFundingMode !== undefined && explicitFundingMode !== 'city_personal') {
+          throw cityConflict('已迁移室友的自费外卖必须使用 city_personal 资金模式。', 'funding_mode_mismatch');
+        }
+        fundingMode = 'city_personal';
+        fundingAccount = purseOf(member.resident_id);
+      } else {
+        if (explicitFundingMode === 'city_personal') {
+          throw cityConflict('该室友钱包尚未迁入晴空都账本，不能使用 city_personal 资金模式。', 'wallet_not_migrated');
+        }
+        if (explicitFundingMode !== undefined && explicitFundingMode !== 'bridge_legacy') {
+          throw cityConflict('未迁移室友的自费外卖必须使用 bridge_legacy 资金模式。', 'funding_mode_mismatch');
+        }
+        fundingMode = 'bridge_legacy';
+        fundingAccount = BRIDGE;
+      }
+    } else {
+      if (explicitFundingMode === 'city_personal') {
+        throw cityConflict('家用外卖（payer=house）不能使用 city_personal 资金模式。', 'funding_mode_mismatch');
+      }
+      fundingMode = explicitFundingMode ?? (migrated ? 'bridge_house_errand' : 'bridge_legacy');
+      fundingAccount = BRIDGE;
     }
     const placeId = typeof body.place_id === 'string' ? body.place_id.trim() : '';
     if (!placeId) {
@@ -477,14 +542,27 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
     const takeoutId = c.id('tko');
     const orderId = c.id('ord');
 
-    // 下单即记账：bridge:ai-house -> sys:shops 记总价（菜价 + 配送费）；orders 表照现有写法记一条（visit_id 为空）
+    if (fundingMode === 'city_personal') {
+      ensurePurse(c, member.resident_id);
+      const w = wallet(c, member.resident_id);
+      if (w.available < totalYen) {
+        throw new CityError(
+          'PRECONDITION_FAILED',
+          `个人账户可用余额不足：外卖合计 ¥${totalYen}，当前可用 ¥${w.available}。`,
+          'insufficient_funds',
+          { required_yen: totalYen, available_yen: w.available },
+        );
+      }
+    }
+
+    // 下单即记账：city_personal 直接扣 acct:<resident_id>，桥接模式扣 bridge:ai-house，并固化资金绑定
     ledger(
       c,
       `takeout:${takeoutId}:charge`,
       'takeout_order',
       `外卖·${shop.name}`,
       [
-        [BRIDGE, -totalYen],
+        [fundingAccount, -totalYen],
         [SHOPS, totalYen],
       ],
       null,
@@ -525,6 +603,22 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
       etaMs,
       now,
     );
+    recordFundingBinding(c, {
+      entity_kind: 'takeout_order',
+      entity_id: takeoutId,
+      funding_mode: fundingMode,
+      payer,
+      funding_account: fundingAccount,
+      created_at: now,
+    });
+    recordFundingBinding(c, {
+      entity_kind: 'order',
+      entity_id: orderId,
+      funding_mode: fundingMode,
+      payer,
+      funding_account: fundingAccount,
+      created_at: now,
+    });
     c.schedule('takeout_deliver', `takeout:${takeoutId}`, etaMs, { takeoutId });
 
     return {
@@ -536,6 +630,9 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
       delivery_fee_yen: deliveryFeeYen,
       total_yen: totalYen,
       eta_ms: etaMs,
+      funding_mode: fundingMode,
+      funding_account: fundingAccount,
+      ...(fundingMode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, member.resident_id, now) } : {}),
     };
   });
 }
@@ -546,7 +643,7 @@ export function getTakeoutOrder(c: CityService, takeoutId: string): TakeoutOrder
   if (!row) {
     throw new CityError('NOT_FOUND', '找不到这笔外卖订单。', 'no_such_takeout_order');
   }
-  return rowToOrderDetail(row);
+  return rowToOrderDetail(c, row);
 }
 
 /**
@@ -564,7 +661,7 @@ export function getTakeoutOrderByRequest(c: CityService, requestId: string): Tak
   if (!row) {
     throw new CityError('NOT_FOUND', '引擎没有这个请求号的外卖单。', 'no_such_request');
   }
-  return rowToOrderDetail(row);
+  return rowToOrderDetail(c, row);
 }
 
 // ───────────────────────── 送达、超时退款与调度安装 ─────────────────────────
@@ -582,6 +679,7 @@ function processTakeoutDeliver(c: CityService, takeoutId: string, now: number): 
 
   const totalYen = Number(row.total_yen);
   const createdAt = Number(row.created_at);
+  const fb = takeoutFundingOf(c, row);
 
   if (now - createdAt > TAKEOUT_TIMEOUT_MS) {
     const reason = 'delivery_timeout';
@@ -593,6 +691,7 @@ function processTakeoutDeliver(c: CityService, takeoutId: string, now: number): 
     );
     if (upd.changes === 0) return;
     c.db.run("UPDATE orders SET status = 'failed', resolved_at = ? WHERE order_id = ?", now, row.order_id);
+    // 严格按订单创建时固化的 funding_account 原路冲账退款，不按迁移现态改道
     ledger(
       c,
       `takeout:${row.takeout_id}:refund`,
@@ -600,7 +699,7 @@ function processTakeoutDeliver(c: CityService, takeoutId: string, now: number): 
       `外卖退款·${place(row.place_id)?.name ?? row.place_id}`,
       [
         [SHOPS, -totalYen],
-        [BRIDGE, totalYen],
+        [fb.funding_account, totalYen],
       ],
       null,
     );
@@ -612,6 +711,9 @@ function processTakeoutDeliver(c: CityService, takeoutId: string, now: number): 
         request_id: row.request_id,
         resident_id: row.caller_resident_id,
         payer: row.payer,
+        funding_mode: fb.funding_mode,
+        funding_account: fb.funding_account,
+        ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, row.resident_id, now) } : {}),
         place_id: row.place_id,
         total_yen: totalYen,
         reason,
@@ -636,6 +738,9 @@ function processTakeoutDeliver(c: CityService, takeoutId: string, now: number): 
       request_id: row.request_id,
       resident_id: row.caller_resident_id,
       payer: row.payer,
+      funding_mode: fb.funding_mode,
+      funding_account: fb.funding_account,
+      ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, row.resident_id, now) } : {}),
       place_id: row.place_id,
       lines: parseJson<TakeoutOrderLine[]>(row.lines_json, []),
       total_yen: totalYen,
@@ -660,25 +765,45 @@ export function installTakeout(c: CityService): void {
 
 // ───────────────────────── 每日对账外卖一节 ─────────────────────────
 
-/** 统计外卖订单汇总（供每日对账与 GET /city/bridge/v1/reconcile 返回；降级至 v7 后若保留历史表仍可读出）。 */
+/** 统计外卖订单汇总（供每日对账与 GET /city/bridge/v1/reconcile 返回；按资金模式分账，降级至 v7 后若保留历史表仍可读出）。 */
 export function takeoutReconcileSummary(c: CityService): TakeoutReconcileSummary {
   if (!hasTakeoutTables(c)) {
-    return { total_orders: 0, pending: 0, delivered: 0, failed: 0, charged_yen: 0, refunded_yen: 0, net_yen: 0 };
+    return {
+      total_orders: 0,
+      pending: 0,
+      delivered: 0,
+      failed: 0,
+      charged_yen: 0,
+      refunded_yen: 0,
+      net_yen: 0,
+      bridge_net_yen: 0,
+      personal_net_yen: 0,
+    };
   }
-  const rows = c.db.all<{ status: string; total_yen: number }>('SELECT status, total_yen FROM takeout_orders');
+  const rows = c.db.all<{ takeout_id: string; resident_id: string; payer: 'house' | 'self'; status: string; total_yen: number }>(
+    'SELECT takeout_id, resident_id, payer, status, total_yen FROM takeout_orders',
+  );
   let pending = 0;
   let delivered = 0;
   let failed = 0;
   let chargedYen = 0;
   let refundedYen = 0;
+  let bridgeNetYen = 0;
+  let personalNetYen = 0;
   for (const r of rows) {
     const yen = Number(r.total_yen);
+    const fb = takeoutFundingOf(c, r);
+    const isPersonal = fb.funding_mode === 'city_personal';
     chargedYen += yen;
+    if (isPersonal) personalNetYen += yen;
+    else bridgeNetYen += yen;
     if (r.status === 'pending') pending++;
     else if (r.status === 'delivered') delivered++;
     else if (r.status === 'failed') {
       failed++;
       refundedYen += yen;
+      if (isPersonal) personalNetYen -= yen;
+      else bridgeNetYen -= yen;
     }
   }
   return {
@@ -689,11 +814,14 @@ export function takeoutReconcileSummary(c: CityService): TakeoutReconcileSummary
     charged_yen: chargedYen,
     refunded_yen: refundedYen,
     net_yen: chargedYen - refundedYen,
+    bridge_net_yen: bridgeNetYen,
+    personal_net_yen: personalNetYen,
   };
 }
 
 /**
- * 核对所有外卖订单与账本、orders 表的一致性，返回期望的 bridge:ai-house 外卖净变动额与汇总。
+ * 核对所有外卖订单与账本、orders 表及持久化资金绑定的一致性（I7），返回期望的 bridge:ai-house 外卖净变动额与汇总。
+ * 仅桥接模式（funding_mode !== 'city_personal'）外卖净额计入 expectedBridgeDelta；city_personal 外卖独立核对 acct:<resident_id>。
  * 即使数据库已通过 --to 7 回拨到 user_version = 7，只要保留了历史 takeout_orders 表仍照常核对并计入净额，
  * 让识别历史外卖净额的桥接回退版 v7 对账不报 bridge_balance_mismatch。
  */
@@ -709,6 +837,8 @@ export function checkTakeoutReconcile(
     charged_yen: 0,
     refunded_yen: 0,
     net_yen: 0,
+    bridge_net_yen: 0,
+    personal_net_yen: 0,
   };
   if (!hasTakeoutTables(c)) {
     for (const tx of c.db.all<{ cause_key: string; kind: string }>(
@@ -726,31 +856,61 @@ export function checkTakeoutReconcile(
   let failed = 0;
   let chargedYen = 0;
   let refundedYen = 0;
+  let bridgeNetYen = 0;
+  let personalNetYen = 0;
 
-  const entryDelta = (causeKey: string, accountId: string): number | null => {
+  const txEntriesOf = (causeKey: string): { account_id: string; delta: number }[] | null => {
     const tx = c.db.get<{ transaction_id: number }>('SELECT transaction_id FROM ledger_transactions WHERE cause_key = ?', causeKey);
     if (!tx) return null;
-    return c.db.scalar(
-      'SELECT COALESCE(SUM(delta), 0) FROM ledger_entries WHERE transaction_id = ? AND account_id = ?',
+    return c.db.all<{ account_id: string; delta: number }>(
+      'SELECT account_id, delta FROM ledger_entries WHERE transaction_id = ?',
       tx.transaction_id,
-      accountId,
     );
+  };
+  const sumAccount = (entries: { account_id: string; delta: number }[] | null, accountId: string): number | null => {
+    if (!entries) return null;
+    return entries.filter((e) => e.account_id === accountId).reduce((s, e) => s + Number(e.delta), 0);
   };
 
   for (const row of rows) {
     const yen = Number(row.total_yen);
+    const fb = takeoutFundingOf(c, row);
+    const isPersonal = fb.funding_mode === 'city_personal';
+    const expectedAccount = isPersonal ? purseOf(row.resident_id) : BRIDGE;
+    if (
+      fb.payer !== row.payer ||
+      (isPersonal && row.payer !== 'self') ||
+      fb.funding_account !== expectedAccount
+    ) {
+      err('takeout_funding_binding_mismatch', {
+        takeout_id: row.takeout_id,
+        row_payer: row.payer,
+        binding: fb,
+        expected_account: expectedAccount,
+      });
+    }
+
     chargedYen += yen;
+    if (isPersonal) personalNetYen += yen;
+    else bridgeNetYen += yen;
+
     const chargeCause = `takeout:${row.takeout_id}:charge`;
     const refundCause = `takeout:${row.takeout_id}:refund`;
     expectedCauses.add(chargeCause);
 
-    const chargeBridge = entryDelta(chargeCause, BRIDGE);
-    const chargeShops = entryDelta(chargeCause, SHOPS);
-    if (chargeBridge !== -yen || chargeShops !== yen) {
+    const chargeEntries = txEntriesOf(chargeCause);
+    const chargeFunding = sumAccount(chargeEntries, fb.funding_account);
+    const chargeShops = sumAccount(chargeEntries, SHOPS);
+    const chargeAccountsOk =
+      chargeEntries !== null &&
+      chargeEntries.every((e) => e.account_id === fb.funding_account || e.account_id === SHOPS);
+    if (!chargeAccountsOk || chargeFunding !== -yen || chargeShops !== yen) {
       err('takeout_charge_mismatch', {
         takeout_id: row.takeout_id,
-        expected_bridge: -yen,
-        found_bridge: chargeBridge,
+        funding_mode: fb.funding_mode,
+        funding_account: fb.funding_account,
+        expected_funding: -yen,
+        found_funding: chargeFunding,
         expected_shops: yen,
         found_shops: chargeShops,
       });
@@ -761,14 +921,22 @@ export function checkTakeoutReconcile(
     else if (row.status === 'failed') {
       failed++;
       refundedYen += yen;
+      if (isPersonal) personalNetYen -= yen;
+      else bridgeNetYen -= yen;
       expectedCauses.add(refundCause);
-      const refundBridge = entryDelta(refundCause, BRIDGE);
-      const refundShops = entryDelta(refundCause, SHOPS);
-      if (refundBridge !== yen || refundShops !== -yen) {
+      const refundEntries = txEntriesOf(refundCause);
+      const refundFunding = sumAccount(refundEntries, fb.funding_account);
+      const refundShops = sumAccount(refundEntries, SHOPS);
+      const refundAccountsOk =
+        refundEntries !== null &&
+        refundEntries.every((e) => e.account_id === fb.funding_account || e.account_id === SHOPS);
+      if (!refundAccountsOk || refundFunding !== yen || refundShops !== -yen) {
         err('takeout_refund_mismatch', {
           takeout_id: row.takeout_id,
-          expected_bridge: yen,
-          found_bridge: refundBridge,
+          funding_mode: fb.funding_mode,
+          funding_account: fb.funding_account,
+          expected_funding: yen,
+          found_funding: refundFunding,
           expected_shops: -yen,
           found_shops: refundShops,
         });
@@ -776,9 +944,14 @@ export function checkTakeoutReconcile(
     }
 
     if (row.status !== 'failed') {
-      const strayRefund = entryDelta(refundCause, BRIDGE);
-      if (strayRefund !== null) {
-        err('takeout_unexpected_refund', { takeout_id: row.takeout_id, status: row.status, found_bridge: strayRefund });
+      const strayRefundEntries = txEntriesOf(refundCause);
+      if (strayRefundEntries !== null) {
+        err('takeout_unexpected_refund', {
+          takeout_id: row.takeout_id,
+          status: row.status,
+          funding_mode: fb.funding_mode,
+          entries: strayRefundEntries,
+        });
       }
     }
 
@@ -795,6 +968,25 @@ export function checkTakeoutReconcile(
         expected_yen: yen,
         found: orderRow ?? null,
       });
+    } else {
+      const orderFb = orderFundingOf(c, {
+        order_id: row.order_id,
+        resident_id: row.resident_id,
+        visit_id: null,
+        sku: 'takeout',
+      });
+      if (
+        orderFb.funding_mode !== fb.funding_mode ||
+        orderFb.payer !== fb.payer ||
+        orderFb.funding_account !== fb.funding_account
+      ) {
+        err('takeout_funding_binding_mismatch', {
+          takeout_id: row.takeout_id,
+          order_id: row.order_id,
+          takeout_binding: fb,
+          order_binding: orderFb,
+        });
+      }
     }
   }
 
@@ -808,7 +1000,7 @@ export function checkTakeoutReconcile(
 
   const netYen = chargedYen - refundedYen;
   return {
-    expectedBridgeDelta: -netYen,
+    expectedBridgeDelta: -bridgeNetYen,
     summary: {
       total_orders: rows.length,
       pending,
@@ -817,6 +1009,8 @@ export function checkTakeoutReconcile(
       charged_yen: chargedYen,
       refunded_yen: refundedYen,
       net_yen: netYen,
+      bridge_net_yen: bridgeNetYen,
+      personal_net_yen: personalNetYen,
     },
   };
 }

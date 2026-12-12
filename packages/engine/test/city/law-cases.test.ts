@@ -80,7 +80,7 @@ async function mountLawServer(
 
 describe('律法举报 1：开关门控（city.law.enabled 默认关）与配置覆盖', () => {
   it('默认关时配置/参数为 false，动作与管理接口均不可用且不暴露在动作描述中', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(23);
+    expect(CITY_SCHEMA_VERSION).toBe(24);
     expect(resolveCityParams({}).lawEnabled).toBe(false);
     expect(resolveCityParams({}).lawReportDailyLimit).toBe(10);
     expect(loadConfig(undefined, {}).city.law).toEqual({ enabled: false });
@@ -870,7 +870,7 @@ describe('律法举报 5：主人页举报接口 /city/api/owner/cases 与管理
     const file = join(dir, 'city.db');
     const c1 = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     c1.startSync();
-    expect(c1.db.userVersion()).toBe(23);
+    expect(c1.db.userVersion()).toBe(24);
     const pA = cityPrincipal(c1, { id: '8301', name: '升降级甲' });
     const pB = cityPrincipal(c1, { id: '8302', name: '升降级乙' });
     const rA = enterCity(c1, pA, { name: '升降级甲' }).resident;
@@ -885,11 +885,11 @@ describe('律法举报 5：主人页举报接口 /city/api/owner/cases 与管理
     expect(runReconcile(c1, 'v18_before').ok).toBe(true);
     c1.close();
 
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '23']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '21']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '20']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '19']);
-
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '18']);
     const dry = JSON.parse(
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '17', '--dry-run'], { encoding: 'utf8' }).trim(),
@@ -901,11 +901,11 @@ describe('律法举报 5：主人页举报接口 /city/api/owner/cases 与管理
     );
     expect(out).toMatchObject({ ok: true, from_version: 18, to_version: 17, law_cases_preserved: true });
 
-    // 重升 v18：原证据完整留存
+    // 重升最新（v19）：原证据完整留存
     const c2 = createCity({ dbPath: file, fetchWeather: null, law: { enabled: true } });
     c2.startSync();
     cleanups.push(() => c2.close());
-    expect(c2.db.userVersion()).toBe(23);
+    expect(c2.db.userVersion()).toBe(24);
     const kept = c2.db.get<any>('SELECT * FROM law_cases WHERE case_id = ?', String(rep.case_id));
     expect(kept).toBeDefined();
     expect(JSON.parse(kept.snapshot_json).body).toBe('降级保留证据测试');
