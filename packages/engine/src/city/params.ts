@@ -150,6 +150,18 @@ export const cityParamsSchema = z.object({
   lawEnabled: z.boolean().default(false),
   /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
   lawReportDailyLimit: z.number().int().min(1).default(10),
+  /** 第 2 层议事（白名单提案 + 48h 盲投 + 24h 否决窗）开关（供测试/参数覆盖；生产配置以 city.civic.enabled 为准，默认关） */
+  civicEnabled: z.boolean().default(false),
+  /** 议事盲投窗口时长（毫秒），默认 48 小时 */
+  civicVotingWindowMs: z.number().int().min(60_000).default(48 * 3600_000),
+  /** 拨款/微调类提案通过后的否决缓冲窗时长（毫秒），默认 24 小时 */
+  civicVetoWindowMs: z.number().int().min(60_000).default(24 * 3600_000),
+  /** 议事开票最低绝对法定参与票数（yes+no），默认 3 */
+  civicQuorumMin: z.number().int().min(1).default(3),
+  /** 议事开票法定人数占近 7 日活跃居民比例，默认 0.25 */
+  civicQuorumRatio: z.number().min(0).max(1).default(0.25),
+  /** 议事有效赞成率通过阈值 yes/(yes+no)，默认 0.6 */
+  civicPassRatio: z.number().gt(0).lte(1).default(0.6),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

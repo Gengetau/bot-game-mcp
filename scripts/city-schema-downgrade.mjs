@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 23：仅 v24 -> v23（第 2 层议事回退；仅无进行中或待否决提案时允许，保留提案与选票历史，清理议事触发器、清空辅助活跃/状态表并清理残留作业）。
  *  - --to 22：仅 v23 -> v22（室友钱包迁移资金模式与凭证表回退）。
  *    1) 门禁：PRAGMA user_version === 23，且 v23 五张资金/迁移表完整存在；
  *       拒绝尚未完成成对回迁的室友（house_wallet_states 为 migrated/frozen/rollback_frozen，或已入账迁移凭证缺少对应已生效回迁凭证，或已回迁户个人账户仍有非零余额/冻结）、
@@ -93,6 +94,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [23, 24],
   [22, 23],
   [21, 22],
   [20, 21],
@@ -207,7 +209,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -290,6 +292,44 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v24 -> v23 议事回退：存在进行中或待否决提案时拒绝，已终结提案与选票历史保留供重升，并清理议事触发器、清空辅助活跃/状态表与议事作业。 */
+function inspectV24ToV23Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 24) throw new Error(`降级期间 schema 版本改变：${version}`);
+  if (db.prepare("SELECT 1 FROM civic_proposals WHERE status IN ('open','passed') LIMIT 1").get()) {
+    throw new Error('存在进行中或待否决窗口内的议事提案，旧引擎无法开票或执行，拒绝降级。');
+  }
+  const rows = Number(db.prepare('SELECT count(*) AS n FROM civic_proposals').get()?.n ?? 0);
+  return { civic_history_preserved: true, civic_proposals: rows };
+}
+
+function executeV24ToV23Downgrade(db) {
+  const gate = inspectV24ToV23Gates(db);
+  db.exec(`
+    DROP TRIGGER IF EXISTS civic_resident_seen_ins;
+    DROP TRIGGER IF EXISTS civic_resident_seen_upd_fwd;
+    DROP TRIGGER IF EXISTS civic_resident_seen_upd_back;
+    DELETE FROM civic_resident_seen;
+    DELETE FROM civic_resident_status_log;
+    DELETE FROM scheduled_jobs WHERE kind IN ('civic_tally','civic_execute');
+    PRAGMA user_version = 23;
+  `);
+  return gate;
+}
+
+/** v22 -> v21 固定台词 NPC 回退，个人计数冻结保留供重升。 */
+function inspectV22ToV21Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 22) throw new Error(`降级期间 schema 版本改变：${version}`);
+  return { npc_slots: Number(db.prepare('SELECT count(*) AS n FROM npc_memory_slots').get()?.n ?? 0) };
+}
+
+function executeV22ToV21Downgrade(db) {
+  const gate = inspectV22ToV21Gates(db);
+  db.exec('PRAGMA user_version = 21');
+  return { npc_slots_preserved: true, ...gate };
 }
 
 /** v21 -> v20 不回填已拆礼盒，保留衣橱原表与穿戴状态供重升。 */
@@ -566,18 +606,6 @@ function executeV23ToV22Downgrade(db) {
  *  2) 统计当前案件总数与待处理数供运维确认。
  */
 /** v19 回退：旧引擎无法继续服务存款。仅无未结存款、且金库和托管清零时可回退。 */
-function inspectV22ToV21Gates(db) {
-  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  if (version !== 22) throw new Error(`降级期间 schema 版本改变：${version}`);
-  return { npc_slots: Number(db.prepare('SELECT count(*) AS n FROM npc_memory_slots').get()?.n ?? 0) };
-}
-
-function executeV22ToV21Downgrade(db) {
-  const gate = inspectV22ToV21Gates(db);
-  db.exec('PRAGMA user_version = 21');
-  return { npc_slots_preserved: true, ...gate };
-}
-
 function inspectV19ToV18Gates(db) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 19) throw new Error('当前不是 v19。');
   if (db.prepare("SELECT 1 FROM bank_deposits WHERE status='open' LIMIT 1").get() ||
@@ -2005,17 +2033,19 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 22
-        ? inspectV23ToV22Gates(db)
-        : args.to === 21
-          ? inspectV22ToV21Gates(db)
-          : args.to === 20
-            ? inspectV21ToV20Gates(db)
-            : args.to === 19
-              ? inspectV20ToV19Gates(db)
-              : args.to === 18
-                ? inspectV19ToV18Gates(db)
-                : args.to === 17
+      args.to === 23
+        ? inspectV24ToV23Gates(db)
+        : args.to === 22
+          ? inspectV23ToV22Gates(db)
+          : args.to === 21
+            ? inspectV22ToV21Gates(db)
+            : args.to === 20
+              ? inspectV21ToV20Gates(db)
+              : args.to === 19
+                ? inspectV20ToV19Gates(db)
+                : args.to === 18
+                  ? inspectV19ToV18Gates(db)
+                  : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -2053,7 +2083,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 22) {
+      if (args.to === 23) {
+        extraOut = executeV24ToV23Downgrade(db);
+      } else if (args.to === 22) {
         extraOut = executeV23ToV22Downgrade(db);
       } else if (args.to === 21) {
         extraOut = executeV22ToV21Downgrade(db);

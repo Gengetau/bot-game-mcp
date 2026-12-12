@@ -11,6 +11,7 @@ export function residentActionRestriction(c: CityService, resident: CityResident
   if (muted_until !== null && muted_until <= c.now()) return;
   const a = action as Record<string, unknown> | undefined;
   if (a?.type === 'say' || a?.type === 'leave_trace' || a?.type === 'leave_note' || a?.type === 'chronicle_note' ||
+      a?.type === 'propose_civic' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book') && a.note !== undefined)) {
@@ -18,11 +19,27 @@ export function residentActionRestriction(c: CityService, resident: CityResident
   }
 }
 
+function recordCivicStatusChange(
+  c: CityService,
+  residentId: string,
+  prevStatus: CityResident['status'],
+  nextStatus: CityResident['status'],
+  at: number,
+): void {
+  if (!c.civicSchemaReady || c.db.userVersion() < 24 || prevStatus === nextStatus) return;
+  // 首次发生状态变化时先补写基准态（at=0），以便按提案截止时刻回溯当时资格。
+  if (!c.db.get('SELECT 1 FROM civic_resident_status_log WHERE resident_id = ? LIMIT 1', residentId)) {
+    c.db.run('INSERT INTO civic_resident_status_log(resident_id, status, at) VALUES (?,?,?)', residentId, prevStatus, 0);
+  }
+  c.db.run('INSERT INTO civic_resident_status_log(resident_id, status, at) VALUES (?,?,?)', residentId, nextStatus, at);
+}
+
 export function assertResidentAction(c: CityService, resident: CityResident, action?: unknown): void {
   const issue = residentActionRestriction(c, resident, action);
   if (issue) throw issue;
   // 只读预检也识别到期禁言，实际提交时才清理状态。
   if (resident.status === 'muted' && resident.muted_until !== null && resident.muted_until <= c.now()) {
+    recordCivicStatusChange(c, resident.resident_id, resident.status, 'active', c.now());
     c.db.run("UPDATE residents SET status = 'active', muted_until = NULL WHERE resident_id = ?", resident.resident_id);
   }
 }
@@ -49,6 +66,7 @@ export function moderateResident(c: CityService, id: string, op: string, until: 
       throw cityBadRequest('muted_until 须为未来的 UTC 毫秒时间戳。');
     }
     const mutedUntil = typeof until === 'number' ? until : null;
+    recordCivicStatusChange(c, id, r.status, status, c.now());
     c.db.run('UPDATE residents SET status = ?, muted_until = ? WHERE resident_id = ?', status, mutedUntil, id);
     if (status === 'banned') {
       if (r.origin === 'external') {

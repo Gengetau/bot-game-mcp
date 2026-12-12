@@ -52,6 +52,7 @@ function collect(c: CityService, date: string): Entry[] {
     ['auction', 'venue_auctions', "status='settled' AND winner_id IS NOT NULL", 'settled_at'],
     ['takeout', 'takeout_orders', "status='delivered'", 'delivered_at'],
     ['owner_date', 'reservations', "status IN ('kept','settled')", 'kept_at'],
+    ['civic', 'civic_proposals', "status='executed'", 'executed_at'],
   ] as const;
   for (const [kind, table, where, time] of sources) {
     if (!hasTable(c, table)) continue;
@@ -136,6 +137,7 @@ function summary(entries: Entry[]): string[] {
   for (const [kind, text] of [
     ['move_in', '有居民入住'], ['book', '漂流书流转'], ['auction', '竞拍成交'],
     ['takeout', '外卖送达'], ['owner_date', '邀约成行'], ['donation', '公益捐赠'],
+    ['civic', '社区议案生效'],
   ] as const) if (count(kind)) lines.push(`${text} ${count(kind)} 次`);
   return lines;
 }
