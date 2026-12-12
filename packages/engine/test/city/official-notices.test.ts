@@ -184,7 +184,7 @@ async function connectMcp(
 
 describe('晴空都律法 A3：开关默认关闭与配置解析', () => {
   it('Schema 升至 v17；city.notices.enabled 默认关闭且支持配置文件与 BOTGAME_CITY_NOTICES 环境变量', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(27);
+    expect(CITY_SCHEMA_VERSION).toBe(28);
     const defCfg = configSchema.parse({});
     expect(defCfg.city.notices.enabled).toBe(false);
 
@@ -806,7 +806,7 @@ describe('晴空都律法 A3：对外事件流输出（public_events + bridge /h
     try {
       const dbFile = join(dir, 'city.db');
       const t1 = makeCity({ dbPath: dbFile, at: T0, notices: { enabled: true } });
-      expect(t1.c.db.userVersion()).toBe(27);
+      expect(t1.c.db.userVersion()).toBe(28);
       const n1 = adminIssueNotice(t1.c, { kind: 'law', title: '降级前公告一', body: '正文一' }).notice;
       adminRevokeNotice(t1.c, n1.notice_id, { reason: '测试吊销' });
       // 写入一条 v16 编年史测试记录，验证 --to 16 降级不破坏已有 v15/v16 表及数据
@@ -820,6 +820,7 @@ describe('晴空都律法 A3：对外事件流输出（public_events + bridge /h
       t1.c.close();
 
       // 先由 v26 栈顶降级至 v17，再做 --to 16 dry-run 预检与正式降级
+      execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '27']);
       execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '26']);
       execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '25']);
       execFileSync(process.execPath, [downgradeScript, '--db', dbFile, '--to', '24']);
@@ -872,7 +873,7 @@ describe('晴空都律法 A3：对外事件流输出（public_events + bridge /h
 
       // 重升最新版（v19）：自动重建 official_notices，保留 v16 编年史数据，对账全绿，可正常发布新公告
       const t2 = makeCity({ dbPath: dbFile, at: T0 + HOUR, notices: { enabled: true } });
-      expect(t2.c.db.userVersion()).toBe(27);
+      expect(t2.c.db.userVersion()).toBe(28);
       expect(t2.c.noticesEffective).toBe(true);
       expect(t2.c.db.scalar('SELECT COUNT(*) FROM city_chronicle')).toBe(1);
       const n2 = issueEngineNotice(t2.c, { kind: 'disaster', title: '重升后公告', body: '一切正常' });
