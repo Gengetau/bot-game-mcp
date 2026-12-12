@@ -30,12 +30,20 @@ export const HOUSING = 'sys:housing';
 /** 桥接系统账户：随身钱包的钱从这里来、回这里去（规格 3.5、3.8） */
 export const BRIDGE = 'bridge:ai-house';
 
-export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, HOUSING, BRIDGE] as const;
+export const BANK_VAULT = 'sys:bank_vault';
+export const CIVIC_ESCROW = 'sys:escrow';
+export const CIVIC_FUND = 'sys:civic_fund';
+const FINANCE_ACCOUNTS = [BANK_VAULT, CIVIC_ESCROW, CIVIC_FUND] as const;
+
+export const SYSTEM_ACCOUNTS = [MINT, TRANSIT, SHOPS, AUCTION_ESCROW, OWNER_TOPUP, HOUSING, BRIDGE, ...FINANCE_ACCOUNTS] as const;
 
 export const purseOf = (residentId: string): string => `acct:${residentId}`;
 
 export function ensureSystemAccounts(c: CityService): void {
-  for (const id of SYSTEM_ACCOUNTS) c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
+  for (const id of SYSTEM_ACCOUNTS) {
+    if (!c.financeSchemaReady && (id === BANK_VAULT || id === CIVIC_ESCROW || id === CIVIC_FUND)) continue;
+    c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
+  }
 }
 
 export function ensurePurse(c: CityService, residentId: string): void {
