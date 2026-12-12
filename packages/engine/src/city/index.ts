@@ -84,6 +84,8 @@ export * from './notices.js';
 export * from './owner-accounts.js';
 export * from './owner-dates.js';
 export * from './owner-page.js';
+export * from './owner-privacy.js';
+export * from './owner-scenes.js';
 export * from './packs/index.js';
 export * from './params.js';
 export * from './place-atmosphere.js';
