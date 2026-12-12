@@ -107,6 +107,8 @@ export interface CityOptions {
   transferGuard?: { sameAccount?: boolean };
   /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
+  /** 第 2 层社区议事开关（来自配置 city.civic.enabled；须同时达到 schema v24 才生效，默认关） */
+  civic?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -166,6 +168,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   bank_term_mature: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
+  civic_tally: 7,
+  civic_execute: 7,
   prune: 9,
 };
 
@@ -197,6 +201,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'bank_term_mature',
   'chronicle_daily',
   'chronicle_weekly',
+  'civic_tally',
+  'civic_execute',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -253,6 +259,8 @@ export class CityService {
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
   readonly walletMigrationSchemaReady: boolean;
+  readonly civicEnabled: boolean;
+  readonly civicSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -313,6 +321,11 @@ export class CityService {
   /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v18 才生效。 */
   get lawEffective(): boolean {
     return this.lawEnabled && this.lawSchemaReady;
+  }
+
+  /** 第 2 层社区议事生效态：须打开 city.civic.enabled 且数据库达到 schema v24 才生效。 */
+  get civicEffective(): boolean {
+    return this.civicEnabled && this.civicSchemaReady;
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -419,6 +432,7 @@ export class CityService {
       opts.transferGuard?.sameAccount ?? this.params.transferGuardSameAccountEnabled,
     );
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
+    this.civicEnabled = Boolean(opts.civic?.enabled ?? this.params.civicEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -472,6 +486,11 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
       ) === 5;
+    this.civicSchemaReady =
+      this.db.userVersion() >= 24 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('civic_proposals', 'civic_ballots', 'civic_resident_seen', 'civic_resident_status_log')",
+      ) === 4;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
