@@ -1461,7 +1461,18 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS moderation_target ON content_moderation(kind, target_id, seq DESC);
   `,
-  // v21（喫茶「灯」待用饮品）：记录预付待用饮品与领取/满 7 天原路退款状态，资金托管在 sys:treats。
+  // v21（活城 W1）：整套衣橱与每人最多一套在穿。
+  `
+  CREATE TABLE IF NOT EXISTS resident_wardrobe (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    outfit_sku TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    is_worn INTEGER NOT NULL DEFAULT 0 CHECK (is_worn IN (0,1)),
+    PRIMARY KEY (resident_id, outfit_sku)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
+  `,
+  // v22（喫茶「灯」待用饮品）：记录预付待用饮品与领取/满 7 天原路退款状态，资金托管在 sys:treats。
   `
   CREATE TABLE IF NOT EXISTS suspended_treats (
     treat_id TEXT PRIMARY KEY,

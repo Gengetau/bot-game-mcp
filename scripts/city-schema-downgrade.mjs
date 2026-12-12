@@ -3,7 +3,8 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
- *  - --to 20：v21 待用饮品回退，仅无未领取待用饮品且 sys:treats 余额清零时允许，保留历史。
+ *  - --to 21：v22 待用饮品回退，仅无未领取待用饮品且 sys:treats 余额清零时允许，保留历史。
+ *  - --to 20：仅 v21 -> v20（整套衣橱回退，原表保留）。
  *  - --to 19：仅 v20 -> v19。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
  *  - --to 18：v19 金库回退，仅无未结存款与金库/托管余额时允许，保留历史。
  *  - --to 17：仅 v18 -> v17（律法举报 law_cases 回退）。
@@ -84,6 +85,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [21, 22],
   [20, 21],
   [19, 20],
   [18, 19],
@@ -196,7 +198,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -281,9 +283,9 @@ function atomicWriteFsync(targetPath, buf) {
   }
 }
 
-/** v21 回退：旧引擎无法继续服务待用饮品托管与 7 天退款。仅无未领取待用饮品且 sys:treats 清零时可回退。 */
-function inspectV21ToV20Gates(db) {
-  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 21) throw new Error('当前不是 v21。');
+/** v22 回退：旧引擎无法继续服务待用饮品托管与 7 天退款。仅无未领取待用饮品且 sys:treats 清零时可回退。 */
+function inspectV22ToV21Gates(db) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 22) throw new Error('当前不是 v22。');
   if (
     db.prepare('SELECT 1 FROM suspended_treats WHERE claimed_at IS NULL AND refunded_at IS NULL LIMIT 1').get() ||
     db.prepare("SELECT 1 FROM accounts WHERE account_id = 'sys:treats' AND balance <> 0").get()
@@ -292,10 +294,24 @@ function inspectV21ToV20Gates(db) {
   }
   return { treats_history_preserved: true };
 }
+function executeV22ToV21Downgrade(db) {
+  const gate = inspectV22ToV21Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind = 'treat_expire'; PRAGMA user_version = 21;");
+  return gate;
+}
+
+/** v21 -> v20 不回填已拆礼盒，保留衣橱原表与穿戴状态供重升。 */
+function inspectV21ToV20Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 21) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const rows = Number(db.prepare('SELECT count(*) AS n FROM resident_wardrobe').get()?.n ?? 0);
+  return { wardrobe_outfits: rows };
+}
+
 function executeV21ToV20Downgrade(db) {
   const gate = inspectV21ToV20Gates(db);
-  db.exec("DELETE FROM scheduled_jobs WHERE kind = 'treat_expire'; PRAGMA user_version = 20;");
-  return gate;
+  db.exec('PRAGMA user_version = 20');
+  return { wardrobe_preserved: true, ...gate };
 }
 
 /** 旧引擎不会执行处置规则，只有全部处置解除才可回退。审计表冻结保留。 */
@@ -1742,7 +1758,7 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 20 ? inspectV21ToV20Gates(db) : args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
+      args.to === 21 ? inspectV22ToV21Gates(db) : args.to === 20 ? inspectV21ToV20Gates(db) : args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1780,7 +1796,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 20) {
+      if (args.to === 21) {
+        extraOut = executeV22ToV21Downgrade(db);
+      } else if (args.to === 20) {
         extraOut = executeV21ToV20Downgrade(db);
       } else if (args.to === 19) {
         extraOut = inspectV20ToV19Gates(db);
