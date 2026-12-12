@@ -1,16 +1,22 @@
 > **状态说明（2026-12-10 采纳）**
 > - **采纳结论**：2026-12-10 主人采纳本方案（按全城 12 城区实际 3D 建模编写），作为晴空都分阶段扩展的总规划，替代 11-28「V2 末尾只开墨染町、萤泽两个新片区」旧口径；[V2-PLAN.md](./V2-PLAN.md) 已同步修订衔接（#878）。
-> - **四项前置裁定（第二章 Decision Gate）全部按方案推荐方案锁定**：
+> - **四项前置裁定（第二章 Decision Gate）全部按推荐方案锁定**：
 >   - **① 墨染町（`sumizomecho`）**：定位为**运河工艺下町 + 北岸古书街**（水岸百工与古籍装帧双核一体），保留车站集章 `emblem: 'books'`。
 >   - **② 萤泽（`hotaruzawa`）与镜花（`kagurazaka_media`）**：萤泽定位为**山林温泉生态区**（Phase 4）；原拟放于萤泽名下的小剧场「幕间座」、深夜喫茶「夜行船」与车站集章 `emblem: 'stage'` 整体改归**镜花创意文化区（`kagurazaka_media`）**（Phase 5）。
 >   - **③ `life1` 远行地名架空化**：`life1` 7 处现实日本远行地名改为晴空都架空名，先改文案（同期 #876，`ai-house-world`），待对应城区开放后再转真入城。
 >   - **④ 四处建模口径分歧收口**：**④-a** 月见岛统一以总规划与 `pano-tour` 全景图口径为准（白金螺旋观星灯塔 + 潮汐湿地木栈道 + 星空剧场）；**④-b** 数据契约严格以代码与 JSON 真源为准（`L0_B2: [-42.0, -24.0]`、`L5_S1_S2: [+24.0, +105.0]`）；**④-c** 棱光街 Phase 2C 两块地块入口朝向以实建门面 `+X` 为准；**④-d** `render_phase2_expansions.py` 昼夜/天空渲染钩子不阻塞当前落地，归入后续建模 P2 工程债。
 > - **底稿与素材存放说明**：正文引用的 `01`–`05` 调研底稿与 Wave 0 静帧/全景/地图素材留在主人本机，不随本文入库；Wave 0 素材上传后另开单承接（与 V2.3–V2.6 推进并行）。同期先行实施 #876（`life1` 地名架空化）与 #877（云港飞艇栈桥入城）。
 
+> **2026-12-11 起按审校稿 r2**：下方正文按 r2 原样归档。服务器实现以 [服务器规格索引](./EXPANSION-SERVER-SPECS.md) 所列的合同与裁定为准；正文内相对链接指向原素材结构，所引源文件不随本文入库。
+> - **ID 裁定（C-03／C-06）**：冻结现网五个站台 ID：`st:hiyorizaka:hokkan`、`st:ryokogai:hokkan`、`st:ryokogai:seikan`、`st:kumominato:hokkan`、`st:kumominato:seikan`，门禁测试仅豁免这五个；单冒号规则只约束新 ID。#877 已上线的飞艇栈桥保留 `kumominato:skyport-pier`（含南侧音乐翼）；云端舞台 `cloud-stage` 以后作为独立地点，不拆 #877。
+> - **发布术语**：Wave 仅指全城发布波次；Stage A／B／C 仅指单区灰度（可通行观光／完整开放／跨区合龙与解冻）。服务端版本增量以实施时各仓 HEAD+1 为准，不从规划编号预占 schema 或 mappings。
+
 # 晴空都（Qingkongdu）服务器分阶段扩展路径总设计方案
 
-> **编制依据**：基于五路并行只读调研与两轮独立源码对抗审校（全部零修改本机工作区与服务器生产环境），完整溯源底稿见：`01_masterplan_audit.md`（宏观 12 区与交通）、`02_districts_interiors_audit.md`（核心三区/Phase 2 地块/7 室内）、`03_claude_latest_delta.md`（Claude 最新精修与 `pano-tour/`）、`04_server_qingkongdu_audit.md`（`oracle-tokyo` 线上实况）与 `05_verification_report.md`（两阶段交叉验真与 `C-01 ~ C-08` 冲突清单）。  
-> **适用对象**：服务器侧 `oracle-tokyo` 双仓成对开单排期（世界内核 `bot-game-mcp/` + AI 小屋生产运行目录 `mcp/`）及本机 3D 建模侧（`d:\ai-world`）反向协同排期。
+> **双轨权威口径说明**：本文保留本机 3D 建模与七维工程全量细则；服务器端实施请直读 [../server-spec/](../server-spec/)，全城跨区共享契约（动态版本号 HEAD+1、Stage A/B/C、唯一 TRANSIT_EDGES、private_scenes 私密隔离、8 区 200 人总账与 30 主峰日历）均以 [00_CITYWIDE_SERVER_CONTRACTS.md](../server-spec/00_CITYWIDE_SERVER_CONTRACTS.md) 为唯一真源。
+
+> **编制依据**：基于五路并行只读调研与两轮独立源码对抗审校（全部零修改本机工作区与服务器生产环境），完整溯源底稿见：`01_masterplan_audit.md`（宏观 12 区与交通）、`02_districts_interiors_audit.md`（核心三区/Phase 2 地块/7 室内）、`03_claude_latest_delta.md`（Claude 最新精修与 `pano-tour/`）、`04_server_qingkongdu_audit.md`（线上服务端实况）与 [05_verification_report.md](./verification/05_verification_report.md)（两阶段交叉验真与 `C-01 ~ C-08` 冲突清单）。  
+> **适用对象**：服务器侧双仓成对开单排期（世界内核 `bot-game-mcp/` + AI 小屋生产运行目录 `mcp/`）及本机 3D 建模侧（`d:\ai-world`）反向协同排期。
 
 ---
 
@@ -19,9 +25,9 @@
 ### 1.1 双端基线精准对比
 
 > [!CAUTION]
-> **生产目录红线警告**：服务器 `/srv/coding-work` 存在滞后克隆目录。一切线上开发与发布**必须且仅能面向真实运行源 `bot-game-mcp/` 与 `mcp/`**（提交 PR 时对齐上游远端最新分支），**严禁误改滞后的 `collab-dev/bot-game-mcp/`（停在 `d1d03f0` PR #75）或 `ai-house-world-main/`（停在 `2a378dc` PR #176，缺桥接 v5–v8 与完整 `life1` 目录）**！
+> **生产目录红线警告**：服务器工作目录下存在滞后克隆目录。一切线上开发与发布**必须且仅能面向真实运行源 `bot-game-mcp/` 与 `mcp/`**（提交 PR 时对齐上游远端最新分支），**严禁误改滞后的 `collab-dev/bot-game-mcp/`（停在 `d1d03f0` PR #75）或 `ai-house-world-main/`（停在 `2a378dc` PR #176，缺桥接 v5–v8 与完整 `life1` 目录）**！
 
-| 维度 | 本机 Claude 3D 建模现状（`d:\ai-world`） | 服务器线上生产现状（`oracle-tokyo:/srv/coding-work`） |
+| 维度 | 本机 Claude 3D 建模现状（`d:\ai-world`） | 服务器线上生产现状（线上双仓真实运行源） |
 | :--- | :--- | :--- |
 | **代码基线与运行形态** | 分支 `feat/phase3-metropolis-masterplan`，HEAD `b465100` + **9 文件未提交 R3 精修** + 未跟踪 `pano-tour/` 与 `tests/test_pv_r3_{A,B,C}_cpu.py`。 | **世界内核**：`bot-game-mcp/`（Detached HEAD `d1f558d8`，V2.3 1/2 PR #112，`botgame-engine.service` 监听 `18790` 经 Tailscale Funnel `10000` 对外）+ 运行数据 `bot-game-live/`（`city.db` **schema v13**）；<br>**AI 小屋侧**：`mcp/`（Docker 容器 `shared-services` / `ai-house-console` / 六室友 `*-cc` / `agent-gateway` / `agy-api` 全部直接挂载，代码已同步至 V2.3 含 `#697/#733/#748/#788/#814/#822/#872`）。 |
 | **目录与协议版本** | `qingkongdu_metropolis_registry.json` 与 `masterplan.py` + `transit_sim.py` 100% 同步；街区锚点基于 `toto-p3.2` 30 节点扩展。 | `CITY_CATALOG_VERSION = 'toto-p3.6'`、`CITY_TEXT_VERSION = 'toto-text-1.1'`、`FARE_RULE_VERSION = 'sim-2026-11'`、`CITY_SCHEMA_VERSION = 13`、`MAPPINGS.version = 8`。 |
@@ -127,7 +133,7 @@
 
 | 编号（含 `05` 冲突号） | 分歧实况（精准源码引用） | 推荐方案（含理由） | 备选方案 |
 | :--- | :--- | :--- | :--- |
-| **④-a** (`C-01`) | **月见岛灯塔与庭园造型**：`masterplan.py` 与 `scenes.js` 为 **42m 白金螺旋观星灯塔 + 潮汐湿地木栈道 + 星空剧场**；宏观 3D `landmarks_bay.py` 实建为 **6 段红白条纹灯塔 + 金色新月雕塑池 + 朱红拱桥 + 八角观月亭**。 | **统一以总规 + `pano-tour` 4K 全景（「白金螺旋观星灯塔 + 潮汐湿地木栈道 + 星空剧场」）为服务器唯一正典口径**。理由：与 Wave 0 直接上线的 `tsukimi_pano.jpg` 画面完全一致，且契合一级暗夜保护区设定；宏观远景红白塔视为远距占位待后续同步。 | 设定为“西岸观月古园 + 红白旧灯塔，东岸新白金螺旋观星塔”双景并存。 |
+| **④-a** (`C-01`) | **月见岛灯塔与庭园造型**：`masterplan.py` 与 `scenes.js` 为 **42m 白金螺旋观星灯塔 + 潮汐湿地木栈道 + 星空剧场**；宏观 3D `landmarks_bay.py` 实建为 **6 段红白条纹灯塔 + 金色新月雕塑池 + 朱红拱桥 + 八角观月亭**。 | **统一以总规 + `pano-tour` 4K 全景（「白金螺旋观星灯塔 + 潮汐湿地木栈道 + 星空剧场」）为服务器唯一正典口径**。理由：与 Wave 0 直接上线的 `tsukimi_pano.jpg`（入控制台 `web/pano/` 时须转码为 `.webp`，因 `WEB_TYPES` 不含 `.jpg`）画面完全一致，且契合一级暗夜保护区设定；宏观远景红白塔视为远距占位待后续同步。 | 设定为“西岸观月古园 + 红白旧灯塔，东岸新白金螺旋观星塔”双景并存。 |
 | **④-b** (`C-03`) | **防洪神殿埋深 & Layer 5 标高下界**：① `QINGKONGDU_METROPOLIS_MASTERPLAN.md` 写防洪神殿 `-48..-22 m`，但 `masterplan.py:112` / JSON / `TRANSIT_NETWORK_SPEC.md:15` / `cartography.py:355` 统一为 **`[-42.0, -24.0] m`**；② `QINGKONGDU_TRANSIT_NETWORK_SPEC.md` 写 Layer 5 `[+16.0, +105.0]`（与 Layer 4 `[+5.9, +22.0]` 重叠），`masterplan.py:117` 与 JSON 为 **`[+24.0, +105.0]`**。 | **服务器数据契约严格以代码与 JSON 真源（`L0_B2: [-42.0, -24.0]`、`L5_S1_S2: [+24.0, +105.0]`）为准**，将 `+16..22m` 空中连廊归为建筑附属结构而非独立交通干线层，保证 6 层零重叠硬不变量；文档随后勘误 2 行（顺手修正白皮书 L67 符号笔误 `EXTENSION_LOTS_BY_DISTRICT` → `EXPANSION_LOTS`，见 `C-08`）。 | 放宽校验允许 L4/L5 数值区间重叠（破坏自动防碰撞校验，不推荐）。 |
 | **④-c** (`C-04`) | **棱光街 2C 两块地块朝向**：`ryokogai_north_avenue_block` 与 `ryokogai_east_arcade_branch` 在 `expansion_lots.py` 及 `CITY_3D_SPEC.md:164, 166` 声明 `facing="-X"`，但 `phase2c_lots.py` 实建主立面与花摊/拱廊朝向 **`+X`**（配套东延花岗岩街面 `phase2_lots.py:1118-1123`）。 | **服务器入口锚点朝向（`entry_anchor.facing`）以实建门面 `+X` 为准**，本机后续同步修正 `expansion_lots.py` 元数据，防止地图方向指示与渲染画面相反。 | 保持注册表 `-X` 不变、服务器暂不渲染地块朝向向量。 |
 | **④-d** (`C-05`) | **`render_phase2_expansions.py` 昼夜与天空钩子未三区统一**：`render_phase2_expansions.py` 仅显式挂载棱光街 `apply_ryokogai_phase`；L79-91 `_apply_district_sky_tuning` 仅处理 `hiyorizaka`/`ryokogai`（未处理 `kumominato`）；日和坂 `palette.py:344` `apply_refinement_time_of_day`、云港 `materials.py:68-71` `EMITTERS` 及 `exp_warm_glow`/`exp_beacon_amber` 均未接入。 | **Wave 0 不阻塞**（直接采用已盲审通过的 `accept_v2` 10 张扩建图上线）；将其排入本机 P2 工程债，统一抽象 `apply_district_phase_hook(ctx, time_phase)` 供未来补渲黄昏/夜间扩建图时生效。 | 维持旧脚本不变，仅在未来新建 Phase 3+ 渲染管线中执行统一接口。 |
@@ -188,11 +194,13 @@ flowchart TD
 
 ### 3.2 五阶段里程碑总表
 
+> **全城宏观波次（`Wave 0–4C`）vs 单区内部三段灰度（`Stage A / B / C`）口径**：本总表与各章中的 `Wave 0–4C` 专指**全城宏观扩建波次**；具体到单个新区内部上线时，统一采用 **`Stage A（transitable 首发观光）/ Stage B（livable 全量开放）/ Stage C（跨区合龙与宏观解冻）`** 三段灰度命名，与 `00_CITYWIDE_SERVER_CONTRACTS.md` 严丝合缝，杜绝与宏观 `Wave 4A/4B/4C` 混名。
+
 | 波次 | 对应引擎/V2 节奏 | 开放城区与节点变化 | 核心工程变更范围 | 准入 / 验收门禁 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Wave 0** | V2.3 1/2 现网零侵入 | 保持 3 区 40 公开地点不变；**有图率从 `6/40 (15%)` 跃升至 `40/40 (100%)`** + 5 区 4K 全景预览 | 仅改 `mcp/ai-house-console/web/` 静态资源与 `manifest.json`，**零 `bot-game-mcp` 改动** | 40 公开地点加载无 404；去评测文案与 `unpkg.com` 外链；栖光馆室内零暴露 |
 | **Wave 1** | 同步 V2.3 2/2 → V2.6 | 核心 3 区加深：新增云港飞艇栈桥 + 精选 6–8 块 Phase 2 地块（严控单点 `exits ≤ 24`） | `bot-game-mcp` 纯目录数据 + `capabilities` 配置（升 `CITY_CATALOG_VERSION`）；`mcp/` 同步 `life1` 架空文案与桥接目标 | `validateCatalog()` 全绿、`npm run docs` 零漂移、`selfView ≤ 4KB`、无现实地名 |
-| **Wave 2** | 对应 V2.7（AD-6 专项） | 仍 3 区 `livable`，其余 **9 区以 `cataloged` 骨架入图**；支持多式联运与子图裁剪 | **双仓成对重构**：`bot-game-mcp` 10 处硬编码解耦 + `mcp/` 7 处强耦合解耦 + `mappings` v9 先小屋后引擎 | 双仓集成测试通过、Ajv schema 通过、`transitWindowAt` 边界单测绿、离线 CI 校验通 |
+| **Wave 2** | 对应 V2.7（AD-6 专项） | 仍 3 区 `livable`，其余 **9 区以 `cataloged` 骨架入图**；支持多式联运与子图裁剪 | **双仓成对重构**：`bot-game-mcp` 10 处硬编码解耦 + `mcp/` 7 处强耦合解耦 + `mappings HEAD + 1` 动态递增（先小屋后引擎） | 双仓集成测试通过、Ajv schema 通过、`transitWindowAt` 边界单测绿、离线 CI 校验通 |
 | **Wave 3** | V2.8+ / Phase 3 | 3 → **5 区**（新增 `shinonome_cbd` 东云 + `sumizomecho` 墨染町，先 `transitable` 后 `livable`） | 新增 2 个 `CityContentPack`、开通 `L4` 东云段与 `L1/L5` 墨染段（首启 `waterbus`） | 活跃人口与 V2.6 日历聚集达标；双仓成对暗装与离线疏散回滚演练 PASS |
 | **Wave 4** | 中远期 Phase 4 → 6 | 5 → 8 → 11 → **12 区全域合龙** + 27 扩展微槽按季释放 | 依次挂载 Phase 4/5/6 内容包、启用 `airship` 与台风 N-4 世界事件、`L1/A1` 切 `is_loop=true` | N-4 台风（停 L3/L5/A1/A2、L4 保底月见岛）仿真与线上事件对账 100% 吻合 |
 
@@ -307,7 +315,7 @@ Wave 2 是打通全城 12 区扩展能力的总闸门，**零破坏现有三区�
 | 3 | `packages/engine/src/city/packs/types.ts:69` | 站章 `emblem` 联合仅 `'bridge' \| 'owl' \| 'terrace' \| 'books' \| 'stage'` | 扩展 12 区站章枚举（增 `'wings' \| 'lighthouse' \| 'wheel' \| 'spring' \| 'observatory' \| 'ark' \| 'airship'`）或改由注册表校验 |
 | 4 | `packages/engine/src/city/weather.ts:198–202, 327, 756, 972` | `AREA_TEMP_OFFSET`、海风/港风判定、拨盘校验写死三片区 | 从 `Ward/District` 元数据读取 `tempOffsetC`、`windProfile`（如 `bay`/`hill`/`inland`）与 `darkSkyZone`（对接 `masterplan.py` 绿地/海拔/廊道参数） |
 | 5 | `packages/engine/src/city/visits.ts:177` | `areaName()` 写死三片区；**`transitWindowAt` 对不跨午夜（`last > first`）晚间窗口存在边界坑** | `areaName()` 查动态目录表；**专项修复 `transitWindowAt`** 以同时正确处理跨午夜（如 `05:00–00:20` 铁道）与不跨午夜日间运营（如 `07:00–20:00` 水巴/飞艇），补齐边界单测 |
-| 6 | `docs/city/bridge-v1.schema.json:625–630` | `AreaId` Ajv JSON Schema 枚举写死三片区；`LegPlan.mode` 仅 `'walk' \| 'train'` | `AreaId` 改为规范模式 `^[a-z][a-z0-9_-]{1,31}$`；同步扩展 `LegPlan.mode` 枚举 |
+| 6 | `docs/city/bridge-v1.schema.json:625–630` | `AreaId` Ajv JSON Schema 枚举写死三片区；`LegPlan.mode` 仅 `'walk' \| 'train'` | `AreaId` 改为首尾锚定规范模式 `[a-z][a-z0-9-]{1,31}`（严格小写短 slug）；同步扩展 `LegPlan.mode` 枚举 |
 | 7 | `residents.ts:359` / `params.ts:12` / `errors.ts:121` / `connect.ts:212` / `action-docs.ts:11` / `views.ts:282` | `ENTRY_PLACES` 与新住民欢迎引导写死三片区 | 改为从目录 `isEntryStation && openness === 'livable'` 动态生成默认入口列表与欢迎说明 |
 | 8 | `packages/engine/city/app.js:244–318` / `index.html:119,185` / `style.css:1016` | 3 站 3 边 SVG 坐标、线色、窗景与印泥写死 | 改为消费 `/city/api/config` 下发的 12 区归一化坐标（源自 `masterplan.py` `center_km`）、8 线标准色与三态徽章（`cataloged` 灰显 / `transitable` 虚框 / `livable` 实显） |
 | 9 | `packages/engine/src/city/trips.ts` & `catalog.ts:2274` | `LegPlan.mode` 仅 `'walk' \| 'train'`；`planRoute()` 未过滤未开放区与恶劣天气停运线 | 扩展 `LegPlan.mode` 为 `'walk' \| 'train' \| 'waterbus' \| 'airship'`（铁道线通过 `lineId` 区分高架/深层地铁/新干线）；为 `TransitEdge` 增 `weatherExposed` 与 `active_wards` 子图裁剪 |
@@ -317,9 +325,9 @@ Wave 2 是打通全城 12 区扩展能力的总闸门，**零破坏现有三区�
 
 | # | 文件路径与行号 | 现状强耦合 | 目标解耦方案 |
 | :-: | :--- | :--- | :--- |
-| 1 | `mcp/world-kernel/worldkernel/city_client.py:32` | `_AREA_ORDER` 写死三片区；`SUPPORTED_MAPPINGS_VERSIONS = (2..8)` | `_AREA_ORDER` 优先按 `/city/api/config` 下发顺序排序；**先行把 `SUPPORTED_MAPPINGS_VERSIONS` 扩至含 `9`（向下兼容 `2..9`），再推引擎升级 `mappings.json` v9** |
+| 1 | `mcp/world-kernel/worldkernel/city_client.py:32` | `_AREA_ORDER` 写死三片区；`SUPPORTED_MAPPINGS_VERSIONS = (2..8)` | `_AREA_ORDER` 优先按 `/city/api/config` 下发顺序排序；**按动态合并序 `mappings HEAD + 1`（参考顺位见 `00_CITYWIDE_SERVER_CONTRACTS.md`）先行在 `mcp/world-kernel` 扩展 `SUPPORTED_MAPPINGS_VERSIONS` 上线，再由 `bot-game-mcp` 递增 `mappings.json`** |
 | 2 | `mcp/world-kernel/worldkernel/city_projection.py:19–58` | `AREA_LABELS` 与回退 `PUBLIC_CITY_PLACES` 写死三片区 | 从引擎目录快照动态刷新并缓存，静态表仅保留启动前兜底 |
-| 3 | `mcp/world-kernel/worldkernel/city_bridge.py:201–231` | `HIYORIZAKA_DAILY_PLACE_TARGETS`、`DEFAULT_CITY_PLACE_TARGETS`、`GIFT_SHOP_PLACES`、`OWNER_DATE_RESTAURANT_IDS`、道具映射与 `_VALID_CITY_ACTION_TYPES`（15 动作白名单）硬编码 | 目标集按 `capabilities` + `area_id` 动态构建；新动作/新道具统一通过 `mappings.json` v9 下发与校验 |
+| 3 | `mcp/world-kernel/worldkernel/city_bridge.py:201–231` | `HIYORIZAKA_DAILY_PLACE_TARGETS`、`DEFAULT_CITY_PLACE_TARGETS`、`GIFT_SHOP_PLACES`、`OWNER_DATE_RESTAURANT_IDS`、道具映射与 `_VALID_CITY_ACTION_TYPES`（15 动作白名单）硬编码 | 目标集按 `capabilities` + `area_id` 动态构建；新动作/新道具统一通过新版 `mappings.json`（动态 `HEAD + 1`）下发与校验 |
 | 4 | `mcp/world-kernel/worldkernel/owner_dates.py:56–125` & `takeout.py:110–145` | 预约餐厅 / 礼品店 / 外卖店 ID 与别名硬编码 | 改为读取目录中声明 `reservation` / `delivery` / `giftShop` 能力的地点集合 |
 | 5 | `mcp/world-catalog/worldcatalog/life1/places.json` | 25 处自主外出目标混合市内与 7 处远行 | 为每条目标增 `bridgeWardId` 绑定；当目标所属 ward 在引擎升级为 `livable` 时自动切换走 `city_bridge` 真入城 |
 | 6 | `mcp/shared-services/world.py:4086, 5505` | `_city_place_meta()` 与 `_CITY_AREA_LABELS` 写死三片区标签 | 统一复用 `city_projection` 动态元数据缓存 |
@@ -327,18 +335,18 @@ Wave 2 是打通全城 12 区扩展能力的总闸门，**零破坏现有三区�
 
 #### B. 双向 ID 映射规范（`ST_*/L*` ↔ `st:*/te:*`）与子图裁剪契约
 
-为严格兼容线上已运行的 `city.db` 历史记录与 `st:hiyorizaka` 等旧 ID，在 `bot-game-mcp/docs/city/mappings.json`（v9）中引入标准双向对照表：
+为严格兼容线上已运行的 `city.db` 历史记录与 `st:hiyorizaka` 等旧 ID，在 `bot-game-mcp/docs/city/mappings.json`（动态合并序 `HEAD + 1`，参考顺位见 `00_CITYWIDE_SERVER_CONTRACTS.md`）中引入标准双向对照表：
 
 | 层次 | 本机 3D 真源 ID（`masterplan.py`） | 服务器规范 ID（`bot-game-mcp`） | 兼容与扩展约定 |
 | :--- | :--- | :--- | :--- |
 | **核心 3 区主站** | `ST_HIY_STA` / `ST_RYK_CEN` / `ST_KMN_TRM` | `st:hiyorizaka` / `st:ryokogai` / `st:kumominato` | **永久冻结不变**，保障存量数据库零断链 |
-| **9 新区主枢纽站** | `ST_SHN_CBD` / `ST_SMZ_OLD` / `ST_HTR_ECO` / `ST_AOI_BAY` / `ST_TSK_ISL` / `ST_HSK_CAM` / `ST_KGR_ART` / `ST_SRK_MED` / `ST_TNK_AIR` | `st:shinonome` / `st:sumizomecho` / `st:hotaruzawa` / `st:aoiumi` / `st:tsukimi` / `st:hoshioka` / `st:kagurazaka` / `st:shirakawa` / `st:tenku` | 1:1 映射 `ST_* ↔ st:<area>`，萤泽双枢纽中 `ST_HTR_GTW` 映为 `st:hotaruzawa:gate` |
-| **13 特色支站** | `ST_KMN_SHM` / `ST_SHN_NTH` / `ST_SMZ_CNL` / `ST_RYK_WST` / `ST_HIY_RIV` 等 | `st:<area>:<sub_slug>`（如 `st:kumominato:shiomidai`、`st:shinonome:north`、`st:sumizomecho:canal`） | 统一三级冒号命名，与现有 `place_id` 风格一致 |
+| **9 新区主枢纽站** | `ST_SHN_CBD` / `ST_SMZ_OLD` / `ST_HTR_ECO` / `ST_AOI_BAY` / `ST_TSK_ISL` / `ST_HSK_CAM` / `ST_KGR_ART` / `ST_SRK_MED` / `ST_TNK_AIR` | `st:shinonome` / `st:sumizomecho` / `st:hotaruzawa` / `st:aoiumi` / `st:tsukimi` / `st:hoshioka` / `st:kagurazaka` / `st:shirakawa` / `st:tenku` | 1:1 映射 `ST_* ↔ st:<area>`，萤泽双枢纽中 `ST_HTR_GTW` 映为 `st:hotaruzawa-gate` |
+| **13 特色支站** | `ST_KMN_SHM` / `ST_SHN_NTH` / `ST_SMZ_CNL` / `ST_RYK_WST` / `ST_HIY_RIV` 等 | `st:<area>-<sub_slug>`（如 `st:kumominato-shiomidai`、`st:shinonome-north`、`st:sumizomecho-canal`） | 严守单冒号连字符正则（首尾锚定 `st:[a-z0-9-]+`，零非法二级冒号） |
 | **3 条存量铁道边** | `L2`（日和↔棱光、日和↔云港）、`L1`（棱光↔云港） | `te:hiyorizaka-ryokogai` / `te:hiyorizaka-kumominato` / `te:ryokogai-kumominato` | **永久保留既有边 ID**，增补 `lineId` 元数据字段 |
-| **新增 8 线多式联运边** | `L1_seikan_loop` ~ `L6_qingkong_shinkansen`、`A1_skyport_ring`、`A2_bay_express_airship` | `te:<l1..l6\|a1\|a2>:<from_slug>-<to_slug>`（如 `te:l4:ryokogai-shinonome`、`te:l5:ryokogai-sumizomecho`、`te:a2:kumominato-aoiumi`） | 每边携带 `mode`、`lineId`、`travelMinutes`、`fareYen`、`serviceWindow`、`weatherExposed` |
+| **新增 8 线多式联运边** | `L1_seikan_loop` ~ `L6_qingkong_shinkansen`、`A1_skyport_ring`、`A2_bay_express_airship` | `te:<l1..l6\|a1\|a2>-<areaA>-<areaB>`（严守单冒号连字符与 `areaA < areaB` 字典序，如 `te:l4-ryokogai-shinonome`、`te:l5-ryokogai-sumizomecho`、`te:a2-aoiumi-kumominato`） | 每边携带 `mode`、`lineId`、`travelMinutes`、`fareYen`、`serviceWindow`、`weatherExposed` |
 
 > [!TIP]
-> **`ward_id ↔ area_slug` 命名契约显式约定**：`bot-game-mcp/docs/city/mappings.json`（v9）须显式维护 12 城区 `ward_id ↔ area_slug` 1:1 查表（`shinonome_cbd ↔ shinonome`、`aoiumi_bayfront ↔ aoiumi`、`tsukimi_island ↔ tsukimi`、`hoshioka_campus ↔ hoshioka`、`kagurazaka_media ↔ kagurazaka`、`shirakawa_civic ↔ shirakawa`、`tenku_skyhub ↔ tenku`；`hiyorizaka` / `ryokogai` / `kumominato` / `sumizomecho` / `hotaruzawa` 同名），并统一约定服务器 `AreaId`、主站 `st:<area_slug>` 与地点前缀 `<area_slug>:<place_slug>` 一律采用短 `area_slug`，避免双仓施工时混用长短前缀。
+> **`ward_id ↔ area_slug` 命名契约显式约定**：`bot-game-mcp/docs/city/mappings.json`（动态 `HEAD + 1`）须显式维护 12 城区 `ward_id ↔ area_slug` 1:1 查表（`shinonome_cbd ↔ shinonome`、`aoiumi_bayfront ↔ aoiumi`、`tsukimi_island ↔ tsukimi`、`hoshioka_campus ↔ hoshioka`、`kagurazaka_media ↔ kagurazaka`、`shirakawa_civic ↔ shirakawa`、`tenku_skyhub ↔ tenku`；`hiyorizaka` / `ryokogai` / `kumominato` / `sumizomecho` / `hotaruzawa` 同名），并统一约定服务器 `AreaId`、主站 `st:<area_slug>` 与地点前缀 `<area_slug>:<place_slug>` 一律采用短 `area_slug`，避免双仓施工时混用长短前缀。
 
 **子图裁剪硬约束（防止穿行未开放区）**：
 - `planRoute()` 仅在 `openness ∈ {'transitable', 'livable'}` 的站点与两端均激活的交通边上运行 Dijkstra；
@@ -366,23 +374,23 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 
 | 阶段跃迁 | 硬性准入条件（全部满足方可切开关） | 开放能力范围 |
 | :--- | :--- | :--- |
-| **`cataloged → transitable`** | ① Wave 2 AD-6 全量验收稳定运行 ≥ 1 周期；<br>② 该区 `CityContentPack` 通过 `validateCatalog()`、`npm run docs`、脱敏门禁；<br>③ 具备站章图标 + 至少 1 套高质量视觉资产（东云已有 `shinonome_pano.jpg` 4K 全景；墨染町须先出 4K 全景或街景静帧）。 | 开通轨交/水巴直达主站厅；允许盖站章、打卡 1–2 处核心观景/文化广场、拍全景；**暂不开放大规模商铺与住宅**（防低流量空城） |
+| **`cataloged → transitable`** | ① Wave 2 AD-6 全量验收稳定运行 ≥ 1 周期；<br>② 该区 `CityContentPack` 通过 `validateCatalog()`、`npm run docs`、脱敏门禁；<br>③ 具备站章图标 + 至少 1 套高质量视觉资产（东云已有 `shinonome_pano.jpg` 4K 全景，入控制台 `web/pano/` 时须转码为 `.webp`，因 `WEB_TYPES` 不含 `.jpg`；墨染町须先出 4K 全景或街景静帧）。 | 开通轨交/水巴直达主站厅；允许盖站章、打卡 1–2 处核心观景/文化广场、拍全景；**暂不开放大规模商铺与住宅**（防低流量空城） |
 | **`transitable → livable`** | ① 人口与聚集达标：核心 3 区日均活跃居民/外部 bot 密度不因分流跌破基线，且 **V2.6 城市日历**已稳定上线（可通过定时音乐会/演出/市集拉动跨区聚集）；<br>② V2.5 `workplace` / `workbench` / `commission_board` 已上线；<br>③ 本机 LOD4 街区核心静帧与首批重点室内交付（或 4K 全景+专属立面齐备）。 | 全面开放日常商铺、打工/制作/委托、城市日历主场活动与首批住宅区 |
 
 #### B. 首期必建站厅、站章与核心地点清单（单区严控 5–6 公开点，保密度不超 `exits` 红线）
 
 1. **东云新都心（`shinonome_cbd` · WARD 07）**：
-   - **交通接入**：优先开通 **`L4` 紫星深层地铁** `te:l4:ryokogai-shinonome`（棱光中央 ↔ 东云新都心，抗台风地下直达，无须依赖任何其他未开放区），预留 `L1` 与 `A1` 接口。
-   - **主站与站章**：`st:shinonome`（`ST_SHN_CBD`），新站章 `emblem: 'wings'`（光翼双塔纹章）；预留北支站 `st:shinonome:north`（`ST_SHN_NTH`）。
+   - **交通接入**：优先开通 **`L4` 紫星深层地铁** `te:l4-ryokogai-shinonome`（棱光中央 ↔ 东云新都心，抗台风地下直达，无须依赖任何其他未开放区），预留 `L1` 与 `A1` 接口。
+   - **主站与站章**：`st:shinonome`（`ST_SHN_CBD`），新站章 `emblem: 'wings'`（光翼双塔纹章）；预留北支站 `st:shinonome-north`（`ST_SHN_NTH`）。
    - **首期 5 处核心地点**：
      - `shinonome:station`（东云新都心站厅：`stamp_desk`、`locker`、`vending`）
-     - `shinonome:twin-towers-observatory`（晴空都政厅 310m 免费市民展望厅：`trace_spot`、`activities`，**直接复用现役 `shinonome_pano.jpg` 4K 全景**）
+     - `shinonome:twin-towers-observatory`（晴空都政厅 310m 免费市民展望厅：`trace_spot`、`activities`，**直接复用现役 `shinonome_pano.jpg` 4K 全景，入控制台 `web/pano/` 时须转码为 `.webp`，因 `WEB_TYPES` 不含 `.jpg`**）
      - `shinonome:mirror-plaza`（天空镜面水池与海风草坪：`activities`，承接 V2.6 交响乐与暮蓝观景活动）
      - `shinonome:crystal-exchange`（晶体交易所连桥综合体：`workplace`、`commission_board`，承接 V2.5 都市委托与打工）
      - `shinonome:sky-conbini`（东云站口便利店：`shop`，复用 P0 通用便利店室内）
 2. **墨染町（`sumizomecho` · WARD 08 · 工艺运河 × 古书街融合版）**：
-   - **交通接入**：开通 **`L1` 晴环线西段** `te:l1:kumominato-sumizomecho` + **`L5` 浮光川水上巴士** `te:l5:ryokogai-sumizomecho`（全服首次实战启用 `LegPlan.mode = 'waterbus'` 及不跨午夜日间运营窗口！）。
-   - **主站与站章**：`st:sumizomecho`（`ST_SMZ_OLD`），直接启用已预留站章 `emblem: 'books'`；配水运码头支站 `st:sumizomecho:canal`（`ST_SMZ_CNL`）。
+   - **交通接入**：开通 **`L1` 晴环线西段** `te:l1-kumominato-sumizomecho` + **`L5` 浮光川水上巴士** `te:l5-ryokogai-sumizomecho`（全服首次实战启用 `LegPlan.mode = 'waterbus'` 及不跨午夜日间运营窗口！）。
+   - **主站与站章**：`st:sumizomecho`（`ST_SMZ_OLD`），直接启用已预留站章 `emblem: 'books'`；配水运码头支站 `st:sumizomecho-canal`（`ST_SMZ_CNL`）。
    - **首期 6 处核心地点**：
      - `sumizomecho:station`（墨染町本町站厅：`stamp_desk`、`locker`）
      - `sumizomecho:canal-pier`（染织运河码头：`trace_spot`，承接 L5 水巴停靠与雨天停航联动）
@@ -393,7 +401,7 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 
 #### C. 与本机下一步 LOD4 建模并行节奏
 
-- **快启观光（服务器先行）**：东云凭借现有 `shinonome_pano.jpg` 即可在 Wave 2 完结后率先进入 `transitable`；墨染町只需本机用 `pano-tour/` 管线先产 1 张 4K 全景图即可同步进入 `transitable`。
+- **快启观光（服务器先行）**：东云凭借现有 `shinonome_pano.jpg`（入控制台 `web/pano/` 时须转码为 `.webp`，因 `WEB_TYPES` 不含 `.jpg`）即可在 Wave 2 完结后率先进入 `transitable`；墨染町只需本机用 `pano-tour/` 管线先产 1 张 4K 全景图（入控制台同步转 `.webp`）即可同步进入 `transitable`。
 - **深度精建（本机并行跟进）**：本机依 `src/districts/__init__.py` 现成的 `discover_districts()` 自动发现约定，新建 `src/districts/shinonome_cbd/` 与 `src/districts/sumizomecho/` LOD4 包及 3 处重点室内（东云 310m 展望厅、晴空大剧院前厅、墨香堂旧书阁），出图后直接通过 `manifest.json` 注入并助推两区升格 `livable`。
 
 ---
@@ -402,7 +410,7 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 
 #### Wave 4A · Phase 4：生态山水与滨海离岛（`hotaruzawa` 萤泽 + `aoiumi_bayfront` 碧海 + `tsukimi_island` 月见岛，累计 8/12 区）
 
-1. **`life1` 远行彻底升级为真入城**：`takaosan`/`hakone` → 萤泽温泉森林、`yokohama`/`atami` → 碧海湾岸、`enoshima` → 月见岛（复用已有 `tsukimi_pano.jpg` 银河栈道全景），AI 小屋室友全面通过 `city_bridge` 购票跨区远行。
+1. **`life1` 远行彻底升级为真入城**：`takaosan`/`hakone` → 萤泽温泉森林、`yokohama`/`atami` → 碧海湾岸、`enoshima` → 月见岛（复用已有 `tsukimi_pano.jpg` 银河栈道全景，入控制台 `web/pano/` 时须转码为 `.webp`，因 `WEB_TYPES` 不含 `.jpg`），AI 小屋室友全面通过 `city_bridge` 购票跨区远行。
 2. **全立体交通开启**：贯通 `L3` 碧海湾岸线（1km 跨海悬索桥）、`L4` 紫星深层地铁南延（云港→碧海→月见岛 `-28m` 海底隧道）、`L5` 水巴海段，并首次开通 **`A2` 跨湾星海飞艇快线**（正式启用 `LegPlan.mode = 'airship'`）。
 3. **超级台风 N-4 韧性世界事件上线**：
    - `weather.ts` 触发台风事件时，自动依据 `weatherExposed: true` 停运 **`L3` + `L5` + `A1` + `A2`** 四线；
@@ -435,7 +443,7 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 
 1. **禁止碰滞后仓**：核实变更仅作用于 `bot-game-mcp/`（基于 `d1f558d8` 及最新 `main`）与 `mcp/`（及其对应上游最新分支），零改动写入 `collab-dev/bot-game-mcp/` 或过时 `ai-house-world-main/`。
 2. **Mappings 协议升级顺序铁律（先小屋，后引擎！）**：
-   - 凡 `bot-game-mcp/docs/city/mappings.json` 需递增版本号（如 `v8 → v9`），**Step 1 必须先在 `mcp/world-kernel/worldkernel/city_client.py` 扩展 `SUPPORTED_MAPPINGS_VERSIONS`（同时兼容旧版与新版）并发布生效**；
+   - 凡 `bot-game-mcp/docs/city/mappings.json` 按动态合并序 **`mappings HEAD + 1`** 递增版本号（严禁各单区写死碰撞版本号，参考顺位见 `00_CITYWIDE_SERVER_CONTRACTS.md`），**Step 1 必须先在 `mcp/world-kernel/worldkernel/city_client.py` 扩展 `SUPPORTED_MAPPINGS_VERSIONS`（同时兼容旧版与新版）并发布生效**；
    - **Step 2 方可合入并部署 `bot-game-mcp/` 新版 `mappings.json`**，杜绝桥接版本握手失败导致六位室友全员断连。
 3. **成对暗装与同窗口切换**：
    - 引擎侧（`BOTGAME_CITY_*` / `botgame.config.json`）与小屋侧（`mcp/ai-house-console/switches.json` / `switchboard.py`）共用同一逻辑功能开关名；
@@ -491,8 +499,8 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 | **`QKD-W0-02`** | Wave 0 | `mcp/ai-house-console/` | 清洗 `pano-tour/`（去评测文案、去 `unpkg.com` 外链、剔除 `scripts/`、支持 `?scene=` 深链）并与 3 张 4K 地图、46s PV 挂载至 `/web/pano/` | 裁定 ④-a（仅月见文案） | 5 站 4K 全景与 12 区 SVG 雷达离线可用；Compose 卷挂载实测无 404 |
 | **`QKD-W1-01`** | Wave 1 | `mcp/world-catalog/` + `mcp/world-kernel/` | 落实裁定 ③：`life1/places.json` 7 处现实日本远行展示名与文案架空化 | 裁定 ③ 拍板 | 全库扫描零命中现实日本地名与 `rename-r1.json` 禁用词 |
 | **`QKD-W1-02`** | Wave 1 | `bot-game-mcp/` + `mcp/`（成对） | 核心三区加深：以 V2.1 `capabilities` 纯数据接入云港飞艇栈桥 + 首批 4–6 块 Phase 2 地块，同步升级 `CITY_CATALOG_VERSION` 与桥接目标 | V2.3–V2.5 就绪 + 裁定 ④-c | `validateCatalog()` 全绿、`here.exits <= 24`、`selfView <= 4KB`、`npm run docs` 零漂移 |
-| **`QKD-W2-01`** | Wave 2 | `mcp/`（先行前置单） | **协议前置兼容**：`city_client.py` 扩展 `SUPPORTED_MAPPINGS_VERSIONS` 纳入 `9`；解除 `mcp/` 7 处三片区硬编码并增配 `switches.json` 扩展暗装开关 | 裁定 ①②④ 拍板 | 向后兼容现有引擎 `mappings` v8；暗装关闭下提示词/前端零泄露未启用能力 |
-| **`QKD-W2-02`** | Wave 2 | `bot-game-mcp/`（后行主单） | **AD-6 目录开放化**：解耦 10 处硬编码、修 `transitWindowAt` 边界坑、扩展 `LegPlan.mode`（`waterbus`/`airship`）与子图裁剪、升级 `mappings.json` v9、12 区骨架以 `cataloged` 入图与网页 12 区 SVG 地图上线 | **`QKD-W2-01` 已合入上线** | Ajv schema 通过、`transitWindowAt` 边界单测全绿、9 新区 `cataloged` 不泄露至寻路、离线疏散演练 PASS |
+| **`QKD-W2-01`** | Wave 2 | `mcp/`（先行前置单） | **协议前置兼容**：`city_client.py` 扩展 `SUPPORTED_MAPPINGS_VERSIONS` 覆盖动态 `HEAD + 1`（参考顺位见 `00_CITYWIDE_SERVER_CONTRACTS.md`）；解除 `mcp/` 7 处三片区硬编码并增配 `switches.json` 扩展暗装开关 | 裁定 ①②④ 拍板 | 向后兼容现有引擎 `mappings` 基线；暗装关闭下提示词/前端零泄露未启用能力 |
+| **`QKD-W2-02`** | Wave 2 | `bot-game-mcp/`（后行主单） | **AD-6 目录开放化**：解耦 10 处硬编码、修 `transitWindowAt` 边界坑、扩展 `LegPlan.mode`（`waterbus`/`airship`）与子图裁剪、按动态合并序递增 `mappings.json`（`HEAD + 1`）、12 区骨架以 `cataloged` 入图与网页 12 区 SVG 地图上线 | **`QKD-W2-01` 已合入上线** | Ajv schema 通过、`transitWindowAt` 边界单测全绿、9 新区 `cataloged` 不泄露至寻路、离线疏散演练 PASS |
 | **`QKD-W3-01`** | Wave 3 | `bot-game-mcp/` + `mcp/`（成对） | Phase 3 首批新城区：`shinonome_cbd`（东云）与 `sumizomecho`（墨染町融合版）内容包上线，开通 `L4` 东云段与 `L1/L5` 墨染段（`waterbus` 首航），先按 `transitable` 灰度，达标后切 `livable` | `QKD-W2-02` + V2.6 日历 + 裁定 ① | 站章/水巴窗口/日历聚集实测通过；跨仓暗装切换与降级疏散回滚演练 PASS |
 | **`QKD-W4-01`** | Wave 4A | `bot-game-mcp/` + `mcp/`（成对） | Phase 4（萤泽/碧海/月见）：开通 `L3`/`L4` 海底隧道/`A2` 飞艇、`life1` 远行切真入城、上线「超级台风 N-4」停运事件与暗夜观星极 | `QKD-W3-01` + 裁定 ②③ | 台风停运 L3/L5/A1/A2、6 支站公告、L4 保底月见岛连通实测与 `transit_sim.py` 100% 吻合 |
 | **`QKD-W4-02`** | Wave 4B/C | `bot-game-mcp/` + `mcp/`（成对） | Phase 5（星冈/镜花[幕间座+夜行船]/白川，闭合 `L1/A1` 全环与 `L6`）→ Phase 6（天穹 12 区合龙）及 27 微槽按季释放机制 | `QKD-W4-01` | 12/12 区 26 站全连通，`is_loop` 自动闭合验收 PASS |
