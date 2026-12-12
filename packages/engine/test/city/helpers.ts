@@ -63,7 +63,10 @@ export interface CityTestOpts {
   ownerAccounts?: CityOptions['ownerAccounts'];
   notices?: CityOptions['notices'];
   invites?: CityOptions['invites'];
+  transferGuard?: CityOptions['transferGuard'];
   law?: CityOptions['law'];
+  civic?: CityOptions['civic'];
+  finance?: CityOptions['finance'];
   venue?: CityOptions['venue'];
   buffs?: boolean;
   house?: HouseMemberConfig[];
@@ -185,6 +188,17 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitLaw =
     opts.law !== undefined ||
     (opts.params !== undefined && 'lawEnabled' in opts.params);
+  const envCivic =
+    process.env.BOTGAME_CITY_CIVIC === '1' || process.env.BOTGAME_CITY_CIVIC === 'true';
+  const hasExplicitCivic =
+    opts.civic !== undefined ||
+    (opts.params !== undefined && 'civicEnabled' in opts.params);
+  const envFinanceHouse =
+    process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' ||
+    process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true';
+  const hasExplicitFinanceHouse =
+    opts.finance !== undefined ||
+    (opts.params !== undefined && 'financeHouseEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -238,10 +252,21 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         ? { notices: { enabled: true } }
         : {}),
     ...(opts.invites ? { invites: opts.invites } : {}),
+    ...(opts.transferGuard ? { transferGuard: opts.transferGuard } : {}),
     ...(opts.law
       ? { law: opts.law }
       : !hasExplicitLaw && envLaw
         ? { law: { enabled: true } }
+        : {}),
+    ...(opts.civic
+      ? { civic: opts.civic }
+      : !hasExplicitCivic && envCivic
+        ? { civic: { enabled: true } }
+        : {}),
+    ...(opts.finance
+      ? { finance: opts.finance }
+      : !hasExplicitFinanceHouse && envFinanceHouse
+        ? { finance: { houseEnabled: true } }
         : {}),
     ...(opts.venue ? { venue: opts.venue } : {}),
     ...(opts.buffs !== undefined ? { buffs: opts.buffs } : {}),

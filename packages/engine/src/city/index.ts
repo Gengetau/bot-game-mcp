@@ -1,6 +1,7 @@
 /**
  * 晴空都城市世界的入口。设计和接口契约见 docs/CITY.md，桥接协议见 docs/city/bridge-v1.schema.json。
  */
+import { installCivic } from './civic.js';
 import { installFinance } from './finance.js';
 import { installTreats } from './treats.js';
 import { installChronicle } from './chronicle.js';
@@ -54,6 +55,7 @@ export function createCity(opts: CityOptions): CityService {
     installActivities(c);
     installChronicle(c);
     installFinance(c);
+    installCivic(c);
     installTreats(c);
   } catch (e) {
     c.close();
@@ -63,6 +65,7 @@ export function createCity(opts: CityOptions): CityService {
 }
 
 export * from './action-docs.js';
+export * from './civic.js';
 export * from './finance.js';
 export * from './treats.js';
 export * from './action-registry.js';
@@ -72,6 +75,7 @@ export * from './activity-catalog.js';
 export * from './catalog.js';
 export { CITY_SCHEMA, CITY_SCHEMA_VERSION } from './db.js';
 export * from './errors.js';
+export * from './enforcement.js';
 export * from './feedback.js';
 export * from './housing.js';
 export * from './housing-door.js';
@@ -80,6 +84,7 @@ export * from './law-cases.js';
 export * from './laws.js';
 export * from './ledger.js';
 export * from './mappings.js';
+export * from './moderation.js';
 export * from './notices.js';
 export * from './owner-accounts.js';
 export * from './owner-dates.js';
@@ -103,4 +108,5 @@ export * from './trips.js';
 export * from './venue-games.js';
 export * from './views.js';
 export * from './visits.js';
+export * from './wallet-migration.js';
 export * from './weather.js';

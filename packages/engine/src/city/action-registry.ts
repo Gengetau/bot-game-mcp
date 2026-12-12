@@ -9,10 +9,28 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import {
+  checkProposeCivic,
+  checkVoteCivic,
+  openCivicVoteCandidates,
+  performProposeCivic,
+  performVoteCivic,
+  type ProposeCivicInput,
+  type VoteCivicInput,
+} from './civic.js';
 import { npcIssue, npcPresenceAt, parseNpcInput, talkNpc, type NpcInput } from './npcs.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
-import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
+import {
+  checkEscrow,
+  checkFinance,
+  performEscrow,
+  performFinance,
+  type EscrowAction,
+  type EscrowInput,
+  type FinanceAction,
+  type FinanceInput,
+} from './finance.js';
 import {
   KISSA_TOMOSHIBI,
   checkClaimTreat,
@@ -69,6 +87,11 @@ import {
 } from './catalog.js';
 import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
+import {
+  preflightAppealCase,
+  submitAppealCase,
+  type AppealCaseInput,
+} from './enforcement.js';
 import { preflightLawReport, recordLawCase, type LawReportInput } from './law-cases.js';
 import {
   activeResidenceOf,
@@ -117,7 +140,7 @@ import {
   createLockerDeposit,
   driftBookToCorner,
   heldItems,
-  hold,
+  holdAccount,
   ledger,
   lockerItems,
   purseOf,
@@ -128,6 +151,7 @@ import {
   takeItems,
   transferItems,
   wallet,
+  walletOfAccount,
   type ItemRow,
   type LockerDepositRow,
 } from './ledger.js';
@@ -192,8 +216,10 @@ import {
   visitById,
   wake,
   wakeForChat,
+  type VisitPlan,
   type VisitRow,
 } from './visits.js';
+import { recordFundingBinding, visitFundingOf } from './wallet-migration.js';
 
 // ───────────────────────── 核心接口（AD-1） ─────────────────────────
 
@@ -270,9 +296,14 @@ const REGISTERED_CITY_ACTION_LIST = [
   'unpack_bundle',
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'bank_borrow', 'bank_repay',
+  'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
   'leave_treat',
   'claim_treat',
   'file_report',
+  'appeal_case',
+  'propose_civic',
+  'vote_civic',
   'go_home',
   'move_in',
   'move_home',
@@ -324,6 +355,17 @@ function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (
+      !c.financeCreditEffective &&
+      (x === 'bank_borrow' ||
+        x === 'bank_repay' ||
+        x === 'escrow_post' ||
+        x === 'escrow_claim' ||
+        x === 'escrow_confirm' ||
+        x === 'escrow_cancel')
+    ) {
+      return false;
+    }
     if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
@@ -354,6 +396,8 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'appeal_case' && !c.enforcementEffective) return false;
+    if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -402,6 +446,14 @@ function checkInTransit(c: ReadCtx, who: CityResident): Blocker | null {
     return blocker('in_transit', '你还在路上，到了再说。', {
       ...(trip ? { until_ms: trip.ends_at } : {}),
     });
+  }
+  return null;
+}
+
+/** 家用差事访问处于隔离资金账户（bridge_house_errand），禁止在差事中发生个人消费、个人收款或跨账户挪用。 */
+function houseErrandSpendingBlocker(c: ReadCtx, message: string): Blocker | null {
+  if (c.visit && visitFundingOf(c.city, c.visit).funding_mode === 'bridge_house_errand') {
+    return blocker('house_errand_spending_forbidden', message);
   }
   return null;
 }
@@ -690,7 +742,7 @@ function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Part
         return [
           blocker(issue.reason, issue.say, {
             code: issue.code,
-            until_ms: issue.until_ms,
+            ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
             data: { ...issue.data, fix: issue.fix },
           }),
         ];
@@ -767,15 +819,7 @@ function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: str
   }
   const issueVoucher = input.rawVoucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
-    if ((recipientId && recipientId !== who.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.city.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, sel.what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c.city, { from: who, to: targetResident, valueYen, at: c.at });
-        }
-      }
-    }
+    // 跨居民防刷检查由 createLockerDeposit 统一执行，确保与 preflightStationStoreLocker 同源一致
     const created = createLockerDeposit(
       c.city,
       who.resident_id,
@@ -877,7 +921,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
           return [
             blocker(issue.reason, issue.say, {
               code: issue.code,
-              until_ms: issue.until_ms,
+              ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
               data: { ...issue.data, fix: issue.fix },
             }),
           ];
@@ -916,21 +960,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
 
 function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
   if (input.voucher || input.deposit_id) {
-    const dep = input.voucher
-      ? c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(input.voucher))
-      : c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', input.deposit_id);
-    if (dep && dep.status === 'active' && dep.expires_at > c.at && dep.sender_id !== who.resident_id) {
-      const sender = c.city.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c.city, {
-          from: sender,
-          to: who,
-          valueYen: estimateLockerDepositOriginalValue(c.city, dep),
-          excludeDepositId: dep.deposit_id,
-          at: c.at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行，确保与 preflightStationTakeLocker 同源一致
     const claimed = claimLockerDeposit(
       c.city,
       who.resident_id,
@@ -1051,6 +1081,12 @@ const travelDef: ActionDef<TravelInput> = {
           },
         ),
       ];
+    }
+    if (c.visit && visitFundingOf(c.city, c.visit).funding_mode === 'bridge_house_errand') {
+      const plan = parseJson<VisitPlan>(c.visit.plan_json, {} as VisitPlan);
+      if (resolved.place.id !== plan.destination) {
+        return [blocker('house_errand_spending_forbidden', '家用买菜差事资金隔离中，不能改去与本次差事无关的地点。')];
+      }
     }
     const issue = preflightStartTrip(c.city, who, resolved.place.id, c.at, c.visit);
     if (issue) {
@@ -1200,6 +1236,8 @@ const buyDef: ActionDef<BuyInput> = {
     },
   },
   preflight(c, who, input) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
+    if (errandBlock) return [errandBlock];
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
@@ -1251,8 +1289,11 @@ const buyDef: ActionDef<BuyInput> = {
     const good = findGoodAtPlace(placeId, input.sku, c.city.catalogTime(c.at), false)!;
     const qty = parseQtyStrict(input.rawQty, 9);
     const total = good.priceYen * qty;
+    const fb = c.visit
+      ? visitFundingOf(c.city, c.visit)
+      : { funding_mode: 'city_personal' as const, payer: 'self' as const, funding_account: purseOf(who.resident_id) };
     const orderId = c.city.id('ord');
-    const insert = (status: 'pending' | 'completed') =>
+    const insert = (status: 'pending' | 'completed') => {
       c.city.db.run(
         'INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at, resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         orderId,
@@ -1267,8 +1308,17 @@ const buyDef: ActionDef<BuyInput> = {
         c.at,
         status === 'completed' ? c.at : null,
       );
+      recordFundingBinding(c.city, {
+        entity_kind: 'order',
+        entity_id: orderId,
+        funding_mode: fb.funding_mode,
+        payer: fb.payer,
+        funding_account: fb.funding_account,
+        created_at: c.at,
+      });
+    };
     if (c.city.failpoints.purchaseUnknown?.({ residentId: who.resident_id, sku: good.sku })) {
-      hold(c.city, who.resident_id, total);
+      holdAccount(c.city, fb.funding_account, total);
       insert('pending');
       c.city.emitTo([who.resident_id], 'order_pending', { order_id: orderId, what: good.name, yen: total }, c.at);
       return {
@@ -1278,7 +1328,7 @@ const buyDef: ActionDef<BuyInput> = {
         ...(c.visit && c.receiptId ? { receipt_id: c.receiptId } : {}),
         ...(c.visit ? { item_key: `${orderId}:0` } : {}),
         held_yen: total,
-        purse_yen: wallet(c.city, who.resident_id).balance,
+        purse_yen: walletOfAccount(c.city, fb.funding_account).balance,
       };
     }
     insert('completed');
@@ -1287,7 +1337,7 @@ const buyDef: ActionDef<BuyInput> = {
       `order:${orderId}`,
       'purchase',
       good.assetId ? good.name : itemName(good.type),
-      [[purseOf(who.resident_id), -total], [SHOPS, total]],
+      [[fb.funding_account, -total], [SHOPS, total]],
       c.visit?.visit_id ?? null,
     );
     let itemId: string;
@@ -1500,7 +1550,7 @@ const giveDef: ActionDef<GiveInput> = {
       return [
         blocker(guardIssue.reason, guardIssue.say, {
           code: guardIssue.code,
-          until_ms: guardIssue.until_ms,
+          ...(guardIssue.until_ms !== undefined ? { until_ms: guardIssue.until_ms } : {}),
           data: { ...guardIssue.data, fix: guardIssue.fix },
         }),
       ];
@@ -1768,6 +1818,10 @@ const driftBookDef: ActionDef<DriftBookInput> = {
       if (!cap) {
         return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
       }
+      if (cap.mode === 'shelf') {
+        const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止进行古书寄售收款。');
+        if (errandBlock) return [errandBlock];
+      }
       if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
         const until = nextPlaceOpenMs(c.city, p, c.at);
         return [blocker('place_closed', `${p.name}现在不营业。`, { ...(until !== undefined ? { until_ms: until } : {}) })];
@@ -1792,6 +1846,10 @@ const driftBookDef: ActionDef<DriftBookInput> = {
     const cap = findCapability(p, 'book_corner');
     if (!cap) {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。')];
+    }
+    if (cap.mode === 'shelf') {
+      const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止进行古书寄售收款。');
+      if (errandBlock) return [errandBlock];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
       const until = nextPlaceOpenMs(c.city, p, c.at);
@@ -1921,6 +1979,10 @@ const takeBookDef: ActionDef<TakeBookInput> = {
     const cap = findCapability(p, 'book_corner');
     if (!cap) {
       return [blocker('not_at_book_corner', '只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以淘取漂流文库本。')];
+    }
+    if (cap.mode === 'shelf') {
+      const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止购买二手架图书。');
+      if (errandBlock) return [errandBlock];
     }
     if (cap.mode === 'shelf' && !placeOpen(c.city, p, c.at).open) {
       const until = nextPlaceOpenMs(c.city, p, c.at);
@@ -2236,15 +2298,25 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
 };
 
 function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
+  const isLoan = type === 'bank_borrow' || type === 'bank_repay';
   return {
     type,
     audience: 'both',
-    enabled: (c) => c.financeEffective,
+    enabled: (c) => (isLoan ? c.financeCreditEffective : c.financeEffective),
     doc: docFor(type, { summary: '在晴空金库终端办理。', example: { type } }),
-    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id }) },
+    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id, loan_id: raw.loan_id }) },
     preflight(c, who, input) {
-      const problem = checkFinance(c.city, who, type, input);
-      return problem ? [blocker(problem.reason, problem.say, { code: problem.code })] : [];
+      const problem = checkFinance(c.city, who, type, input, c.visit?.visit_id ?? null, c.at);
+      return problem
+        ? [
+            blocker(problem.reason, problem.say, {
+              code: problem.code,
+              ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+              ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+              ...(problem.data ? { data: problem.data } : {}),
+            }),
+          ]
+        : [];
     },
     execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
   };
@@ -2259,7 +2331,7 @@ const talkNpcDef: ActionDef<NpcInput> = {
     example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
   }),
   input: { parse: parseNpcInput },
-  candidates: (c, _r, p) => npcPresenceAt(c.city, p.id, c.at).map((npc) => ({ npc_id: npc.id, topic: 'greet' })),
+  candidates: (c, r, p) => npcPresenceAt(c.city, p.id, c.at, r).map((npc) => ({ npc_id: npc.id, topic: 'greet' })),
   preflight(c, r, input) {
     if (c.visit?.state === 'returning') return [blocker('npc_not_here', '正在返家，店员现在不在你身边。')];
     const issue = input?.npcId ? npcIssue(c.city, r, { npcId: input.npcId, topic: input.topic ?? 'greet' }, c.at) : undefined;
@@ -2267,6 +2339,42 @@ const talkNpcDef: ActionDef<NpcInput> = {
   },
   execute: (c, r, input) => talkNpc(c.city, r, input, c.at),
 };
+
+function escrowDef(type: EscrowAction): ActionDef<EscrowInput> {
+  return {
+    type,
+    audience: 'both',
+    enabled: (c) => c.financeCreditEffective,
+    doc: docFor(type, { summary: '办理生活悬赏托管。', example: { type } }),
+    input: {
+      parse: (raw) => ({
+        title: raw.title,
+        reward_yen: raw.reward_yen,
+        reward: raw.reward,
+        place_id: raw.place_id,
+        ttl_hours: raw.ttl_hours,
+        expires_at: raw.expires_at,
+        expires_at_ms: raw.expires_at_ms,
+        bounty_id: raw.bounty_id,
+        id: raw.id,
+      }),
+    },
+    preflight(c, who, input) {
+      const problem = checkEscrow(c.city, who, type, input, c.visit?.visit_id ?? null, c.at);
+      return problem
+        ? [
+            blocker(problem.reason, problem.say, {
+              code: problem.code,
+              ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+              ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+              ...(problem.data ? { data: problem.data } : {}),
+            }),
+          ]
+        : [];
+    },
+    execute: (c, who, input) => performEscrow(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
+  };
+}
 
 const unpackBundleDef: ActionDef<{ itemId: string }> = {
   type: 'unpack_bundle',
@@ -2341,7 +2449,7 @@ const leaveTreatDef: ActionDef<LeaveTreatInput> = {
     return treatDrinksAtKissa(c.city, c.at).map((g) => ({ sku: g.sku }));
   },
   preflight(c, who, input) {
-    const problem = checkLeaveTreat(c.city, who, c.at, input);
+    const problem = checkLeaveTreat(c.city, who, c.at, input, c.visit?.visit_id ?? null);
     return problem ? [treatIssueToBlocker(problem)] : [];
   },
   execute: (c, who, input) => performLeaveTreat(c.city, who, input, c.at, c.visit?.visit_id ?? null),
@@ -2357,7 +2465,7 @@ const claimTreatDef: ActionDef<Record<string, never>> = {
   }),
   input: { parse: () => ({}) },
   preflight(c, who) {
-    const problem = checkClaimTreat(c.city, who, c.at);
+    const problem = checkClaimTreat(c.city, who, c.at, c.visit?.visit_id ?? null);
     return problem ? [treatIssueToBlocker(problem)] : [];
   },
   execute: (c, who) => performClaimTreat(c.city, who, c.at, c.visit?.visit_id ?? null),
@@ -2431,6 +2539,124 @@ const fileReportDef: ActionDef<LawReportInput> = {
   },
 };
 
+// 15c. appeal_case（律法申诉：全局动作，不设 needs，受 city.law.enabled 且 schema v25 开关门控）
+const appealCaseDef: ActionDef<AppealCaseInput> = {
+  type: 'appeal_case',
+  audience: 'both',
+  enabled: (c) => c.enforcementEffective,
+  doc: docFor('appeal_case', {
+    summary: '被处分居民在处分作出后 7 天内就本人处分提起一次申诉（理由最多 200 字）。',
+    example: {
+      type: 'appeal_case',
+      case_id: 'case_example',
+      reason: '该次发言并无恶意刷屏，请求复核撤销处分。',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        case_id: raw.case_id,
+        enforcement_id: raw.enforcement_id,
+        reason: raw.reason,
+        reason_text: raw.reason_text,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightAppealCase(c.city, who, input, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return { ...submitAppealCase(c.city, who, input, c.at) };
+  },
+};
+
+// 15d. propose_civic（第 2 层白名单社区提案：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+const proposeCivicDef: ActionDef<ProposeCivicInput> = {
+  type: 'propose_civic',
+  audience: 'both',
+  enabled: (c) => c.civicEffective,
+  doc: docFor('propose_civic', {
+    summary: '发起一项第 2 层白名单社区提案（仅限 etiquette / culture_vote / civic_grant / venue_tweak；在籍满 7 天且无处分，每周 1 案，48 小时盲投）。',
+    example: {
+      type: 'propose_civic',
+      kind: 'etiquette',
+      title: '深夜茶屋轻声倡议',
+      text: '晚十点后在茶屋牌桌边尽量轻声交谈，照顾周围看书的邻里。',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        kind: raw.kind,
+        title: raw.title,
+        text: raw.text,
+        params: raw.params,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkProposeCivic(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return performProposeCivic(c.city, who, input, c.at);
+  },
+};
+
+// 15e. vote_civic（第 2 层社区议事 48h 匿名盲投：全局动作，不设 needs，受 city.civic.enabled 开关门控）
+const voteCivicDef: ActionDef<VoteCivicInput> = {
+  type: 'vote_civic',
+  audience: 'both',
+  enabled: (c) => c.civicEffective,
+  doc: docFor('vote_civic', {
+    summary: '对进行中的社区议事提案进行 48 小时盲投（yes / no / abstain，在籍满 24 小时且未被暂停或封禁，每人每案一票，开票前不公开票数）。',
+    example: {
+      type: 'vote_civic',
+      proposal_id: 'civ_…',
+      choice: 'yes',
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        proposal_id: raw.proposal_id,
+        choice: raw.choice,
+      };
+    },
+  },
+  candidates(c, who) {
+    return openCivicVoteCandidates(c.city, who, c.at);
+  },
+  preflight(c, who, input) {
+    const issue = checkVoteCivic(c.city, who, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return performVoteCivic(c.city, who, input, c.at);
+  },
+};
+
 // 16. do（V2.3 开启持久活动开关后面向全部居民，走 ActivityDef 持久活动；关开关时仅桥上室友可用，沿用 V2.0b 一次性 BRIDGE_ACTIVITIES 逐字节不变）
 interface BridgeDoInput {
   activity: string;
@@ -2485,6 +2711,8 @@ function preflightLegacyBridgeDo(c: ReadCtx, who: CityResident, input?: Partial<
   }
   const costYen = spec.costYen;
   if (costYen > 0) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止消费付费活动。');
+    if (errandBlock) return [errandBlock];
     const can = spendable(c.city, who);
     if (can.yen < costYen) {
       if (wallet(c.city, who.resident_id).available >= costYen) {
@@ -3002,6 +3230,8 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
     },
   },
   preflight(c, who, input) {
+    const errandBlock = houseErrandSpendingBlocker(c, '家用差事访问中禁止参与个人旧物竞拍出价。');
+    if (errandBlock) return [errandBlock];
     if (!input) {
       const venue = checkVenueCapability(c, who, 'auction_house');
       return venue.ok ? [] : [venue.blocker];
@@ -3499,9 +3729,14 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   unpackBundleDef,
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
+  financeDef('bank_borrow'), financeDef('bank_repay'),
+  escrowDef('escrow_post'), escrowDef('escrow_claim'), escrowDef('escrow_confirm'), escrowDef('escrow_cancel'),
   leaveTreatDef,
   claimTreatDef,
   fileReportDef,
+  appealCaseDef,
+  proposeCivicDef,
+  voteCivicDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3628,6 +3863,9 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  appeal_case: '提起申诉',
+  propose_civic: '发起议事提案',
+  vote_civic: '盲投议事选票',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',
@@ -3728,6 +3966,8 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
     case 'knock':
     case 'leave_note':
       return typeof cand.home === 'string' && cand.home ? cand.home : undefined;
+    case 'vote_civic':
+      return typeof cand.proposal_id === 'string' && cand.proposal_id ? cand.proposal_id : undefined;
     default:
       return undefined;
   }
@@ -4067,7 +4307,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
-  if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at).length > 0) actionNames.push('talk_npc');
+  if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at, who).length > 0) actionNames.push('talk_npc');
   if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {

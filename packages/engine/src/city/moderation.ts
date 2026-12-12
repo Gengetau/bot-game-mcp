@@ -1,21 +1,40 @@
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
+import { appendEnforcementLog, buildPublicEnforcementSummary } from './enforcement.js';
 import type { CityResident, CityService } from './service.js';
 
-/** MCP、网页与小屋代行都按当前居民检查；只读翻书不用解除禁言。 */
+/** MCP、网页与小屋代行都按当前居民检查；只读翻书不用解除禁言；暂停期间仍保留 appeal_case 申诉通道。 */
 export function residentActionRestriction(c: CityService, resident: CityResident, action?: unknown): CityError | undefined {
   const { status, muted_until } = resident;
+  const a = action as Record<string, unknown> | undefined;
+  if (status === 'suspended' && a?.type === 'appeal_case' && c.enforcementEffective) return;
   if (status === 'banned' || status === 'suspended') {
     return new CityError('FORBIDDEN', status === 'banned' ? '该居民已被封禁。' : '该居民已被暂停。', `resident_${status}`);
   }
   if (status !== 'muted') return;
   if (muted_until !== null && muted_until <= c.now()) return;
-  const a = action as Record<string, unknown> | undefined;
   if (a?.type === 'say' || a?.type === 'leave_trace' || a?.type === 'leave_note' || a?.type === 'chronicle_note' ||
+      a?.type === 'propose_civic' ||
+      a?.type === 'escrow_post' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
-      ((a?.type === 'set_doorplate' || a?.type === 'drift_book') && a.note !== undefined)) {
+      ((a?.type === 'set_doorplate' || a?.type === 'drift_book' || a?.type === 'leave_treat') && a.note !== undefined)) {
     return new CityError('FORBIDDEN', '该居民正在禁言中。', 'resident_muted');
   }
+}
+
+function recordCivicStatusChange(
+  c: CityService,
+  residentId: string,
+  prevStatus: CityResident['status'],
+  nextStatus: CityResident['status'],
+  at: number,
+): void {
+  if (!c.civicSchemaReady || c.db.userVersion() < 24 || prevStatus === nextStatus) return;
+  // 首次发生状态变化时先补写基准态（at=0），以便按提案截止时刻回溯当时资格。
+  if (!c.db.get('SELECT 1 FROM civic_resident_status_log WHERE resident_id = ? LIMIT 1', residentId)) {
+    c.db.run('INSERT INTO civic_resident_status_log(resident_id, status, at) VALUES (?,?,?)', residentId, prevStatus, 0);
+  }
+  c.db.run('INSERT INTO civic_resident_status_log(resident_id, status, at) VALUES (?,?,?)', residentId, nextStatus, at);
 }
 
 export function assertResidentAction(c: CityService, resident: CityResident, action?: unknown): void {
@@ -23,15 +42,24 @@ export function assertResidentAction(c: CityService, resident: CityResident, act
   if (issue) throw issue;
   // 只读预检也识别到期禁言，实际提交时才清理状态。
   if (resident.status === 'muted' && resident.muted_until !== null && resident.muted_until <= c.now()) {
+    recordCivicStatusChange(c, resident.resident_id, resident.status, 'active', c.now());
     c.db.run("UPDATE residents SET status = 'active', muted_until = NULL WHERE resident_id = ?", resident.resident_id);
   }
 }
 
-export function moderateResident(c: CityService, id: string, op: string, until: unknown, revokeIssued?: (id: string) => void) {
+export function moderateResident(
+  c: CityService,
+  id: string,
+  op: string,
+  until: unknown,
+  revokeIssued?: (id: string) => void,
+  opts?: { skipEnforcementLog?: boolean },
+) {
   const identities: string[] = [];
   let sessions: { token_hash: string }[] = [];
   const result = c.commit(() => {
     const r = c.mustResident(id);
+    const now = c.now();
     let status: CityResident['status'];
     switch (op) {
       case 'mute': status = 'muted'; break;
@@ -45,10 +73,11 @@ export function moderateResident(c: CityService, id: string, op: string, until: 
         (r.status === 'suspended' && (op === 'mute' || op === 'unmute'))) {
       throw cityConflict('请先恢复这位居民。', 'restore_required');
     }
-    if (until != null && (op !== 'mute' || typeof until !== 'number' || !Number.isSafeInteger(until) || until <= c.now())) {
+    if (until != null && (op !== 'mute' || typeof until !== 'number' || !Number.isSafeInteger(until) || until <= now)) {
       throw cityBadRequest('muted_until 须为未来的 UTC 毫秒时间戳。');
     }
     const mutedUntil = typeof until === 'number' ? until : null;
+    recordCivicStatusChange(c, id, r.status, status, c.now());
     c.db.run('UPDATE residents SET status = ?, muted_until = ? WHERE resident_id = ?', status, mutedUntil, id);
     if (status === 'banned') {
       if (r.origin === 'external') {
@@ -61,8 +90,22 @@ export function moderateResident(c: CityService, id: string, op: string, until: 
       }
       if (identities.length && !revokeIssued) throw new CityError('INTERNAL', '城市管理接口未连接密钥服务。');
       sessions = c.db.all<{ token_hash: string }>('SELECT token_hash FROM web_sessions WHERE principal_id = ? AND revoked_at IS NULL', r.principal_id);
-      c.db.run('UPDATE web_sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL', c.now(), r.principal_id);
-      c.db.run('UPDATE login_tickets SET redeemed_at = ? WHERE principal_id = ? AND redeemed_at IS NULL', c.now(), r.principal_id);
+      c.db.run('UPDATE web_sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL', now, r.principal_id);
+      c.db.run('UPDATE login_tickets SET redeemed_at = ? WHERE principal_id = ? AND redeemed_at IS NULL', now, r.principal_id);
+    }
+    if (c.enforcementSchemaReady && !opts?.skipEnforcementLog) {
+      const logAction = op === 'unmute' ? 'restore' : (op as 'mute' | 'suspend' | 'ban' | 'restore');
+      const tier = op === 'mute' || op === 'unmute' || (op === 'restore' && r.status === 'muted') ? 'T3' : 'T4';
+      const minutes = mutedUntil !== null ? Math.max(1, Math.round((mutedUntil - now) / 60_000)) : null;
+      appendEnforcementLog(c, {
+        resident_id: id,
+        tier,
+        action: logAction,
+        until: mutedUntil,
+        actor: 'admin',
+        public_summary: buildPublicEnforcementSummary({ tier, action: logAction, actor: 'admin', minutes }),
+        created_at: now,
+      });
     }
     return { ok: true, resident_id: id, status, muted_until: mutedUntil };
   });
@@ -73,29 +116,39 @@ export function moderateResident(c: CityService, id: string, op: string, until: 
 }
 
 // 表名与列名只取固定映射。正文禁止空串，置空表示已下架，原文完整保存在审计行。
-const textFields = new Map<string, [string, string, string]>([
-  ['trace', ['place_traces', 'trace_id', 'body']],
-  ['door_note', ['door_notes', 'note_id', 'body']],
-  ['bio', ['residents', 'resident_id', 'bio']],
-  ['doorplate', ['residences', 'resident_id', 'doorplate_note']],
+const textFields = new Map<string, [string, string, string, string]>([
+  ['trace', ['place_traces', 'trace_id', 'body', 'author_id']],
+  ['door_note', ['door_notes', 'note_id', 'body', 'author_id']],
+  ['bio', ['residents', 'resident_id', 'bio', 'resident_id']],
+  ['doorplate', ['residences', 'resident_id', 'doorplate_note', 'resident_id']],
+  ['chat_message', ['chat_messages', 'message_id', 'body', 'sender_id']],
 ]);
 
 function contentField(c: CityService, kind: string, id: string) {
   const field = textFields.get(kind);
   if (field) {
-    const [table, key, column] = field;
-    const row = c.db.get<{ value: string }>(`SELECT ${column} AS value FROM ${table} WHERE ${key} = ?`, id);
+    const [table, key, column, ownerCol] = field;
+    const keyVal = kind === 'chat_message' ? (/^[1-9]\d*$/.test(id) ? Number(id) : -1) : id;
+    const row = c.db.get<{ value: string; owner_id: string }>(
+      `SELECT ${column} AS value, ${ownerCol} AS owner_id FROM ${table} WHERE ${key} = ?`,
+      keyVal,
+    );
     if (row) return {
+      ownerId: row.owner_id,
       value: row.value || null,
-      write: (v: unknown) => c.db.run(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`, String(v ?? ''), id),
+      write: (v: unknown) => c.db.run(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`, String(v ?? ''), keyVal),
     };
   } else if (kind === 'flyleaf' || kind === 'book_title') {
-    const row = c.db.get<{ meta_json: string | null }>("SELECT meta_json FROM items WHERE item_id = ? AND type = 'paperback'", id);
+    const row = c.db.get<{ owner_id: string; meta_json: string | null }>(
+      "SELECT owner_id, meta_json FROM items WHERE item_id = ? AND type = 'paperback'",
+      id,
+    );
     if (row) {
       const meta = JSON.parse(row.meta_json ?? '{}') ?? {};
       const fields = kind === 'flyleaf' ? ['flyleaf', 'summary'] : ['title'];
       const snapshot = Object.fromEntries(fields.filter(k => meta[k] != null).map(k => [k, meta[k]]));
       return {
+        ownerId: row.owner_id,
         value: Object.keys(snapshot).length ? snapshot : null,
         write: (v: unknown) => {
           for (const key of fields) delete meta[key];
@@ -108,9 +161,17 @@ function contentField(c: CityService, kind: string, id: string) {
   throw new CityError('NOT_FOUND', '找不到这条内容。');
 }
 
-export function moderateContent(c: CityService, kind: string, id: string, op: string, actor = 'admin-page') {
+export function moderateContent(
+  c: CityService,
+  kind: string,
+  id: string,
+  op: string,
+  actor = 'admin-page',
+  opts?: { skipEnforcementLog?: boolean },
+) {
   if (op !== 'restore' && op !== 'hide') throw new CityError('NOT_FOUND', '没有这个内容操作。');
   return c.commit(() => {
+    const now = c.now();
     const field = contentField(c, kind, id);
     const last = c.db.get<{ operation: string; snapshot: string }>('SELECT operation, snapshot FROM content_moderation WHERE kind = ? AND target_id = ? ORDER BY seq DESC LIMIT 1', kind, id);
     let snapshot: string;
@@ -126,7 +187,22 @@ export function moderateContent(c: CityService, kind: string, id: string, op: st
       snapshot = last.snapshot;
       field.write(JSON.parse(snapshot));
     }
-    c.db.run('INSERT INTO content_moderation(kind,target_id,operation,snapshot,actor,at_ms) VALUES (?,?,?,?,?,?)', kind, id, op, snapshot, actor, c.now());
+    c.db.run('INSERT INTO content_moderation(kind,target_id,operation,snapshot,actor,at_ms) VALUES (?,?,?,?,?,?)', kind, id, op, snapshot, actor, now);
+    if (c.enforcementSchemaReady && !opts?.skipEnforcementLog && field.ownerId) {
+      const logActor = actor === 'auto' ? 'auto' : 'admin';
+      const tier = logActor === 'auto' ? 'L1' : 'T4';
+      const action = op === 'hide' ? 'hide' : 'restore';
+      appendEnforcementLog(c, {
+        resident_id: field.ownerId,
+        tier,
+        action,
+        actor: logActor,
+        public_summary: buildPublicEnforcementSummary({ tier, action, actor: logActor, targetKind: kind }),
+        target_kind: kind,
+        target_id: id,
+        created_at: now,
+      });
+    }
     return { ok: true };
   });
 }

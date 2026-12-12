@@ -99,14 +99,18 @@ export interface CityOptions {
   npc?: { enabled?: boolean; dailyLimit?: number };
   /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
   finance?: { enabled?: boolean; houseEnabled?: boolean };
-  /** 喫茶「灯」待用饮品开关（来自配置 city.treats；须同时达到 schema v23 才生效，默认关） */
+  /** 喫茶「灯」待用饮品开关（来自配置 city.treats；须同时达到 schema v27 才生效，默认关） */
   treats?: { enabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
   notices?: { enabled?: boolean };
   /** 外来者邀请码自助换密钥与流转日限额开关（来自配置 city.invites.enabled；未设时回退 params.invitesEnabled，默认关） */
   invites?: { enabled?: boolean };
-  /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
-  law?: { enabled?: boolean };
+  /** 跨居民流转防套利补强开关（LC-S4，来自配置 city.transferGuard；未设时回退 params.transferGuardSameAccountEnabled，默认关） */
+  transferGuard?: { sameAccount?: boolean };
+  /** 律法举报、四级执法与 L1 自动处置开关（来自配置 city.law；默认关） */
+  law?: { enabled?: boolean; autoEnforce?: boolean };
+  /** 第 2 层社区议事开关（来自配置 city.civic.enabled；须同时达到 schema v24 才生效，默认关） */
+  civic?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -121,6 +125,7 @@ export interface OwnerReferralRewardContext {
 export interface CityResident {
   status: 'active' | 'muted' | 'suspended' | 'banned';
   muted_until: number | null;
+  violation_points?: number;
   resident_id: string;
   principal_id: string;
   name: string;
@@ -164,9 +169,13 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   home_seal_check: 8,
   reconcile_daily: 9,
   bank_term_mature: 7,
+  bank_loan_due: 7,
+  escrow_bounty_expire: 7,
   treat_expire: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
+  civic_tally: 7,
+  civic_execute: 7,
   prune: 9,
 };
 
@@ -196,9 +205,13 @@ const MUST_COMPLETE_JOBS = new Set([
   'owner_date_settle',
   'owner_gift_deliver',
   'bank_term_mature',
+  'bank_loan_due',
+  'escrow_bounty_expire',
   'treat_expire',
   'chronicle_daily',
   'chronicle_weekly',
+  'civic_tally',
+  'civic_execute',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -246,6 +259,8 @@ export class CityService {
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
   readonly financeEffective: boolean;
+  readonly financeCreditSchemaReady: boolean;
+  readonly financeCreditEffective: boolean;
   readonly financeHouseEnabled: boolean;
   readonly treatsSchemaReady: boolean;
   readonly treatsEffective: boolean;
@@ -253,8 +268,14 @@ export class CityService {
   readonly noticesSchemaReady: boolean;
   readonly moderationSchemaReady: boolean;
   readonly invitesEnabled: boolean;
+  readonly transferGuardSameAccountEnabled: boolean;
   readonly lawEnabled: boolean;
+  readonly lawAutoEnforceEnabled: boolean;
   readonly lawSchemaReady: boolean;
+  readonly walletMigrationSchemaReady: boolean;
+  readonly civicEnabled: boolean;
+  readonly civicSchemaReady: boolean;
+  readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -302,6 +323,11 @@ export class CityService {
     return this.ownerPageEffective && this.ownerAccountsEnabled && this.ownerAccountsSchemaReady;
   }
 
+  /** LC-S4 同主人账号名下 bot 互转日上限生效态：开启 city.transferGuard.sameAccount 且数据库具备 owner_account_bots 表（schema ≥ v15）时生效。 */
+  get transferGuardSameAccountEffective(): boolean {
+    return this.transferGuardSameAccountEnabled && this.ownerAccountsSchemaReady;
+  }
+
   /** 律法 A3 官方签名市政公告生效态：须打开 city.notices.enabled 且数据库达到 schema v17 才生效。 */
   get noticesEffective(): boolean {
     return this.noticesEnabled && this.noticesSchemaReady;
@@ -310,6 +336,21 @@ export class CityService {
   /** 律法举报与证据快照生效态：须打开 city.law.enabled 且数据库达到 schema v18 才生效。 */
   get lawEffective(): boolean {
     return this.lawEnabled && this.lawSchemaReady;
+  }
+
+  /** 第 2 层社区议事生效态：须打开 city.civic.enabled 且数据库达到 schema v24 才生效。 */
+  get civicEffective(): boolean {
+    return this.civicEnabled && this.civicSchemaReady;
+  }
+
+  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
+  get enforcementEffective(): boolean {
+    return this.lawEffective && this.enforcementSchemaReady;
+  }
+
+  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v25 才生效。 */
+  get autoEnforceEffective(): boolean {
+    return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -335,6 +376,8 @@ export class CityService {
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
     /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
+    /** 钱包回迁阻断检查钩子（供金融存贷/悬赏等模块登记未结清义务检查；返回非空即阻止回迁，绝不抹除余额、债权或托管） */
+    checkWalletRollbackBlockers: [] as ((residentId: string, actorId: string) => { code: string; detail: string }[])[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -410,7 +453,12 @@ export class CityService {
     };
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
+    this.transferGuardSameAccountEnabled = Boolean(
+      opts.transferGuard?.sameAccount ?? this.params.transferGuardSameAccountEnabled,
+    );
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
+    this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
+    this.civicEnabled = Boolean(opts.civic?.enabled ?? this.params.civicEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -443,6 +491,10 @@ export class CityService {
       ) === 5;
     this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
     this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
+    this.financeCreditSchemaReady =
+      this.db.userVersion() >= 26 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('bank_loans','escrow_bounties')") === 2;
+    this.financeCreditEffective = this.financeEffective && this.financeCreditSchemaReady;
     this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
     this.npcEffective = Boolean(opts.npc?.enabled ?? this.params.npcEnabled) && this.db.userVersion() >= 22 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='npc_memory_slots'") === 1;
@@ -452,7 +504,7 @@ export class CityService {
       this.db.userVersion() >= 21 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'resident_wardrobe'") === 1;
     this.treatsSchemaReady =
-      this.db.userVersion() >= 23 &&
+      this.db.userVersion() >= 27 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'suspended_treats'") === 1;
     this.treatsEffective = this.treatsSchemaReady && Boolean(opts.treats?.enabled ?? this.params.treatsEnabled);
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
@@ -463,6 +515,21 @@ export class CityService {
     this.lawSchemaReady =
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
+    this.walletMigrationSchemaReady =
+      this.db.userVersion() >= 23 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      ) === 5;
+    this.civicSchemaReady =
+      this.db.userVersion() >= 24 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('civic_proposals', 'civic_ballots', 'civic_resident_seen', 'civic_resident_status_log')",
+      ) === 4;
+    this.enforcementSchemaReady =
+      this.db.userVersion() >= 25 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
+      ) === 3;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -675,7 +742,8 @@ export class CityService {
     const after = this.decodeCursor('r', residentId, cursor);
     if (after === null || after > head.highWater || after < head.retainedFrom - 1) return { events: [], cursor: headCursor, resync: true, more: false };
     const rows = this.db.all(`SELECT cursor, type, projection, occurred_at FROM resident_events WHERE resident_id = ? AND cursor > ?
-      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))` : ''}
+      ${this.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(resident_events.projection, '$.note_id'))
+      AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE length(body) = 0 AND message_id = json_extract(resident_events.projection, '$.message_id'))` : ''}
       ORDER BY cursor LIMIT ?`, residentId, after, limit + 1);
     const more = rows.length > limit;
     const events = rows.slice(0, limit).map((row) => ({

@@ -96,6 +96,10 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '对方此刻不在这个地点，请先看视图里 here.people 列出的在场居民编号。', example: docExample('give') };
     case 'new_resident_transfer_lock':
       return { fix: '进城未满 24 小时不能向其他居民转出原价 ≥ ¥1,000 的物品或现金，请等到解锁时刻（until_ms）后再试；期间可照常赠送低于 ¥1,000 的小物品。' };
+    case 'transfer_to_human_forbidden':
+      return { fix: '不能向主人代理居民转钱或转送物品；约会相关费用由约会流程自动结算。' };
+    case 'same_account_transfer_daily_limit':
+      return { fix: '同一主人账号名下 bot 之间今日流转折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
     case 'transfer_out_daily_limit':
       return { fix: '今日对其他居民的转出折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
     case 'transfer_in_daily_limit':
@@ -336,6 +340,102 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '找不到该案件编号，请先查询案件列表核对 case_id。' };
     case 'invalid_case_state':
       return { fix: '该案件当前状态不允许此操作，请先查看案件详情确认状态。' };
+    case 'bad_tier':
+      return { fix: 'tier 必须是 T1、T2、T3 或 T4（永久封禁请走管理员专用 ban 接口）。' };
+    case 'bad_article':
+      return { fix: 'article 必须是 ART-201 至 ART-205 之一。' };
+    case 'bad_fine_amount':
+      return { fix: 'T2 罚金 amount_yen 须为 500 到 2000 之间的整数日元。' };
+    case 'bad_mute_minutes':
+      return { fix: 'T3 禁言时长 minutes 只能是 60、1440 或 4320 分钟。' };
+    case 'bad_appeal_reason':
+    case 'appeal_reason_too_long':
+      return { fix: '申诉理由 reason 须为 1~200 字的非空纯文本，且不能包含提示词注入特征。', example: docExample('appeal_case') };
+    case 'bad_appeal_target':
+      return { fix: '请提供要申诉的 case_id 或 enforcement_id。', example: docExample('appeal_case') };
+    case 'no_such_enforcement':
+      return { fix: '找不到对应的处分记录，请核对 case_id 或 enforcement_id。', example: docExample('appeal_case') };
+    case 'appeal_not_owner':
+      return { fix: '只能对本人收到的处分提起申诉。' };
+    case 'appeal_window_expired':
+      return { fix: '申诉须在处分作出后 7 天内提起，该处分已过申诉期。' };
+    case 'already_appealed':
+      return { fix: '该处分已经提交过申诉，每个处分仅限申诉一次。' };
+    case 'not_appealable':
+    case 'ban_not_appealable':
+      return { fix: '该类记录不支持城内自助申诉。' };
+    case 'no_appealable_enforcement':
+      return { fix: '当前没有 7 天内可申诉的处分记录。' };
+    case 'no_such_appeal':
+      return { fix: '找不到对应的申诉记录。' };
+    case 'appeal_already_decided':
+      return { fix: '该申诉已完成审批，无需重复操作。' };
+    case 'civic_fund_insufficient':
+      return { fix: '市政公益池余额不足以全额退还该笔罚金，请先核对财政余额。' };
+    case 'tier0_violation':
+      return { fix: '第 0 层不可变平台宪法禁止经投票删人、关闭对账/日志、修改执法或引入暴力原语，请改为 4 类合法白名单提案。', example: docExample('propose_civic') };
+    case 'bad_civic_kind':
+      return { fix: '提案 kind 只能是 etiquette、culture_vote、civic_grant 或 venue_tweak。', example: docExample('propose_civic') };
+    case 'civic_proposer_tenure':
+      return { fix: '在籍满 7 天的居民才能发起社区议事提案，可先在城内正常活动等待资格达成。' };
+    case 'civic_voter_tenure':
+      return { fix: '在籍满 24 小时的居民才能参与社区盲投投票。' };
+    case 'civic_weekly_limit':
+      return { fix: '每位居民每周最多发起 1 项议事提案，请等到 retry_at_ms 冷却结束后再试。' };
+    case 'civic_already_voted':
+      return { fix: '每人每项议事提案仅限投票一次，不可重复投票。' };
+    case 'civic_voting_closed':
+      return { fix: '这项提案的 48 小时盲投窗口已结束，可用 world_query(what="civic") 查看开票结果。' };
+    case 'civic_proposal_not_found':
+      return { fix: '找不到这项议事提案，请先调用 world_query(what="civic") 获取有效的 proposal_id。' };
+    case 'bad_civic_choice':
+      return { fix: 'choice 必须是 yes、no 或 abstain 之一。', example: docExample('vote_civic') };
+    case 'bad_civic_grant_amount':
+      return { fix: '公益拨款金额须为 1 到 20,000 之间的整数日元。', example: docExample('propose_civic') };
+    case 'bad_civic_grant_target':
+      return { fix: '公益拨款必须绑定真实存在的公开活动（target_kind="activity"）或漂流角/古书架地点（target_kind="bookshelf"）。' };
+    case 'bad_venue_tweak_param':
+      return { fix: '场所微调仅支持白名单参数：quiet_hours_start、quiet_hours_end 或 venue_quiet_hours_start。' };
+    case 'civic_forbidden_content':
+      return { fix: '提案文本不能包含提示词注入特征或伪造官方市政公告格式。' };
+    case 'no_open_civic_proposals':
+      return { fix: '当前没有你尚未投票的进行中提案，可用 world_query(what="civic") 查看议事记录。' };
+    case 'wallet_not_migrated':
+      return { fix: '该室友个人钱包尚未迁入晴空都账本，请保持旧桥接模式或在完成单户迁移后再试。' };
+    case 'wallet_frozen':
+      return { fix: '该室友钱包当前处于迁移或回迁冻结中，已暂停个人新写入；请等待冻结解除后再试。' };
+    case 'already_migrated':
+      return { fix: '该室友钱包已经迁入晴空都账本，无需重复迁移。' };
+    case 'voucher_conflict':
+      return { fix: '同一个迁移或回迁凭证号不能用于不同的载荷内容；如需重新发起请使用新凭证号。' };
+    case 'voucher_revoked':
+      return { fix: '该迁移凭证已被永久撤销接受资格，不能再用于入账。' };
+    case 'voucher_already_applied':
+      return { fix: '该迁移凭证已经入账生效，不能撤销；如需退回请走正式回迁凭证流程。' };
+    case 'no_such_voucher':
+      return { fix: '城里没有这笔迁移或回迁凭证记录。' };
+    case 'already_rolled_back':
+      return { fix: '原迁移凭证已经完成回迁，不能重复反向搬迁。' };
+    case 'rollback_amount_mismatch':
+      return { fix: '回迁金额必须等于当前城里实际可退余额（且冻结额为 0），不能按迁移时快照金额退回。' };
+    case 'unsettled_obligations':
+      return { fix: '该室友仍有未结清的存款、贷款、托管、未决订单或在途个人业务；请维持冻结并待全部义务结清后再回迁，绝不强制抹账。' };
+    case 'allowance_conflict':
+      return { fix: '同一个零花钱周期键不能用于不同的金额或账户，请核对周期键与金额。' };
+    case 'no_such_allowance':
+      return { fix: '城里没有这个周期键对应的零花钱入账回执。' };
+    case 'funding_mode_mismatch':
+      return { fix: '请求的资金模式与该室友的迁移状态或差事类型不符，已拒绝且不会跨账户兜底。' };
+    case 'payer_mismatch':
+      return { fix: '请求的付款人与差事/订单声明不一致，已拒绝且不会跨账户兜底。' };
+    case 'city_personal_nonzero_carry':
+      return { fix: '已迁室友的个人访问直接从城里常驻账户扣款，不需要也不能携带 bridge carry_yen（carry.yen 必须为 0）。' };
+    case 'house_errand_spending_forbidden':
+      return { fix: '当前处于家用差事隔离访问，仅允许该差事本身消费与交通，禁止个人消费、竞拍或金融操作。' };
+    case 'finance_house_disabled':
+      return { fix: '室友金融功能开关（city.finance.houseEnabled）尚未开启，室友钱包迁移并开闸后开放。' };
+    case 'house_errand_funding_isolated':
+      return { fix: '家用差事访问期间资金与个人账户隔离，不能在差事访问中办理金融业务。' };
     default:
       break;
   }

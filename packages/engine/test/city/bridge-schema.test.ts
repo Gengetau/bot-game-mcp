@@ -77,12 +77,18 @@ describe('bridge-v1.schema.json 本身', () => {
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
       'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload',
       'ActionLook', 'ActionKnock', 'ActionLeaveNote',
+      'FundingMode', 'FundingPayer', 'WalletProjection',
+      'WalletMigrationCreditRequest', 'WalletMigrationRevokeRequest', 'WalletMigrationRollbackRequest', 'WalletMigrationReceipt',
+      'HouseAllowanceRequest', 'HouseAllowanceReceipt',
+      'HousePersonalChargeRequest', 'HousePersonalRefundRequest', 'HousePersonalTxReceipt',
+      'HouseWalletFreezeRequest', 'HouseWalletDescription', 'HouseWalletLedgerResponse',
+      'WalletMigrationReconcileSummary', 'HouseAllowanceReconcileSummary', 'WalletShadowReportResponse',
     ]) {
       expect(schema.$defs[def], def).toBeDefined();
     }
     const endpoints = schema['x-endpoints'] as { method: string; path: string; request: { $ref: string } | null; response: { $ref: string }; errors: string[] }[];
-    // 32 个原有接口 + 2 个栖光馆门前 house/presence 接口 + 1 个到店点菜 orders 接口
-    expect(endpoints.length).toBe(35);
+    // 35 个原有接口 + 14 个室友钱包迁移/零花钱/住家个人消费/影子核对接口
+    expect(endpoints.length).toBe(49);
     const codes = new Set<string>(schema.$defs.ErrorCode.enum);
     for (const e of endpoints) {
       expect(e.path.startsWith('/city/bridge/v1/')).toBe(true);
@@ -1165,6 +1171,11 @@ describe('反例：schema 不是什么都放过', () => {
       target_id: '1',
       reason_code: 'ART-999',
     });
+    expectValid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '并无刷屏行为，请求复核' });
+    expectValid('Action', { type: 'appeal_case', enforcement_id: 'enf_abc', reason: '请求复核' });
+    expectInvalid('Action', { type: 'appeal_case', reason: '缺少目标编号' });
+    expectInvalid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '' });
+    expectInvalid('Action', { type: 'appeal_case', case_id: 'case_abc', reason: '字'.repeat(201) });
 
     // V2.0e 邀约点菜：OwnerVenueMenuItem / OwnerReservationCreateRequest(mode=menu) / OwnerReservationDetail(mode=menu) 正反例
     const menuItem = {

@@ -121,6 +121,10 @@ export const cityParamsSchema = z.object({
   externalTransferOutDailyYen: z.number().int().min(1).default(20_000),
   /** 每位居民每日（JST）从其他外来居民累计接收折算上限（日元），默认 ¥30,000（V2-PLAN §4.5 ②） */
   externalTransferInDailyYen: z.number().int().min(1).default(30_000),
+  /** 同主人账号名下 bot 之间跨居民流转日上限开关（供测试/参数覆盖；生产配置以 city.transferGuard.sameAccount 为准，默认关） */
+  transferGuardSameAccountEnabled: z.boolean().default(false),
+  /** 同一主人账号（owner_account_bots）名下 bot 之间每日（JST）流转折算总额上限（日元），默认 ¥5,000（LC-S4） */
+  sameAccountTransferDailyYen: z.number().int().min(0).default(5_000),
   /** 搬家手续费（日元），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */
@@ -144,10 +148,24 @@ export const cityParamsSchema = z.object({
   doorNoteHomeDaily: z.number().int().min(1).default(10),
   doorNoteHouseDaily: z.number().int().min(1).default(20),
   doorNoteMaxBoard: z.number().int().min(1).default(50),
-  /** 律法举报与证据快照开关（供测试/参数覆盖；生产配置以 city.law.enabled 为准，默认关） */
+  /** 律法举报、四级执法与申诉开关（供测试/参数覆盖；生产配置以 city.law.enabled 为准，默认关） */
   lawEnabled: z.boolean().default(false),
+  /** 律法 L1 自动处置开关（供测试/参数覆盖；生产配置以 city.law.autoEnforce 为准，默认关） */
+  lawAutoEnforce: z.boolean().default(false),
   /** 每位举报人每日（世界时区自然日）举报上限，默认 10 */
   lawReportDailyLimit: z.number().int().min(1).default(10),
+  /** 第 2 层议事（白名单提案 + 48h 盲投 + 24h 否决窗）开关（供测试/参数覆盖；生产配置以 city.civic.enabled 为准，默认关） */
+  civicEnabled: z.boolean().default(false),
+  /** 议事盲投窗口时长（毫秒），默认 48 小时 */
+  civicVotingWindowMs: z.number().int().min(60_000).default(48 * 3600_000),
+  /** 拨款/微调类提案通过后的否决缓冲窗时长（毫秒），默认 24 小时 */
+  civicVetoWindowMs: z.number().int().min(60_000).default(24 * 3600_000),
+  /** 议事开票最低绝对法定参与票数（yes+no），默认 3 */
+  civicQuorumMin: z.number().int().min(1).default(3),
+  /** 议事开票法定人数占近 7 日活跃居民比例，默认 0.25 */
+  civicQuorumRatio: z.number().min(0).max(1).default(0.25),
+  /** 议事有效赞成率通过阈值 yes/(yes+no)，默认 0.6 */
+  civicPassRatio: z.number().gt(0).lte(1).default(0.6),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;
@@ -156,7 +174,7 @@ export function resolveCityParams(raw: Record<string, unknown> = {}): CityParams
   return cityParamsSchema.parse(raw);
 }
 
-/** 对外说明与检查共用当前参数，转出冷却与邀请码日限额分别呈现。 */
+/** 对外说明与检查共用当前参数，转出冷却、邀请码日限额与同账号限额分别呈现。 */
 export function transferRulesText(p: CityParams): string {
   const yen = (n: number) => `¥${n.toLocaleString('en-US')}`;
   const lock = p.transferLock24hEnabled
@@ -165,5 +183,8 @@ export function transferRulesText(p: CityParams): string {
   const daily = (p.invitesEnabled || p.ownerAccountsEnabled)
     ? `每天（JST）外来居民对人转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${yen(p.externalTransferInDailyYen)}。`
     : '';
-  return lock + daily;
+  const sameAccount = p.transferGuardSameAccountEnabled
+    ? `同一主人账号名下 bot 之间每天（JST）流转折算合计 ≤ ${yen(p.sameAccountTransferDailyYen)}。`
+    : '';
+  return lock + daily + sameAccount;
 }

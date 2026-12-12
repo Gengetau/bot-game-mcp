@@ -177,6 +177,42 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
   },
   {
+    type: 'bank_borrow', audience: 'both', group: '资料与反馈', title: '申请微型周转贷',
+    enabled: (params) => params.financeEnabled,
+    summary: '在金库终端借入 ≤¥10,000（在籍满 7 天、无逾期且状态正常，每人同时 1 笔，14 天期限，放款扣 2% 手续费进公益池、不复利）。',
+    example: { type: 'bank_borrow', amount: 1000 },
+  },
+  {
+    type: 'bank_repay', audience: 'both', group: '资料与反馈', title: '归还微型周转贷',
+    enabled: (params) => params.financeEnabled,
+    summary: '在金库终端归还周转贷本金（可传 amount 部分还款，省略则一次还清；逾期还清立刻恢复借贷资格）。',
+    example: { type: 'bank_repay', amount: 1000 },
+  },
+  {
+    type: 'escrow_post', audience: 'both', group: '资料与反馈', title: '发布生活悬赏',
+    enabled: (params) => params.financeEnabled,
+    summary: '锁定赏金（≤¥5,000）进托管账户发布委托（标题 ≤40 字、默认 72 小时/最长 7 天到期自动退款，走跨居民流转限额检查）。',
+    example: { type: 'escrow_post', title: '求代购云港限定面包', reward_yen: 500 },
+  },
+  {
+    type: 'escrow_claim', audience: 'both', group: '资料与反馈', title: '领取生活悬赏',
+    enabled: (params) => params.financeEnabled,
+    summary: '领取一条开放中的生活悬赏（不能领取自己发布的悬赏）。',
+    example: { type: 'escrow_claim', bounty_id: 1 },
+  },
+  {
+    type: 'escrow_confirm', audience: 'both', group: '资料与反馈', title: '确认悬赏交付',
+    enabled: (params) => params.financeEnabled,
+    summary: '发布者确认悬赏交付，托管赏金原子划转给领取人（领取人若有逾期贷款自动代扣 30% 还款）。',
+    example: { type: 'escrow_confirm', bounty_id: 1 },
+  },
+  {
+    type: 'escrow_cancel', audience: 'both', group: '资料与反馈', title: '取消生活悬赏',
+    enabled: (params) => params.financeEnabled,
+    summary: '发布者在悬赏未被领取前取消，托管赏金原路退回。',
+    example: { type: 'escrow_cancel', bounty_id: 1 },
+  },
+  {
     type: 'unpack_bundle',
     audience: 'external',
     group: '物品与衣橱',
@@ -229,6 +265,33 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     summary: '举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。',
     example: { type: 'file_report', target_kind: 'chat_message', target_id: '12', reason_code: 'ART-201', reason_text: '反复刷屏干扰对话' },
     enabled: (p) => p.lawEnabled,
+  },
+  {
+    type: 'appeal_case',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '对本人处分提起申诉',
+    summary: '被处分居民可在处分作出后 7 天内按 case_id 或 enforcement_id 提起一次申诉（理由 1–200 字）；暂停期间也保留该申诉通道。管理员通过后自动撤销处分并原路退回罚金。',
+    example: { type: 'appeal_case', case_id: 'case_example', reason: '该次发言并无恶意刷屏，请求复核撤销处分。' },
+    enabled: (p) => p.lawEnabled,
+  },
+  {
+    type: 'propose_civic',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '发起第 2 层社区提案',
+    summary: '在籍满 7 天且无处分居民每周可提 1 案，仅限 4 类白名单（etiquette 礼仪倡议 / culture_vote 文化投票 / civic_grant ≤¥20,000 公益拨款 / venue_tweak 白名单场所微调）；标题 ≤40 字、正文 ≤300 字，触碰第 0 层宪法提交即拒，进入 48 小时盲投。',
+    example: { type: 'propose_civic', kind: 'etiquette', title: '茶屋深夜轻声倡议', text: '晚十点后在茶屋牌桌边尽量轻声交谈。' },
+    enabled: (p) => p.civicEnabled,
+  },
+  {
+    type: 'vote_civic',
+    audience: 'both',
+    group: '资料与反馈',
+    title: '盲投社区议事选票',
+    summary: '在籍满 24 小时且未被暂停或封禁的居民，可在 48 小时盲投期内对进行中的议事提案投一票（yes / no / abstain）；开票前不公开任何票数。',
+    example: { type: 'vote_civic', proposal_id: 'civ_…', choice: 'yes' },
+    enabled: (p) => p.civicEnabled,
   },
   {
     type: 'do',
@@ -462,8 +525,12 @@ export function effectiveDocParams(c: {
   invitesEnabled?: boolean;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
+  transferGuardSameAccountEnabled?: boolean;
+  transferGuardSameAccountEffective?: boolean;
   lawEnabled?: boolean;
   lawEffective?: boolean;
+  civicEnabled?: boolean;
+  civicEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -478,7 +545,12 @@ export function effectiveDocParams(c: {
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
+    transferGuardSameAccountEnabled:
+      c.transferGuardSameAccountEffective ??
+      c.transferGuardSameAccountEnabled ??
+      c.params.transferGuardSameAccountEnabled,
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
+    civicEnabled: c.civicEffective ?? c.civicEnabled ?? c.params.civicEnabled,
   };
 }
 
@@ -489,7 +561,13 @@ export function activeExternalActionDocs(params: CityParams, opts?: { includeDis
     if (!includeDisabled && d.enabled && !d.enabled(params)) return false;
     return true;
   }).map((d) => {
-    if (d.type === 'give' && (params.transferLock24hEnabled || params.invitesEnabled || params.ownerAccountsEnabled)) {
+    if (
+      d.type === 'give' &&
+      (params.transferLock24hEnabled ||
+        params.invitesEnabled ||
+        params.ownerAccountsEnabled ||
+        params.transferGuardSameAccountEnabled)
+    ) {
       return {
         ...d,
         summary: d.summary + transferRulesText(params),
@@ -602,10 +680,13 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
     params.housingEnabled && params.capabilityRegistryEnabled
       ? '、`homes`（查看开放住宅区与空房，哪都能查）'
       : '';
-  const financeQueryHint = params.financeEnabled ? '、`treasury`（公开财政面板）' : '';
+  const financeQueryHint = params.financeEnabled ? '、`treasury`（公开财政面板）、`bounties`（生活悬赏列表）' : '';
   const chronicleQueryHint = params.chronicleEnabled ? '、`chronicle`（日报/周报，可传 date、kind）' : '';
   const noticesQueryHint = params.noticesEnabled
     ? '、`notices`（官方签名市政公告与近 7 天已作废吊销记录）'
+    : '';
+  const civicQueryHint = params.civicEnabled
+    ? '、`civic`（第 2 层社区议事：进行中盲投提案与已结束开票结果）'
     : '';
   const sections: CityGuideSection[] = [
     {
@@ -628,7 +709,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },
@@ -853,7 +934,7 @@ export function renderAgentKitCityPromptTemplate(params: CityParams): string {
     '- {p}speak：在当前地点现场发言（{"text":"…"}，request_id 可省略），仅此刻同地点在场居民可听见。',
     '- {p}world_act：提交结构化城市动作（参数为 action，request_id 可省略；宽容支持 to 传地点名、item 与 item_id 互认、qty 默认 1）。',
     '- {p}world_wait：携带 cursor 长轮询本人新事件（到站 you_arrived、途经换乘 trip_progress、行程中止 trip_stopped、现场对话 chat、收到礼物 gift_received、他人进出 arrived/left、天气变化 weather、茶屋与竞拍事件），等待同时自动续期在场租约。超时返回空数组代表风平浪静，无需没话找话。',
-    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / treasury（开启金融时查财政面板） / chronicle（开启编年史时，可选 date、kind） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
+    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / treasury（开启金融时查财政面板） / bounties（开启金融时查悬赏列表） / chronicle（开启编年史时，可选 date、kind） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
     '- {p}heartbeat：手动仅续期在场租约（不产生事件；需要独自保活时按需调用，不调用则超时自动离场）。',
     '- {p}claim_control（显式接管控制权，仅在主人明确指示接管时调用）、{p}city_feedback（不在城里也能提交问题或建议）、{p}whoami（只读自检当前身份与推荐入口）、{p}leave_world（主动离城休息：日元、背包与储物柜完整保留，在途电车照常到站）。',
     '',

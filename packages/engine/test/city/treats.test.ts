@@ -13,14 +13,20 @@ import {
   checkClaimTreat,
   checkLeaveTreat,
   countAvailableTreats,
+  creditWalletMigration,
+  findRollbackBlockers,
   heldItems,
   ledgerImbalance,
+  moderateResident,
+  performLeaveTreat,
   purseOf,
   renderSelfText,
   runReconcile,
   selfView,
   treatEventHookAt,
 } from '../../src/city/index.js';
+import { npcPresenceAt, talkNpc } from '../../src/city/npcs.js';
+import { RYOKOGAI_NPC_PACK } from '../../src/city/packs/npcs-ryokogai.js';
 import { HOUR, KISSA, MIN, T0, makeCity, rejects, type Bot, type CityTest, type CityTestOpts } from './helpers.js';
 
 const DAY = 24 * HOUR;
@@ -280,8 +286,8 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     }
   });
 
-  it('室友受 city.finance.houseEnabled 门控（默认挡住并提示室友钱包迁移后开放）', () => {
-    const t = makeTreats();
+  it('室友受 city.finance.houseEnabled 与单户钱包迁移资格门控；未结待用饮品阻断钱包回迁；禁言期不可附带留言', () => {
+    const t = makeTreats({ house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }] });
     const bot = botAtKissa(t, '测试甲');
     const fakeHouse = { ...t.c.mustResident(bot.id), origin: 'house' as const };
     const leaveBlocked = checkLeaveTreat(t.c, fakeHouse, t.clock.t, { sku: 'coffee' });
@@ -289,10 +295,163 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     const claimBlocked = checkClaimTreat(t.c, fakeHouse, t.clock.t);
     expect(claimBlocked).toMatchObject({ reason: 'house_finance_disabled', say: '室友钱包迁移后开放。' });
 
-    const opened = makeTreats({ params: { treatsEnabled: true, financeHouseEnabled: true } });
-    const b2 = botAtKissa(opened, '测试乙');
-    const fakeHouse2 = { ...opened.c.mustResident(b2.id), origin: 'house' as const };
-    expect(checkLeaveTreat(opened.c, fakeHouse2, opened.clock.t, { sku: 'coffee' })).toBeNull();
+    // 禁言期留杯附带自由留言被拦，不附带留言仍照常允许
+    moderateResident(t.c, bot.id, 'mute', t.clock.t + HOUR);
+    rejects(() => bot.act({ type: 'leave_treat', sku: 'coffee', note: '偷偷说话' }), 'FORBIDDEN', 'resident_muted');
+    expect(bot.act({ type: 'leave_treat', sku: 'coffee' }).status).toBe('completed');
+
+    const opened = makeTreats({
+      house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+      params: { treatsEnabled: true, financeHouseEnabled: true },
+    });
+    const niaId = opened.residentOf('nia');
+    const unmigratedNia = { ...opened.c.mustResident(niaId), place_id: KISSA, trip_id: null };
+    expect(checkLeaveTreat(opened.c, unmigratedNia, opened.clock.t, { sku: 'coffee' })?.reason).toBe('wallet_not_migrated');
+
+    creditWalletMigration(opened.c, { voucher_id: 'wallet-migration:treats:nia', actor_id: 'nia', amount_yen: 5_000 });
+    const migratedNia = { ...opened.c.mustResident(niaId), place_id: KISSA, trip_id: null };
+    expect(checkLeaveTreat(opened.c, migratedNia, opened.clock.t, { sku: 'coffee' })).toBeNull();
+    opened.c.commit(() => performLeaveTreat(opened.c, migratedNia, { sku: 'coffee' }, opened.clock.t, null));
+    expect(findRollbackBlockers(opened.c, 'nia', niaId).some((b) => b.code === 'unsettled_treats')).toBe(true);
+    const claimer = botAtKissa(opened, '领走室友杯');
+    claimer.act({ type: 'claim_treat' });
+    expect(findRollbackBlockers(opened.c, 'nia', niaId).some((b) => b.code === 'unsettled_treats')).toBe(false);
+    expect(runReconcile(opened.c, 'treats_house_migrated').ok).toBe(true);
+  });
+
+  it('店长 NPC 台词接入 treatEventHookAt：有杯、领完/到期、关开关与非在岗状态回归', () => {
+    const tomoshibiSpec = RYOKOGAI_NPC_PACK.npcs.find((n) => n.id === 'npc:tomoshibi-master')!;
+    const treatLines = (tomoshibiSpec.lines as { treat?: readonly string[] }).treat ?? [];
+    expect(treatLines.length).toBeGreaterThanOrEqual(3);
+    const treatLineSet = new Set(treatLines);
+
+    const workAt = localToUtc('Asia/Tokyo', '2026-11-17', 10, 0);
+    const dir = makeTmpDir('treats-npc-');
+    const dbPath = join(dir, 'city.db');
+    try {
+      // 1) 有杯：店长在岗 + city.treats 开启，外来 bot 看到并聊到待用饮品固定台词，且不泄漏留杯人或留言原文
+      const t = makeTreats({
+        dbPath,
+        at: workAt,
+        house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+        params: { npcEnabled: true, treatsEnabled: true, financeHouseEnabled: false },
+      });
+      const giver = botAtKissa(t, '署名留杯者');
+      const guest = botAtKissa(t, '到店外来客');
+      const niaId = t.residentOf('nia');
+      const niaAtKissa = { ...t.c.mustResident(niaId), in_city: 1, place_id: KISSA, trip_id: null };
+
+      // 留杯前：普通台词
+      const beforePresence = npcPresenceAt(t.c, KISSA, t.clock.t, t.c.mustResident(guest.id));
+      expect(beforePresence).toHaveLength(1);
+      expect(beforePresence[0]!.state).toBe('working');
+      expect(treatLineSet.has(beforePresence[0]!.line)).toBe(false);
+
+      // 留一杯带署名和留言的咖啡
+      const left = giver.act({ type: 'leave_treat', sku: 'coffee', signed: true, note: '别把这句拼进店长台词' });
+
+      // 外来客视角：现场视图与 talk_npc(greet / drink) 命中待用饮品固定台词，且不泄露玩家文案
+      const guestView = guest.view({ maxBytes: 8192 });
+      const baristaInView = (guestView.here.npcs as Array<{ id: string; state: string; line: string }>).find(
+        (n) => n.id === 'npc:tomoshibi-master',
+      );
+      expect(baristaInView?.state).toBe('working');
+      expect(treatLineSet.has(baristaInView!.line)).toBe(true);
+      expect(baristaInView!.line).not.toContain(giver.name);
+      expect(baristaInView!.line).not.toContain('别把这句拼进店长台词');
+
+      const talkGreet = guest.act({ type: 'talk_npc', npc_id: 'npc:tomoshibi-master', topic: 'greet' });
+      expect(treatLineSet.has(String(talkGreet.line))).toBe(true);
+      const talkDrink = guest.act({ type: 'talk_npc', npc_id: 'npc:tomoshibi-master', topic: 'drink' });
+      expect(treatLineSet.has(String(talkDrink.line))).toBe(true);
+      // 第 3 轮自然收尾仍使用 farewell 台词
+      const talkFinal = guest.act({ type: 'talk_npc', npc_id: 'npc:tomoshibi-master', topic: 'greet' });
+      expect(talkFinal.closing).toBe(true);
+      expect(tomoshibiSpec.lines.farewell).toContain(String(talkFinal.line));
+
+      // 室友视角（financeHouseEnabled=false）：开关未开，店长不说待用饮品台词
+      const housePresenceOff = npcPresenceAt(t.c, KISSA, t.clock.t, niaAtKissa);
+      expect(housePresenceOff).toHaveLength(1);
+      expect(treatLineSet.has(housePresenceOff[0]!.line)).toBe(false);
+      const houseTalkOff = talkNpc(t.c, niaAtKissa, { npcId: 'npc:tomoshibi-master', topic: 'greet' }, t.clock.t);
+      expect(treatLineSet.has(String(houseTalkOff.line))).toBe(false);
+
+      // 店长非在岗状态（15:05 休息 break / 20:50 收店 closing）：即使有未领杯也不说待用饮品台词
+      const breakAt = localToUtc('Asia/Tokyo', '2026-11-17', 15, 5);
+      const breakPresence = npcPresenceAt(t.c, KISSA, breakAt, t.c.mustResident(guest.id));
+      expect(breakPresence[0]!.state).toBe('break');
+      expect(treatLineSet.has(breakPresence[0]!.line)).toBe(false);
+      const closingAt = localToUtc('Asia/Tokyo', '2026-11-17', 20, 50);
+      const closingPresence = npcPresenceAt(t.c, KISSA, closingAt, t.c.mustResident(guest.id));
+      expect(closingPresence[0]!.state).toBe('closing');
+      expect(treatLineSet.has(closingPresence[0]!.line)).toBe(false);
+
+      // 2) 到期回归：满 7 天到期时刻（尚未跑 runDue 退款前）立即切回普通台词
+      const expiredWorkAt = localToUtc('Asia/Tokyo', '2026-11-24', 11, 0);
+      expect(expiredWorkAt).toBeGreaterThanOrEqual(Number(left.expires_at_ms));
+      const expiredPresence = npcPresenceAt(t.c, KISSA, expiredWorkAt, t.c.mustResident(guest.id));
+      expect(expiredPresence[0]!.state).toBe('working');
+      expect(treatLineSet.has(expiredPresence[0]!.line)).toBe(false);
+
+      // 3) 领完回归：领走唯一的杯后立即切回普通台词
+      guest.act({ type: 'claim_treat' });
+      const afterClaimPresence = npcPresenceAt(t.c, KISSA, t.clock.t, t.c.mustResident(guest.id));
+      expect(afterClaimPresence[0]!.state).toBe('working');
+      expect(treatLineSet.has(afterClaimPresence[0]!.line)).toBe(false);
+
+      // 再留一杯后关闭引擎，用于验证同库重开时的开关组合回归
+      giver.act({ type: 'leave_treat', sku: 'milk_tea' });
+      t.c.close();
+
+      // 4) 开关组合回归 A：city.treats 与 houseEnabled 两开关都有效时，室友视角也命中待用饮品台词
+      const bothOn = makeCity({
+        dbPath,
+        at: workAt + 20 * MIN,
+        seed: 'treats-npc-both-on',
+        house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+        params: { npcEnabled: true, treatsEnabled: true, financeHouseEnabled: true },
+      });
+      try {
+        const niaBothOn = { ...bothOn.c.mustResident(bothOn.residentOf('nia')), in_city: 1, place_id: KISSA, trip_id: null };
+        const housePresenceOn = npcPresenceAt(bothOn.c, KISSA, bothOn.clock.t, niaBothOn);
+        expect(housePresenceOn[0]!.state).toBe('working');
+        expect(treatLineSet.has(housePresenceOn[0]!.line)).toBe(true);
+        const houseTalkOn = talkNpc(bothOn.c, niaBothOn, { npcId: 'npc:tomoshibi-master', topic: 'drink' }, bothOn.clock.t);
+        expect(treatLineSet.has(String(houseTalkOn.line))).toBe(true);
+      } finally {
+        bothOn.c.close();
+      }
+
+      // 5) 开关组合回归 B：库内仍有未过期可领杯，但关闭 city.treats（即使 npc 与 houseEnabled 开）时回退普通台词；关闭 city.npc 时不返回 NPC
+      const treatsOff = makeCity({
+        dbPath,
+        at: workAt + 25 * MIN,
+        seed: 'treats-npc-treats-off',
+        house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+        params: { npcEnabled: true, treatsEnabled: false, financeHouseEnabled: true },
+      });
+      try {
+        const guestOff = treatsOff.c.mustResident(guest.id);
+        const niaOff = { ...treatsOff.c.mustResident(treatsOff.residentOf('nia')), in_city: 1, place_id: KISSA, trip_id: null };
+        expect(treatLineSet.has(npcPresenceAt(treatsOff.c, KISSA, treatsOff.clock.t, guestOff)[0]!.line)).toBe(false);
+        expect(treatLineSet.has(npcPresenceAt(treatsOff.c, KISSA, treatsOff.clock.t, niaOff)[0]!.line)).toBe(false);
+      } finally {
+        treatsOff.c.close();
+      }
+      const npcOff = makeCity({
+        dbPath,
+        at: workAt + 30 * MIN,
+        seed: 'treats-npc-off',
+        params: { npcEnabled: false, treatsEnabled: true, financeHouseEnabled: true },
+      });
+      try {
+        expect(npcPresenceAt(npcOff.c, KISSA, npcOff.clock.t)).toEqual([]);
+      } finally {
+        npcOff.c.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('开关关闭时动作拒绝，且视图 JSON 与纯文本与基线逐字节一致', () => {
@@ -325,12 +484,12 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     expect(report.findings.some((f) => f.code === 'treats_balance_mismatch')).toBe(true);
   });
 
-  it('Schema v23 降级 --to 22：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(23);
+  it('Schema v27 降级 --to 26：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
+    expect(CITY_SCHEMA_VERSION).toBe(27);
     const dir = makeTmpDir('treats-downgrade-');
     const dbPath = join(dir, 'city.db');
     const downgrade = (extra: string[]) =>
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '22', ...extra], {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '26', ...extra], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -344,14 +503,14 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       t.c.close();
 
       expect(JSON.parse(downgrade([]))).toMatchObject({
-        from_version: 23,
-        to_version: 22,
+        from_version: 27,
+        to_version: 26,
         treats_history_preserved: true,
       });
 
       const re = makeTreats({ dbPath, seed: 'treats-reupgrade' });
       try {
-        expect(re.c.db.userVersion()).toBe(23);
+        expect(re.c.db.userVersion()).toBe(27);
         expect(re.c.db.scalar('SELECT COUNT(*) FROM suspended_treats')).toBe(1);
         expect(runReconcile(re.c, 'treats_rollback_reupgrade').ok).toBe(true);
       } finally {

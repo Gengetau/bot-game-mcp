@@ -46,8 +46,9 @@ describe('city 配置', () => {
       },
       wave1: { skyportPier: { enabled: false } },
       publicPortal: { enabled: false },
+      transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
-      law: { enabled: false },
+      law: { enabled: false, autoEnforce: false },
       house: [],
       params: {},
     });
@@ -133,11 +134,29 @@ describe('city 配置', () => {
     ).toEqual({ enabled: false, statusCard: false });
   });
 
-  it('律法开关 city.law.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_LAW', () => {
-    expect(load({}).city.law).toEqual({ enabled: false });
-    expect(load({ city: { law: { enabled: true } } }).city.law).toEqual({ enabled: true });
-    expect(load({}, { BOTGAME_CITY_LAW: '1' }).city.law).toEqual({ enabled: true });
-    expect(load({ city: { law: { enabled: true } } }, { BOTGAME_CITY_LAW: '0' }).city.law).toEqual({ enabled: false });
+  it('律法开关 city.law.enabled 与 autoEnforce 默认关，支持配置文件与环境变量覆盖', () => {
+    expect(load({}).city.law).toEqual({ enabled: false, autoEnforce: false });
+    expect(load({ city: { law: { enabled: true } } }).city.law).toEqual({ enabled: true, autoEnforce: false });
+    expect(load({}, { BOTGAME_CITY_LAW: '1' }).city.law).toEqual({ enabled: true, autoEnforce: false });
+    expect(load({ city: { law: { enabled: true } } }, { BOTGAME_CITY_LAW: '0' }).city.law).toEqual({
+      enabled: false,
+      autoEnforce: false,
+    });
+    expect(load({ city: { law: { autoEnforce: true } } }).city.law).toEqual({ enabled: false, autoEnforce: true });
+    expect(load({}, { BOTGAME_CITY_LAW: '1', BOTGAME_CITY_LAW_AUTO_ENFORCE: '1' }).city.law).toEqual({
+      enabled: true,
+      autoEnforce: true,
+    });
+    expect(
+      load({ city: { law: { enabled: true, autoEnforce: true } } }, { BOTGAME_CITY_LAW_AUTO_ENFORCE: '0' }).city.law,
+    ).toEqual({ enabled: true, autoEnforce: false });
+  });
+
+  it('第 2 层议事开关 city.civic.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_CIVIC', () => {
+    expect(load({}).city.civic).toEqual({ enabled: false });
+    expect(load({ city: { civic: { enabled: true } } }).city.civic).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_CIVIC: '1' }).city.civic).toEqual({ enabled: true });
+    expect(load({ city: { civic: { enabled: true } } }, { BOTGAME_CITY_CIVIC: '0' }).city.civic).toEqual({ enabled: false });
   });
 
   it('住宅区开关 city.housing 默认关、首批开南巷/露台南低区，支持配置与环境变量覆盖', () => {
