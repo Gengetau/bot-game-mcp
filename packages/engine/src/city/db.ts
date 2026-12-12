@@ -1431,6 +1431,38 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
   CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
   `,
+  `
+  -- v19：区域活动、参加者与原付款账目。
+  CREATE TABLE IF NOT EXISTS dynamic_event_instances (
+    event_id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL CHECK(slug IN ('cloud-sunset','shiorido-bag','hiyori-tasting')),
+    area TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    business_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('scheduled','active','degraded','winding_down','ended','cancelled')),
+    starts_at INTEGER NOT NULL,
+    wind_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    degraded_once INTEGER NOT NULL DEFAULT 0 CHECK(degraded_once IN (0,1)),
+    resolved_at INTEGER,
+    UNIQUE(slug,business_date)
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS dyn_area_live ON dynamic_event_instances(area) WHERE status IN ('scheduled','active','degraded','winding_down');
+  CREATE INDEX IF NOT EXISTS dyn_area_day ON dynamic_event_instances(area,business_date);
+  CREATE TABLE IF NOT EXISTS event_contributions (
+    contribution_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES dynamic_event_instances(event_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    paid_yen INTEGER NOT NULL DEFAULT 0 CHECK(paid_yen>=0),
+    payer_account TEXT REFERENCES accounts(account_id),
+    item_type TEXT,
+    status TEXT NOT NULL CHECK(status IN ('joined','completed','cancelled')),
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    UNIQUE(event_id,resident_id),
+    CHECK((paid_yen=0 AND payer_account IS NULL AND item_type IS NULL) OR (paid_yen>0 AND payer_account IS NOT NULL AND item_type IS NOT NULL))
+  ) STRICT;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

@@ -687,6 +687,28 @@ export function isRaining(c: CityService, a: string): boolean {
   return weatherOf(c, a)?.rain === true;
 }
 
+/** 已停雨多久；有真实切换记录时优先用它，自研天象才回推过去的自然时段。 */
+export function rainStoppedAgoMin(c: CityService, area: AreaId, at: number): number | null {
+  const seed = readWeatherSeed(c, false);
+  const natural = (ms: number) => evalNaturalAt(seed, c.params.timezone, area, ms).rain;
+  const wetNow = at === c.now() ? (weatherOf(c, area)?.rain ?? (isQingkongMode(c) && natural(at))) : isQingkongMode(c) && natural(at);
+  if (wetNow) return null;
+  const raw = c.db.getMeta('weather_last_rain_end:' + area);
+  const end = raw == null ? NaN : Number(raw);
+  if (Number.isSafeInteger(end) && end >= 0 && end <= at) return Math.floor((at - end) / 60_000);
+  if (!isQingkongMode(c)) return null;
+  // 自研天气最细按小时。只访问过去的时间点，先找到最近一个仍在下雨的小时。
+  let dryHour = floorHour(at);
+  for (let i = 0; i < 72; i++, dryHour -= HOUR_MS) {
+    if (natural(dryHour - 1)) return Math.floor((at - dryHour) / 60_000);
+  }
+  return null;
+}
+
+function recordRainEnd(c: CityService, area: AreaId, prev: Row | undefined, rain: boolean, at: number): void {
+  if (Number(prev?.rain) === 1 && !rain) c.db.setMeta('weather_last_rain_end:' + area, String(at));
+}
+
 export interface CityEvent {
   event_id: string;
   kind: string;
@@ -795,6 +817,7 @@ export function applyWeather(c: CityService, readings: readonly WeatherReading[]
       next.status,
       JSON.stringify(next.hourly),
     );
+    if (got) recordRainEnd(c, a.id, prev, next.rain, at);
     events.push(...emitWeatherEvents(c, a, prev, next, at));
   }
   return events;
@@ -825,6 +848,7 @@ export function applyQingkongWeather(c: CityService, at: number): CityEvent[] {
       snap.status,
       JSON.stringify(snap.hourly),
     );
+    recordRainEnd(c, a.id, prev, snap.rain, at);
     events.push(...emitWeatherEvents(c, a, prev, { code: snap.code, rain: snap.rain, status: snap.status, ...(snap.breeze_level ? { breeze_level: snap.breeze_level } : {}) }, at));
   }
   c.db.setMeta('weather_last_attempt', String(at));

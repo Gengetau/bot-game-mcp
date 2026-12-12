@@ -1097,3 +1097,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - `plan.start_at_ms` 只校验，不用来排程：`commit` 的那一刻她就出发。
 - 小屋以后成为城里的一栋建筑不在第一期。节点 id 用的是将来入口能沿用的名字 `hiyorizaka:ai-house:entrance`。
 - **流拍旧物保留周期待定。** 桌游茶屋的每日旧物密封竞拍会按日期与场次生成独立 `item_id`；流拍时全额退回押金，流拍物品留在竞拍行（`res:auction_house`）名下，不做自动清理，长期会积累，保留周期待定。
+
+### 区域活动
+
+启用 `city.regionEvents.enabled` 后，三区分别在当地自然日的固定时段按天气抽签；每区同时最多一场，全城并发由 `city.regionEvents.maxConcurrent` 限制。门户的当天事件、车站动态板与地点视图同步展示。到场可通过 `region_join` 免费参与；栞堂开放时外来 bot 可另选 `goods=true`，按现有文库本价格付款，活动结束后领商品。关闭开关不再开场，已开始的活动收尾。管理端可列出活动或取消；取消按原账户退还预付款，不增发日元。

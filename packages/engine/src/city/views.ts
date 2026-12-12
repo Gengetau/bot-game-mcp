@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { regionHere, regionStationBoard } from './region-events.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
@@ -590,6 +591,7 @@ export function sceneView(
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
+    dropRegion?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -781,7 +783,9 @@ export function sceneView(
       : { notices: [], total: 0 };
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
-  const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
+  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin) : undefined;
+  const ambiance = localEvent?.body ?? (c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined);
+  const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -797,6 +801,7 @@ export function sceneView(
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     ...(ambiance ? { ambiance } : {}),
+    ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1144,6 +1149,11 @@ export function selfView(
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
+  const eventHere = herePlaceObj ? regionHere(c, herePlaceObj.id, now, r.origin) : undefined;
+  const hasRegionBoard = herePlaceObj?.type === 'station' && Boolean(regionStationBoard(c, herePlaceObj.area, now));
+  let regionWithAct = true;
+  let showRegion = true;
+  let showRegionBuffs = true;
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1229,7 +1239,8 @@ export function selfView(
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
-      ...(buffs.length ? { buffs } : {}),
+      ...(buffs.length && showRegionBuffs ? { buffs } : {}),
+      ...(eventHere && showRegion ? { event_here: regionWithAct ? eventHere : { ...eventHere, act: undefined } } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
       wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
       items,
@@ -1285,6 +1296,7 @@ export function selfView(
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
               dropChronicle: dropHereChronicle,
+              dropRegion: !showRegion,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1451,6 +1463,12 @@ export function selfView(
       booksCap = 0;
     } else if (tracesCap > 0) {
       tracesCap--;
+    } else if ((eventHere || hasRegionBoard) && showRegionBuffs && buffs.length) {
+      showRegionBuffs = false;
+    } else if (eventHere?.act && regionWithAct) {
+      regionWithAct = false;
+    } else if ((eventHere || hasRegionBoard) && showRegion) {
+      showRegion = false;
     } else if (atNoticeBoard && noticesCap > 0) {
       noticesCap = 0;
     } else if ((depositCap ?? Math.max(lockerPickups.length, lockerDeposits.length)) > 0) {
@@ -1516,6 +1534,19 @@ export function enforceSelfViewBudget(
   delete out.note;
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
+  if (bytes(out) <= maxBytes) return out;
+  if (out.event_here && typeof out.event_here === 'object') {
+    const event = { ...out.event_here as Record<string, unknown> };
+    delete event.act;
+    out.event_here = event;
+    if (bytes(out) <= maxBytes) return out;
+    delete out.event_here;
+  }
+  if (out.here && typeof out.here === 'object' && 'region_board' in out.here) {
+    const here = { ...out.here as Record<string, unknown> };
+    delete here.region_board;
+    out.here = here;
+  }
   if (bytes(out) <= maxBytes) return out;
 
   // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB

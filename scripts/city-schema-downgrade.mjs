@@ -81,6 +81,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [18, 19],
   [17, 18],
   [16, 17],
   [15, 16],
@@ -190,7 +191,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -280,6 +281,15 @@ function atomicWriteFsync(targetPath, buf) {
  *  1) 校验 PRAGMA user_version === 18 且 law_cases 表存在；
  *  2) 统计当前案件总数与待处理数供运维确认。
  */
+function inspectRegionRollback(db) {
+  if (Number(db.prepare('PRAGMA user_version').get().user_version) !== 19) throw new Error('区域事件降级只允许 v19 → v18');
+  if (Number(db.prepare("SELECT COUNT(*) AS n FROM dynamic_event_instances WHERE status NOT IN ('ended','cancelled')").get().n) ||
+      Number(db.prepare("SELECT COUNT(*) AS n FROM event_contributions WHERE status='joined'").get().n)) {
+    throw new Error('关闭新活动并等待结算，或通过管理接口取消并确认退款后再降级');
+  }
+  return { region_history_preserved: true };
+}
+
 function inspectV18ToV17Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version !== 18) throw new Error(`降级期间 schema 版本改变：${version}`);
@@ -1693,7 +1703,9 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 17
+      args.to === 18
+        ? inspectRegionRollback(db)
+      : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1731,7 +1743,11 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 17) {
+      if (args.to === 18) {
+        extraOut = inspectRegionRollback(db);
+        db.exec("UPDATE scheduled_jobs SET status='cancelled' WHERE kind IN ('dyn_tick','dyn_phase') AND status='pending'");
+        db.exec('PRAGMA user_version = 18');
+      } else if (args.to === 17) {
         extraOut = executeV18ToV17Downgrade(db);
       } else if (args.to === 16) {
         extraOut = executeV17ToV16Downgrade(db);

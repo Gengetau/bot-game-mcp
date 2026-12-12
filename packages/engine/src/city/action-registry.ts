@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { joinRegionEvent, regionHere } from './region-events.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -253,6 +254,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'feedback',
   'chronicle_note',
   'file_report',
+  'region_join',
   'go_home',
   'move_in',
   'move_home',
@@ -330,6 +332,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'region_join' && !c.regionEventsEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -3325,7 +3328,24 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 34 个动作定义清单。 */
+const regionJoinDef: ActionDef<{ event_id: unknown; goods: unknown }> = {
+  type: 'region_join',
+  enabled: (c) => c.regionEventsEffective,
+  doc: docFor('region_join', { summary: '参加本处区域活动。', example: { type: 'region_join', event_id: 'dyn_…' } }),
+  input: { parse: (raw) => ({ event_id: raw.event_id, goods: raw.goods }) },
+  preflight: (c, who, input) => {
+    const e = who.in_city && !who.trip_id && who.place_id ? regionHere(c.city, who.place_id, c.at, who.origin) : null;
+    return e?.act && (input?.event_id === undefined || input.event_id === e.event_id)
+      ? [] : [blocker('region_event_unavailable', '没有可参加的现场区域活动。')];
+  },
+  candidates: (c, who, p) => {
+    const e = regionHere(c.city, p.id, c.at, who.origin);
+    return e?.act ? [{event_id:e.event_id}] : [];
+  },
+  execute: (c, who, input) => joinRegionEvent(c.city, who, input.event_id, input.goods),
+};
+
+/** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3344,6 +3364,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   feedbackDef,
   chronicleNoteDef,
   fileReportDef,
+  regionJoinDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3469,6 +3490,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  region_join: '参加区域活动',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',
