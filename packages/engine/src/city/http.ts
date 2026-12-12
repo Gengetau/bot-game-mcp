@@ -112,17 +112,20 @@ import {
   authenticateOwnerSession,
   authenticateOwnerToken,
   createOrRotateOwnerToken,
+  forbiddenOwnerStatusCardError,
   getOwnerTokenMeta,
   loginOwnerWithKey,
   logoutOwnerSession,
   ownerFullView,
   ownerNotifyView,
   ownerNowView,
+  ownerStatusCardView,
   parseOwnerNotifyLimit,
   revokeOwnerToken,
   type OwnerAuthContext,
   type OwnerKeyVerifier,
 } from './owner-page.js';
+import { resolveAllowedPublicSceneFile } from './owner-scenes.js';
 import { latestReconcile } from './reconcile.js';
 import {
   ENTRY_PLACES,
@@ -132,13 +135,14 @@ import {
   devLoginCitySession,
   enterCity,
   exchangeCityTicket,
+  isHouseIdentity,
   leaveCity,
   normalizeClientId,
   revokeCitySession,
   touchPresence,
   type CityWebSession,
 } from './residents.js';
-import { OWNER_PROVIDER, type CityService } from './service.js';
+import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampBookView } from './stamps.js';
 import {
   createTakeoutOrder,
@@ -877,6 +881,37 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.send(readFileSync(filePath));
   });
+
+  // 公开地点静帧 WebP 只读静态分发（仅在配置了 scenesDir 且未指定外部 scenesBaseUrl、且状态卡开关开启时生效；严格按 manifest 公开地点白名单放行）
+  if (c.ownerPageStatusCardEffective && c.ownerPageScenesDir && !c.ownerPageScenesBaseUrl) {
+    app.use('/city/scenes', guard, (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      let relPath: string;
+      try {
+        relPath = decodeURIComponent(req.path).replace(/^\/+/, '');
+      } catch {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      const filePath = resolveAllowedPublicSceneFile(c, relPath);
+      if (!filePath) {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      if (req.method === 'HEAD') {
+        res.status(200).end();
+        return;
+      }
+      res.send(readFileSync(filePath));
+    });
+  }
 
   // ───────────────────────── 公开与居民 REST / SSE（/city/api/*） ─────────────────────────
   const api = express.Router();
@@ -1692,6 +1727,81 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const limit = parseOwnerNotifyLimit(req.query.limit);
       return ownerNotifyView(c, authCtx, cursor, limit);
+    }),
+  );
+
+  // LC-O1 外部主人只读状态卡（受 city.ownerPage.statusCard 开关门控；account_session 与 token/session 均可读本人名下 bot；越权与不存在 id 同一 403）
+  ownerApi.get(
+    '/residents/:id/status-card',
+    apiSync((req, res) => {
+      if (!c.ownerPageStatusCardEffective) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      // 状态卡所有响应（含 401/403/200）一律 private, no-store
+      res.setHeader('Cache-Control', 'private, no-store');
+
+      const requestedId = String(req.params.id ?? '').trim();
+
+      // 1) Bearer 只读令牌（kind: 'token'）
+      if (req.headers.authorization !== undefined) {
+        const m = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization));
+        if (!m) {
+          throw new CityError('UNAUTHENTICATED', '需要有效的 Authorization: Bearer <owner_token> 请求头。', 'invalid_owner_token');
+        }
+        const tokAuth = authenticateOwnerToken(c, opts.ownerAuth, m[1]!.trim());
+        if (!tokAuth) {
+          throw new CityError('UNAUTHENTICATED', '只读令牌无效、已作废或对应密钥已失效。', 'invalid_owner_token');
+        }
+        if (!requestedId || !tokAuth.resident || tokAuth.resident.resident_id !== requestedId) {
+          throw forbiddenOwnerStatusCardError();
+        }
+        const target = c.resident(requestedId);
+        if (!target || target.origin !== 'external') {
+          throw forbiddenOwnerStatusCardError();
+        }
+        return ownerStatusCardView(c, target);
+      }
+
+      // 2) 主人账号会话（kind: 'account_session'）
+      if (c.ownerAccountsEffective) {
+        const acctSess = authenticateOwnerAccountSession(c, readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE));
+        if (acctSess) {
+          if (acctSess.mustChangePassword || !requestedId) {
+            throw forbiddenOwnerStatusCardError();
+          }
+          const owned = c.db.get<{ identity_id: string; resident_id: string }>(
+            `SELECT b.identity_id, r.resident_id
+             FROM owner_account_bots b
+             JOIN principals p ON p.provider = 'qq' AND p.subject = b.identity_id
+             JOIN residents r ON r.principal_id = p.principal_id
+             WHERE b.account_id = ? AND r.resident_id = ? AND p.kind = 'agent' AND r.origin = 'external'`,
+            acctSess.accountId,
+            requestedId,
+          );
+          if (!owned || isHouseIdentity(c, String(owned.identity_id))) {
+            throw forbiddenOwnerStatusCardError();
+          }
+          const target: CityResident | undefined = c.resident(String(owned.resident_id));
+          if (!target || target.origin !== 'external') {
+            throw forbiddenOwnerStatusCardError();
+          }
+          return ownerStatusCardView(c, target);
+        }
+      }
+
+      // 3) 密钥直登会话 Cookie（kind: 'session'）
+      const keySess = authenticateOwnerSession(c, opts.ownerAuth, readCookie(req, OWNER_SESSION_COOKIE));
+      if (!keySess) {
+        throw new CityError('UNAUTHENTICATED', '主人页会话不存在、已过期或对应密钥已失效，请重新登录。', 'owner_session_expired');
+      }
+      if (!requestedId || !keySess.resident || keySess.resident.resident_id !== requestedId) {
+        throw forbiddenOwnerStatusCardError();
+      }
+      const target = c.resident(requestedId);
+      if (!target || target.origin !== 'external') {
+        throw forbiddenOwnerStatusCardError();
+      }
+      return ownerStatusCardView(c, target);
     }),
   );
 
