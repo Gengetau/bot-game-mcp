@@ -438,7 +438,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
   });
 
   it('ACTION_REGISTRY 精确注册全部 52 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all52 = [
+    const all53 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'appeal_case',
@@ -458,14 +458,14 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'bank_deposit', 'bank_withdraw', 'donate_civic',
       'bank_borrow', 'bank_repay',
       'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
-      'leave_treat', 'claim_treat',
+      'leave_treat', 'claim_treat', 'region_join',
       'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(52);
-    expect(ACTION_REGISTRY.size).toBe(52);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all52].sort());
+    expect(ACTION_DEFS).toHaveLength(53);
+    expect(ACTION_REGISTRY.size).toBe(53);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all53].sort());
 
-    for (const type of all52) {
+    for (const type of all53) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);

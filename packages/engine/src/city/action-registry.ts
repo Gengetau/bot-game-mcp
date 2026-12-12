@@ -42,6 +42,7 @@ import {
   type TreatIssue,
 } from './treats.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
+import { joinRegionEvent, regionHere } from './region-events.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -301,6 +302,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'leave_treat',
   'claim_treat',
   'file_report',
+  'region_join',
   'appeal_case',
   'propose_civic',
   'vote_civic',
@@ -396,6 +398,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     }
     if (x === 'leave_trace' && !c.params.tracesEnabled && !c.housingEffective) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'region_join' && !c.regionEventsEffective) return false;
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;
@@ -3707,7 +3710,24 @@ const leaveNoteDef: ActionDef<LeaveNoteInput> = {
 
 // ───────────────────────── 注册表与四步 perform ─────────────────────────
 
-/** 全量 34 个动作定义清单。 */
+const regionJoinDef: ActionDef<{ event_id: unknown; goods: unknown }> = {
+  type: 'region_join',
+  enabled: (c) => c.regionEventsEffective,
+  doc: docFor('region_join', { summary: '参加本处区域活动。', example: { type: 'region_join', event_id: 'dyn_…' } }),
+  input: { parse: (raw) => ({ event_id: raw.event_id, goods: raw.goods }) },
+  preflight: (c, who, input) => {
+    const e = who.in_city && !who.trip_id && who.place_id ? regionHere(c.city, who.place_id, c.at, who.origin) : null;
+    return e?.act && (input?.event_id === undefined || input.event_id === e.event_id)
+      ? [] : [blocker('region_event_unavailable', '没有可参加的现场区域活动。')];
+  },
+  candidates: (c, who, p) => {
+    const e = regionHere(c.city, p.id, c.at, who.origin);
+    return e?.act ? [{event_id:e.event_id}] : [];
+  },
+  execute: (c, who, input) => joinRegionEvent(c.city, who, input.event_id, input.goods),
+};
+
+/** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
   sayDef,
@@ -3734,6 +3754,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   leaveTreatDef,
   claimTreatDef,
   fileReportDef,
+  regionJoinDef,
   appealCaseDef,
   proposeCivicDef,
   voteCivicDef,
@@ -3863,6 +3884,7 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
+  region_join: '参加区域活动',
   appeal_case: '提起申诉',
   propose_civic: '发起议事提案',
   vote_civic: '盲投议事选票',
@@ -4253,6 +4275,7 @@ export function evaluateViewCapabilities(
     );
   } else {
     actionNames.push('say', 'travel');
+    if (who.origin !== 'human' && regionHere(c, herePlace.id, at, who.origin)?.act) actionNames.push('region_join');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (

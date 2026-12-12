@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 27：仅 v28 -> v27（区域活动结清后回退，保留历史）。
  *  - --to 26：仅 v27 -> v26（喫茶「灯」待用饮品回退；仅无未领取待用饮品且 sys:treats 托管余额清零时允许，保留历史表）。
  *  - --to 25：仅 v26 -> v25（周转贷与悬赏托管回退；仅无未结清贷款、未结清悬赏且托管户归零时允许，保留历史表）。
  *  - --to 24：仅 v25 -> v24（律法 A2 四级执法与申诉回退；保留只增执法审计表 enforcement_log 与 law_appeals，删除 residents.violation_points，重升 v25 无损衔接）。
@@ -97,6 +98,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [27, 28],
   [26, 27],
   [25, 26],
   [24, 25],
@@ -215,7 +217,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -298,6 +300,16 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v28 -> v27 只在活动和待付款项均结清后允许；已结历史全保留。 */
+function inspectV28ToV27Gates(db) {
+  if (Number(db.prepare('PRAGMA user_version').get().user_version) !== 28) throw new Error('区域活动降级只允许 v28 → v27');
+  if (Number(db.prepare("SELECT COUNT(*) AS n FROM dynamic_event_instances WHERE status NOT IN ('ended','cancelled')").get().n) ||
+      Number(db.prepare("SELECT COUNT(*) AS n FROM event_contributions WHERE status='joined'").get().n)) {
+    throw new Error('关闭新活动并等待结算，或通过管理接口取消并确认退款后再降级');
+  }
+  return { region_history_preserved: true };
 }
 
 /** v27 -> v26 回退：旧引擎无法继续服务待用饮品托管与 7 天退款。仅无未领取待用饮品且 sys:treats 清零时可回退，历史表保留供重升。 */
@@ -2107,7 +2119,9 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 26
+      args.to === 27
+        ? inspectV28ToV27Gates(db)
+        : args.to === 26
         ? inspectV27ToV26Gates(db)
         : args.to === 25
           ? inspectV26ToV25Gates(db)
@@ -2163,7 +2177,11 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 26) {
+      if (args.to === 27) {
+        extraOut = inspectV28ToV27Gates(db);
+        db.exec("UPDATE scheduled_jobs SET status='cancelled' WHERE kind IN ('dyn_tick','dyn_phase') AND status='pending'");
+        db.exec('PRAGMA user_version = 27');
+      } else if (args.to === 26) {
         extraOut = executeV27ToV26Downgrade(db);
       } else if (args.to === 25) {
         extraOut = executeV26ToV25Downgrade(db);

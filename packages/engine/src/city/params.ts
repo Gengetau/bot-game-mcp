@@ -101,6 +101,7 @@ export const cityParamsSchema = z.object({
   npcDailyLimit: z.number().int().min(3).max(100).default(12),
   wardrobeEnabled: z.boolean().default(false),
   chronicleEnabled: z.boolean().default(false),
+  regionEventsEnabled: z.boolean().default(false),
   financeEnabled: z.boolean().default(false),
   financeHouseEnabled: z.boolean().default(false),
   /** 喫茶「灯」待用饮品开关（供测试/参数覆盖；生产配置以 city.treats.enabled 为准，默认关） */
