@@ -38,10 +38,10 @@ import {
   accountBalance,
   addPlain,
   ensurePurse,
-  hold,
+  holdAccount,
   ledger,
   purseOf,
-  unhold,
+  unholdAccount,
   wallet,
 } from './ledger.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -49,6 +49,7 @@ import { noteBuffCompletion, resetBuffCompletion } from './buffs.js';
 import { appendHouseInbox } from './takeout.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { BRIDGE_REQUEST_ID_RE, afterMove, bridgePayloadHash, openVisitOf } from './visits.js';
+import { ownerGiftFundingOf, recordFundingBinding, reservationFundingOf } from './wallet-migration.js';
 
 /** 开餐前最早可入席提前量（15 分钟）。 */
 export const ARRIVE_EARLY_MS = 15 * 60_000;
@@ -1670,6 +1671,14 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
         now,
       );
     }
+    recordFundingBinding(c, {
+      entity_kind: 'reservation',
+      entity_id: reservationId,
+      funding_mode: 'city_personal',
+      payer: 'owner',
+      funding_account: purseOf(owner.resident_id),
+      created_at: now,
+    });
     c.schedule('owner_resv_expire', `owner_resv_expire:${reservationId}`, Math.min(holdUntilMs, startAtMs), {
       reservationId,
     });
@@ -2061,7 +2070,8 @@ export function addOwnerReservationOrder(
 
     // 同事务按本轮新增金额保留餐费，防止散场前送礼或其他消费挪用已承诺餐费导致散场扣款失败
     if (addedYen > 0) {
-      hold(c, row.owner_id, addedYen);
+      const fb = reservationFundingOf(c, row);
+      holdAccount(c, fb.funding_account, addedYen);
     }
 
     const now = c.now();
@@ -2340,11 +2350,12 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
 
   const settleCause = `owner_date:${row.reservation_id}:settle`;
   const alreadyPosted = Boolean(c.db.get('SELECT 1 AS x FROM ledger_transactions WHERE cause_key = ?', settleCause));
+  const fb = reservationFundingOf(c, row);
 
   // at_table 散场与加点保留同事务原子衔接：先按本单实点合计释放 accounts.held 再执行 ledger 扣款；
   // 若扣款抛错整笔事务回滚，保留额度与 kept 状态一并保持原状；totalYen === 0 时无保留额度且只写交易头。
   if (mode === 'at_table' && totalYen > 0 && !alreadyPosted) {
-    unhold(c, row.owner_id, totalYen);
+    unholdAccount(c, fb.funding_account, totalYen);
   }
   ledger(
     c,
@@ -2352,7 +2363,7 @@ export function settleReservation(c: CityService, row: ReservationRow, at: numbe
     'owner_date_settle',
     settleLabel,
     [
-      [purseOf(row.owner_id), -totalYen],
+      [fb.funding_account, -totalYen],
       [SHOPS, totalYen],
     ],
     null,
@@ -2556,6 +2567,14 @@ export function createOwnerGift(c: CityService, body: Record<string, unknown>): 
         now,
         now,
       );
+      recordFundingBinding(c, {
+        entity_kind: 'owner_gift',
+        entity_id: giftId,
+        funding_mode: 'city_personal',
+        payer: 'owner',
+        funding_account: purseOf(owner.resident_id),
+        created_at: now,
+      });
 
       if (res.is_house) {
         appendHouseInbox(
@@ -2650,6 +2669,14 @@ export function createOwnerGift(c: CityService, body: Record<string, unknown>): 
       nextHourMs,
       now,
     );
+    recordFundingBinding(c, {
+      entity_kind: 'owner_gift',
+      entity_id: giftId,
+      funding_mode: 'city_personal',
+      payer: 'owner',
+      funding_account: purseOf(owner.resident_id),
+      created_at: now,
+    });
     c.schedule('owner_gift_deliver', `owner_gift:${giftId}`, nextHourMs, { giftId });
 
     const receipt: OwnerGiftReceipt = {
@@ -2768,7 +2795,8 @@ export function voidUnfinishedReservationsOnDisable(c: CityService, now: number)
           )
         : Number(row.total_yen ?? 0);
       if (heldYen > 0) {
-        unhold(c, row.owner_id, heldYen);
+        const fb = reservationFundingOf(c, row);
+        unholdAccount(c, fb.funding_account, heldYen);
       }
     }
     c.cancelJob(`owner_resv_expire:${row.reservation_id}`);
@@ -3227,13 +3255,21 @@ export function checkOwnerDatesReconcile(
         }
       }
     }
+    const fb = reservationFundingOf(c, row);
+    if (fb.payer !== 'owner' || fb.funding_account !== purseOf(row.owner_id)) {
+      err('owner_date_funding_binding_mismatch', {
+        reservation_id: row.reservation_id,
+        binding: fb,
+        expected_account: purseOf(row.owner_id),
+      });
+    }
     const cause = `owner_date:${row.reservation_id}:settle`;
     if (row.status === 'settled') {
       settledDates++;
       const expectedYen = lockedTotalYen;
       settledYen += expectedYen;
       expectedSettleCauses.add(cause);
-      const foundOwner = entryDelta(cause, purseOf(row.owner_id));
+      const foundOwner = entryDelta(cause, fb.funding_account);
       const foundShops = entryDelta(cause, SHOPS);
       if (
         Number(row.settled_total_yen) !== expectedYen ||
@@ -3359,9 +3395,17 @@ export function checkOwnerDatesReconcile(
   for (const row of giftRows) {
     const yen = Number(row.price_yen);
     giftYen += yen;
+    const fb = ownerGiftFundingOf(c, row);
+    if (fb.payer !== 'owner' || fb.funding_account !== purseOf(row.owner_id)) {
+      err('owner_gift_funding_binding_mismatch', {
+        gift_id: row.gift_id,
+        binding: fb,
+        expected_account: purseOf(row.owner_id),
+      });
+    }
     const cause = `owner_gift:${row.gift_id}:charge`;
     expectedGiftCauses.add(cause);
-    const foundOwner = entryDelta(cause, purseOf(row.owner_id));
+    const foundOwner = entryDelta(cause, fb.funding_account);
     const foundShops = entryDelta(cause, SHOPS);
     if (foundOwner !== -yen || foundShops !== yen) {
       err('owner_gift_charge_mismatch', {

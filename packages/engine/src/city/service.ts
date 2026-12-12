@@ -252,6 +252,7 @@ export class CityService {
   readonly transferGuardSameAccountEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
+  readonly walletMigrationSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -337,6 +338,8 @@ export class CityService {
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
     /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
+    /** 钱包回迁阻断检查钩子（供金融存贷/悬赏等模块登记未结清义务检查；返回非空即阻止回迁，绝不抹除余额、债权或托管） */
+    checkWalletRollbackBlockers: [] as ((residentId: string, actorId: string) => { code: string; detail: string }[])[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -464,6 +467,11 @@ export class CityService {
     this.lawSchemaReady =
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
+    this.walletMigrationSchemaReady =
+      this.db.userVersion() >= 23 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      ) === 5;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');

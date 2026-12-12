@@ -100,4 +100,5 @@ export * from './trips.js';
 export * from './venue-games.js';
 export * from './views.js';
 export * from './visits.js';
+export * from './wallet-migration.js';
 export * from './weather.js';

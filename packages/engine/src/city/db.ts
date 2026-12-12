@@ -1491,6 +1491,158 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
   `,
+  // v23（室友个人钱包迁移）：
+  //  - funding_bindings：访问 / 订单 / 外卖 / 邀约 / 主人礼物创建时固化资金模式、付款人与资金账户，创建后不可修改；
+  //  - house_wallet_states：每户室友钱包迁移与冻结状态；
+  //  - wallet_migration_vouchers：迁移入账、撤销与回迁的永久幂等凭证回执；
+  //  - house_allowance_receipts：已迁室友月度零花钱入账的永久幂等回执；
+  //  - house_personal_tx_receipts：已迁室友住家场景个人消费与冲账的永久幂等回执。
+  // 全部使用 IF NOT EXISTS 与 INSERT OR IGNORE 回填，降级回 v22 保留全部资金表不删，重升 v23 无损衔接。
+  `
+  CREATE TABLE IF NOT EXISTS funding_bindings (
+    entity_kind TEXT NOT NULL CHECK (entity_kind IN ('visit', 'order', 'takeout_order', 'reservation', 'owner_gift')),
+    entity_id TEXT NOT NULL,
+    funding_mode TEXT NOT NULL CHECK (funding_mode IN ('city_personal', 'bridge_legacy', 'bridge_house_errand')),
+    payer TEXT NOT NULL CHECK (payer IN ('self', 'house', 'owner')),
+    funding_account TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS funding_bindings_account ON funding_bindings(funding_account, entity_kind);
+  CREATE INDEX IF NOT EXISTS funding_bindings_mode ON funding_bindings(entity_kind, funding_mode);
+  CREATE TRIGGER IF NOT EXISTS funding_bindings_no_update
+    BEFORE UPDATE ON funding_bindings
+  BEGIN
+    SELECT RAISE(ABORT, 'funding_bindings is immutable');
+  END;
+
+  CREATE TABLE IF NOT EXISTS house_wallet_states (
+    actor_id TEXT PRIMARY KEY REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL UNIQUE REFERENCES residents(resident_id),
+    status TEXT NOT NULL DEFAULT 'unmigrated' CHECK (status IN ('unmigrated', 'frozen', 'migrated', 'rollback_frozen', 'rolled_back')),
+    migrated_epoch TEXT,
+    migrated_voucher_id TEXT,
+    migrated_at INTEGER,
+    frozen_at INTEGER,
+    freeze_reason TEXT,
+    rolled_back_voucher_id TEXT,
+    rolled_back_at INTEGER,
+    updated_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+
+  CREATE TABLE IF NOT EXISTS wallet_migration_vouchers (
+    voucher_id TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    direction TEXT NOT NULL CHECK (direction IN ('credit', 'rollback')),
+    status TEXT NOT NULL CHECK (status IN ('applied', 'revoked')),
+    epoch TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen >= 0),
+    orig_voucher_id TEXT REFERENCES wallet_migration_vouchers(voucher_id),
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS wallet_migration_vouchers_actor ON wallet_migration_vouchers(actor_id, created_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS wallet_migration_vouchers_orig_rollback
+    ON wallet_migration_vouchers(orig_voucher_id)
+    WHERE direction = 'rollback' AND status = 'applied' AND orig_voucher_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS house_allowance_receipts (
+    cycle_key TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen > 0),
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER NOT NULL REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_allowance_receipts_actor ON house_allowance_receipts(actor_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS house_personal_tx_receipts (
+    action_id TEXT PRIMARY KEY,
+    request_id TEXT UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('charge', 'refund')),
+    actor_id TEXT NOT NULL REFERENCES house_members(actor_id),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    amount_yen INTEGER NOT NULL CHECK (amount_yen > 0),
+    orig_action_id TEXT REFERENCES house_personal_tx_receipts(action_id),
+    label TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    ledger_tx_id INTEGER NOT NULL REFERENCES ledger_transactions(transaction_id),
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS house_personal_tx_receipts_actor ON house_personal_tx_receipts(actor_id, created_at);
+
+  -- 历史记录幂等回填资金模式绑定（绝不覆盖既有 v23 绑定，支持降级回 v22 后无损重升）
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'visit',
+    v.visit_id,
+    'bridge_legacy',
+    CASE WHEN json_valid(v.plan_json) = 1 AND json_extract(v.plan_json, '$.errand.payer') = 'house' THEN 'house' ELSE 'self' END,
+    'acct:' || v.resident_id,
+    v.prepared_at
+  FROM visits v;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'takeout_order',
+    t.takeout_id,
+    'bridge_legacy',
+    t.payer,
+    'bridge:ai-house',
+    t.created_at
+  FROM takeout_orders t;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'order',
+    o.order_id,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN 'bridge_legacy'
+      WHEN o.visit_id IS NOT NULL THEN 'bridge_legacy'
+      ELSE 'city_personal'
+    END,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN t.payer
+      WHEN v.visit_id IS NOT NULL AND json_valid(v.plan_json) = 1 AND json_extract(v.plan_json, '$.errand.payer') = 'house' THEN 'house'
+      ELSE 'self'
+    END,
+    CASE
+      WHEN t.takeout_id IS NOT NULL THEN 'bridge:ai-house'
+      ELSE 'acct:' || o.resident_id
+    END,
+    o.created_at
+  FROM orders o
+  LEFT JOIN takeout_orders t ON t.order_id = o.order_id
+  LEFT JOIN visits v ON v.visit_id = o.visit_id;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'reservation',
+    r.reservation_id,
+    'city_personal',
+    'owner',
+    'acct:' || r.owner_id,
+    r.created_at
+  FROM reservations r;
+
+  INSERT OR IGNORE INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at)
+  SELECT
+    'owner_gift',
+    g.gift_id,
+    'city_personal',
+    'owner',
+    'acct:' || g.owner_id,
+    g.created_at
+  FROM owner_gift_orders g;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

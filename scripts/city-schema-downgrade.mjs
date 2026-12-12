@@ -3,6 +3,14 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 22：仅 v23 -> v22（室友钱包迁移资金模式与凭证表回退）。
+ *    1) 门禁：PRAGMA user_version === 23，且 v23 五张资金/迁移表完整存在；
+ *       拒绝尚未完成成对回迁的室友（house_wallet_states 为 migrated/frozen/rollback_frozen，或已入账迁移凭证缺少对应已生效回迁凭证，或已回迁户个人账户仍有非零余额/冻结）、
+ *       未清零家用差事隔离账户（visit-house:* 余额/冻结非零）、非终态 bridge_house_errand / city_personal 访问、
+ *       未决室友个人/家用差事订单与 city_personal 外卖（待支付或待退款），以及未结清室友存贷/悬赏托管/竞拍出价；
+ *    2) 保留：仅剩已完成成对回迁的历史凭证与资金绑定记录时放行，降级绝不删除任何资金与凭证表
+ *       （funding_bindings / house_wallet_states / wallet_migration_vouchers / house_allowance_receipts / house_personal_tx_receipts），
+ *       仅回拨 PRAGMA user_version = 22，重升 v23 无损衔接。
  *  - --to 21：仅 v22 -> v21（固定台词 NPC 回退，个人计数冻结保留）。
  *  - --to 20：仅 v21 -> v20（整套衣橱回退，原表保留）。
  *  - --to 19：仅 v20 -> v19。旧版本无法执行居民或内容处置，需先恢复；审计行冻结保留。
@@ -85,6 +93,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [22, 23],
   [21, 22],
   [20, 21],
   [19, 20],
@@ -198,7 +207,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -305,6 +314,250 @@ function inspectV20ToV19Gates(db) {
     throw new Error('仍有居民或内容处置，旧引擎无法执行这些限制。');
   }
   return { moderation_audit_preserved: true };
+}
+
+/**
+ * v23 -> v22 回退门禁（--dry-run 预检与 BEGIN IMMEDIATE 写锁内复检共用）：
+ *  1) 校验 PRAGMA user_version === 23 且 v23 五张资金/迁移表完整存在；
+ *  2) 拒绝尚未完成成对回迁的室友（migrated / frozen / rollback_frozen、缺少对应已生效回迁凭证的迁入记录、已回迁户残留余额/冻结）；
+ *  3) 拒绝未清零家用差事隔离账户（visit-house:* 余额或冻结非零）、非终态 bridge_house_errand / city_personal 访问、
+ *     未决个人/差事支付或退款订单与 city_personal 外卖，以及未结清的室友存款、贷款、悬赏托管与竞拍托管；
+ *  4) 仅剩已完成回迁的历史记录时放行，统计当前资金绑定、迁移凭证、零花钱回执与历史回迁户数供运维确认。
+ */
+function inspectV23ToV22Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 23) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const hasTable = (name) =>
+    Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)?.n ?? 0) === 1;
+  const tables = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      )
+      .get()?.n ?? 0,
+  );
+  if (tables !== 5) {
+    throw new Error(
+      'v23 钱包迁移资金表（funding_bindings / house_wallet_states / wallet_migration_vouchers / house_allowance_receipts / house_personal_tx_receipts）缺失，拒绝降级',
+    );
+  }
+
+  const blockers = [];
+
+  // 旧版 v22 无室友钱包迁移接口与资金模式，任何未完成成对回迁的室友都不得直接降库
+  const unrolledHouseRows = db
+    .prepare("SELECT actor_id, status FROM house_wallet_states WHERE status IN ('migrated', 'frozen', 'rollback_frozen') ORDER BY actor_id")
+    .all();
+  if (unrolledHouseRows.length > 0) {
+    const list = unrolledHouseRows.map((r) => `${r.actor_id}(${r.status})`).join('、');
+    blockers.push(
+      `存在 ${unrolledHouseRows.length} 位尚未完成成对回迁的室友（${list}），旧版 v22 引擎无钱包迁移接口，请先完成结清义务、城市回迁并核对内核回补回执`,
+    );
+  }
+  const unmatchedCredits = db
+    .prepare(
+      `SELECT c.voucher_id, c.actor_id
+       FROM wallet_migration_vouchers c
+       WHERE c.direction = 'credit'
+         AND c.status = 'applied'
+         AND NOT EXISTS (
+           SELECT 1 FROM wallet_migration_vouchers rb
+           WHERE rb.direction = 'rollback'
+             AND rb.status = 'applied'
+             AND rb.orig_voucher_id = c.voucher_id
+         )
+       ORDER BY c.created_at, c.voucher_id`,
+    )
+    .all();
+  if (unmatchedCredits.length > 0) {
+    const list = unmatchedCredits.map((r) => `${r.actor_id}:${r.voucher_id}`).join('、');
+    blockers.push(
+      `存在 ${unmatchedCredits.length} 笔已入账但缺少对应已生效回迁凭证的迁移记录（${list}），请先完成成对回迁并核对内核回补回执`,
+    );
+  }
+  const residualRolledBack = db
+    .prepare(
+      `SELECT s.actor_id, a.balance, a.held
+       FROM house_wallet_states s
+       JOIN accounts a ON a.account_id = 'acct:' || s.resident_id
+       WHERE s.status = 'rolled_back'
+         AND (a.balance <> 0 OR a.held <> 0)
+         AND NOT EXISTS (
+           SELECT 1 FROM visits v
+           JOIN funding_bindings fb ON fb.entity_kind = 'visit' AND fb.entity_id = v.visit_id
+           WHERE v.resident_id = s.resident_id
+             AND fb.funding_mode = 'bridge_legacy'
+             AND v.state IN ('prepared', 'active', 'returning', 'settling', 'settled', 'reconcile')
+         )
+       ORDER BY s.actor_id`,
+    )
+    .all();
+  if (residualRolledBack.length > 0) {
+    const list = residualRolledBack.map((r) => `${r.actor_id}(balance=${r.balance},held=${r.held})`).join('、');
+    blockers.push(`已回迁室友个人账户仍有未清零余额或冻结额（${list}），请核对回迁平账`);
+  }
+
+  const nonzeroIsolated = Number(
+    db
+      .prepare("SELECT count(*) AS n FROM accounts WHERE account_id LIKE 'visit-house:%' AND (balance <> 0 OR held <> 0)")
+      .get()?.n ?? 0,
+  );
+  if (nonzeroIsolated > 0) {
+    blockers.push(`存在 ${nonzeroIsolated} 个未清零的家用差事隔离账户（visit-house:*），请先结清访问与未决订单`);
+  }
+  const openHouseErrands = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM visits v
+         JOIN funding_bindings fb ON fb.entity_kind = 'visit' AND fb.entity_id = v.visit_id
+         WHERE fb.funding_mode = 'bridge_house_errand'
+           AND v.state IN ('prepared', 'active', 'returning', 'settling', 'settled', 'reconcile')`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (openHouseErrands > 0) {
+    blockers.push(`存在 ${openHouseErrands} 个未终结的家用差事隔离访问（bridge_house_errand），请先完成交回与对账`);
+  }
+  const openCityPersonal = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM visits v
+         JOIN funding_bindings fb ON fb.entity_kind = 'visit' AND fb.entity_id = v.visit_id
+         WHERE fb.funding_mode = 'city_personal'
+           AND v.state IN ('prepared', 'active', 'returning', 'settling', 'settled', 'reconcile')`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (openCityPersonal > 0) {
+    blockers.push(`存在 ${openCityPersonal} 个未终结的个人钱包访问（city_personal），请先完成返家交回与迟到退款结算`);
+  }
+
+  // 未决个人/家用差事支付与退款（pending 订单及 city_personal 外卖）：旧版 v22 无法按原资金模式结算或原路退款
+  const pendingPersonalOrders = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n
+         FROM orders o
+         JOIN funding_bindings fb ON fb.entity_kind = 'order' AND fb.entity_id = o.order_id
+         WHERE o.status = 'pending'
+           AND (
+             fb.funding_mode = 'bridge_house_errand'
+             OR (fb.funding_mode = 'city_personal' AND o.resident_id IN (SELECT resident_id FROM house_members))
+           )`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (pendingPersonalOrders > 0) {
+    blockers.push(`存在 ${pendingPersonalOrders} 笔未决室友个人/家用差事订单（待支付或待退款），旧版 v22 无法按原资金模式结算`);
+  }
+  if (hasTable('takeout_orders')) {
+    const pendingPersonalTakeouts = Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n
+           FROM takeout_orders t
+           JOIN funding_bindings fb ON fb.entity_kind = 'takeout_order' AND fb.entity_id = t.takeout_id
+           WHERE t.status = 'pending' AND fb.funding_mode = 'city_personal'`,
+        )
+        .get()?.n ?? 0,
+    );
+    if (pendingPersonalTakeouts > 0) {
+      blockers.push(`存在 ${pendingPersonalTakeouts} 笔未决个人资金模式外卖单（city_personal），旧版 v22 无法按个人账户结算或退款`);
+    }
+  }
+
+  // 未结清的室友存贷与托管义务（外来居民金库存款由 v19 -> v18 门禁另行守护，此处仅拦截室友未清义务）
+  if (hasTable('bank_deposits')) {
+    const openHouseDeposits = Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n
+           FROM bank_deposits bd
+           JOIN house_members hm ON hm.resident_id = bd.resident_id
+           WHERE bd.status NOT IN ('closed', 'withdrawn', 'matured')`,
+        )
+        .get()?.n ?? 0,
+    );
+    if (openHouseDeposits > 0) {
+      blockers.push(`存在 ${openHouseDeposits} 笔未结清的室友金库存款，请先结清存款义务`);
+    }
+  }
+  if (hasTable('bank_loans')) {
+    const openHouseLoans = Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n
+           FROM bank_loans bl
+           JOIN house_members hm ON hm.resident_id = bl.resident_id
+           WHERE bl.status IN ('open', 'overdue')`,
+        )
+        .get()?.n ?? 0,
+    );
+    if (openHouseLoans > 0) {
+      blockers.push(`存在 ${openHouseLoans} 笔未还清的室友周转贷，请先结清贷款义务`);
+    }
+  }
+  if (hasTable('escrow_bounties')) {
+    const openHouseEscrows = Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n
+           FROM escrow_bounties eb
+           WHERE eb.status IN ('open', 'claimed', 'delivered')
+             AND (
+               eb.poster IN (SELECT resident_id FROM house_members)
+               OR eb.claimer IN (SELECT resident_id FROM house_members)
+             )`,
+        )
+        .get()?.n ?? 0,
+    );
+    if (openHouseEscrows > 0) {
+      blockers.push(`存在 ${openHouseEscrows} 笔未结清的室友悬赏托管，请先结清托管义务`);
+    }
+  }
+  if (hasTable('venue_auction_bids')) {
+    const activeHouseBids = Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n
+           FROM venue_auction_bids b
+           JOIN house_members hm ON hm.resident_id = b.resident_id
+           WHERE b.status = 'active'`,
+        )
+        .get()?.n ?? 0,
+    );
+    if (activeHouseBids > 0) {
+      blockers.push(`存在 ${activeHouseBids} 笔未结算的室友密封竞拍托管出价，请先结算`);
+    }
+  }
+
+  if (blockers.length > 0) {
+    throw new Error(`拒绝 v23 -> v22 降级：${blockers.join('；')}`);
+  }
+
+  return {
+    funding_bindings_total: Number(db.prepare('SELECT count(*) AS n FROM funding_bindings').get()?.n ?? 0),
+    migrated_house_members: 0,
+    rolled_back_house_members: Number(
+      db.prepare("SELECT count(*) AS n FROM house_wallet_states WHERE status = 'rolled_back'").get()?.n ?? 0,
+    ),
+    migration_vouchers_total: Number(db.prepare('SELECT count(*) AS n FROM wallet_migration_vouchers').get()?.n ?? 0),
+    allowance_receipts_total: Number(db.prepare('SELECT count(*) AS n FROM house_allowance_receipts').get()?.n ?? 0),
+    personal_tx_receipts_total: Number(db.prepare('SELECT count(*) AS n FROM house_personal_tx_receipts').get()?.n ?? 0),
+  };
+}
+
+/**
+ * 执行 v23 -> v22 降级（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  - 降级绝不删除任何资金表与凭证表，仅回拨 PRAGMA user_version = 22；
+ *  - 重升 v23 时全部资金绑定、迁移凭证、零花钱回执与账户账本无损衔接。
+ */
+function executeV23ToV22Downgrade(db) {
+  const gate = inspectV23ToV22Gates(db);
+  db.exec('PRAGMA user_version = 22');
+  return { funding_tables_preserved: true, ...gate };
 }
 
 /**
@@ -1752,7 +2005,17 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 21 ? inspectV22ToV21Gates(db) : args.to === 20 ? inspectV21ToV20Gates(db) : args.to === 19 ? inspectV20ToV19Gates(db) : args.to === 18 ? inspectV19ToV18Gates(db) : args.to === 17
+      args.to === 22
+        ? inspectV23ToV22Gates(db)
+        : args.to === 21
+          ? inspectV22ToV21Gates(db)
+          : args.to === 20
+            ? inspectV21ToV20Gates(db)
+            : args.to === 19
+              ? inspectV20ToV19Gates(db)
+              : args.to === 18
+                ? inspectV19ToV18Gates(db)
+                : args.to === 17
         ? inspectV18ToV17Gates(db)
         : args.to === 16
           ? inspectV17ToV16Gates(db)
@@ -1790,7 +2053,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 21) {
+      if (args.to === 22) {
+        extraOut = executeV23ToV22Downgrade(db);
+      } else if (args.to === 21) {
         extraOut = executeV22ToV21Downgrade(db);
       } else if (args.to === 20) {
         extraOut = executeV21ToV20Downgrade(db);
