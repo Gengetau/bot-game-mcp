@@ -17,7 +17,7 @@ export function residentActionRestriction(c: CityService, resident: CityResident
       a?.type === 'escrow_post' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
-      ((a?.type === 'set_doorplate' || a?.type === 'drift_book') && a.note !== undefined)) {
+      ((a?.type === 'set_doorplate' || a?.type === 'drift_book' || a?.type === 'leave_treat') && a.note !== undefined)) {
     return new CityError('FORBIDDEN', '该居民正在禁言中。', 'resident_muted');
   }
 }

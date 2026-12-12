@@ -354,6 +354,13 @@ export const configSchema = z.object({
       /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
       finance: z.object({ enabled: z.boolean().default(false), houseEnabled: z.boolean().default(false) })
         .default({ enabled: false, houseEnabled: false }),
+      /** 喫茶「灯」待用饮品开关：支持 { enabled: true } 或布尔值写法，默认关 */
+      treats: z
+        .preprocess(
+          (v) => (typeof v === 'boolean' ? { enabled: v } : v),
+          z.object({ enabled: z.boolean().default(false) }),
+        )
+        .default({ enabled: false }),
       npc: z.object({ enabled: z.boolean().default(false), dailyLimit: z.number().int().min(3).max(100).default(12) })
         .default({ enabled: false, dailyLimit: 12 }),
       chronicle: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
@@ -459,6 +466,7 @@ export const configSchema = z.object({
       wardrobe: { enabled: false },
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
+      treats: { enabled: false },
       notices: { enabled: false },
       law: { enabled: false, autoEnforce: false },
       civic: { enabled: false },
@@ -555,6 +563,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
+    env.BOTGAME_CITY_TREATS !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
@@ -680,6 +689,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.finance = { ...(raw.city.finance ?? {}) };
       if (env.BOTGAME_CITY_FINANCE !== undefined) raw.city.finance.enabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE);
       if (env.BOTGAME_CITY_FINANCE_HOUSE !== undefined) raw.city.finance.houseEnabled = /^(1|true)$/.test(env.BOTGAME_CITY_FINANCE_HOUSE);
+    }
+    if (env.BOTGAME_CITY_TREATS !== undefined) {
+      raw.city.treats = { enabled: /^(1|true)$/.test(env.BOTGAME_CITY_TREATS) };
     }
     if (env.BOTGAME_CITY_NPC !== undefined) {
       raw.city.npc = { ...(raw.city.npc ?? {}), enabled: env.BOTGAME_CITY_NPC === '1' || env.BOTGAME_CITY_NPC === 'true' };

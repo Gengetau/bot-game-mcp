@@ -31,6 +31,16 @@ import {
   type FinanceAction,
   type FinanceInput,
 } from './finance.js';
+import {
+  KISSA_TOMOSHIBI,
+  checkClaimTreat,
+  checkLeaveTreat,
+  performClaimTreat,
+  performLeaveTreat,
+  treatDrinksAtKissa,
+  type LeaveTreatInput,
+  type TreatIssue,
+} from './treats.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -288,6 +298,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'bank_borrow', 'bank_repay',
   'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
+  'leave_treat',
+  'claim_treat',
   'file_report',
   'appeal_case',
   'propose_civic',
@@ -354,6 +366,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     ) {
       return false;
     }
+    if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
@@ -2318,7 +2331,7 @@ const talkNpcDef: ActionDef<NpcInput> = {
     example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
   }),
   input: { parse: parseNpcInput },
-  candidates: (c, _r, p) => npcPresenceAt(c.city, p.id, c.at).map((npc) => ({ npc_id: npc.id, topic: 'greet' })),
+  candidates: (c, r, p) => npcPresenceAt(c.city, p.id, c.at, r).map((npc) => ({ npc_id: npc.id, topic: 'greet' })),
   preflight(c, r, input) {
     if (c.visit?.state === 'returning') return [blocker('npc_not_here', '正在返家，店员现在不在你身边。')];
     const issue = input?.npcId ? npcIssue(c.city, r, { npcId: input.npcId, topic: input.topic ?? 'greet' }, c.at) : undefined;
@@ -2408,6 +2421,54 @@ const wearOutfitDef: ActionDef<{ sku: string | null }> = {
     return issue ? [blocker(issue.reason, issue.say)] : [];
   },
   execute: (c, r, input) => wearOutfit(c.city, r, input.sku),
+};
+
+function treatIssueToBlocker(problem: TreatIssue): Blocker {
+  const data: Record<string, unknown> = { ...(problem.data ?? {}) };
+  if (problem.until_ms !== undefined) data.until_ms = problem.until_ms;
+  if (problem.fix !== undefined) data.fix = problem.fix;
+  return blocker(problem.reason, problem.say, {
+    code: problem.code,
+    ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+    ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+    ...(Object.keys(data).length > 0 ? { data } : {}),
+  });
+}
+
+const leaveTreatDef: ActionDef<LeaveTreatInput> = {
+  type: 'leave_treat',
+  audience: 'both',
+  enabled: (c) => c.treatsEffective,
+  doc: docFor('leave_treat', {
+    summary: '在喫茶「灯」预付一杯店内饮品作为待用饮品（单杯 ≤ ¥980）。',
+    example: { type: 'leave_treat', sku: 'coffee' },
+  }),
+  input: { parse: (raw) => ({ sku: raw.sku, note: raw.note, signed: raw.signed }) },
+  candidates(c, _who, here) {
+    if (here.id !== KISSA_TOMOSHIBI) return [];
+    return treatDrinksAtKissa(c.city, c.at).map((g) => ({ sku: g.sku }));
+  },
+  preflight(c, who, input) {
+    const problem = checkLeaveTreat(c.city, who, c.at, input, c.visit?.visit_id ?? null);
+    return problem ? [treatIssueToBlocker(problem)] : [];
+  },
+  execute: (c, who, input) => performLeaveTreat(c.city, who, input, c.at, c.visit?.visit_id ?? null),
+};
+
+const claimTreatDef: ActionDef<Record<string, never>> = {
+  type: 'claim_treat',
+  audience: 'both',
+  enabled: (c) => c.treatsEffective,
+  doc: docFor('claim_treat', {
+    summary: '在喫茶「灯」领取一杯前人留下的待用饮品。',
+    example: { type: 'claim_treat' },
+  }),
+  input: { parse: () => ({}) },
+  preflight(c, who) {
+    const problem = checkClaimTreat(c.city, who, c.at, c.visit?.visit_id ?? null);
+    return problem ? [treatIssueToBlocker(problem)] : [];
+  },
+  execute: (c, who) => performClaimTreat(c.city, who, c.at, c.visit?.visit_id ?? null),
 };
 
 const chronicleNoteDef: ActionDef<{ text: unknown }> = {
@@ -3670,6 +3731,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
   financeDef('bank_borrow'), financeDef('bank_repay'),
   escrowDef('escrow_post'), escrowDef('escrow_claim'), escrowDef('escrow_confirm'), escrowDef('escrow_cancel'),
+  leaveTreatDef,
+  claimTreatDef,
   fileReportDef,
   appealCaseDef,
   proposeCivicDef,
@@ -4191,6 +4254,7 @@ export function evaluateViewCapabilities(
   } else {
     actionNames.push('say', 'travel');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
+    if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
       (c.activitiesEffective && placeHasCapability(herePlace, 'activities')) ||
       (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0)
@@ -4243,7 +4307,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
-  if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at).length > 0) actionNames.push('talk_npc');
+  if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at, who).length > 0) actionNames.push('talk_npc');
   if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {

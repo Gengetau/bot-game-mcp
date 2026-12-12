@@ -1822,6 +1822,32 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS escrow_bounties_claimer_time ON escrow_bounties(claimer, resolved_at DESC) WHERE claimer IS NOT NULL;
   CREATE INDEX IF NOT EXISTS escrow_bounties_place ON escrow_bounties(place_id, status, created_at DESC) WHERE place_id IS NOT NULL;
   `,
+  // v27（喫茶「灯」待用饮品）：记录预付待用饮品与领取/满 7 天原路退款状态，资金托管在 sys:treats。
+  `
+  CREATE TABLE IF NOT EXISTS suspended_treats (
+    treat_id TEXT PRIMARY KEY,
+    giver_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    item_sku TEXT NOT NULL,
+    price_yen INTEGER NOT NULL CHECK (price_yen > 0),
+    note TEXT,
+    signed INTEGER NOT NULL DEFAULT 0 CHECK (signed IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    claimed_by TEXT REFERENCES residents(resident_id),
+    claimed_at INTEGER,
+    refunded_at INTEGER,
+    CHECK (claimed_by IS NULL OR claimed_by <> giver_id),
+    CHECK ((claimed_by IS NULL AND claimed_at IS NULL) OR (claimed_by IS NOT NULL AND claimed_at IS NOT NULL)),
+    CHECK (NOT (claimed_at IS NOT NULL AND refunded_at IS NOT NULL))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS suspended_treats_open
+    ON suspended_treats(place_id, created_at, treat_id) WHERE claimed_at IS NULL AND refunded_at IS NULL;
+  CREATE INDEX IF NOT EXISTS suspended_treats_expires
+    ON suspended_treats(expires_at, treat_id) WHERE claimed_at IS NULL AND refunded_at IS NULL;
+  CREATE INDEX IF NOT EXISTS suspended_treats_claimed_by
+    ON suspended_treats(claimed_by, claimed_at) WHERE claimed_by IS NOT NULL;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

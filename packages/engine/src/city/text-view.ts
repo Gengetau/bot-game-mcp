@@ -416,6 +416,8 @@ const OPTION_TEXT_PRIORITY: Record<string, number> = {
   stamp_station: 12,
   set_doorplate: 12,
   leave_trace: 13,
+  claim_treat: 13,
+  leave_treat: 13,
   say: 14,
   travel: 15,
   consume: 16,
@@ -446,6 +448,8 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   take_locker: '取储物柜',
   stamp_station: '盖车站章',
   leave_trace: '留言留痕',
+  leave_treat: '留待用饮品',
+  claim_treat: '领待用饮品',
   update_profile: '改名片',
   open_table: '开牌桌',
   join_table: '入座牌桌',
@@ -762,6 +766,10 @@ export function renderSelfText(
 
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
+  const treatsAvail = asNum(here?.treats_available);
+  if (!isPrivateRes && treatsAvail !== null) {
+    coreLines.push(`待用饮品：${Math.max(0, Math.floor(treatsAvail))} 杯`);
+  }
   coreLines.push(...buildLoanLines(view));
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
   coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
