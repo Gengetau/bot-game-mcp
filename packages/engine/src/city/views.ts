@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { npcIssue, npcPresenceAt } from './npcs.js';
 import { wearingName } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS } from './finance.js';
@@ -600,6 +601,7 @@ export function sceneView(
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
+    dropNpcs?: boolean;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -793,6 +795,7 @@ export function sceneView(
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
+  const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at);
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -809,6 +812,7 @@ export function sceneView(
     },
     ...(ambiance ? { ambiance } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
+    ...(npcs.length ? { npcs } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1145,6 +1149,10 @@ export function selfView(
     if (residentActionRestriction(c, r)) allOptions = [];
     actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
+    if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
+        npcPresenceAt(c, r.place_id, now).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {
+      actions.push('talk_npc');
+    }
   }
   const control =
     r.origin === 'house'
@@ -1186,6 +1194,7 @@ export function selfView(
   let dropHereActivities = false;
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
+  let dropHereNpcs = false;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
@@ -1314,6 +1323,7 @@ export function selfView(
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
               dropChronicle: dropHereChronicle,
+              dropNpcs: dropHereNpcs,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1346,7 +1356,9 @@ export function selfView(
 
   let out = build();
   while (byteLen(out) > maxBytes) {
-    if (useCapRegistry && !dropBlockedFix && blockedCap > 0) {
+    if (!dropHereNpcs && out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+      dropHereNpcs = true;
+    } else if (useCapRegistry && !dropBlockedFix && blockedCap > 0) {
       dropBlockedFix = true;
     } else if (!compactBlocked && blockedCap > 0) {
       compactBlocked = true;
@@ -1546,6 +1558,12 @@ export function enforceSelfViewBudget(
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
+  if (out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+    const here = { ...out.here as Record<string, unknown> };
+    delete here.npcs;
+    out.here = here;
+    if (bytes(out) <= maxBytes) return out;
+  }
   delete out.outfit;
   if (bytes(out) <= maxBytes) return out;
 

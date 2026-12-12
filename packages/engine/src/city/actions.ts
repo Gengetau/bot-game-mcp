@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performFinance } from './finance.js';
 import { writeChronicleNote } from './chronicle.js';
@@ -106,6 +107,7 @@ export const CITY_ACTIONS = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'file_report',
   'go_home',
@@ -895,6 +897,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return doLeaveTrace(c, r, a, at, visit);
     case 'update_profile':
       return doUpdateProfile(c, r, a, visit);
+    case 'talk_npc':
+      if (!c.npcEffective || visit?.state === 'returning') throw unknownAction(c, visit !== null);
+      return talkNpc(c, r, parseNpcInput(a), at);
     case 'bank_deposit':
     case 'bank_withdraw':
     case 'donate_civic':
@@ -947,6 +952,7 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;

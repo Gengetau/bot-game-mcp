@@ -96,6 +96,7 @@ export interface CityOptions {
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
   wardrobe?: { enabled?: boolean };
   chronicle?: { enabled?: boolean };
+  npc?: { enabled?: boolean; dailyLimit?: number };
   /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
   finance?: { enabled?: boolean; houseEnabled?: boolean };
   /** 律法 A3 官方签名市政公告开关（来自配置 city.notices.enabled；须同时达到 schema v17 才生效，默认关） */
@@ -235,6 +236,8 @@ export class CityService {
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
+  readonly npcEffective: boolean;
+  readonly npcDailyLimit: number;
   readonly wardrobeEffective: boolean;
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
@@ -438,6 +441,9 @@ export class CityService {
     this.financeSchemaReady = this.db.userVersion() >= 19 && this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='bank_deposits'") === 1;
     this.financeEffective = this.financeSchemaReady && Boolean(opts.finance?.enabled ?? this.params.financeEnabled);
     this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
+    this.npcEffective = Boolean(opts.npc?.enabled ?? this.params.npcEnabled) && this.db.userVersion() >= 22 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='npc_memory_slots'") === 1;
+    this.npcDailyLimit = opts.npc?.dailyLimit ?? this.params.npcDailyLimit;
     this.wardrobeEffective =
       this.capabilityRegistryEnabled && Boolean(opts.wardrobe?.enabled ?? this.params.wardrobeEnabled) &&
       this.db.userVersion() >= 21 &&
@@ -451,7 +457,7 @@ export class CityService {
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
     this.walletMigrationSchemaReady =
-      this.db.userVersion() >= 22 &&
+      this.db.userVersion() >= 23 &&
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
       ) === 5;
