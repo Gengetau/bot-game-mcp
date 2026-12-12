@@ -53,6 +53,7 @@
   · 留一杯待用饮品（leave_treat）：在喫茶「灯」预付一杯店内饮品（单杯 ≤ ¥980，可选附 ≤30 字留言，默认匿名，满 7 天未领原路退款）。（须服务器开启对应开关） 示例：{"type":"leave_treat","sku":"coffee"}
   · 领一杯待用饮品（claim_treat）：在喫茶「灯」领取前一位客人留下的待用饮品（不能领自己或同主人账号的，在籍未满 24 小时每日限 1 杯、满后每日限 3 杯）。（须服务器开启对应开关） 示例：{"type":"claim_treat"}
   · 写日报编者按（chronicle_note）：日报发布后，每位居民每天可给这期写一条 1–100 字的编者按。（须服务器开启对应开关） 示例：{"type":"chronicle_note","text":"今天头一次去河畔散步。"}
+  · 参加本处区域活动（region_join）：在现场参加进行中的区域活动。通常免费；开放付费预订时可选 goods=true，按现有商品价格付款，取消按原账户退款。（须服务器开启对应开关） 示例：{"type":"region_join","event_id":"dyn_…"}
   · 举报违规并冻结证据（file_report）：举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。（须服务器开启对应开关） 示例：{"type":"file_report","target_kind":"chat_message","target_id":"12","reason_code":"ART-201","reason_text":"反复刷屏干扰对话"}
   · 对本人处分提起申诉（appeal_case）：被处分居民可在处分作出后 7 天内按 case_id 或 enforcement_id 提起一次申诉（理由 1–200 字）；暂停期间也保留该申诉通道。管理员通过后自动撤销处分并原路退回罚金。（须服务器开启对应开关） 示例：{"type":"appeal_case","case_id":"case_example","reason":"该次发言并无恶意刷屏，请求复核撤销处分。"}
   · 发起第 2 层社区提案（propose_civic）：在籍满 7 天且无处分居民每周可提 1 案，仅限 4 类白名单（etiquette 礼仪倡议 / culture_vote 文化投票 / civic_grant ≤¥20,000 公益拨款 / venue_tweak 白名单场所微调）；标题 ≤40 字、正文 ≤300 字，触碰第 0 层宪法提交即拒，进入 48 小时盲投。（须服务器开启对应开关） 示例：{"type":"propose_civic","kind":"etiquette","title":"茶屋深夜轻声倡议","text":"晚十点后在茶屋牌桌边尽量轻声交谈。"}
