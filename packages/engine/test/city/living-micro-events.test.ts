@@ -227,7 +227,7 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
     });
   }
 
-  it('超时自动按默认分支结算；重启只收尾不补开；v28->v27 降级保留历史', () => {
+  it('超时自动按默认分支结算；重启只收尾不补开；v29->v28 降级保留历史', () => {
     const dir = makeTmpDir('micro-restart-');
     const dbPath = join(dir, 'city.sqlite');
     let now = DAY_TIME;
@@ -268,11 +268,11 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
     expect(mementoQuantity(restarted, a.id)).toBe(1);
     restarted.close();
 
-    // 开启开关验证：有 pending 时拒绝降级；无 pending 时可 v28 -> v27 降级并保留历史
+    // 开启开关验证：有 pending 时拒绝降级；无 pending 时可 v29 -> v28 降级并保留历史
     const c2 = createCity({ dbPath, now: () => now + 100 * MIN, params: { microEventsEnabled: true, weatherSeed: FIXED_SEED } });
     c2.startSync();
-    expect(CITY_SCHEMA_VERSION).toBe(28);
-    expect(c2.db.userVersion()).toBe(28);
+    expect(CITY_SCHEMA_VERSION).toBe(29);
+    expect(c2.db.userVersion()).toBe(29);
     // 长时间停机后租约会离场，先让 A 重新标记在城后再触发待选事件
     c2.db.run('UPDATE residents SET in_city = 1 WHERE resident_id = ?', a.id);
     c2.commit(() => noteMicroEvent(c2, a.id, findKeys(a.id, 1, true, 'after:')[0]!, 'table'));
@@ -282,7 +282,7 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
 
     // 存在 pending 时降级被拒
     expect(() =>
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27'], { encoding: 'utf8', stdio: 'pipe' }),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28'], { encoding: 'utf8', stdio: 'pipe' }),
     ).toThrow();
 
     // 到期重启自动结清 pending2
@@ -295,13 +295,13 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
     });
     c3.close();
 
-    // 无 pending 时允许 v28 -> v27 降级并保留历史，重升回 v28 无损恢复
-    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27'], { encoding: 'utf8' }));
-    expect(out).toMatchObject({ ok: true, from_version: 28, to_version: 27, micro_history_preserved: true });
+    // 无 pending 时允许 v29 -> v28 降级并保留历史，重升回 v29 无损恢复
+    const out = JSON.parse(execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28'], { encoding: 'utf8' }));
+    expect(out).toMatchObject({ ok: true, from_version: 29, to_version: 28, micro_history_preserved: true });
 
     const upgraded = createCity({ dbPath, now: () => lateAt + MIN, params: { microEventsEnabled: true } });
     upgraded.startSync();
-    expect(upgraded.db.userVersion()).toBe(28);
+    expect(upgraded.db.userVersion()).toBe(29);
     expect(microHistory(upgraded, a.id)).toHaveLength(2);
     expect(mementoQuantity(upgraded, a.id)).toBe(2);
     upgraded.close();

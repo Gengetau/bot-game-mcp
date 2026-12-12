@@ -13,6 +13,7 @@ import { performEscrow, performFinance } from './finance.js';
 import { performClaimTreat, performLeaveTreat } from './treats.js';
 import { writeChronicleNote } from './chronicle.js';
 import { chooseMicro } from './micro-events.js';
+import { joinRegionEvent } from './region-events.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
@@ -118,6 +119,7 @@ export const CITY_ACTIONS = [
   'leave_treat',
   'claim_treat',
   'file_report',
+  'region_join',
   'appeal_case',
   'propose_civic',
   'vote_civic',
@@ -935,6 +937,9 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'feedback':
       // 不挑地点、路上也能提；限流和合并在 recordFeedback 里（和动作上限分开算）
       return { ...recordFeedback(c, feedbackSubmitterOf(c, r, visit?.visit_id ?? null), { category: a.category, text: a.text }, visit ? 'bridge' : feedbackChannelOf(r), at) };
+    case 'region_join':
+      if (!c.regionEventsEffective) throw unknownAction(c, visit !== null);
+      return joinRegionEvent(c, r, a.event_id, a.goods);
     case 'file_report':
       // 律法举报（开关门控）：不挑地点、路上也能提，在同一事务内深拷贝目标证据快照
       if (!c.lawEffective) throw unknownAction(c, visit !== null);
@@ -1017,6 +1022,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;
     if (x === 'file_report' && !c.lawEffective) return false;
+    if (x === 'region_join' && !c.regionEventsEffective) return false;
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     return true;

@@ -16,6 +16,7 @@ import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js'
 import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { hasPendingMicro, microHistory } from './micro-events.js';
+import { regionHere, regionStationBoard } from './region-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
@@ -607,6 +608,7 @@ export function sceneView(
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
+    dropRegion?: boolean;
     dropNpcs?: boolean;
     dropBounties?: boolean;
     homeItemsCap?: number;
@@ -805,7 +807,9 @@ export function sceneView(
       : { notices: [], total: 0 };
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
-  const ambiance = c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined;
+  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin) : undefined;
+  const ambiance = localEvent?.body ?? (c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined);
+  const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at, viewer);
   const bounties = c.financeCreditEffective && !opts.dropBounties
@@ -826,6 +830,7 @@ export function sceneView(
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     ...(ambiance ? { ambiance } : {}),
+    ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
     ...(npcs.length ? { npcs } : {}),
@@ -1168,6 +1173,8 @@ export function selfView(
             ];
     // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
     if (residentActionRestriction(c, r)) allOptions = [];
+    if (inCity && !trip && r.place_id && r.origin !== 'human' && visit?.state !== 'returning' &&
+        regionHere(c, r.place_id, now, r.origin)?.act) actions.push('region_join');
     actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
     if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
@@ -1206,6 +1213,11 @@ export function selfView(
   const micro = microHistory(c, r.resident_id, 1)[0];
   let microWithBody = true;
   let showMicro = true;
+  const eventHere = herePlaceObj ? regionHere(c, herePlaceObj.id, now, r.origin) : undefined;
+  const hasRegionBoard = herePlaceObj?.type === 'station' && Boolean(regionStationBoard(c, herePlaceObj.area, now));
+  let regionWithAct = true;
+  let showRegion = true;
+  let showRegionBuffs = true;
   const outfit = wearingName(c, r, true);
   const loan = activeLoanView(c, r.resident_id, now);
 
@@ -1295,7 +1307,8 @@ export function selfView(
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
-      ...(buffs.length ? { buffs } : {}),
+      ...(buffs.length && showRegionBuffs ? { buffs } : {}),
+      ...(eventHere && showRegion ? { event_here: regionWithAct ? eventHere : { ...eventHere, act: undefined, price_yen: undefined } } : {}),
       ...(micro && showMicro ? { micro: microWithBody ? micro : { ...micro, body: undefined } } : {}),
       ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
@@ -1354,6 +1367,7 @@ export function selfView(
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
               dropChronicle: dropHereChronicle,
+              dropRegion: !showRegion,
               dropNpcs: dropHereNpcs,
               dropBounties: dropHereBounties,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
@@ -1526,8 +1540,14 @@ export function selfView(
       booksCap = 0;
     } else if (tracesCap > 0) {
       tracesCap--;
+    } else if ((eventHere || hasRegionBoard) && showRegionBuffs && buffs.length) {
+      showRegionBuffs = false;
+    } else if (eventHere?.act && regionWithAct) {
+      regionWithAct = false;
     } else if (micro && microWithBody) {
       microWithBody = false;
+    } else if ((eventHere || hasRegionBoard) && showRegion) {
+      showRegion = false;
     } else if (micro && showMicro) {
       showMicro = false;
     } else if (atNoticeBoard && noticesCap > 0) {
@@ -1596,18 +1616,37 @@ export function enforceSelfViewBudget(
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
+  if (out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+    const here = { ...out.here as Record<string, unknown> };
+    delete here.npcs;
+    out.here = here;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (out.event_here && typeof out.event_here === 'object') {
+    const event = { ...out.event_here as Record<string, unknown> };
+    delete event.act;
+    delete event.price_yen;
+    out.event_here = event;
+    if (bytes(out) <= maxBytes) return out;
+  }
   if (out.micro && typeof out.micro === 'object') {
     const micro = { ...(out.micro as Record<string, unknown>) };
     delete micro.body;
     out.micro = micro;
     if (bytes(out) <= maxBytes) return out;
-    delete out.micro;
+  }
+  if (out.event_here) {
+    delete out.event_here;
     if (bytes(out) <= maxBytes) return out;
   }
-  if (out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+  if (out.here && typeof out.here === 'object' && 'region_board' in out.here) {
     const here = { ...out.here as Record<string, unknown> };
-    delete here.npcs;
+    delete here.region_board;
     out.here = here;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (out.micro) {
+    delete out.micro;
     if (bytes(out) <= maxBytes) return out;
   }
   delete out.outfit;

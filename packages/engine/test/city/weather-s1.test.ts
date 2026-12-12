@@ -477,15 +477,16 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(28);
+    expect(CITY_SCHEMA_VERSION).toBe(29);
     c1.close();
 
     // 000000) 不允许跳级；先从 v26 逐个回退至 v14。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '13'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '12'], { stdio: 'pipe' })).toThrow();
     const checkV15 = new DatabaseSync(dbPath);
-    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 });
+    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 });
     checkV15.close();
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '26']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '25']);

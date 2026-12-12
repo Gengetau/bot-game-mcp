@@ -687,6 +687,41 @@ export function isRaining(c: CityService, a: string): boolean {
   return weatherOf(c, a)?.rain === true;
 }
 
+/** 已停雨多久；有真实切换记录时优先用它，自研天象才回推过去的自然时段。 */
+export function rainStoppedAgoMin(c: CityService, area: AreaId, at: number): number | null {
+  const seed = readWeatherSeed(c, false);
+  const natural = (ms: number) => evalNaturalAt(seed, c.params.timezone, area, ms).rain;
+  const qingkong = isQingkongMode(c);
+  const observed = weatherOf(c, area);
+  // 调用者持有自己的事务时刻，生产挂钟可能已走了几毫秒，不用 at === c.now() 判断当前观测。
+  const observedAtQuery = observed && observed.observed_at_ms <= at &&
+    (!qingkong || (floorHour(observed.observed_at_ms) === floorHour(at) && observed.fetched_at_ms <= at + 1000));
+  const wetNow = observedAtQuery ? observed.rain : qingkong && natural(at);
+  if (wetNow) return null;
+  const raw = c.db.getMeta('weather_last_rain_end:' + area);
+  const end = raw == null ? NaN : Number(raw);
+  const observedEnd = Number.isSafeInteger(end) && end >= 0 && end <= at ? end : null;
+  let latestEnd = observedEnd;
+  if (qingkong && !natural(at)) {
+    // 快照可能没覆盖停机期间的下一轮雨。向过去找最近一个自然停雨的小时，
+    // 只用比实际记录更新的边界；观测更近时不受自然预报覆盖。
+    let dryHour = floorHour(at);
+    for (let i = 0; i < 72 && (observedEnd === null || dryHour > observedEnd); i++, dryHour -= HOUR_MS) {
+      if (natural(dryHour - 1)) {
+        latestEnd = dryHour;
+        break;
+      }
+    }
+  }
+  return latestEnd === null ? null : Math.floor((at - latestEnd) / 60_000);
+}
+
+function recordRainEnd(c: CityService, area: AreaId, prev: Row | undefined, rain: boolean, at: number): void {
+  const key = 'weather_last_rain_end:' + area;
+  if (rain) c.db.run('DELETE FROM meta WHERE key = ?', key);
+  else if (Number(prev?.rain) === 1) c.db.setMeta(key, String(at));
+}
+
 export interface CityEvent {
   event_id: string;
   kind: string;
@@ -696,13 +731,15 @@ export interface CityEvent {
   body: string;
   starts_at_ms: number;
   ends_at_ms: number;
+  untrusted?: true;
 }
 
 /** 今天的公开事件（还没结束的排前面）。 */
 export function eventsToday(c: CityService, at: number = c.now()): CityEvent[] {
   return c.db
     .all<Row>('SELECT * FROM city_events WHERE business_date = ? ORDER BY starts_at, event_id', c.today(at))
-    .map((e) => ({ event_id: String(e.event_id), kind: String(e.def_id), area: String(e.area), place: (e.place_id as string | null) ?? null, title: String(e.title), body: String(e.body), starts_at_ms: Number(e.starts_at), ends_at_ms: Number(e.ends_at) }));
+    .map((e) => ({ event_id: String(e.event_id), kind: String(e.def_id),
+      ...(String(e.def_id).startsWith('region:') ? { untrusted: true as const } : {}), area: String(e.area), place: (e.place_id as string | null) ?? null, title: String(e.title), body: String(e.body), starts_at_ms: Number(e.starts_at), ends_at_ms: Number(e.ends_at) }));
 }
 
 function addEvent(c: CityService, def: string, a: AreaId, placeId: string | null, title: string, body: string, startsAt: number, endsAt: number): CityEvent | null {
@@ -795,6 +832,7 @@ export function applyWeather(c: CityService, readings: readonly WeatherReading[]
       next.status,
       JSON.stringify(next.hourly),
     );
+    if (got) recordRainEnd(c, a.id, prev, next.rain, at);
     events.push(...emitWeatherEvents(c, a, prev, next, at));
   }
   return events;
@@ -825,6 +863,7 @@ export function applyQingkongWeather(c: CityService, at: number): CityEvent[] {
       snap.status,
       JSON.stringify(snap.hourly),
     );
+    recordRainEnd(c, a.id, prev, snap.rain, at);
     events.push(...emitWeatherEvents(c, a, prev, { code: snap.code, rain: snap.rain, status: snap.status, ...(snap.breeze_level ? { breeze_level: snap.breeze_level } : {}) }, at));
   }
   c.db.setMeta('weather_last_attempt', String(at));

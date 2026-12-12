@@ -285,6 +285,7 @@ export const configSchema = z.object({
       buffs: z.boolean().default(false),
       /** L1 个人微事件与纪念小物开关（默认关，零发钞；上线时在配置里开启） */
       microEvents: z.boolean().default(false),
+      regionEvents: z.object({ enabled: z.boolean().default(false), maxConcurrent: z.number().int().min(1).max(10).default(2) }).default({ enabled: false, maxConcurrent: 2 }),
       capabilityRegistry: z
         .object({
           enabled: z.boolean().default(false),
@@ -426,6 +427,7 @@ export const configSchema = z.object({
       venue: { automaton: false },
       buffs: false,
       microEvents: false,
+      regionEvents: { enabled: false, maxConcurrent: 2 },
       capabilityRegistry: { enabled: false },
       activities: { enabled: false },
       housing: {
