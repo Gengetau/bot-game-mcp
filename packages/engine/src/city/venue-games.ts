@@ -15,6 +15,7 @@ import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { spendable } from './trips.js';
 import { openVisitOf, type VisitRow } from './visits.js';
+import { visitFundingOf } from './wallet-migration.js';
 
 export const BOARDGAME_CHAYA_ID = 'ryokogai:boardgame-chaya';
 export const AUCTION_HOUSE_RESIDENT = 'res:auction_house';
@@ -897,6 +898,9 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
 }
 
 function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown>, at: number, visit: VisitRow | null): Record<string, unknown> {
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    throw cityPrecondition('家用差事访问中禁止参与个人旧物竞拍出价。', 'house_errand_spending_forbidden');
+  }
   ensureDailyAuctions(c, at);
   const auctionId = str(a.auction_id);
   let auction: AuctionRow | undefined;
@@ -1280,6 +1284,9 @@ export function executeAuctionBidAt(
   at: number,
   visit: VisitRow | null,
 ): Record<string, unknown> {
+  if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
+    throw cityPrecondition('家用差事访问中禁止参与个人旧物竞拍出价。', 'house_errand_spending_forbidden');
+  }
   ensureDailyAuctionsAt(c, placeId, at);
   const auction = c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId);
   if (!auction) throw new CityError('NOT_FOUND', '没有这场旧物竞拍会。', 'no_such_auction');

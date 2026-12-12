@@ -365,6 +365,12 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** 室友金融资格总开关：默认关；打开后仍须满足单户钱包已迁移标记才允许该室友参与金融业务 */
+      finance: z
+        .object({
+          houseEnabled: z.boolean().default(false),
+        })
+        .default({ houseEnabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -432,6 +438,7 @@ export const configSchema = z.object({
       chronicle: { enabled: false },
       notices: { enabled: false },
       law: { enabled: false },
+      finance: { houseEnabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -526,7 +533,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
     env.BOTGAME_CITY_NOTICES !== undefined ||
-    env.BOTGAME_CITY_LAW !== undefined
+    env.BOTGAME_CITY_LAW !== undefined ||
+    env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
     if (env.BOTGAME_CITY !== undefined) raw.city.enabled = env.BOTGAME_CITY === '1' || env.BOTGAME_CITY === 'true';
@@ -654,6 +662,13 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.law = {
         ...(raw.city.law ?? {}),
         enabled: env.BOTGAME_CITY_LAW === '1' || env.BOTGAME_CITY_LAW === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
+      raw.city.finance = {
+        ...(raw.city.finance ?? {}),
+        houseEnabled:
+          env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' || env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true',
       };
     }
   }

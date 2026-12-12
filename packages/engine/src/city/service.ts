@@ -95,6 +95,8 @@ export interface CityOptions {
   invites?: { enabled?: boolean };
   /** 律法举报与证据快照开关（来自配置 city.law.enabled；须同时达到 schema v18 才生效，默认关） */
   law?: { enabled?: boolean };
+  /** 室友参与金融资格总开关（来自配置 city.finance.houseEnabled；须同时满足单户钱包已迁移标记才放行，默认关） */
+  finance?: { houseEnabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -225,6 +227,8 @@ export class CityService {
   readonly invitesEnabled: boolean;
   readonly lawEnabled: boolean;
   readonly lawSchemaReady: boolean;
+  readonly financeHouseEnabled: boolean;
+  readonly walletMigrationSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -300,6 +304,8 @@ export class CityService {
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
     /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
+    /** 钱包回迁阻断检查钩子（供金融存贷/悬赏等模块登记未结清义务检查；返回非空即阻止回迁，绝不抹除余额、债权或托管） */
+    checkWalletRollbackBlockers: [] as ((residentId: string, actorId: string) => { code: string; detail: string }[])[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -367,6 +373,7 @@ export class CityService {
     this.noticesEnabled = Boolean(opts.notices?.enabled ?? this.params.noticesEnabled);
     this.invitesEnabled = Boolean(opts.invites?.enabled ?? this.params.invitesEnabled);
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
+    this.financeHouseEnabled = Boolean(opts.finance?.houseEnabled ?? this.params.financeHouseEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -404,6 +411,11 @@ export class CityService {
     this.lawSchemaReady =
       this.db.userVersion() >= 18 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'law_cases'") === 1;
+    this.walletMigrationSchemaReady =
+      this.db.userVersion() >= 19 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
+      ) === 5;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
