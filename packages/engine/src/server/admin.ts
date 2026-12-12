@@ -23,6 +23,8 @@ import {
 } from '../city/index.js';
 import type { Runtime } from './runtime.js';
 
+import { moderateResident, moderateContent } from '../city/moderation.js';
+
 const ADMIN_DIR = new URL('../../admin/', import.meta.url);
 const FILES: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
@@ -146,6 +148,20 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
       res.json(overview());
     } catch (e) {
       fail(res, e);
+    }
+  });
+
+  app.post('/api/city/:kind/:id/:op', (req, res) => {
+    if (!guard(req, res)) return;
+    try {
+      if (!rt.city) throw new CityError('NOT_FOUND', '城市未开启。');
+      const { kind, id, op } = req.params;
+      if (kind === 'resident') moderateResident(rt.city, id, op, req.body?.muted_until, rid => auth.revokeResidentKey(rid));
+      else moderateContent(rt.city, kind, id, op);
+      res.json({ ok: true });
+    } catch (e) {
+      if (e instanceof CityError) res.status(CITY_HTTP_STATUS[e.code]).json(e.toJSON());
+      else fail(res, e);
     }
   });
 

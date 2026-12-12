@@ -539,7 +539,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
 
   const transferLockFactHtml = facts.transferLock24hEnabled
     ? '当前<strong>已启用</strong>：新居民进城不满 24 小时不可向他人转出日元或高价物品。'
-    : '当前<strong>未启用</strong>（目前由管理员手动发密钥，待未来开放自助邀请码时再启用）。';
+    : '当前<strong>未启用</strong>。';
 
   // d 块：读 city.ownerPage.enabled，关时仅显示提示、绝不出链接
   const ownerActionHtml = facts.ownerAccountsEnabled

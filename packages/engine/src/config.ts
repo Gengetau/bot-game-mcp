@@ -34,7 +34,7 @@ export const DEFAULT_INVITE_RESERVED_NAMES: readonly string[] = [
 
 const cityInvitesSchema = z
   .object({
-    /** 是否开放外来者邀请码自助换密钥（/city/join、/city/api/invite/redeem、管理员 MCP 工具与新居民 24 小时锁）。默认关 */
+    /** 是否开放外来者邀请码自助换密钥（/city/join、/city/api/invite/redeem、管理员 MCP 工具与流转日限额）。默认关 */
     enabled: z.boolean().default(false),
     /** 邀请码默认有效期（天），默认 14 */
     defaultDays: z.number().int().min(1).max(365).default(14),
@@ -333,7 +333,7 @@ export const configSchema = z.object({
             .default({ enabled: false }),
         })
         .default({ skyportPier: { enabled: false } }),
-      /** 外来者邀请码自助换密钥及新居民 24 小时锁开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
+      /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
       /** 对外门户页（GET /city/welcome 与 GET /city/api/portal）开关与配置；默认关，关时新路由 404 且既有页面逐字节不变 */
       publicPortal: z
