@@ -443,6 +443,8 @@ export function effectiveDocParams(c: {
   invitesEnabled?: boolean;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
+  transferGuardSameAccountEnabled?: boolean;
+  transferGuardSameAccountEffective?: boolean;
   lawEnabled?: boolean;
   lawEffective?: boolean;
 }): CityParams {
@@ -458,6 +460,10 @@ export function effectiveDocParams(c: {
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
+    transferGuardSameAccountEnabled:
+      c.transferGuardSameAccountEffective ??
+      c.transferGuardSameAccountEnabled ??
+      c.params.transferGuardSameAccountEnabled,
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
   };
 }
@@ -469,7 +475,13 @@ export function activeExternalActionDocs(params: CityParams, opts?: { includeDis
     if (!includeDisabled && d.enabled && !d.enabled(params)) return false;
     return true;
   }).map((d) => {
-    if (d.type === 'give' && (params.transferLock24hEnabled || params.invitesEnabled || params.ownerAccountsEnabled)) {
+    if (
+      d.type === 'give' &&
+      (params.transferLock24hEnabled ||
+        params.invitesEnabled ||
+        params.ownerAccountsEnabled ||
+        params.transferGuardSameAccountEnabled)
+    ) {
       return {
         ...d,
         summary: d.summary + transferRulesText(params),

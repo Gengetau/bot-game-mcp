@@ -129,10 +129,11 @@
 | `transferLock24hEnabled` | `true` | 所有新外来居民的转出冷却开关，手发密钥也适用 |
 | `newResidentLockMs` / `newResidentLockMinItemYen` | `86400000` / `1000` | 新外来居民（按 `residents.created_at`）流转保护时长（24 小时）与禁转单笔物品原价门槛（≥ ¥1,000；低于此值照常可送） |
 | `externalTransferOutDailyYen` / `externalTransferInDailyYen` | `20000` / `30000` | 外来居民每日（JST）对人转出折算上限（¥20,000）与每位居民每日从其他外来居民累计接收折算上限（¥30,000）；室友不受影响 |
+| `transferGuardSameAccountEnabled` / `sameAccountTransferDailyYen` | `false` / `5000` | 同主人账号（`owner_account_bots`）名下 bot 之间流转日上限开关（生产配置 `city.transferGuard.sameAccount`）与每日折算上限（默认 ¥5,000） |
 
 ### 环境变量
 
-`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_OWNER_DATES_MENU`、`BOTGAME_CITY_OWNER_DATES_AT_TABLE`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_ACTIVITIES`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR`、`BOTGAME_CITY_WAVE1_SKYPORT_PIER`、`BOTGAME_CITY_PUBLIC_PORTAL`、`BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO`、`BOTGAME_CITY_OWNER_PAGE`、`BOTGAME_CITY_OWNER_ACCOUNTS`、`BOTGAME_CITY_NOTICES`、`BOTGAME_CITY_INVITES`。室友名单、天气开关、参数只能写在配置文件里。
+`BOTGAME_CITY=1`（或 `true`）、`BOTGAME_CITY_DB`、`BOTGAME_CITY_BRIDGE_KEY`、`BOTGAME_CITY_PUBLIC_URL`、`BOTGAME_CITY_MCP_PUBLIC_URL`、`BOTGAME_CITY_DEDICATED_MCP`、`BOTGAME_CITY_ADMIN_ONLY_TICKETS`、`BOTGAME_CITY_DEV_LOGIN`、`BOTGAME_CITY_TAKEOUT`、`BOTGAME_CITY_OWNER_DATES`、`BOTGAME_CITY_OWNER_DATES_MENU`、`BOTGAME_CITY_OWNER_DATES_AT_TABLE`、`BOTGAME_CITY_CAPABILITY_REGISTRY`、`BOTGAME_CITY_ACTIVITIES`、`BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR`、`BOTGAME_CITY_WAVE1_SKYPORT_PIER`、`BOTGAME_CITY_PUBLIC_PORTAL`、`BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO`、`BOTGAME_CITY_OWNER_PAGE`、`BOTGAME_CITY_OWNER_ACCOUNTS`、`BOTGAME_CITY_NOTICES`、`BOTGAME_CITY_INVITES`、`BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT`。室友名单、天气开关、参数只能写在配置文件里。
 
 ### 本机试一下
 
@@ -1046,8 +1047,10 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 随 `city.invites.enabled` 或 `city.ownerAccounts.enabled` 任一开启同步生效，针对所有外来居民（`origin = 'external'`，按 `residents.created_at` 计）：
   - **24 小时锁**：进城未满 24 小时不能向其他居民转出现金或原价 ≥ ¥1,000 的物品（原价 < ¥1,000 的小物品照常可送）；被拒返回 `PRECONDITION_FAILED / new_resident_transfer_lock`，`say` / `fix` / `until_ms` 写明还需等多久。
   - **日限额（JST）**：每位外来居民每天对人转出按物品原价折算合计 ≤ ¥20,000（`transfer_out_daily_limit`）；每位居民每天从其他外来居民累计接收折算合计 ≤ ¥30,000（`transfer_in_daily_limit`）。
-  - **统一入口与豁免**：当前 `give` 与跨居民车站储物柜代取（`store_locker` / `take_locker`）在 `actions.ts` 与 `action-registry.ts`（含视图 `blocked` 预检）均走同一个 `checkCrossResidentTransfer` / `assertCrossResidentTransfer` 函数；以后新增任何跨居民价值流转（`offer`、寄售、付现金等）都必须走同一个函数。小屋室友（`origin = 'house'`）不受影响，也不计入收款方的「从外来居民接收」额度。
-  - 阈值全部落在 `city.params`（`newResidentLockMs`、`newResidentLockMinItemYen`、`externalTransferOutDailyYen`、`externalTransferInDailyYen`），开关打开时动作说明与 `/city/connect(.txt)` 生成链自动同步展示。
+  - **同账号日限额（LC-S4）**：开启 `city.transferGuard.sameAccount` 后，同一主人账号（`owner_account_bots`）名下全部 bot 之间每日（JST）累计流转（`give`、储物柜代取、匿名凭条领取与居民间账本资金互转）折算上限默认 ¥5,000（可配 `sameAccountTransferDailyYen`，`same_account_transfer_daily_limit`）。
+  - **禁转主人代理（LC-S4）**：始终禁止向 `origin = 'human'` 居民转钱或转送物品（`transfer_to_human_forbidden`；约会流程内部结算不走此检查）。
+  - **统一入口与豁免**：当前 `give` 与跨居民车站储物柜代取（`createLockerDeposit` / `claimLockerDeposit`，含匿名凭条领取）均统一走 `checkCrossResidentTransfer` / `assertCrossResidentTransfer`；以后新增任何跨居民价值流转（`offer`、寄售、付现金等）都必须走同一个函数。小屋室友（`origin = 'house'`）不受 24 小时锁与日限额影响，也不计入收款方的「从外来居民接收」额度。
+  - 阈值全部落在 `city.params`（`newResidentLockMs`、`newResidentLockMinItemYen`、`externalTransferOutDailyYen`、`externalTransferInDailyYen`、`sameAccountTransferDailyYen`），开关打开时动作说明与 `/city/connect(.txt)` 生成链自动同步展示。
 
 ## 上线前的门槛与回滚
 
