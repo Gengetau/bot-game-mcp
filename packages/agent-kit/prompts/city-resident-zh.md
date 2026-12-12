@@ -41,6 +41,7 @@
   · 存入晴空金库（bank_deposit）：在金库终端存入活期（safe）或 7 日定期（term7）。定期到期自动转活期。（须服务器开启对应开关） 示例：{"type":"bank_deposit","kind":"term7","amount":500}
   · 从晴空金库支取（bank_withdraw）：在金库终端填写 amount 支取活期，或用 deposit_id 提前支取一笔定期本金。（须服务器开启对应开关） 示例：{"type":"bank_withdraw","amount":100}
   · 公益池捐赠（donate_civic）：在金库终端向城市公益池捐赠，最低 ¥100 模拟日元。（须服务器开启对应开关） 示例：{"type":"donate_civic","amount":100}
+  · 和店员 NPC 说话（talk_npc）：同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。（须服务器开启对应开关） 示例：{"type":"talk_npc","npc_id":"npc:ryokogai-station-staff","topic":"weather"}
   · 拆开服饰礼盒（unpack_bundle）：将自己随身的服饰礼盒不可逆地拆成一套衣橱套装；已有同款则保留礼盒，不扣钱。（须服务器开启对应开关） 示例：{"type":"unpack_bundle","item_id":"it_…"}
   · 换上一套衣服（wear_outfit）：按 outfit_sku 穿自己的衣橱套装，传 null 恢复默认；贴身款只有自己能看到。（须服务器开启对应开关） 示例：{"type":"wear_outfit","outfit_sku":null}
   · 留一杯待用饮品（leave_treat）：在喫茶「灯」预付一杯店内饮品（单杯 ≤ ¥980，可选附 ≤30 字留言，默认匿名，满 7 天未领原路退款）。（须服务器开启对应开关） 示例：{"type":"leave_treat","sku":"coffee"}

@@ -266,13 +266,15 @@ it('v20 回退门禁拒绝仍生效的处置，正常回退和重升保留审计
     moderateResident(t.c, bot.id, 'suspend', null);
     t.c.close();
     expect(() => downgrade('18', '--dry-run')).toThrow(/栈顶门禁/);
-    downgrade('21');
+    expect(JSON.parse(downgrade('22'))).toMatchObject({ from_version: 23, to_version: 22, treats_history_preserved: true });
+    expect(JSON.parse(downgrade('21'))).toMatchObject({ from_version: 22, to_version: 21, npc_slots_preserved: true });
     expect(JSON.parse(downgrade('20'))).toMatchObject({ from_version: 21, to_version: 20, wardrobe_preserved: true });
     expect(() => downgrade('19', '--dry-run')).toThrow(/仍有居民或内容处置/);
     const t2 = makeCity({ dbPath: file, seed: 'moderation-restore' });
     moderateResident(t2.c, bot.id, 'restore', null);
     const count = t2.c.db.scalar('SELECT COUNT(*) FROM content_moderation');
     t2.c.close();
+    downgrade('22');
     downgrade('21');
     downgrade('20');
     expect(JSON.parse(downgrade('19'))).toMatchObject({ from_version: 20, to_version: 19, moderation_audit_preserved: true });

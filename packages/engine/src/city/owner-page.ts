@@ -544,6 +544,8 @@ export function recordExternalActionOutcome(
   // S2 隐私：涉及 intimate 服饰或丝绒私语的动作不写入主人动作日志（读时另有二次兜底拦截历史记录）
   if (isIntimateActionPayload(c, action, r.place_id)) return;
   const { type, summary } = summarizeExternalAction(action);
+  // NPC 的回复和被拒的输入都不收录到主人动作回顾，避免绕过私有事件边界。
+  if (type === 'talk_npc') return;
   // 衣橱动作和回执仅供居民本人，主人页只接收当前公开款式。
   if (type === 'unpack_bundle' || type === 'wear_outfit') return;
   if (outcome.ok) {
@@ -912,6 +914,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       if (seenReq.has(reqId)) continue;
       seenReq.add(reqId);
       const resp = parseJson<Record<string, unknown>>(String(row.response ?? '{}'), {});
+      if (typeof resp.npc_id === 'string' && typeof resp.line === 'string') continue;
       if (Object.hasOwn(resp, 'outfit')) continue;
       if (isIntimateReceiptResponse(c, resp)) continue;
       const status = typeof resp.status === 'string' ? resp.status : 'completed';

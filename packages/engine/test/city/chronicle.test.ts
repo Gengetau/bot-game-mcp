@@ -105,6 +105,7 @@ describe('晴空日报 / 周报', () => {
       const first = chronicleView(initial.c);
       initial.c.close();
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '22']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '21']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '20']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19']);

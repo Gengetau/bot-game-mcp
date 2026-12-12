@@ -555,7 +555,7 @@ function refundExpiredTreat(c: CityService, treatId: string, now: number): boole
   return true;
 }
 
-/** 安装待用饮品的到期退款作业与重启恢复钩子（只要库已到 v22 均安装，关开关后已留的杯仍照常到期退款）。 */
+/** 安装待用饮品的到期退款作业与重启恢复钩子（只要库已到 v23 均安装，关开关后已留的杯仍照常到期退款）。 */
 export function installTreats(c: CityService): void {
   if (!c.treatsSchemaReady) return;
   c.jobHandlers.set('treat_expire', (payload, _job, now) => {
