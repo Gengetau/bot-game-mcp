@@ -190,6 +190,7 @@ async function startCityHttpHarness(opts: {
   const mountOpts: CityHttpOptions = {
     bridgeKey: 'bridge-test-secret-0123456789abcdef',
     adminKeys: cfg.auth.adminKeys,
+    revokeIssued: id => auth.revokeResidentKey(id),
     dedicatedMcp: cfg.city.dedicatedMcp,
     mcpPublicUrl: cfg.city.mcpPublicUrl,
     publicPortal: opts.publicPortal,
@@ -272,7 +273,7 @@ describe('晴空都邀请码配置与开关（#915）', () => {
     expect(params.externalTransferInDailyYen).toBe(30_000);
   });
 
-  it('开关关闭时：新路由全部 404、管理员也看不到新 MCP 工具、give 无新限制、connect 页面保持原样', async () => {
+  it('邀请码关闭时隐藏自助入口，接入页仍说明新居民锁；显式关闭转出锁才可立即转出', async () => {
     const h = await startCityHttpHarness({ invitesEnabled: false });
 
     expect((await fetch(`${h.base}/city/join`)).status).toBe(404);
@@ -284,13 +285,13 @@ describe('晴空都邀请码配置与开关（#915）', () => {
     });
     expect(redeemRes.status).toBe(404);
 
-    // /city/connect 与 /city/connect.txt 不含 /city/join 也不含新居民流转保护说明
+    // /city/connect 与 /city/connect.txt 不含 /city/join ，仍说明新居民流转保护
     const connectHtml = await (await fetch(`${h.base}/city/connect`)).text();
     const connectTxt = await (await fetch(`${h.base}/city/connect.txt`)).text();
     expect(connectHtml).not.toContain('/city/join');
     expect(connectTxt).not.toContain('/city/join');
-    expect(connectHtml).not.toContain('新居民流转保护');
-    expect(connectTxt).not.toContain('新居民流转保护');
+    expect(connectHtml).toContain('新居民流转保护');
+    expect(connectTxt).toContain('新居民流转保护');
 
     // 即便是管理员密钥，开关关闭时也不暴露 3 个邀请码工具
     const adminClient = await connectMemoryMcp(h.deps, {
@@ -304,7 +305,7 @@ describe('晴空都邀请码配置与开关（#915）', () => {
     expect(tools).not.toContain('revoke_invites');
 
     // 新外来居民进城立刻给 ≥ ¥1,000 与 > ¥20,000 物品照常成功
-    const t = makeCity({ invites: { enabled: false } });
+    const t = makeCity({ invites: { enabled: false }, params: { transferLock24hEnabled: false } });
     const a = t.bot('新旅人甲');
     const b = t.bot('新旅人乙');
     addPlain(t.c, a.id, 'coffee_beans', 30, null, 'acquired'); // 30 × ¥900 = ¥27,000 > ¥20,000
@@ -934,7 +935,7 @@ describe('自助兑换页 /city/join、接口 /city/api/invite/redeem、鉴权�
 
 describe('新居民 24 小时锁与满 24 小时后日限额（V2-PLAN §4.5 ①②）', () => {
   it('统一检查函数边界精确：¥999 允许、¥1,000 被锁且带剩余等待时间（现金与实物统一走同一函数）', () => {
-    const t = makeCity({ invites: { enabled: true } });
+    const t = makeCity({ invites: { enabled: false } });
     const a = t.bot('新居民甲');
     const b = t.bot('新居民乙');
     const ra = t.c.mustResident(a.id);
@@ -1116,7 +1117,7 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
     expect(welcomeOnly.status).toBe(200);
     const welcomeOnlyHtml = await welcomeOnly.text();
     expect(welcomeOnlyHtml).toContain('请联系管理员领取接入凭证。');
-    expect(welcomeOnlyHtml).toContain('未启用');
+    expect(welcomeOnlyHtml).toContain('已启用');
     expect((await fetch(`${portalOnly.base}/city/api/portal`)).status).toBe(200);
     expect((await fetch(`${portalOnly.base}/city/join`)).status).toBe(404);
     expect(
@@ -1178,4 +1179,22 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
     expect(connectTxtBoth).toContain('/city/join');
     expect(connectTxtBoth).toContain('新居民流转保护');
   });
+});
+
+it('管理员封禁已发密钥居民时立即触发会话失效，恢复居民不会复活旧密钥', async () => {
+  const h = await startCityHttpHarness({ invitesEnabled: false });
+  const identity = { id: 'banTest', name: '旅人' };
+  const issued = h.auth.issueKey({ id: 'admin', name: '测试管理', admin: true }, identity);
+  const r = enterCity(h.c, cityPrincipal(h.c, identity)).resident;
+  const invalidated: string[] = [];
+  h.auth.onKeyInvalidated(id => invalidated.push(id));
+  const post = (op: string, key: string) => fetch(`${h.base}/city/api/admin/residents/${r.resident_id}/${op}`, {
+    method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: '{}',
+  });
+  expect((await post('ban', issued.key)).status).toBe(403);
+  expect(h.auth.identityFromKey(issued.key)?.id).toBe(identity.id);
+  expect((await post('ban', 'admin-test-key-0001')).status).toBe(200);
+  expect(invalidated).toEqual([identity.id]);
+  expect((await post('restore', 'admin-test-key-0001')).status).toBe(200);
+  expect(h.auth.identityFromKey(issued.key)).toBeNull();
 });

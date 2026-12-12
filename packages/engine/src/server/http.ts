@@ -461,6 +461,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
     ? mountCity(app, rt.city, log, {
         bridgeKey: config.city.bridgeKey,
         adminKeys: config.auth.adminKeys,
+        revokeIssued: (id) => auth.revokeResidentKey(id),
         ownerAuth: auth,
         ownerAccounts: {
           auth: rt.auth,
@@ -503,6 +504,18 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
     const srv = app.listen(config.port, config.host, () => resolve(srv));
     srv.on('error', reject);
   });
+  // 封禁须主动关闭空闲的 SSE 和长轮询，不等客户端再次发包。
+  const unsubscribeBan = auth.onKeyInvalidated((identityId, disconnectSessions) => {
+    if (!disconnectSessions) return;
+    for (const pool of [sessions, citySessions]) {
+      for (const [sid, session] of pool) {
+        if (session.key && session.ctx.identity?.id === identityId) {
+          pool.delete(sid);
+          void session.server.close().catch(() => undefined);
+        }
+      }
+    }
+  });
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
   const hostForUrl = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
@@ -513,6 +526,7 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
     sessions: () => sessions.size + citySessions.size,
     async close() {
       closing = true;
+      unsubscribeBan();
       clearInterval(sweeper);
       closeWeb();
       closeCity();

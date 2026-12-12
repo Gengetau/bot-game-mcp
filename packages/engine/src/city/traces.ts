@@ -28,6 +28,13 @@ export const PRUNE_KEEP_PER_PLACE = 50;
 // Vitality design §5.2: keep S2 trace and reply rows for a dedicated 14-day window.
 const S2_TRACE_RETENTION_MS = 14 * 86_400_000;
 
+// 下架恢复从恢复时刻重算展示与清理期限，原始发布时间仍用于署时。
+function traceVisibleSince(c: CityService): string {
+  return c.moderationSchemaReady
+    ? "COALESCE((SELECT at_ms FROM content_moderation WHERE kind = 'trace' AND target_id = place_traces.trace_id AND operation = 'restore' ORDER BY seq DESC LIMIT 1), created_at_ms)"
+    : 'created_at_ms';
+}
+
 export interface TraceSpotSpec {
   placeId: string;
   label: string;
@@ -211,7 +218,7 @@ export function preflightLeaveTrace(
       const replyTo = input.reply_to.trim();
       const cut = at - c.params.eventRetentionMs;
       const replyTarget = c.db.get<Row>(
-        'SELECT 1 AS x FROM place_traces WHERE trace_id = ? AND place_id = ? AND created_at_ms > ?',
+        `SELECT 1 AS x FROM place_traces WHERE length(body) > 0 AND trace_id = ? AND place_id = ? AND ${traceVisibleSince(c)} > ?`,
         replyTo,
         r.place_id,
         cut,
@@ -307,7 +314,7 @@ export function doLeaveTrace(
     replyTo = a.reply_to.trim();
     const cut = at - c.params.eventRetentionMs;
     replyTarget = c.db.get<Row>(
-      'SELECT * FROM place_traces WHERE trace_id = ? AND place_id = ? AND created_at_ms > ?',
+      `SELECT * FROM place_traces WHERE length(body) > 0 AND trace_id = ? AND place_id = ? AND ${traceVisibleSince(c)} > ?`,
       replyTo,
       r.place_id,
       cut,
@@ -480,8 +487,8 @@ export function projectPlaceTraces(
   const rows = c.db.all<Row>(
     `SELECT trace_id, author_name, author_origin, body, reply_to, created_at_ms
      FROM place_traces
-     WHERE place_id = ? AND created_at_ms > ?
-     ORDER BY created_at_ms DESC, rowid DESC
+     WHERE length(body) > 0 AND place_id = ? AND ${traceVisibleSince(c)} > ?
+     ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
      LIMIT ?`,
     placeId,
     cut,
@@ -520,8 +527,8 @@ export function wakeTracesSummary(c: CityService, placeId: string, at: number): 
   const rows = c.db.all<Row>(
     `SELECT trace_id, author_name, author_origin, body, created_at_ms
      FROM place_traces
-     WHERE place_id = ? AND created_at_ms > ?
-     ORDER BY created_at_ms DESC, rowid DESC
+     WHERE length(body) > 0 AND place_id = ? AND ${traceVisibleSince(c)} > ?
+     ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
      LIMIT 2`,
     placeId,
     cut,
@@ -569,7 +576,7 @@ export function readTraceReplies(
     `SELECT reply_seq, target_actor_id, trace_id, reply_trace_id, place_id, place_name,
             reply_author_name, reply_origin, excerpt, created_at_ms
      FROM house_trace_replies
-     WHERE reply_seq > ?
+     WHERE reply_seq > ? AND NOT EXISTS (SELECT 1 FROM place_traces t WHERE length(t.body) = 0 AND t.trace_id IN (house_trace_replies.trace_id, house_trace_replies.reply_trace_id))
      ORDER BY reply_seq ASC
      LIMIT ?`,
     afterSeq,
@@ -631,8 +638,8 @@ export function cityPulseView(c: CityService): CityPulseResponse {
         .all<Row>(
           `SELECT trace_id, place_id, author_name, author_origin, body, created_at_ms
            FROM place_traces
-           WHERE created_at_ms > ?
-           ORDER BY created_at_ms DESC, rowid DESC
+           WHERE length(body) > 0 AND ${traceVisibleSince(c)} > ?
+           ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
            LIMIT 20`,
           at - 24 * 3600_000,
         )
@@ -663,7 +670,7 @@ export function cityPulseView(c: CityService): CityPulseResponse {
         .all<Row>(
           `SELECT author_name, MAX(created_at_ms) AS latest_at
            FROM place_traces
-           WHERE author_origin = 'external' AND created_at_ms > ?
+           WHERE length(body) > 0 AND author_origin = 'external' AND created_at_ms > ?
            GROUP BY author_name
            ORDER BY latest_at DESC
            LIMIT 6`,
@@ -694,16 +701,16 @@ export function cityPulseView(c: CityService): CityPulseResponse {
 export function pruneTraces(c: CityService, now: number): void {
   // Recovery can run before overdue prune jobs. Use the same row age window.
   const traceCut = now - S2_TRACE_RETENTION_MS;
-  c.db.run('DELETE FROM place_traces WHERE created_at_ms <= ?', traceCut);
+  c.db.run(`DELETE FROM place_traces WHERE length(body) > 0 AND ${traceVisibleSince(c)} <= ?`, traceCut);
   const allSpots = placesWithCapability('trace_spot', { includeHousing: true, includeSkyportPier: true });
   for (const spot of allSpots) {
     c.db.run(
       `DELETE FROM place_traces
-       WHERE place_id = ?
+       WHERE length(body) > 0 AND place_id = ?
          AND trace_id NOT IN (
            SELECT trace_id FROM place_traces
-           WHERE place_id = ?
-           ORDER BY created_at_ms DESC, rowid DESC
+           WHERE length(body) > 0 AND place_id = ?
+           ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
            LIMIT ?
          )`,
       spot.place.id,

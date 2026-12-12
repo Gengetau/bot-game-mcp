@@ -68,7 +68,7 @@ export class Authenticator {
   /** 运行时发放的密钥（配置文件里的 agents 之外） */
   private readonly issued: IssuedKey[] = [];
   private readonly issuedFile: string | null;
-  private readonly keyInvalidatedListeners = new Set<(identityId: string) => void>();
+  private readonly keyInvalidatedListeners = new Set<(identityId: string, disconnectSessions: boolean) => void>();
 
   constructor(
     readonly auth: ResolvedAuth,
@@ -187,19 +187,19 @@ export class Authenticator {
 
   /**
    * 订阅密钥作废/轮换事件（如主人页会话与只读令牌联动失效）。
-   * 仅传递 identityId，绝不向监听方泄露明文密钥。
+   * 封禁时同时通知传输层主动断开连接。
    */
-  onKeyInvalidated(fn: (identityId: string) => void): () => void {
+  onKeyInvalidated(fn: (identityId: string, disconnectSessions: boolean) => void): () => void {
     this.keyInvalidatedListeners.add(fn);
     return () => {
       this.keyInvalidatedListeners.delete(fn);
     };
   }
 
-  private emitKeyInvalidated(identityId: string): void {
+  private emitKeyInvalidated(identityId: string, disconnectSessions = false): void {
     for (const fn of this.keyInvalidatedListeners) {
       try {
-        fn(identityId);
+        fn(identityId, disconnectSessions);
       } catch {
         /* 监听回调出错不阻断密钥管理本身 */
       }
@@ -350,8 +350,17 @@ export class Authenticator {
     return { entry: rest, key, rotated: Boolean(old) };
   }
 
+  /** 城市封禁只联动作废运行时发放的密钥，配置居民仍由城市状态拦截。 */
+  revokeResidentKey(id: string): void {
+    if (this.issued.some(entry => entry.id === id)) {
+      this.revokeKey({ id: 'city-admin', name: '城市管理', admin: true }, id, true);
+    } else if (this.hasKeyFor(id)) {
+      this.emitKeyInvalidated(id, true);
+    }
+  }
+
   /** 作废一把运行时发放的密钥。返回 false 表示没有这把密钥。 */
-  revokeKey(actor: Identity, id: string): boolean {
+  revokeKey(actor: Identity, id: string, disconnectSessions = false): boolean {
     this.requireAdmin(actor);
     const idx = this.issued.findIndex((a) => a.id === String(id ?? '').trim());
     if (idx < 0) {
@@ -361,8 +370,14 @@ export class Authenticator {
       return false;
     }
     const [gone] = this.issued.splice(idx, 1);
-    this.saveIssued();
-    this.emitKeyInvalidated(gone!.id);
+    try {
+      this.saveIssued();
+    } catch (e) {
+      // 保留内存与磁盘的一致性，以便修复写盘问题后重试撤销。
+      this.issued.splice(idx, 0, gone!);
+      throw e;
+    }
+    this.emitKeyInvalidated(gone!.id, disconnectSessions);
     this.log(`[auth] ${actor.name}(${actor.id}) 作废了 ${gone!.name}(${gone!.id}) 的密钥`);
     return true;
   }
