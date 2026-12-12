@@ -119,7 +119,7 @@ function setAreaRain(t: CityTest, rain: boolean, at: number = t.clock.t): void {
 
 describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
   it('city.activities.enabled 默认为 false，且必须与 capabilityRegistry 同开才生效', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(25);
+    expect(CITY_SCHEMA_VERSION).toBe(26);
     expect(CITY_JOB_PRIORITY.activity_finish).toBe(1);
     expect(resolveCityParams({}).activitiesEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.activities.enabled).toBe(false);

@@ -21,7 +21,16 @@ import {
 import { npcIssue, npcPresenceAt, parseNpcInput, talkNpc, type NpcInput } from './npcs.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
-import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
+import {
+  checkEscrow,
+  checkFinance,
+  performEscrow,
+  performFinance,
+  type EscrowAction,
+  type EscrowInput,
+  type FinanceAction,
+  type FinanceInput,
+} from './finance.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -277,6 +286,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'unpack_bundle',
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
+  'bank_borrow', 'bank_repay',
+  'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
   'file_report',
   'appeal_case',
   'propose_civic',
@@ -332,6 +343,17 @@ function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
+    if (
+      !c.financeCreditEffective &&
+      (x === 'bank_borrow' ||
+        x === 'bank_repay' ||
+        x === 'escrow_post' ||
+        x === 'escrow_claim' ||
+        x === 'escrow_confirm' ||
+        x === 'escrow_cancel')
+    ) {
+      return false;
+    }
     if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (
@@ -2263,15 +2285,25 @@ const feedbackDef: ActionDef<FeedbackActionInput> = {
 };
 
 function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
+  const isLoan = type === 'bank_borrow' || type === 'bank_repay';
   return {
     type,
     audience: 'both',
-    enabled: (c) => c.financeEffective,
+    enabled: (c) => (isLoan ? c.financeCreditEffective : c.financeEffective),
     doc: docFor(type, { summary: '在晴空金库终端办理。', example: { type } }),
-    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id }) },
+    input: { parse: (raw) => ({ kind: raw.kind, amount: raw.amount, deposit_id: raw.deposit_id, loan_id: raw.loan_id }) },
     preflight(c, who, input) {
-      const problem = checkFinance(c.city, who, type, input, c.visit?.visit_id ?? null);
-      return problem ? [blocker(problem.reason, problem.say, { code: problem.code })] : [];
+      const problem = checkFinance(c.city, who, type, input, c.visit?.visit_id ?? null, c.at);
+      return problem
+        ? [
+            blocker(problem.reason, problem.say, {
+              code: problem.code,
+              ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+              ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+              ...(problem.data ? { data: problem.data } : {}),
+            }),
+          ]
+        : [];
     },
     execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
   };
@@ -2294,6 +2326,42 @@ const talkNpcDef: ActionDef<NpcInput> = {
   },
   execute: (c, r, input) => talkNpc(c.city, r, input, c.at),
 };
+
+function escrowDef(type: EscrowAction): ActionDef<EscrowInput> {
+  return {
+    type,
+    audience: 'both',
+    enabled: (c) => c.financeCreditEffective,
+    doc: docFor(type, { summary: '办理生活悬赏托管。', example: { type } }),
+    input: {
+      parse: (raw) => ({
+        title: raw.title,
+        reward_yen: raw.reward_yen,
+        reward: raw.reward,
+        place_id: raw.place_id,
+        ttl_hours: raw.ttl_hours,
+        expires_at: raw.expires_at,
+        expires_at_ms: raw.expires_at_ms,
+        bounty_id: raw.bounty_id,
+        id: raw.id,
+      }),
+    },
+    preflight(c, who, input) {
+      const problem = checkEscrow(c.city, who, type, input, c.visit?.visit_id ?? null, c.at);
+      return problem
+        ? [
+            blocker(problem.reason, problem.say, {
+              code: problem.code,
+              ...(problem.until_ms !== undefined ? { until_ms: problem.until_ms } : {}),
+              ...(problem.fix !== undefined ? { fix: problem.fix } : {}),
+              ...(problem.data ? { data: problem.data } : {}),
+            }),
+          ]
+        : [];
+    },
+    execute: (c, who, input) => performEscrow(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
+  };
+}
 
 const unpackBundleDef: ActionDef<{ itemId: string }> = {
   type: 'unpack_bundle',
@@ -3600,6 +3668,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   unpackBundleDef,
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
+  financeDef('bank_borrow'), financeDef('bank_repay'),
+  escrowDef('escrow_post'), escrowDef('escrow_claim'), escrowDef('escrow_confirm'), escrowDef('escrow_cancel'),
   fileReportDef,
   appealCaseDef,
   proposeCivicDef,

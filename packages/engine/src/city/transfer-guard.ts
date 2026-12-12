@@ -2,7 +2,7 @@
  * 晴空都 V2（§4.5 ①②）与 LC-S4：跨居民价值流转防刷统一检查（新居民 24 小时锁 + 禁转主人代理 + 同账号日限额 + JST 日限额）。
  *
  * 架构约束（必须遵守）：
- *  - 当前城内跨居民价值流转包括当面赠送（give）与车站储物柜指定/凭条代取（store_locker / take_locker / claimLockerDeposit）；
+ *  - 当前城内跨居民价值流转包括当面赠送（give）、车站储物柜指定/凭条代取（store_locker / take_locker / claimLockerDeposit）与生活悬赏托管（escrow_post / escrow_confirm）；
  *  - 后续任何新增的跨居民流转动作（如 V2.5 的当面交易 offer / accept_offer、寄售成交 take_shelf、对人付现金等）
  *    都必须统一调用本模块的 checkCrossResidentTransfer / assertCrossResidentTransfer，不得另写分支或绕过。
  *  - 禁止向主人代理居民（origin === 'human'）转钱或物始终生效（约会流程内部结算不走本检查）。
@@ -31,6 +31,8 @@ export interface CrossResidentTransferCheckInput {
   cashYen?: number;
   /** 领取指定储物柜代取单时排除该笔 active deposit，避免与自身重复计入今日额度 */
   excludeDepositId?: string;
+  /** 确认悬赏结算时排除该笔已入池的悬赏，避免与自身重复计入今日转出与同账号额度 */
+  excludeBountyId?: number;
   at: number;
 }
 
@@ -152,12 +154,13 @@ export function estimateLockerDepositOriginalValue(
   return itemUnitOriginalPriceYen(c, deposit.type, deposit.item_id) * Math.max(0, deposit.quantity);
 }
 
-/** 统计某位外来居民在当天（JST）对其他居民已转出/在途代取的物品原价合计。 */
+/** 统计某位外来居民在当天（JST）对其他居民已转出/在途代取的物品与悬赏赏金合计。 */
 export function dailyExternalOutgoingYen(
   c: CityService,
   senderId: string,
   at: number,
   excludeDepositId?: string,
+  excludeBountyId?: number,
 ): number {
   const { dayStartMs, dayEndMs } = jstDayBounds(c.params.timezone, at);
   let total = 0;
@@ -205,15 +208,37 @@ export function dailyExternalOutgoingYen(
     total += itemUnitOriginalPriceYen(c, String(d.type), String(d.item_id)) * Number(d.quantity);
   }
 
+  // 4) 当日发起且仍在托管中的悬赏 + 当日完成结算的悬赏（已取消/已过期退回的不占额度）
+  if (c.financeCreditSchemaReady) {
+    const bounties = c.db.all<{ id: number; reward_yen: number } & Row>(
+      `SELECT id, reward_yen FROM escrow_bounties
+       WHERE poster = ?
+         AND (
+           (status IN ('open', 'claimed', 'delivered') AND created_at >= ? AND created_at < ?)
+           OR (status = 'done' AND resolved_at >= ? AND resolved_at < ?)
+         )`,
+      senderId,
+      dayStartMs,
+      dayEndMs,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const b of bounties) {
+      if (excludeBountyId !== undefined && Number(b.id) === excludeBountyId) continue;
+      total += Number(b.reward_yen);
+    }
+  }
+
   return total;
 }
 
-/** 统计某位居民在当天（JST）从其他外来居民累计收到/待领的物品原价合计。 */
+/** 统计某位居民在当天（JST）从其他外来居民累计收到/待领的物品与悬赏赏金合计。 */
 export function dailyExternalIncomingYen(
   c: CityService,
   recipientId: string,
   at: number,
   excludeDepositId?: string,
+  excludeBountyId?: number,
 ): number {
   const { dayStartMs, dayEndMs } = jstDayBounds(c.params.timezone, at);
   let total = 0;
@@ -254,6 +279,26 @@ export function dailyExternalIncomingYen(
     total += itemUnitOriginalPriceYen(c, String(d.type), String(d.item_id)) * Number(d.quantity);
   }
 
+  // 3) 当日从外来发布者确认收款的悬赏赏金
+  if (c.financeCreditSchemaReady) {
+    const receivedBounties = c.db.all<{ id: number; reward_yen: number } & Row>(
+      `SELECT b.id, b.reward_yen
+       FROM escrow_bounties b
+       JOIN residents poster ON poster.resident_id = b.poster
+       WHERE b.claimer = ? AND b.poster <> ? AND b.status = 'done'
+         AND poster.origin = 'external'
+         AND b.resolved_at >= ? AND b.resolved_at < ?`,
+      recipientId,
+      recipientId,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const b of receivedBounties) {
+      if (excludeBountyId !== undefined && Number(b.id) === excludeBountyId) continue;
+      total += Number(b.reward_yen);
+    }
+  }
+
   return total;
 }
 
@@ -291,13 +336,15 @@ function residentIdsOfOwnerAccount(c: CityService, accountId: string): string[] 
  *  1. 当面赠送（item_events.fate = 'given'）；
  *  2. 储物柜代取 / 匿名凭条已领取（item_events.fate = 'retrieved'）；
  *  3. 当日指定给同账号另一 bot 且尚未领取的活跃代取单（locker_deposits，排除 excludeDepositId 避免领取时重复计入）；
- *  4. 同账号两只 bot 钱包间的账本资金流转（直接转账 / 寄售互买等通过 ledger() 发生的同事务跨钱包划转）。
+ *  4. 同账号两只 bot 钱包间的账本资金流转（直接转账 / 寄售互买等通过 ledger() 发生的同事务跨钱包划转）；
+ *  5. 当日同账号两只 bot 间已结算（done）与已领未结（claimed/delivered）的生活悬赏托管赏金（排除 excludeBountyId 避免确认时重复计入）。
  */
 export function dailySameAccountTransferYen(
   c: CityService,
   accountId: string,
   at: number,
   excludeDepositId?: string,
+  excludeBountyId?: number,
 ): number {
   const ids = residentIdsOfOwnerAccount(c, accountId);
   if (ids.length < 2) return 0;
@@ -378,6 +425,30 @@ export function dailySameAccountTransferYen(
     total += Math.min(Number(row.out_yen), Number(row.in_yen));
   }
 
+  // 5) 当日同账号两只 bot 间的两段式生活悬赏托管（经 sys:escrow 中转，单笔分录只含 1 位居民，需单独补计防绕过同账号上限）
+  if (c.financeCreditSchemaReady) {
+    const bountyRows = c.db.all<{ id: number; reward_yen: number } & Row>(
+      `SELECT id, reward_yen FROM escrow_bounties
+       WHERE poster IN (${ph})
+         AND claimer IN (${ph})
+         AND claimer <> poster
+         AND (
+           (status = 'done' AND resolved_at >= ? AND resolved_at < ?)
+           OR (status IN ('claimed', 'delivered') AND COALESCE(claimed_at, created_at) >= ? AND COALESCE(claimed_at, created_at) < ?)
+         )`,
+      ...ids,
+      ...ids,
+      dayStartMs,
+      dayEndMs,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const b of bountyRows) {
+      if (excludeBountyId !== undefined && Number(b.id) === excludeBountyId) continue;
+      total += Number(b.reward_yen);
+    }
+  }
+
   return total;
 }
 
@@ -454,7 +525,7 @@ export function checkCrossResidentTransfer(
       const toAccountId = ownerAccountIdOfResident(c, input.to.resident_id);
       if (toAccountId && fromAccountId === toAccountId) {
         const maxSameAcctYen = c.params.sameAccountTransferDailyYen;
-        const usedSameAcctYen = dailySameAccountTransferYen(c, fromAccountId, at, input.excludeDepositId);
+        const usedSameAcctYen = dailySameAccountTransferYen(c, fromAccountId, at, input.excludeDepositId, input.excludeBountyId);
         if (usedSameAcctYen + valueYen > maxSameAcctYen) {
           const remainingYen = Math.max(0, maxSameAcctYen - usedSameAcctYen);
           return {
@@ -481,7 +552,7 @@ export function checkCrossResidentTransfer(
 
   // ②-a 外来居民每日（JST）对人转出折算上限（默认 ¥20,000）
   const maxOutYen = c.params.externalTransferOutDailyYen;
-  const usedOutYen = dailyExternalOutgoingYen(c, input.from.resident_id, at, input.excludeDepositId);
+  const usedOutYen = dailyExternalOutgoingYen(c, input.from.resident_id, at, input.excludeDepositId, input.excludeBountyId);
   if (usedOutYen + valueYen > maxOutYen) {
     const remainingYen = Math.max(0, maxOutYen - usedOutYen);
     return {
@@ -504,7 +575,7 @@ export function checkCrossResidentTransfer(
   // ②-b 每位居民每日（JST）从其他外来居民累计接收折算上限（默认 ¥30,000；室友不受影响）
   if (input.to && input.to.origin !== 'house') {
     const maxInYen = c.params.externalTransferInDailyYen;
-    const usedInYen = dailyExternalIncomingYen(c, input.to.resident_id, at, input.excludeDepositId);
+    const usedInYen = dailyExternalIncomingYen(c, input.to.resident_id, at, input.excludeDepositId, input.excludeBountyId);
     if (usedInYen + valueYen > maxInYen) {
       const remainingYen = Math.max(0, maxInYen - usedInYen);
       return {
