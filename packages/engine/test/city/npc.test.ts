@@ -49,7 +49,7 @@ describe('棱光坊固定台词 NPC', () => {
   });
 
   it('同场与话题白名单、个人日限、白名单记忆与生活日私有素材', () => {
-    const t = makeCity({ at: noon, params: { npcEnabled: true, capabilityRegistryEnabled: true, npcDailyLimit: 3 } });
+    const t = makeCity({ at: noon, ownerPage: { enabled: true }, params: { npcEnabled: true, capabilityRegistryEnabled: true, npcDailyLimit: 3 } });
     const a = t.bot('会来问路', { entry: station });
     const b = t.bot('另一车站', { entry: 'kumominato:station' });
     const act = { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'greet' };
@@ -68,6 +68,7 @@ describe('棱光坊固定台词 NPC', () => {
     expect(JSON.stringify(publicCityView(t.c))).not.toContain('npc:ryokogai-station-staff');
     expect(t.c.db.scalar("SELECT COUNT(*) FROM residents WHERE resident_id LIKE 'npc:%'")).toBe(0);
     expect(t.c.db.scalar("SELECT COUNT(*) FROM accounts WHERE account_id LIKE 'npc:%'")).toBe(0);
+    expect(t.c.db.scalar("SELECT COUNT(*) FROM owner_action_log WHERE action_type = 'talk_npc'")).toBe(0);
     const previous = npcMomentsFor(t.c, a.id, '2026-12-12');
     expect(previous).toHaveLength(3);
     expect(npcMomentsFor(t.c, b.id, '2026-12-12')).toEqual([]);
