@@ -516,6 +516,8 @@ export function recordExternalActionOutcome(
   const r = c.resident(residentId);
   if (!r || r.origin !== 'external') return;
   const { type, summary } = summarizeExternalAction(action);
+  // NPC 的回复和被拒的输入都不收录到主人动作回顾，避免绕过私有事件边界。
+  if (type === 'talk_npc') return;
   if (outcome.ok) {
     const detail = outcome.detail ?? {};
     c.db.run(
@@ -818,6 +820,7 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
       if (seenReq.has(reqId)) continue;
       seenReq.add(reqId);
       const resp = parseJson<Record<string, unknown>>(String(row.response ?? '{}'), {});
+      if (typeof resp.npc_id === 'string' && typeof resp.line === 'string') continue;
       const status = typeof resp.status === 'string' ? resp.status : 'completed';
       const inferredType =
         resp.trip
