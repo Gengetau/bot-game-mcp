@@ -43,6 +43,8 @@ export const BANK_VAULT = 'sys:bank_vault';
 export const CIVIC_ESCROW = 'sys:escrow';
 export const CIVIC_FUND = 'sys:civic_fund';
 const FINANCE_ACCOUNTS = [BANK_VAULT, CIVIC_ESCROW, CIVIC_FUND] as const;
+/** 喫茶「灯」待用饮品托管账户：留杯入账为正，领杯结给 sys:shops 或满 7 天原路退回留杯人 */
+export const TREATS = 'sys:treats';
 
 export const SYSTEM_ACCOUNTS = [
   MINT,
@@ -55,6 +57,7 @@ export const SYSTEM_ACCOUNTS = [
   BRIDGE_WALLET_MIGRATION,
   HOUSE_ALLOWANCE,
   ...FINANCE_ACCOUNTS,
+  TREATS,
 ] as const;
 
 export const VISIT_HOUSE_ACCOUNT_PREFIX = 'visit-house:';
@@ -68,6 +71,7 @@ export function ensureSystemAccounts(c: CityService): void {
   for (const id of SYSTEM_ACCOUNTS) {
     if (!c.financeSchemaReady && (id === BANK_VAULT || id === CIVIC_ESCROW || id === CIVIC_FUND)) continue;
     if (!c.walletMigrationSchemaReady && (id === BRIDGE_WALLET_MIGRATION || id === HOUSE_ALLOWANCE)) continue;
+    if (!c.treatsSchemaReady && id === TREATS) continue;
     c.db.run("INSERT OR IGNORE INTO accounts(account_id, resident_id, kind, balance) VALUES (?, NULL, 'system', 0)", id);
   }
 }

@@ -86,6 +86,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         wardrobe: config.city.wardrobe,
         chronicle: config.city.chronicle,
         finance: config.city.finance,
+        treats: config.city.treats,
         notices: config.city.notices,
         invites: { enabled: config.city.invites.enabled },
         transferGuard: config.city.transferGuard,

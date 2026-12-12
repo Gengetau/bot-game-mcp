@@ -10,6 +10,7 @@ import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './
 import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performEscrow, performFinance } from './finance.js';
+import { performClaimTreat, performLeaveTreat } from './treats.js';
 import { writeChronicleNote } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -112,6 +113,8 @@ export const CITY_ACTIONS = [
   'bank_deposit', 'bank_withdraw', 'donate_civic',
   'bank_borrow', 'bank_repay',
   'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel',
+  'leave_treat',
+  'claim_treat',
   'file_report',
   'appeal_case',
   'propose_civic',
@@ -915,6 +918,12 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
         at,
         visit?.visit_id ?? null,
       );
+    case 'leave_treat':
+      if (!c.treatsEffective) throw unknownAction(c, visit !== null);
+      return performLeaveTreat(c, r, { sku: a.sku, note: a.note, signed: a.signed }, at, visit?.visit_id ?? null);
+    case 'claim_treat':
+      if (!c.treatsEffective) throw unknownAction(c, visit !== null);
+      return performClaimTreat(c, r, at, visit?.visit_id ?? null);
     case 'chronicle_note':
       if (!c.chronicleEffective) throw unknownAction(c, visit !== null);
       return writeChronicleNote(c, r.resident_id, a.text, at);
@@ -997,6 +1006,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     ) {
       return false;
     }
+    if (!c.treatsEffective && (x === 'leave_treat' || x === 'claim_treat')) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
     if (house ? x === 'update_profile' : x === 'go_home') return false;
     if (x === 'leave_trace' && !c.params.tracesEnabled) return false;

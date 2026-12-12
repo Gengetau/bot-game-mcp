@@ -10,12 +10,14 @@
  *  6. 被锁住的钱 = pending 订单合计 + 未结算到店点菜（at_table）已点餐费合计（所有居民）。
  *  7. 外卖订单：每笔 takeout_orders 都有对应的扣款分录（bridge:ai-house → sys:shops）和 orders 行，failed 订单有对应冲账分录。
  *  8. 主人邀约：sys:owner_topup 余额等于补额总额之负；settled 订位有双人套餐费结账分录，owner_gift_orders 有礼物扣款分录。
+ *  9. 待用饮品：sys:treats 托管余额等于未领取且未退款待用饮品金额之和，且未决记录均有到期退款作业。
  * 另外列出要人处理的事（不算错误）：到家很久还没被内核确认的访问、留着寄存包裹或 pending 订单的访问。
  * 内核那一侧的核对（家里的钱和带出带回对不对得上）由内核做，两边按 visit_id 对。
  */
 import { checkCivicReconcile } from './civic.js';
 import { checkFinanceReconcile } from './finance.js';
 import { checkEnforcementReconcile, decayViolationPoints } from './enforcement.js';
+import { checkTreatsReconcile } from './treats.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
@@ -399,6 +401,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   // V2.2 住宅区与住处：核对住处状态、陈设位与空间物品归属一致性
   checkHousingReconcile(c, err);
   checkFinanceReconcile(c, err);
+  checkTreatsReconcile(c, err);
   checkEnforcementReconcile(c, err);
   checkCivicReconcile(c, err);
 

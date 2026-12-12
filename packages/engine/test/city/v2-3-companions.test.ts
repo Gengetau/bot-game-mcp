@@ -97,7 +97,7 @@ function setWeatherAll(
 
 describe('晴空都 V2.3 2/2：开关门控与关开关逐字节不变', () => {
   it('复用 schema v13 place_visits，不新增 schema 版本；关闭 city.activities.enabled 时零写库且行为逐字节不变', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(26);
+    expect(CITY_SCHEMA_VERSION).toBe(27);
 
     const tOff = makeCity({
       at: jst('2026-11-17', 14, 0),

@@ -7,6 +7,7 @@ import { MOUNTED_CONTENT_PACKS } from './packs/index.js';
 import { RYOKOGAI_NPC_PACK } from './packs/npcs-ryokogai.js';
 import type { NpcLinePool, NpcRole, NpcSpec } from './packs/types.js';
 import type { CityResident, CityService } from './service.js';
+import { treatEventHookAt, type TreatEventHook } from './treats.js';
 import { isRaining, weatherOf } from './weather.js';
 
 export const NPC_TOPICS = ['greet', 'weather', 'book', 'drink', 'table', 'event', 'station', 'chronicle'] as const;
@@ -34,6 +35,7 @@ interface PresenceContext {
   rain: boolean;
   minute: number;
   eventHook?: NpcEventHook;
+  treatHook?: TreatEventHook;
 }
 
 const MINUTE = 60_000;
@@ -75,7 +77,12 @@ function eventHooksAt(_c: CityService, _placeId: string, _at: number): readonly 
   return [];
 }
 
-function liveContext(c: CityService, spec: NpcSpec, at: number): PresenceContext | undefined {
+function liveContext(
+  c: CityService,
+  spec: NpcSpec,
+  at: number,
+  viewer?: Pick<CityResident, 'origin'>,
+): PresenceContext | undefined {
   const p = place(spec.placeId);
   if (!p) return undefined;
   const rain = isRaining(c, p.area);
@@ -86,7 +93,17 @@ function liveContext(c: CityService, spec: NpcSpec, at: number): PresenceContext
   const scheduled: NpcSpec = p.hours ? { ...spec, shift: [localMinute(p.hours.open), localMinute(p.hours.close)] } : spec;
   const state = deriveNpcState(scheduled, at, { rain, minuteOfDay: minute }, hooks, c.presentAt(spec.placeId).length);
   const hook = eventFor(spec, hooks);
-  return state === 'off' ? undefined : { spec, state, rain, minute, ...(hook ? { eventHook: hook } : {}) };
+  // 待用饮品台词钩子：仅在店长在岗（working）、有未过期可领杯、city.treats 有效且角色匹配时生效；
+  // 室友视角（origin === 'house'）还须同时开启 city.finance.houseEnabled，避免向尚不可领杯的室友提示待用饮品。
+  const rawTreatHook =
+    state === 'working' && (viewer?.origin !== 'house' || c.financeHouseEnabled)
+      ? treatEventHookAt(c, spec.placeId, at)
+      : null;
+  const treatHook =
+    rawTreatHook && (rawTreatHook.npc_role_hints as readonly NpcRole[]).includes(spec.role_key) ? rawTreatHook : undefined;
+  return state === 'off'
+    ? undefined
+    : { spec, state, rain, minute, ...(hook ? { eventHook: hook } : {}), ...(treatHook ? { treatHook } : {}) };
 }
 
 function presentPlace(ctx: PresenceContext): string {
@@ -110,6 +127,21 @@ function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, final: bo
 }
 
 function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: string, final = false): string {
+  const treatLines = ctx.spec.lines.treat;
+  if (
+    !final &&
+    ctx.state === 'working' &&
+    ctx.treatHook &&
+    treatLines &&
+    treatLines.length > 0 &&
+    (topic === 'greet' || topic === 'drink' || (topic === 'event' && !ctx.eventHook))
+  ) {
+    // 仅从待用饮品固定台词表取模选择，绝不拼接留杯人姓名或玩家留言原文。
+    const seed = createHash('sha256')
+      .update(JSON.stringify([key, ctx.spec.id, ctx.state, 'treat', ctx.rain, ctx.treatHook.slot, tier]))
+      .digest();
+    return treatLines[seed.readUInt32BE(0) % treatLines.length]!;
+  }
   const pool = linePool(ctx, topic, tier, final);
   const lines = ctx.spec.lines[pool];
   // 只从固定台词表选择。日期、身份和槽位只参与取模，不进入文字。
@@ -120,11 +152,16 @@ function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: stri
 const lifeDateAt = (c: CityService, at: number): string => c.today(at - 5 * 60 * MINUTE);
 const dayKey = (date: string): number => Number(date.replaceAll('-', ''));
 
-export function npcPresenceAt(c: CityService, placeId: string, at = c.now()): NpcPresence[] {
+export function npcPresenceAt(
+  c: CityService,
+  placeId: string,
+  at = c.now(),
+  viewer?: Pick<CityResident, 'origin'>,
+): NpcPresence[] {
   if (!c.npcEffective) return [];
   return NPCS.flatMap((spec) => {
     if (spec.placeId !== placeId && spec.routePlaceId !== placeId) return [];
-    const ctx = liveContext(c, spec, at);
+    const ctx = liveContext(c, spec, at, viewer);
     if (!ctx || presentPlace(ctx) !== placeId) return [];
     const note = ctx.state === 'walking_home' && spec.routeVia === 'ryokogai:east'
       ? '正从东口回家。'
@@ -172,7 +209,7 @@ function readSlot(c: CityService, r: string, npc: string): MemorySlot | undefine
 type NpcIssue = { reason: string; say: string; until_ms?: number };
 export function npcIssue(c: CityService, r: CityResident, input: NpcInput, at: number): NpcIssue | undefined {
   const spec = npcById.get(input.npcId);
-  const ctx = spec ? liveContext(c, spec, at) : undefined;
+  const ctx = spec ? liveContext(c, spec, at, r) : undefined;
   if (!c.npcEffective || !ctx || !r.in_city || !r.place_id || r.trip_id || presentPlace(ctx) !== r.place_id) {
     return { reason: 'npc_not_here', say: '这位店员没有在这里值班。' };
   }
@@ -191,7 +228,7 @@ export function talkNpc(c: CityService, r: CityResident, input: NpcInput, at = c
 function talkNpcInTransaction(c: CityService, r: CityResident, input: NpcInput, at: number): Record<string, unknown> {
   const issue = npcIssue(c, r, input, at);
   if (issue) throw cityPrecondition(issue.say, issue.reason, issue.until_ms ? { until_ms: issue.until_ms } : undefined);
-  const ctx = liveContext(c, npcById.get(input.npcId)!, at)!;
+  const ctx = liveContext(c, npcById.get(input.npcId)!, at, r)!;
   const before = readSlot(c, r.resident_id, input.npcId);
   const date = lifeDateAt(c, at);
   const key = dayKey(date);
