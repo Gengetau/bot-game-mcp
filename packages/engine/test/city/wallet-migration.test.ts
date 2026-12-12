@@ -8,13 +8,14 @@
  *  - 零花钱入账（sys:house_allowance 允许记负，沿用内核周期键，同键同额重放、同键不同额冲突）；
  *  - 金融资格判断 houseEnabled && migrated(resident_id)；
  *  - I1–I4 按资金模式分账 + I6 按资金账户分账 + I7 外卖分账 + 迁移来源/零花钱对账 + 纯只读影子快照/回放；
- *  - Schema v19 栈顶降级 --to 18（保留资金表不删）与重升无损验证。
+ *  - Schema v23 栈顶降级 --to 22（未回迁户与未决义务阻断；成对回迁后仅剩历史数据时放行并保留资金表）与重升无损验证。
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -995,23 +996,33 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     expect(unfreezeHouseWallet(t.c, 'nia').migration_status).toBe('migrated');
   });
 
-  it('Schema v23 栈顶降级 --to 22：进行中家用隔离账户阻断降级；结清后降级保留资金表不删，重升 v23 无损且对账通过', () => {
-    const dir = makeTmpDir('wallet-mig-dg-');
-    const file = join(dir, 'city.db');
-    const c1 = createCity({
-      dbPath: file,
+  it('Schema v23 栈顶降级 --to 22：未回迁户（即使无活跃访问）、未决个人支付/退款、未结存贷/托管与家用隔离账户均阻断；成对回迁后仅剩历史数据时可降级且重升无损', () => {
+    const runDryFail = (dbFile: string): string => {
+      try {
+        execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '22', '--dry-run'], {
+          encoding: 'utf8',
+          stdio: 'pipe',
+        });
+        return '';
+      } catch (e: any) {
+        return `${e.stdout ?? ''}${e.stderr ?? ''}`;
+      }
+    };
+
+    // 1) 进行中家用差事隔离账户（visit-house:* 非零）阻断降级
+    const dirErrand = makeTmpDir('wallet-mig-dg-errand-');
+    const fileErrand = join(dirErrand, 'city.db');
+    const cErrand = createCity({
+      dbPath: fileErrand,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
       finance: { enabled: true, houseEnabled: true },
     });
-    c1.startSync();
-    expect(c1.db.userVersion()).toBe(23);
-    creditWalletMigration(c1, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
-    creditHouseAllowance(c1, { cycle_key: 'allowance:2026-12:nia', actor_id: 'nia', amount_yen: 2_000 });
-
-    // 开启一次家用差事且停在 active（存在非零 visit-house:* 账户）-> 降级被阻断
-    const now = c1.now();
-    prepareVisit(c1, {
+    cErrand.startSync();
+    expect(cErrand.db.userVersion()).toBe(23);
+    creditWalletMigration(cErrand, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
+    const nowErrand = cErrand.now();
+    prepareVisit(cErrand, {
       request_id: 'v-dg-errand:prepare',
       protocol: 'city-bridge/1',
       mappings_version: MAPPINGS.version,
@@ -1020,50 +1031,150 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       carry: { yen: 1_000, items: [] },
       plan: {
         destination: SUPERMARKET,
-        start_at_ms: now,
-        return_by_ms: now + 4 * HOUR,
+        start_at_ms: nowErrand,
+        return_by_ms: nowErrand + 4 * HOUR,
         errand: { kind: 'grocery', payer: 'house', items: [{ item: 'egg', qty: 1 }], auto_return: false },
       },
     });
-    commitVisit(c1, 'v-dg-errand', { request_id: 'v-dg-errand:commit', transfer_id: 'tr-dg-errand', domain_epoch: 1 });
-    c1.close();
+    commitVisit(cErrand, 'v-dg-errand', { request_id: 'v-dg-errand:commit', transfer_id: 'tr-dg-errand', domain_epoch: 1 });
+    cErrand.close();
+    expect(runDryFail(fileErrand)).toMatch(/visit-house|家用差事|隔离/);
 
-    let blockedErr = '';
-    try {
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '22', '--dry-run'], { encoding: 'utf8', stdio: 'pipe' });
-    } catch (e: any) {
-      blockedErr = `${e.stdout ?? ''}${e.stderr ?? ''}`;
-    }
-    expect(blockedErr).toMatch(/visit-house|家用差事|隔离/);
-
-    // 结清这次差事后，再执行 --to 22 降级
-    const dir2 = makeTmpDir('wallet-mig-dg-clean-');
-    const file2 = join(dir2, 'city.db');
-    const cClean = createCity({
-      dbPath: file2,
+    // 2) 无活跃访问，但仍有已迁户（migrated / rollback_frozen）：--to 22 必须拒绝
+    const dirMig = makeTmpDir('wallet-mig-dg-migrated-');
+    const fileMig = join(dirMig, 'city.db');
+    const cMig = createCity({
+      dbPath: fileMig,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
       finance: { enabled: true, houseEnabled: true },
     });
-    cClean.startSync();
-    creditWalletMigration(cClean, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
-    creditHouseAllowance(cClean, { cycle_key: 'allowance:2026-12:nia', actor_id: 'nia', amount_yen: 2_000 });
-    expect(runReconcile(cClean, 'v23_before_dg').ok).toBe(true);
-    cClean.close();
+    cMig.startSync();
+    creditWalletMigration(cMig, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
+    creditHouseAllowance(cMig, { cycle_key: 'allowance:2026-12:nia', actor_id: 'nia', amount_yen: 2_000 });
+    chargeHousePersonal(cMig, { action_id: 'house-dg-chg-1', actor_id: 'nia', amount_yen: 500, label: '家用耗材自费' });
+    expect(runReconcile(cMig, 'v23_migrated_idle').ok).toBe(true);
+    cMig.close();
 
+    // 无任何活跃访问，但 nia 仍处于 migrated -> 拒绝 --dry-run 与正式降级
+    expect(runDryFail(fileMig)).toMatch(/尚未完成成对回迁.*nia\(migrated\)/);
+    let realMigratedErr = '';
+    try {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '22'], { encoding: 'utf8', stdio: 'pipe' });
+    } catch (e: any) {
+      realMigratedErr = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+    }
+    expect(realMigratedErr).toMatch(/尚未完成成对回迁/);
+
+    // 仅冻结进入 rollback_frozen 但尚未完成回迁 -> 仍拒绝降级
+    const cFreeze = createCity({
+      dbPath: fileMig,
+      fetchWeather: null,
+      house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+      finance: { enabled: true, houseEnabled: true },
+    });
+    cFreeze.startSync();
+    freezeHouseWallet(cFreeze, 'nia', { mode: 'rollback_frozen', reason: 'prepare_downgrade' });
+    cFreeze.close();
+    expect(runDryFail(fileMig)).toMatch(/尚未完成成对回迁.*nia\(rollback_frozen\)/);
+
+    // 3) 完成成对回迁（按城里实际可退余额 ¥11,500 反向搬迁）后，验证未决个人支付/退款、未结存款/贷款/托管逐项仍阻断降级
+    const cRb = createCity({
+      dbPath: fileMig,
+      fetchWeather: null,
+      house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+      finance: { enabled: true, houseEnabled: true },
+    });
+    cRb.startSync();
+    const niaId = cRb.db.get<{ resident_id: string }>("SELECT resident_id FROM house_members WHERE actor_id = 'nia'")!.resident_id;
+    const rbReceipt = rollbackWalletMigration(cRb, {
+      voucher_id: 'wallet-migration-rollback:e1:nia',
+      orig_voucher_id: 'wallet-migration:e1:nia',
+      actor_id: 'nia',
+      amount_yen: 11_500,
+    });
+    expect(rbReceipt.status).toBe('applied');
+    expect(rbReceipt.wallet.balance_yen).toBe(0);
+    expect(describeHouseWallet(cRb, 'nia').migration_status).toBe('rolled_back');
+    expect(runReconcile(cRb, 'v23_after_paired_rollback').ok).toBe(true);
+    cRb.close();
+
+    // 注入未决个人支付/退款订单、未决个人外卖、未结室友存款、未结室友贷款、未结室友悬赏托管，逐项确认门禁拒绝并清除后放行
+    const rawDb = new DatabaseSync(fileMig);
+    try {
+      const ts = Date.now();
+      // 3a) 未决个人订单（待支付/待退款）
+      rawDb
+        .prepare("INSERT INTO orders(order_id, resident_id, visit_id, place_id, sku, type, quantity, yen, status, created_at) VALUES ('ord-dg-1', ?, NULL, 'ryokogai:kissa-tomoshibi', 'coffee', 'coffee', 1, 400, 'pending', ?)")
+        .run(niaId, ts);
+      rawDb
+        .prepare("INSERT INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at) VALUES ('order', 'ord-dg-1', 'city_personal', 'self', ?, ?)")
+        .run(purseOf(niaId), ts);
+      expect(runDryFail(fileMig)).toMatch(/未决室友个人\/家用差事订单/);
+      rawDb.exec("DELETE FROM funding_bindings WHERE entity_kind = 'order' AND entity_id = 'ord-dg-1'; DELETE FROM orders WHERE order_id = 'ord-dg-1';");
+
+      // 3b) 未决 city_personal 外卖
+      rawDb
+        .prepare(
+          "INSERT INTO takeout_orders(takeout_id, order_id, request_id, payload_hash, resident_id, actor_id, caller_resident_id, payer, place_id, lines_json, subtotal_yen, delivery_fee_yen, total_yen, status, eta_ms, created_at) VALUES ('tko-dg-1', 'ord-tko-dg-1', 'req-tko-dg-1', 'hash-dg-1', ?, 'nia', ?, 'self', 'hiyorizaka:ramen-shop', '[]', 1500, 200, 1700, 'pending', ?, ?)",
+        )
+        .run(niaId, niaId, ts + 1800_000, ts);
+      rawDb
+        .prepare("INSERT INTO funding_bindings(entity_kind, entity_id, funding_mode, payer, funding_account, created_at) VALUES ('takeout_order', 'tko-dg-1', 'city_personal', 'self', ?, ?)")
+        .run(purseOf(niaId), ts);
+      expect(runDryFail(fileMig)).toMatch(/未决个人资金模式外卖单/);
+      rawDb.exec("DELETE FROM funding_bindings WHERE entity_kind = 'takeout_order' AND entity_id = 'tko-dg-1'; DELETE FROM takeout_orders WHERE takeout_id = 'tko-dg-1';");
+
+      // 3c) 未结清室友金库存款
+      rawDb
+        .prepare("INSERT INTO bank_deposits(resident_id, kind, principal_yen, eligible_yen, opened_at, status) VALUES (?, 'safe', 1000, 0, ?, 'open')")
+        .run(niaId, ts);
+      expect(runDryFail(fileMig)).toMatch(/未结清的室友金库存款/);
+      rawDb.exec('DELETE FROM bank_deposits');
+
+      // 3d) 未还清室友周转贷（前向兼容表）
+      rawDb.exec('CREATE TABLE bank_loans(id INTEGER PRIMARY KEY, resident_id TEXT NOT NULL, status TEXT NOT NULL)');
+      rawDb.prepare("INSERT INTO bank_loans(resident_id, status) VALUES (?, 'open')").run(niaId);
+      expect(runDryFail(fileMig)).toMatch(/未还清的室友周转贷/);
+      rawDb.exec('DROP TABLE bank_loans');
+
+      // 3e) 未结清室友悬赏托管（前向兼容表）
+      rawDb.exec('CREATE TABLE escrow_bounties(id INTEGER PRIMARY KEY, poster TEXT NOT NULL, claimer TEXT, status TEXT NOT NULL)');
+      rawDb.prepare("INSERT INTO escrow_bounties(poster, claimer, status) VALUES (?, NULL, 'open')").run(niaId);
+      expect(runDryFail(fileMig)).toMatch(/未结清的室友悬赏托管/);
+      rawDb.exec('DROP TABLE escrow_bounties');
+    } finally {
+      rawDb.close();
+    }
+
+    // 4) 所有已迁户完成成对回迁、仅剩历史数据时，--to 22 放行并保留全部资金/凭证表，重升 v23 无损且对账通过
     const dry = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '22', '--dry-run'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '22', '--dry-run'], { encoding: 'utf8' }).trim(),
     );
-    expect(dry).toMatchObject({ ok: true, dry_run: true, from_version: 23, to_version: 22 });
+    expect(dry).toMatchObject({
+      ok: true,
+      dry_run: true,
+      from_version: 23,
+      to_version: 22,
+      migrated_house_members: 0,
+      rolled_back_house_members: 1,
+    });
 
     const out = JSON.parse(
-      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file2, '--to', '22'], { encoding: 'utf8' }).trim(),
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', fileMig, '--to', '22'], { encoding: 'utf8' }).trim(),
     );
-    expect(out).toMatchObject({ ok: true, from_version: 23, to_version: 22, funding_tables_preserved: true });
+    expect(out).toMatchObject({
+      ok: true,
+      from_version: 23,
+      to_version: 22,
+      funding_tables_preserved: true,
+      migrated_house_members: 0,
+      rolled_back_house_members: 1,
+    });
 
-    // 重升 v23：资金表、迁移凭证、零花钱回执全部完整留存，对账通过
+    // 重升 v23：历史迁移/回迁凭证、零花钱回执与住家个人交易回执全部完整留存，对账通过
     const cRe = createCity({
-      dbPath: file2,
+      dbPath: fileMig,
       fetchWeather: null,
       house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
       finance: { enabled: true, houseEnabled: true },
@@ -1071,9 +1182,12 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     cRe.startSync();
     cleanups.push(() => cRe.close());
     expect(cRe.db.userVersion()).toBe(23);
-    expect(isHouseWalletMigrated(cRe, 'nia')).toBe(true);
+    expect(isHouseWalletMigrated(cRe, 'nia')).toBe(false);
+    expect(describeHouseWallet(cRe, 'nia').migration_status).toBe('rolled_back');
     expect(getMigrationVoucher(cRe, 'wallet-migration:e1:nia').amount_yen).toBe(10_000);
+    expect(getMigrationVoucher(cRe, 'wallet-migration-rollback:e1:nia').amount_yen).toBe(11_500);
     expect(getHouseAllowance(cRe, 'allowance:2026-12:nia').amount_yen).toBe(2_000);
+    expect(getHousePersonalTx(cRe, 'house-dg-chg-1').amount_yen).toBe(500);
     expect(runReconcile(cRe, 'v23_after_reupgrade').ok).toBe(true);
   });
 });
