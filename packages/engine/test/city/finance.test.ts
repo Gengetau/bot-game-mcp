@@ -112,6 +112,7 @@ describe('晴空金库', () => {
       const t = makeFinance({ dbPath });
       const a = t.bot('回退验收', { entry: BANK });
       a.act({ type: 'bank_deposit', kind: 'safe', amount: 100 });
+      execFileSync(process.execPath, [script, '--db', dbPath, '--to', '21']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '20']);
       execFileSync(process.execPath, [script, '--db', dbPath, '--to', '19']);
       expect(() => downgrade(['--dry-run'])).toThrow(/存在未结存款/);
