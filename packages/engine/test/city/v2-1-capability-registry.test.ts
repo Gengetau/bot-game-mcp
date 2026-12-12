@@ -437,8 +437,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 39 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all39 = [
+  it('ACTION_REGISTRY 精确注册全部 41 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all41 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'stop_activity',
@@ -453,12 +453,13 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'chronicle_note',
       'talk_npc',
       'bank_deposit', 'bank_withdraw', 'donate_civic',
+      'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(39);
-    expect(ACTION_REGISTRY.size).toBe(39);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all39].sort());
+    expect(ACTION_DEFS).toHaveLength(41);
+    expect(ACTION_REGISTRY.size).toBe(41);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all41].sort());
 
-    for (const type of all39) {
+    for (const type of all41) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -469,7 +470,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
 
     // 全局动作不设 needs
-    for (const globalType of ['auction_view', 'feedback', 'file_report', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity']) {
+    for (const globalType of ['auction_view', 'feedback', 'file_report', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity', 'unpack_bundle', 'wear_outfit']) {
       expect(getActionDef(globalType)!.needs).toBeUndefined();
     }
     // 能力门控动作精确声明 needs

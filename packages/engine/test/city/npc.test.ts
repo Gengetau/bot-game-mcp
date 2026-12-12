@@ -108,7 +108,7 @@ describe('棱光坊固定台词 NPC', () => {
     expect(npcPresenceAt(on.c, station, Date.parse('2026-12-12T03:00:00+09:00'))).toEqual([]);
   });
 
-  it('v21 栈顶回退冻结记忆，重升不重复对话或账户', () => {
+  it('v22 栈顶回退冻结记忆，重升不重复对话或账户', () => {
     const dir = mkdtempSync(join(tmpdir(), 'npc-downgrade-'));
     try {
       const dbPath = join(dir, 'city.db');
@@ -119,8 +119,8 @@ describe('棱光坊固定台词 NPC', () => {
       t.c.close();
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
       const back = (to: string) => JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--to', to], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-      expect(() => back('19')).toThrow(/栈顶/);
-      expect(back('20')).toMatchObject({ from_version: 21, to_version: 20, npc_slots_preserved: true });
+      expect(() => back('20')).toThrow(/栈顶/);
+      expect(back('21')).toMatchObject({ from_version: 22, to_version: 21, npc_slots_preserved: true });
       const re = makeCity(cfg);
       expect(re.c.db.scalar('SELECT visit_count FROM npc_memory_slots WHERE resident_id=?', a.id)).toBe(1);
       expect(npcMomentsFor(re.c, a.id, '2026-12-12')).toHaveLength(1);

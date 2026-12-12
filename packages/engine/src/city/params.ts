@@ -99,6 +99,7 @@ export const cityParamsSchema = z.object({
   noticesEnabled: z.boolean().default(false),
   npcEnabled: z.boolean().default(false),
   npcDailyLimit: z.number().int().min(3).max(100).default(12),
+  wardrobeEnabled: z.boolean().default(false),
   chronicleEnabled: z.boolean().default(false),
   financeEnabled: z.boolean().default(false),
   financeHouseEnabled: z.boolean().default(false),
