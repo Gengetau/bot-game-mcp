@@ -83,8 +83,13 @@ export interface CityOptions {
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
   wave1?: { skyportPier?: { enabled?: boolean } };
-  /** V2.4 主人页开关（来自配置 city.ownerPage.enabled；须同时达到 schema v14 才生效，默认关） */
-  ownerPage?: { enabled?: boolean };
+  /** V2.4 主人页与 LC-O1 状态卡开关（来自配置 city.ownerPage；须同时达到 schema v14 才生效，默认关） */
+  ownerPage?: {
+    enabled?: boolean;
+    statusCard?: boolean;
+    scenesDir?: string | null | undefined;
+    scenesBaseUrl?: string | null | undefined;
+  };
   /** 主人账号开关与限流策略（来自配置 city.ownerAccounts；须同时开启 ownerPage 且达到 schema v15 才生效，默认关） */
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
@@ -219,6 +224,9 @@ export class CityService {
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
+  readonly ownerPageStatusCardEnabled: boolean;
+  readonly ownerPageScenesDir: string | null;
+  readonly ownerPageScenesBaseUrl: string | null;
   readonly ownerPageSchemaReady: boolean;
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
@@ -267,6 +275,11 @@ export class CityService {
   /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
   get ownerPageEffective(): boolean {
     return this.ownerPageEnabled && this.ownerPageSchemaReady;
+  }
+
+  /** LC-O1 外部主人状态卡生效态：须同时开启 ownerPageEffective 与 city.ownerPage.statusCard 才生效。 */
+  get ownerPageStatusCardEffective(): boolean {
+    return this.ownerPageEffective && this.ownerPageStatusCardEnabled;
   }
 
   /** 主人账号生效态：须同时开启 ownerPage、city.ownerAccounts.enabled 且数据库达到 schema v15 才生效。 */
@@ -355,6 +368,15 @@ export class CityService {
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
+    this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
+    this.ownerPageScenesDir =
+      typeof opts.ownerPage?.scenesDir === 'string' && opts.ownerPage.scenesDir.trim()
+        ? opts.ownerPage.scenesDir.trim()
+        : null;
+    this.ownerPageScenesBaseUrl =
+      typeof opts.ownerPage?.scenesBaseUrl === 'string' && opts.ownerPage.scenesBaseUrl.trim()
+        ? opts.ownerPage.scenesBaseUrl.trim()
+        : null;
     this.ownerAccountsEnabled = Boolean(opts.ownerAccounts?.enabled ?? this.params.ownerAccountsEnabled);
     this.ownerAccountsConfig = {
       enabled: this.ownerAccountsEnabled,

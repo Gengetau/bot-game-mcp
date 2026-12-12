@@ -93,6 +93,8 @@ export const cityParamsSchema = z.object({
   wave1SkyportPierEnabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
+  /** LC-O1 外部主人只读状态卡开关（供测试/参数覆盖；生产配置以 city.ownerPage.statusCard 为准，须同时开启 ownerPageEnabled 才生效，默认关） */
+  ownerPageStatusCardEnabled: z.boolean().default(false),
   /** 律法 A3 官方签名市政公告开关（供测试/参数覆盖；生产配置以 city.notices.enabled 为准，默认关） */
   noticesEnabled: z.boolean().default(false),
   chronicleEnabled: z.boolean().default(false),
