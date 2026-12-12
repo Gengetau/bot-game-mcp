@@ -997,23 +997,44 @@ function tallyProposal(c: CityService, proposalId: string, at: number): void {
   let no = 0;
   let abstain = 0;
   for (const b of c.db.all<{ choice: CivicChoice; n: number }>(
-    'SELECT choice, COUNT(*) AS n FROM civic_ballots WHERE proposal_id = ? GROUP BY choice',
+    'SELECT choice, COUNT(*) AS n FROM civic_ballots WHERE proposal_id = ? AND at < ? GROUP BY choice',
     proposalId,
+    row.closes_at,
   )) {
     if (b.choice === 'yes') yes = Number(b.n);
     else if (b.choice === 'no') no = Number(b.n);
     else if (b.choice === 'abstain') abstain = Number(b.n);
   }
   const participating = yes + no;
-  // 按截止时刻统计近 7 日活跃非停权普通居民，确保停机补跑口径确定性一致
+  // 严格按投票截止时刻 [closes_at - 7d, closes_at] 统计当时已入籍、未停权/封禁且窗内活跃的普通居民，
+  // 避免延迟开票时将截止后新入籍、截止后才重新活跃或截止后才变更处分状态的居民误计入法定人数。
+  const windowStart = row.closes_at - CIVIC_ACTIVE_WINDOW_MS;
   const activeResidents7d = c.db.scalar(
     `SELECT COUNT(*) FROM residents r
      JOIN principals p ON p.principal_id = r.principal_id
      WHERE p.provider <> ?
-       AND r.status NOT IN ('suspended', 'banned')
-       AND r.last_seen_at >= ?`,
+       AND r.created_at <= ?
+       AND COALESCE(
+         (SELECT s.status FROM civic_resident_status_log s
+          WHERE s.resident_id = r.resident_id AND s.at <= ?
+          ORDER BY s.at DESC, s.seq DESC LIMIT 1),
+         r.status
+       ) NOT IN ('suspended', 'banned')
+       AND (
+         (r.last_seen_at >= ? AND r.last_seen_at <= ?)
+         OR EXISTS (
+           SELECT 1 FROM civic_resident_seen a
+           WHERE a.resident_id = r.resident_id
+             AND a.seen_at >= ? AND a.seen_at <= ?
+         )
+       )`,
     OWNER_PROVIDER,
-    row.closes_at - CIVIC_ACTIVE_WINDOW_MS,
+    row.closes_at,
+    row.closes_at,
+    windowStart,
+    row.closes_at,
+    windowStart,
+    row.closes_at,
   );
   const quorum = Math.max(c.params.civicQuorumMin, Math.ceil(activeResidents7d * c.params.civicQuorumRatio));
   const quorumMet = participating >= quorum;
@@ -1444,6 +1465,17 @@ export function adminVetoCivicProposal(
     const updated = c.db.get<CivicProposalRow & Row>('SELECT * FROM civic_proposals WHERE id = ?', id)!;
     return { ok: true, proposal: toClosedView(updated) };
   });
+}
+
+/** 仅清理早于最早待开票提案（或当前时刻）14 天前的活跃索引，永久保留提案、选票与处置日志。 */
+export function pruneCivicSeenHistory(c: CityService, now: number): void {
+  if (!c.civicSchemaReady) return;
+  const oldestOpen = c.db.get<{ closes_at: number | null }>(
+    "SELECT MIN(closes_at) AS closes_at FROM civic_proposals WHERE status = 'open'",
+  )?.closes_at;
+  const anchor = oldestOpen !== null && oldestOpen !== undefined ? Math.min(now, oldestOpen) : now;
+  const cutoff = anchor - CIVIC_ACTIVE_WINDOW_MS * 2;
+  c.db.run('DELETE FROM civic_resident_seen WHERE seen_at < ?', cutoff);
 }
 
 /** 每日对账不变量：核对公益拨款执行记录与复式分录一一对应，防止重复拨款或无凭证扣款。 */

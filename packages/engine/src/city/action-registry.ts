@@ -18,6 +18,7 @@ import {
   type ProposeCivicInput,
   type VoteCivicInput,
 } from './civic.js';
+import { npcIssue, npcPresenceAt, parseNpcInput, talkNpc, type NpcInput } from './npcs.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
 import { checkFinance, performFinance, type FinanceAction, type FinanceInput } from './finance.js';
@@ -264,6 +265,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'talk_npc',
   'unpack_bundle',
   'wear_outfit',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
@@ -319,6 +321,7 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if ((x === 'unpack_bundle' || x === 'wear_outfit') && (house || !c.wardrobeEffective)) return false;
     if (x === 'chronicle_note' && !c.chronicleEffective) return false;
@@ -686,7 +689,7 @@ function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Part
         return [
           blocker(issue.reason, issue.say, {
             code: issue.code,
-            until_ms: issue.until_ms,
+            ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
             data: { ...issue.data, fix: issue.fix },
           }),
         ];
@@ -763,15 +766,7 @@ function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: str
   }
   const issueVoucher = input.rawVoucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
-    if ((recipientId && recipientId !== who.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.city.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, sel.what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c.city, { from: who, to: targetResident, valueYen, at: c.at });
-        }
-      }
-    }
+    // 跨居民防刷检查由 createLockerDeposit 统一执行，确保与 preflightStationStoreLocker 同源一致
     const created = createLockerDeposit(
       c.city,
       who.resident_id,
@@ -873,7 +868,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
           return [
             blocker(issue.reason, issue.say, {
               code: issue.code,
-              until_ms: issue.until_ms,
+              ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
               data: { ...issue.data, fix: issue.fix },
             }),
           ];
@@ -912,21 +907,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
 
 function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
   if (input.voucher || input.deposit_id) {
-    const dep = input.voucher
-      ? c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(input.voucher))
-      : c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', input.deposit_id);
-    if (dep && dep.status === 'active' && dep.expires_at > c.at && dep.sender_id !== who.resident_id) {
-      const sender = c.city.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c.city, {
-          from: sender,
-          to: who,
-          valueYen: estimateLockerDepositOriginalValue(c.city, dep),
-          excludeDepositId: dep.deposit_id,
-          at: c.at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行，确保与 preflightStationTakeLocker 同源一致
     const claimed = claimLockerDeposit(
       c.city,
       who.resident_id,
@@ -1496,7 +1477,7 @@ const giveDef: ActionDef<GiveInput> = {
       return [
         blocker(guardIssue.reason, guardIssue.say, {
           code: guardIssue.code,
-          until_ms: guardIssue.until_ms,
+          ...(guardIssue.until_ms !== undefined ? { until_ms: guardIssue.until_ms } : {}),
           data: { ...guardIssue.data, fix: guardIssue.fix },
         }),
       ];
@@ -2245,6 +2226,24 @@ function financeDef(type: FinanceAction): ActionDef<FinanceInput> {
     execute: (c, who, input) => performFinance(c.city, who, type, input, c.at, c.visit?.visit_id ?? null),
   };
 }
+
+const talkNpcDef: ActionDef<NpcInput> = {
+  type: 'talk_npc',
+  audience: 'both',
+  enabled: (c) => c.npcEffective,
+  doc: docFor('talk_npc', {
+    summary: '跟同场的店员 NPC 私下说一句，只能选择预设话题。',
+    example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
+  }),
+  input: { parse: parseNpcInput },
+  candidates: (c, _r, p) => npcPresenceAt(c.city, p.id, c.at).map((npc) => ({ npc_id: npc.id, topic: 'greet' })),
+  preflight(c, r, input) {
+    if (c.visit?.state === 'returning') return [blocker('npc_not_here', '正在返家，店员现在不在你身边。')];
+    const issue = input?.npcId ? npcIssue(c.city, r, { npcId: input.npcId, topic: input.topic ?? 'greet' }, c.at) : undefined;
+    return issue ? [blocker(issue.reason, issue.say, issue.until_ms ? { until_ms: issue.until_ms } : undefined)] : [];
+  },
+  execute: (c, r, input) => talkNpc(c.city, r, input, c.at),
+};
 
 const unpackBundleDef: ActionDef<{ itemId: string }> = {
   type: 'unpack_bundle',
@@ -3505,6 +3504,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   updateProfileDef,
   feedbackDef,
   chronicleNoteDef,
+  talkNpcDef,
   unpackBundleDef,
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
@@ -4079,6 +4079,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
+  if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at).length > 0) actionNames.push('talk_npc');
   if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {

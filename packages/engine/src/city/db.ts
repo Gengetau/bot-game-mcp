@@ -1472,7 +1472,27 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE UNIQUE INDEX IF NOT EXISTS resident_wardrobe_one_worn ON resident_wardrobe(resident_id) WHERE is_worn = 1;
   `,
-  // v22（议事 C1）：第 2 层白名单提案与 48 小时盲投选票（永久保留，永不被 prune 清理）。
+  // v22（活城 N1）：只保留居民与 NPC 的数量、时刻及白名单标签。
+  `
+  CREATE TABLE IF NOT EXISTS npc_memory_slots (
+    npc_id TEXT NOT NULL CHECK (npc_id LIKE 'npc:%'),
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_count INTEGER NOT NULL CHECK (visit_count >= 0),
+    familiarity_tier INTEGER NOT NULL CHECK (familiarity_tier BETWEEN 0 AND 3),
+    tier_upgraded_at INTEGER NOT NULL,
+    fav_item_id TEXT CHECK (fav_item_id IN ('paperback','coffee')),
+    last_topic_tag TEXT NOT NULL CHECK (last_topic_tag IN ('greet','weather','book','drink','table','event','station','chronicle')),
+    last_seen_at INTEGER NOT NULL,
+    round_count INTEGER NOT NULL CHECK (round_count BETWEEN 1 AND 3),
+    cooldown_until INTEGER NOT NULL,
+    day_key INTEGER NOT NULL,
+    daily_rounds INTEGER NOT NULL CHECK (daily_rounds >= 1),
+    PRIMARY KEY (npc_id, resident_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS npc_memory_daily ON npc_memory_slots(resident_id, day_key);
+  `,
+  // v23（议事 C1）：第 2 层白名单提案、48 小时盲投选票（永久保留，永不被 prune 清理），
+  // 以及截止时刻近 7 日活跃居民与处置资格的历史索引，确保延迟开票口径与即时开票一致。
   `
   CREATE TABLE IF NOT EXISTS civic_proposals (
     id TEXT PRIMARY KEY,
@@ -1504,6 +1524,45 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (proposal_id, resident_id)
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS civic_ballots_resident ON civic_ballots(resident_id, at DESC);
+
+  CREATE TABLE IF NOT EXISTS civic_resident_seen (
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, seen_at)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS civic_resident_seen_at ON civic_resident_seen(seen_at);
+  INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+    SELECT resident_id, last_seen_at FROM residents;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_ins
+    AFTER INSERT ON residents
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_fwd
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at >= OLD.last_seen_at
+    BEGIN
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (OLD.resident_id, OLD.last_seen_at), (NEW.resident_id, NEW.last_seen_at);
+    END;
+  CREATE TRIGGER IF NOT EXISTS civic_resident_seen_upd_back
+    AFTER UPDATE OF last_seen_at ON residents
+    WHEN NEW.last_seen_at < OLD.last_seen_at
+    BEGIN
+      DELETE FROM civic_resident_seen
+      WHERE resident_id = NEW.resident_id AND seen_at > NEW.last_seen_at;
+      INSERT OR IGNORE INTO civic_resident_seen(resident_id, seen_at)
+      VALUES (NEW.resident_id, NEW.last_seen_at);
+    END;
+
+  CREATE TABLE IF NOT EXISTS civic_resident_status_log (
+    seq INTEGER PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    status TEXT NOT NULL CHECK (status IN ('active','muted','suspended','banned')),
+    at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS civic_status_log_res_at ON civic_resident_status_log(resident_id, at DESC, seq DESC);
   `,
 ];
 
