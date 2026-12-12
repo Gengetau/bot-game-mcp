@@ -384,6 +384,12 @@ export const configSchema = z.object({
           autoEnforce: z.boolean().default(false),
         })
         .default({ enabled: false, autoEnforce: false }),
+      /** 第 2 层社区议事（白名单提案 + 48h 盲投 + 24h 否决窗）开关：默认关；关着时提案/投票动作、world_query(civic) 与管理接口均不可用 */
+      civic: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -455,6 +461,7 @@ export const configSchema = z.object({
       finance: { enabled: false, houseEnabled: false },
       notices: { enabled: false },
       law: { enabled: false, autoEnforce: false },
+      civic: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -557,6 +564,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_NOTICES !== undefined ||
     env.BOTGAME_CITY_LAW !== undefined ||
     env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined ||
+    env.BOTGAME_CITY_CIVIC !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -724,6 +732,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         raw.city.law.autoEnforce =
           env.BOTGAME_CITY_LAW_AUTO_ENFORCE === '1' || env.BOTGAME_CITY_LAW_AUTO_ENFORCE === 'true';
       }
+    }
+    if (env.BOTGAME_CITY_CIVIC !== undefined) {
+      raw.city.civic = {
+        ...(raw.city.civic ?? {}),
+        enabled: env.BOTGAME_CITY_CIVIC === '1' || env.BOTGAME_CITY_CIVIC === 'true',
+      };
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
       raw.city.finance = {

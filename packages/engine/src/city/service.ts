@@ -107,6 +107,8 @@ export interface CityOptions {
   transferGuard?: { sameAccount?: boolean };
   /** 律法举报、四级执法与 L1 自动处置开关（来自配置 city.law；默认关） */
   law?: { enabled?: boolean; autoEnforce?: boolean };
+  /** 第 2 层社区议事开关（来自配置 city.civic.enabled；须同时达到 schema v24 才生效，默认关） */
+  civic?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -167,6 +169,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   bank_term_mature: 7,
   chronicle_daily: 7,
   chronicle_weekly: 7,
+  civic_tally: 7,
+  civic_execute: 7,
   prune: 9,
 };
 
@@ -198,6 +202,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'bank_term_mature',
   'chronicle_daily',
   'chronicle_weekly',
+  'civic_tally',
+  'civic_execute',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -255,6 +261,8 @@ export class CityService {
   readonly lawAutoEnforceEnabled: boolean;
   readonly lawSchemaReady: boolean;
   readonly walletMigrationSchemaReady: boolean;
+  readonly civicEnabled: boolean;
+  readonly civicSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -318,12 +326,17 @@ export class CityService {
     return this.lawEnabled && this.lawSchemaReady;
   }
 
-  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v24 才生效。 */
+  /** 第 2 层社区议事生效态：须打开 city.civic.enabled 且数据库达到 schema v24 才生效。 */
+  get civicEffective(): boolean {
+    return this.civicEnabled && this.civicSchemaReady;
+  }
+
+  /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
   get enforcementEffective(): boolean {
     return this.lawEffective && this.enforcementSchemaReady;
   }
 
-  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v24 才生效。 */
+  /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v25 才生效。 */
   get autoEnforceEffective(): boolean {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
@@ -433,6 +446,7 @@ export class CityService {
     );
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
+    this.civicEnabled = Boolean(opts.civic?.enabled ?? this.params.civicEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -486,8 +500,13 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('funding_bindings', 'house_wallet_states', 'wallet_migration_vouchers', 'house_allowance_receipts', 'house_personal_tx_receipts')",
       ) === 5;
-    this.enforcementSchemaReady =
+    this.civicSchemaReady =
       this.db.userVersion() >= 24 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('civic_proposals', 'civic_ballots', 'civic_resident_seen', 'civic_resident_status_log')",
+      ) === 4;
+    this.enforcementSchemaReady =
+      this.db.userVersion() >= 25 &&
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
       ) === 3;

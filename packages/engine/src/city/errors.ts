@@ -372,6 +372,34 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '该申诉已完成审批，无需重复操作。' };
     case 'civic_fund_insufficient':
       return { fix: '市政公益池余额不足以全额退还该笔罚金，请先核对财政余额。' };
+    case 'tier0_violation':
+      return { fix: '第 0 层不可变平台宪法禁止经投票删人、关闭对账/日志、修改执法或引入暴力原语，请改为 4 类合法白名单提案。', example: docExample('propose_civic') };
+    case 'bad_civic_kind':
+      return { fix: '提案 kind 只能是 etiquette、culture_vote、civic_grant 或 venue_tweak。', example: docExample('propose_civic') };
+    case 'civic_proposer_tenure':
+      return { fix: '在籍满 7 天的居民才能发起社区议事提案，可先在城内正常活动等待资格达成。' };
+    case 'civic_voter_tenure':
+      return { fix: '在籍满 24 小时的居民才能参与社区盲投投票。' };
+    case 'civic_weekly_limit':
+      return { fix: '每位居民每周最多发起 1 项议事提案，请等到 retry_at_ms 冷却结束后再试。' };
+    case 'civic_already_voted':
+      return { fix: '每人每项议事提案仅限投票一次，不可重复投票。' };
+    case 'civic_voting_closed':
+      return { fix: '这项提案的 48 小时盲投窗口已结束，可用 world_query(what="civic") 查看开票结果。' };
+    case 'civic_proposal_not_found':
+      return { fix: '找不到这项议事提案，请先调用 world_query(what="civic") 获取有效的 proposal_id。' };
+    case 'bad_civic_choice':
+      return { fix: 'choice 必须是 yes、no 或 abstain 之一。', example: docExample('vote_civic') };
+    case 'bad_civic_grant_amount':
+      return { fix: '公益拨款金额须为 1 到 20,000 之间的整数日元。', example: docExample('propose_civic') };
+    case 'bad_civic_grant_target':
+      return { fix: '公益拨款必须绑定真实存在的公开活动（target_kind="activity"）或漂流角/古书架地点（target_kind="bookshelf"）。' };
+    case 'bad_venue_tweak_param':
+      return { fix: '场所微调仅支持白名单参数：quiet_hours_start、quiet_hours_end 或 venue_quiet_hours_start。' };
+    case 'civic_forbidden_content':
+      return { fix: '提案文本不能包含提示词注入特征或伪造官方市政公告格式。' };
+    case 'no_open_civic_proposals':
+      return { fix: '当前没有你尚未投票的进行中提案，可用 world_query(what="civic") 查看议事记录。' };
     case 'wallet_not_migrated':
       return { fix: '该室友个人钱包尚未迁入晴空都账本，请保持旧桥接模式或在完成单户迁移后再试。' };
     case 'wallet_frozen':

@@ -13,6 +13,7 @@
  * 另外列出要人处理的事（不算错误）：到家很久还没被内核确认的访问、留着寄存包裹或 pending 订单的访问。
  * 内核那一侧的核对（家里的钱和带出带回对不对得上）由内核做，两边按 visit_id 对。
  */
+import { checkCivicReconcile } from './civic.js';
 import { checkFinanceReconcile } from './finance.js';
 import { checkEnforcementReconcile, decayViolationPoints } from './enforcement.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -399,6 +400,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkHousingReconcile(c, err);
   checkFinanceReconcile(c, err);
   checkEnforcementReconcile(c, err);
+  checkCivicReconcile(c, err);
 
   // V2.3 持久活动：核对进行中活动与 activity_finish 定时作业及居民位置一致性
   checkActivitiesReconcile(c, err);

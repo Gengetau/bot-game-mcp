@@ -152,6 +152,13 @@ describe('city 配置', () => {
     ).toEqual({ enabled: true, autoEnforce: false });
   });
 
+  it('第 2 层议事开关 city.civic.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_CIVIC', () => {
+    expect(load({}).city.civic).toEqual({ enabled: false });
+    expect(load({ city: { civic: { enabled: true } } }).city.civic).toEqual({ enabled: true });
+    expect(load({}, { BOTGAME_CITY_CIVIC: '1' }).city.civic).toEqual({ enabled: true });
+    expect(load({ city: { civic: { enabled: true } } }, { BOTGAME_CITY_CIVIC: '0' }).city.civic).toEqual({ enabled: false });
+  });
+
   it('住宅区开关 city.housing 默认关、首批开南巷/露台南低区，支持配置与环境变量覆盖', () => {
     expect(load({}).city.housing).toEqual({
       enabled: false,
