@@ -677,7 +677,7 @@ function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Part
         return [
           blocker(issue.reason, issue.say, {
             code: issue.code,
-            until_ms: issue.until_ms,
+            ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
             data: { ...issue.data, fix: issue.fix },
           }),
         ];
@@ -754,15 +754,7 @@ function executeStationStoreLocker(c: CommitCtx, who: CityResident, placeId: str
   }
   const issueVoucher = input.rawVoucher === true;
   if ((recipientId && recipientId.length > 0) || issueVoucher) {
-    if ((recipientId && recipientId !== who.resident_id) || issueVoucher) {
-      const targetResident = recipientId ? (c.city.resident(recipientId) ?? null) : null;
-      if (!recipientId || targetResident) {
-        const valueYen = estimateHeldItemsOriginalValue(c.city, who.resident_id, sel.what, qty);
-        if (valueYen > 0) {
-          assertCrossResidentTransfer(c.city, { from: who, to: targetResident, valueYen, at: c.at });
-        }
-      }
-    }
+    // 跨居民防刷检查由 createLockerDeposit 统一执行，确保与 preflightStationStoreLocker 同源一致
     const created = createLockerDeposit(
       c.city,
       who.resident_id,
@@ -864,7 +856,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
           return [
             blocker(issue.reason, issue.say, {
               code: issue.code,
-              until_ms: issue.until_ms,
+              ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
               data: { ...issue.data, fix: issue.fix },
             }),
           ];
@@ -903,21 +895,7 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
 
 function executeStationTakeLocker(c: CommitCtx, who: CityResident, placeId: string, input: TakeLockerInput): Record<string, unknown> {
   if (input.voucher || input.deposit_id) {
-    const dep = input.voucher
-      ? c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE voucher_hash = ?', sha256(input.voucher))
-      : c.city.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', input.deposit_id);
-    if (dep && dep.status === 'active' && dep.expires_at > c.at && dep.sender_id !== who.resident_id) {
-      const sender = c.city.resident(dep.sender_id);
-      if (sender) {
-        assertCrossResidentTransfer(c.city, {
-          from: sender,
-          to: who,
-          valueYen: estimateLockerDepositOriginalValue(c.city, dep),
-          excludeDepositId: dep.deposit_id,
-          at: c.at,
-        });
-      }
-    }
+    // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行，确保与 preflightStationTakeLocker 同源一致
     const claimed = claimLockerDeposit(
       c.city,
       who.resident_id,
@@ -1487,7 +1465,7 @@ const giveDef: ActionDef<GiveInput> = {
       return [
         blocker(guardIssue.reason, guardIssue.say, {
           code: guardIssue.code,
-          until_ms: guardIssue.until_ms,
+          ...(guardIssue.until_ms !== undefined ? { until_ms: guardIssue.until_ms } : {}),
           data: { ...guardIssue.data, fix: guardIssue.fix },
         }),
       ];
