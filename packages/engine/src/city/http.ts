@@ -29,6 +29,7 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { cancelRegionEvent, listRegionEvents } from './region-events.js';
 import { chronicleView, hideChronicleNote } from './chronicle.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -2244,6 +2245,18 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       return { ok: true, ...adminRevokeNotice(c, String(req.params.id ?? ''), b) };
     }),
   );
+
+  api.get('/admin/region-events', apiSync((req) => {
+    if (!c.regionEventsEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+    requireAdminKey(req);
+    return listRegionEvents(c);
+  }));
+  api.post('/admin/region-events/:id/cancel', apiSync((req) => {
+    if (!c.regionEventsEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+    requireAdminKey(req);
+    requireAdminPostJson(req);
+    return cancelRegionEvent(c, String(req.params.id ?? ''));
+  }));
 
   // 律法举报案件（law-cases.ts，受 city.law.enabled 开关门控）：列表、新建、详情、驳回、结案
   api.get(

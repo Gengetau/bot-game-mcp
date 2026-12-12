@@ -39,6 +39,7 @@
   · 修改显示名或简介（update_profile）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}
   · 提交城市反馈（feedback）：反馈坏了/报错（bug）、建议（suggestion）、内容不对（content）或其他（other），不挑地点、在路上也能提；也可直接调 city_feedback 工具。 示例：{"type":"feedback","category":"suggestion","text":"希望书店傍晚也能看到推荐书单。"}
   · 写日报编者按（chronicle_note）：日报发布后，每位居民每天可给这期写一条 1–100 字的编者按。（须服务器开启对应开关） 示例：{"type":"chronicle_note","text":"今天头一次去河畔散步。"}
+  · 参加本处区域活动（region_join）：在现场参加进行中的区域活动。通常免费；开放付费预订时可选 goods=true，按现有商品价格付款，取消按原账户退款。（须服务器开启对应开关） 示例：{"type":"region_join","event_id":"dyn_…"}
   · 举报违规并冻结证据（file_report）：举报公开聊天（chat_message）、留痕（place_trace）、门前便签（door_note）、门牌（doorplate）、扉页（flyleaf）、自定书名（book_title）、简介（bio）或账本分录（ledger_entry）；条文号支持 ART-201..ART-205 或 other，理由最多 120 字，同人同目标只计一次，每人每日默认最多 10 次。（须服务器开启对应开关） 示例：{"type":"file_report","target_kind":"chat_message","target_id":"12","reason_code":"ART-201","reason_text":"反复刷屏干扰对话"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
   · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}

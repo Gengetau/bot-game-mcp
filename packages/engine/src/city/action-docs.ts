@@ -159,6 +159,15 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'chronicle_note', text: '今天头一次去河畔散步。' },
   },
   {
+    type: 'region_join',
+    audience: 'both',
+    group: '持久活动',
+    title: '参加本处区域活动',
+    summary: '在现场参加进行中的区域活动。通常免费；开放付费预订时可选 goods=true，按现有商品价格付款，取消按原账户退款。',
+    example: { type: 'region_join', event_id: 'dyn_…' },
+    enabled: (p) => p.regionEventsEnabled,
+  },
+  {
     type: 'file_report',
     audience: 'both',
     group: '资料与反馈',
@@ -397,6 +406,7 @@ export function effectiveDocParams(c: {
   ownerAccountsEffective?: boolean;
   lawEnabled?: boolean;
   lawEffective?: boolean;
+  regionEventsEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -408,6 +418,7 @@ export function effectiveDocParams(c: {
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
+    regionEventsEnabled: c.regionEventsEffective ?? c.params.regionEventsEnabled,
   };
 }
 

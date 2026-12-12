@@ -170,6 +170,10 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
   if (fits()) return assembleDraft(d);
 
+  const eventIndex = d.coreLines.findIndex((l) => l.startsWith('区域活动：'));
+  if (eventIndex >= 0) d.coreLines.splice(eventIndex, 1);
+  if (fits()) return assembleDraft(d);
+
   while (d.newsLines?.length && !fits()) d.newsLines.pop();
   if (fits()) return assembleDraft(d);
 
@@ -735,6 +739,8 @@ export function renderSelfText(
   const inv = summarizeInventory(view);
   if (inv) coreLines.push(inv);
   coreLines.push(...buildResidenceLines(view, isPrivateRes));
+  const region = asRec(view.event_here) ?? asRec(here?.region_board);
+  if (region) coreLines.push(`区域活动：${sanitizeSingleLineText(region.title)}`);
   coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
 
   if (isPrivateRes) {
