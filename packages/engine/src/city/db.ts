@@ -1915,6 +1915,59 @@ const MIGRATIONS: readonly string[] = [
     last_hit INTEGER
   ) STRICT;
   `,
+  // v30（生态 C2 声明式 UGC）：公开沙龙、沙龙报名与风物手账小册周限额记录表。
+  `
+  CREATE TABLE IF NOT EXISTS salons (
+    salon_id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL REFERENCES residents(resident_id),
+    category TEXT NOT NULL CHECK (category IN ('reading','boardgame','walk','tea','craft_swap')),
+    title TEXT NOT NULL,
+    area TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL CHECK (ends_at > starts_at),
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes >= 30 AND duration_minutes <= 120),
+    max_participants INTEGER NOT NULL CHECK (max_participants >= 2 AND max_participants <= 12),
+    deposit_yen INTEGER NOT NULL DEFAULT 0 CHECK (deposit_yen >= 0 AND deposit_yen <= 1000),
+    deposit_status TEXT NOT NULL CHECK (deposit_status IN ('none','held','refunded','forfeited')),
+    status TEXT NOT NULL CHECK (status IN ('scheduled','running','completed','no_show','cancelled')),
+    created_at INTEGER NOT NULL,
+    opened_at INTEGER,
+    resolved_at INTEGER,
+    CHECK ((deposit_yen = 0 AND deposit_status = 'none') OR (deposit_yen > 0 AND deposit_status IN ('held','refunded','forfeited'))),
+    CHECK ((status IN ('scheduled','running') AND resolved_at IS NULL) OR (status IN ('completed','no_show','cancelled') AND resolved_at IS NOT NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS salons_host_active
+    ON salons(host_id) WHERE status IN ('scheduled','running');
+  CREATE INDEX IF NOT EXISTS salons_area_status
+    ON salons(area, status, starts_at, salon_id);
+  CREATE INDEX IF NOT EXISTS salons_place_status
+    ON salons(place_id, status, starts_at, salon_id);
+  CREATE INDEX IF NOT EXISTS salons_deposit_held
+    ON salons(deposit_status) WHERE deposit_status = 'held';
+
+  CREATE TABLE IF NOT EXISTS salon_signups (
+    salon_id TEXT NOT NULL REFERENCES salons(salon_id) ON DELETE CASCADE,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    role TEXT NOT NULL CHECK (role IN ('host','guest')),
+    status TEXT NOT NULL CHECK (status IN ('joined','left')),
+    joined_at INTEGER NOT NULL,
+    left_at INTEGER,
+    PRIMARY KEY (salon_id, resident_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS salon_signups_resident
+    ON salon_signups(resident_id, status, joined_at DESC);
+
+  CREATE TABLE IF NOT EXISTS booklet_bindings (
+    binding_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    item_id TEXT NOT NULL REFERENCES items(item_id),
+    entry_count INTEGER NOT NULL CHECK (entry_count >= 1 AND entry_count <= 5),
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS booklet_bindings_resident_time
+    ON booklet_bindings(resident_id, created_at DESC);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

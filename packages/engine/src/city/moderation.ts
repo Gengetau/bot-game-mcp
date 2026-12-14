@@ -15,6 +15,8 @@ export function residentActionRestriction(c: CityService, resident: CityResident
   if (a?.type === 'say' || a?.type === 'leave_trace' || a?.type === 'leave_note' || a?.type === 'chronicle_note' ||
       a?.type === 'propose_civic' ||
       a?.type === 'escrow_post' ||
+      a?.type === 'host_salon' ||
+      a?.type === 'bind_booklet' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book' || a?.type === 'leave_treat') && a.note !== undefined)) {
@@ -122,11 +124,13 @@ const textFields = new Map<string, [string, string, string, string]>([
   ['bio', ['residents', 'resident_id', 'bio', 'resident_id']],
   ['doorplate', ['residences', 'resident_id', 'doorplate_note', 'resident_id']],
   ['chat_message', ['chat_messages', 'message_id', 'body', 'sender_id']],
+  ['salon_title', ['salons', 'salon_id', 'title', 'host_id']],
 ]);
 
 function contentField(c: CityService, kind: string, id: string) {
   const field = textFields.get(kind);
   if (field) {
+    if (kind === 'salon_title' && !c.ugcSchemaReady) throw new CityError('NOT_FOUND', '找不到这条内容。');
     const [table, key, column, ownerCol] = field;
     const keyVal = kind === 'chat_message' ? (/^[1-9]\d*$/.test(id) ? Number(id) : -1) : id;
     const row = c.db.get<{ value: string; owner_id: string }>(
@@ -138,14 +142,20 @@ function contentField(c: CityService, kind: string, id: string) {
       value: row.value || null,
       write: (v: unknown) => c.db.run(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`, String(v ?? ''), keyVal),
     };
-  } else if (kind === 'flyleaf' || kind === 'book_title') {
+  } else if (kind === 'flyleaf' || kind === 'book_title' || kind === 'booklet') {
+    const typeClause =
+      kind === 'flyleaf'
+        ? "type = 'paperback'"
+        : kind === 'booklet'
+          ? "type = 'booklet'"
+          : "type IN ('paperback', 'booklet')";
     const row = c.db.get<{ owner_id: string; meta_json: string | null }>(
-      "SELECT owner_id, meta_json FROM items WHERE item_id = ? AND type = 'paperback'",
+      `SELECT owner_id, meta_json FROM items WHERE item_id = ? AND ${typeClause}`,
       id,
     );
     if (row) {
       const meta = JSON.parse(row.meta_json ?? '{}') ?? {};
-      const fields = kind === 'flyleaf' ? ['flyleaf', 'summary'] : ['title'];
+      const fields = kind === 'flyleaf' ? ['flyleaf', 'summary'] : kind === 'booklet' ? ['title', 'entries'] : ['title'];
       const snapshot = Object.fromEntries(fields.filter(k => meta[k] != null).map(k => [k, meta[k]]));
       return {
         ownerId: row.owner_id,
@@ -312,6 +322,7 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
   projectCardBio(c, result.to);
   if (fields(result.trace) && contentIsHidden(c, 'trace', result.trace.trace_id)) delete result.trace.body;
   if (fields(result.note) && contentIsHidden(c, 'door_note', result.note.note_id)) delete result.note.body;
+  if (fields(result.salon) && contentIsHidden(c, 'salon_title', result.salon.salon_id)) delete result.salon.title;
   if (fields(result.profile) && contentIsHidden(c, 'bio', result.profile.id)) delete result.profile.bio;
   if (fields(result.doorplate) && contentIsHidden(c, 'doorplate', residentId)) delete result.doorplate.note;
   if (result.target_kind === 'residence' && result.doorplate_note) {
@@ -343,6 +354,13 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
           delete meta.flyleaf_count;
           delete meta.flyleaf;
           delete meta.summary;
+        }
+        if (contentIsHidden(c, 'booklet', value.item_id)) {
+          delete value.title;
+          delete value.entry_count;
+          delete meta.title;
+          delete meta.entry_count;
+          delete meta.entries;
         }
       }
       for (const [key, entry] of Object.entries(value)) filterItem(entry, key === 'items');

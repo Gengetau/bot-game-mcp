@@ -312,6 +312,55 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     enabled: (p) => p.civicEnabled,
   },
   {
+    type: 'host_salon',
+    audience: 'both',
+    group: '持久活动',
+    title: '发起公开沙龙',
+    summary: '在公开地点发起一场固定 5 类主题（reading 读书会 / boardgame 桌游局 / walk 散步 / tea 茶会 / craft_swap 手作交换）的公开沙龙：标题 ≤60 字，1h–7 天内开始，时长 30–120 分钟，人数 2–12，每人同时 1 场；可选押金 ≤¥1,000 进 sys:escrow，按时开场退回，无故未开场划入公益池。禁言期间不可发起。',
+    example: {
+      type: 'host_salon',
+      category: 'reading',
+      title: '棱光街午后短篇读书会',
+      place_id: 'ryokogai:kissa-tomoshibi',
+      starts_in_minutes: 60,
+      duration_minutes: 60,
+      max_participants: 6,
+      deposit_yen: 0,
+    },
+    enabled: (p) => p.ugcEnabled,
+  },
+  {
+    type: 'join_salon',
+    audience: 'both',
+    group: '持久活动',
+    title: '报名公开沙龙',
+    summary: '报名一场待开场或进行中的公开沙龙（按人数上限先到先得）；可通过 world_query(what="salons") 或车站/广场视图查看该区布告板上的沙龙。',
+    example: { type: 'join_salon', salon_id: 'sal_…' },
+    enabled: (p) => p.ugcEnabled,
+  },
+  {
+    type: 'leave_salon',
+    audience: 'both',
+    group: '持久活动',
+    title: '退出或取消公开沙龙',
+    summary: '报名者可随时退出沙龙；主办人仅在尚未开场且无他人报名时可取消并退回托管押金。',
+    example: { type: 'leave_salon', salon_id: 'sal_…' },
+    enabled: (p) => p.ugcEnabled,
+  },
+  {
+    type: 'bind_booklet',
+    audience: 'both',
+    group: '物品与漂流书',
+    title: '装订风物手账小册',
+    summary: '把本人 1–5 段已写过的场所留痕（kind:"trace", trace_id）或文库本扉页批注（kind:"flyleaf", item_id, index?）装订成 1 本只读风物手账小册（书名 ≤40 字，每人每周 2 本，可投入车站图书漂流角，禁言期间不可装订）。',
+    example: {
+      type: 'bind_booklet',
+      title: '晴空风物手账',
+      sources: [{ kind: 'trace', trace_id: 'tr_…' }],
+    },
+    enabled: (p) => p.ugcEnabled,
+  },
+  {
     type: 'do',
     audience: 'both',
     group: '持久活动',
@@ -551,6 +600,8 @@ export function effectiveDocParams(c: {
   regionEventsEffective?: boolean;
   civicEnabled?: boolean;
   civicEffective?: boolean;
+  ugcEnabled?: boolean;
+  ugcEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -573,6 +624,7 @@ export function effectiveDocParams(c: {
     lawEnabled: c.lawEffective ?? c.lawEnabled ?? c.params.lawEnabled,
     regionEventsEnabled: c.regionEventsEffective ?? c.params.regionEventsEnabled,
     civicEnabled: c.civicEffective ?? c.civicEnabled ?? c.params.civicEnabled,
+    ugcEnabled: c.ugcEffective ?? c.ugcEnabled ?? c.params.ugcEnabled,
   };
 }
 

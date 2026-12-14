@@ -149,6 +149,10 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'propose_civic',
   'vote_civic',
   'micro_choose',
+  'host_salon',
+  'join_salon',
+  'leave_salon',
+  'bind_booklet',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */
@@ -339,11 +343,12 @@ export function buildActivityEvalContext(c: CityService, p: Place, evalAt: numbe
   };
 }
 
-/** 投影本人视图里的进行中活动状态（开关关闭时返回 null）。 */
+/** 投影本人视图里的进行中活动状态（开关关闭时返回 null；仅开 UGC 时仍透出沙龙活动）。 */
 export function projectRunningActivityForSelf(c: CityService, residentId: string): RunningActivityView | null {
-  if (!c.activitiesEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
+  if (!c.activitiesEffective && !act.def_id.startsWith('salon:')) return null;
   const def = findActivityDef(act.def_id);
   return {
     activity_id: act.activity_id,
@@ -358,7 +363,7 @@ export function projectRunningActivityForSelf(c: CityService, residentId: string
 
 /** 投影本人视图里的最新已完成活动持久提示（V2.4 信箱上线前的持久视图提示）。 */
 export function latestPendingActivityNotice(c: CityService, residentId: string): ActivityNoticeView | null {
-  if (!c.activitiesEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective) return null;
   const row = c.db.get<Row>(
     `SELECT * FROM activities
      WHERE resident_id = ? AND status = 'completed' AND notice_pending = 1
@@ -368,6 +373,7 @@ export function latestPendingActivityNotice(c: CityService, residentId: string):
   );
   if (!row) return null;
   const act = parseActivityRow(row);
+  if (!c.activitiesEffective && !act.def_id.startsWith('salon:')) return null;
   const res = parseJson<Partial<ActivityResultPayload>>(act.result_json ?? '{}', {});
   const def = findActivityDef(act.def_id);
   const yields = Array.isArray(res.yields) ? res.yields : [];
