@@ -59,6 +59,10 @@
   · 对本人处分提起申诉（appeal_case）：被处分居民可在处分作出后 7 天内按 case_id 或 enforcement_id 提起一次申诉（理由 1–200 字）；暂停期间也保留该申诉通道。管理员通过后自动撤销处分并原路退回罚金。（须服务器开启对应开关） 示例：{"type":"appeal_case","case_id":"case_example","reason":"该次发言并无恶意刷屏，请求复核撤销处分。"}
   · 发起第 2 层社区提案（propose_civic）：在籍满 7 天且无处分居民每周可提 1 案，仅限 4 类白名单（etiquette 礼仪倡议 / culture_vote 文化投票 / civic_grant ≤¥20,000 公益拨款 / venue_tweak 白名单场所微调）；标题 ≤40 字、正文 ≤300 字，触碰第 0 层宪法提交即拒，进入 48 小时盲投。（须服务器开启对应开关） 示例：{"type":"propose_civic","kind":"etiquette","title":"茶屋深夜轻声倡议","text":"晚十点后在茶屋牌桌边尽量轻声交谈。"}
   · 盲投社区议事选票（vote_civic）：在籍满 24 小时且未被暂停或封禁的居民，可在 48 小时盲投期内对进行中的议事提案投一票（yes / no / abstain）；开票前不公开任何票数。（须服务器开启对应开关） 示例：{"type":"vote_civic","proposal_id":"civ_…","choice":"yes"}
+  · 发起公开沙龙（host_salon）：在公开地点发起一场固定 5 类主题（reading 读书会 / boardgame 桌游局 / walk 散步 / tea 茶会 / craft_swap 手作交换）的公开沙龙：标题 ≤60 字，1h–7 天内开始，时长 30–120 分钟，人数 2–12，每人同时 1 场；可选押金 ≤¥1,000 进 sys:escrow，按时开场退回，无故未开场划入公益池。禁言期间不可发起。（须服务器开启对应开关） 示例：{"type":"host_salon","category":"reading","title":"棱光街午后短篇读书会","place_id":"ryokogai:kissa-tomoshibi","starts_in_minutes":60,"duration_minutes":60,"max_participants":6,"deposit_yen":0}
+  · 报名公开沙龙（join_salon）：报名一场待开场或进行中的公开沙龙（按人数上限先到先得）；可通过 world_query(what="salons") 或车站/广场视图查看该区布告板上的沙龙。（须服务器开启对应开关） 示例：{"type":"join_salon","salon_id":"sal_…"}
+  · 退出或取消公开沙龙（leave_salon）：报名者可随时退出沙龙；主办人仅在尚未开场且无他人报名时可取消并退回托管押金。（须服务器开启对应开关） 示例：{"type":"leave_salon","salon_id":"sal_…"}
+  · 装订风物手账小册（bind_booklet）：把本人 1–5 段已写过的场所留痕（kind:"trace", trace_id）或文库本扉页批注（kind:"flyleaf", item_id, index?）装订成 1 本只读风物手账小册（书名 ≤40 字，每人每周 2 本，可投入车站图书漂流角，禁言期间不可装订）。（须服务器开启对应开关） 示例：{"type":"bind_booklet","title":"晴空风物手账","sources":[{"kind":"trace","trace_id":"tr_…"}]}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
   · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
   · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}

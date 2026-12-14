@@ -4,6 +4,7 @@
 import { installCivic } from './civic.js';
 import { installFinance } from './finance.js';
 import { installTreats } from './treats.js';
+import { installUgc } from './ugc.js';
 import { installMicroEvents } from './micro-events.js';
 import { installChronicle } from './chronicle.js';
 import { installRegionEvents } from './region-events.js';
@@ -61,6 +62,7 @@ export function createCity(opts: CityOptions): CityService {
     installCivic(c);
     installTreats(c);
     installMicroEvents(c);
+    installUgc(c);
   } catch (e) {
     c.close();
     throw e;
@@ -111,6 +113,7 @@ export * from './text-view.js';
 export * from './traces.js';
 export * from './transfer-guard.js';
 export * from './trips.js';
+export * from './ugc.js';
 export * from './venue-games.js';
 export * from './views.js';
 export * from './visits.js';

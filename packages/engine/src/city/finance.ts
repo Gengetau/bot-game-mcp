@@ -9,6 +9,7 @@ import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { assertCrossResidentTransfer, checkCrossResidentTransfer } from './transfer-guard.js';
 import { spendable } from './trips.js';
+import { unsettledSalonDepositYen } from './ugc.js';
 import { openVisitOf } from './visits.js';
 import { checkHouseFinanceEligibility, visitFundingOf } from './wallet-migration.js';
 
@@ -166,8 +167,10 @@ function outstandingLoanPrincipal(c: CityService): number {
 }
 
 function unsettledEscrowYen(c: CityService): number {
-  if (!c.financeCreditSchemaReady) return 0;
-  return c.db.scalar("SELECT COALESCE(SUM(reward_yen), 0) FROM escrow_bounties WHERE status IN ('open','claimed','delivered')");
+  const bounties = c.financeCreditSchemaReady
+    ? c.db.scalar("SELECT COALESCE(SUM(reward_yen), 0) FROM escrow_bounties WHERE status IN ('open','claimed','delivered')")
+    : 0;
+  return bounties + unsettledSalonDepositYen(c);
 }
 
 const loanDueKey = (id: number): string => `bank:loan:${id}`;
@@ -853,7 +856,7 @@ export function bountiesView(
 }
 
 const categories = {
-  civic_fine: 'fines', civic_donation: 'donations', loan_fee: 'fees', consignment_fee: 'service_fees',
+  civic_fine: 'fines', salon_deposit_forfeit: 'fines', civic_donation: 'donations', loan_fee: 'fees', consignment_fee: 'service_fees',
   bank_term_interest: 'interest', civic_grant: 'grants',
 } as const;
 
