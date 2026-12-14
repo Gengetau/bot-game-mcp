@@ -3,7 +3,8 @@
  *
  * 硬约束：
  *  1. 只使用 publicCityView 已经公开的数据及同口径的居民在城人数聚合（排除 OWNER_PROVIDER），不新增查私有表的口子；
- *  2. 门户页与聚合 JSON 绝不输出钱包、物品、储物柜、流水、聊天、留痕、门牌便签、信件、反馈、小屋主人相关、内部地址、密钥/令牌、QQ 号或居民名字；
+ *  2. 门户页与聚合 JSON 除公开地点在场居民显示名（hot_places[].names，排除私密精品店与隐藏/私有场所）外，
+ *     绝不输出居民编号、钱包、物品、储物柜、流水、聊天、留痕、门牌便签、信件、反馈、小屋主人相关、内部地址、密钥/令牌或 QQ 号；
  *  3. 不写死任何主机名；公网 MCP 地址严格从配置推导，且若配置指向内网/Tailscale 地址则对外屏蔽回退占位符；
  *  4. 样式内联、无外部资源；仅含一段带 per-request CSP nonce 的小脚本每 60 秒刷新「城市现在怎么样」，禁用脚本也完整可读。
  */
@@ -15,6 +16,8 @@ import {
   buildConnectFacts,
   type ConnectPageOptions,
 } from './connect.js';
+import { isIntimatePlaceId } from './owner-privacy.js';
+import type { PublicMediaCounts } from './public-media.js';
 import { OWNER_PROVIDER, type CityService } from './service.js';
 import { publicCityView } from './views.js';
 
@@ -53,6 +56,8 @@ export interface PortalHotPlace {
   area: string;
   area_name: string;
   count: number;
+  /** 此刻在该公开地点在场居民的公开显示名（与 /city/api/public 的 here[] 同口径；只给名字，不含居民编号） */
+  names: string[];
 }
 
 export interface PortalResidentialDistrict {
@@ -88,6 +93,13 @@ export interface PortalStatusSnapshot {
   hot_places: PortalHotPlace[];
   residential_districts: PortalResidentialDistrict[];
   events_today: PortalEventSummary[];
+  /** 开启 city.publicMedia 时附带公开媒体各分类计数摘要（轻量字段，不含媒体列表） */
+  media_count?: PublicMediaCounts;
+}
+
+export interface PortalStatusOptions {
+  /** 可选：来自 PublicMediaStore 的轻量媒体计数 */
+  mediaCounts?: PublicMediaCounts | undefined;
 }
 
 export interface PortalPageOptions extends ConnectPageOptions {
@@ -167,7 +179,7 @@ interface RawPublicArea {
   name: string;
   blurb: string;
   weather: Record<string, unknown> | null;
-  places: Array<{ id: string; name: string; here?: unknown[] }>;
+  places: Array<{ id: string; name: string; here?: Array<{ id?: unknown; name?: unknown }> }>;
 }
 
 interface RawPublicDistrict {
@@ -223,8 +235,8 @@ function projectWeather(raw: Record<string, unknown> | null): PortalWeatherSumma
   };
 }
 
-/** 聚合门户 c 块与 GET /city/api/portal 所需的纯公开统计快照（零私有表查询、零居民姓名）。 */
-export function portalStatusView(c: CityService): PortalStatusSnapshot {
+/** 聚合门户 c 块与 GET /city/api/portal 所需的纯公开统计快照（零私有表查询，仅在 hot_places[].names 输出公开地点在场居民显示名）。 */
+export function portalStatusView(c: CityService, opts?: PortalStatusOptions): PortalStatusSnapshot {
   const pub = publicCityView(c) as {
     at_ms: number;
     local_time: string;
@@ -255,14 +267,21 @@ export function portalStatusView(c: CityService): PortalStatusSnapshot {
   const hotCandidates: PortalHotPlace[] = [];
   for (const a of pub.areas) {
     for (const p of a.places) {
-      const count = Array.isArray(p.here) ? p.here.length : 0;
+      // 私密精品店不进门户热门地点，防止对外透出私密店及其在场访客
+      if (isIntimatePlaceId(p.id)) continue;
+      const hereList = Array.isArray(p.here) ? p.here : [];
+      const count = hereList.length;
       if (count <= 0) continue;
+      const names = hereList
+        .map((r) => (r && typeof r === 'object' && typeof r.name === 'string' ? r.name.trim() : ''))
+        .filter((n) => n.length > 0);
       hotCandidates.push({
         id: p.id,
         name: p.name,
         area: a.id,
         area_name: a.name,
         count,
+        names,
       });
     }
   }
@@ -311,6 +330,7 @@ export function portalStatusView(c: CityService): PortalStatusSnapshot {
     hot_places: hotCandidates.slice(0, 5),
     residential_districts: residentialDistricts,
     events_today: eventsToday,
+    ...(opts?.mediaCounts ? { media_count: opts.mediaCounts } : {}),
   };
 }
 
@@ -356,10 +376,10 @@ function renderHotPlacesHtml(places: readonly PortalHotPlace[]): string {
     return '<li class="muted">此刻暂时还没有人在公开地点停留。</li>';
   }
   return places
-    .map(
-      (p) =>
-        `<li><span class="place-name">${esc(p.name)}</span><span class="place-meta">${esc(p.area_name)} · <strong>${esc(p.count)} 人</strong></span></li>`,
-    )
+    .map((p) => {
+      const who = p.names.length > 0 ? `<small class="muted">（${p.names.map((n) => esc(n)).join('、')}）</small>` : '';
+      return `<li><span class="place-name">${esc(p.name)}${who}</span><span class="place-meta">${esc(p.area_name)} · <strong>${esc(p.count)} 人</strong></span></li>`;
+    })
     .join('\n');
 }
 
@@ -429,7 +449,9 @@ if(d.hot_places.length===0){hpBox.appendChild(el("li","muted","此刻暂时还�
 else{
 d.hot_places.forEach(function(p){
 var li=el("li");
-li.appendChild(el("span","place-name",p.name||""));
+var nm=el("span","place-name",p.name||"");
+if(Array.isArray(p.names)&&p.names.length>0){nm.appendChild(el("small","muted","（"+p.names.join("、")+"）"));}
+li.appendChild(nm);
 var meta=el("span","place-meta");
 meta.appendChild(document.createTextNode((p.area_name||"")+" · "));
 meta.appendChild(el("strong","",String(p.count)+" 人"));
