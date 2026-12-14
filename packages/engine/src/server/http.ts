@@ -473,6 +473,8 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
         mcpPublicUrl: config.city.mcpPublicUrl,
         dedicatedMcp: config.city.dedicatedMcp,
         publicPortal: config.city.publicPortal,
+        publicMedia: config.city.publicMedia,
+        edgeProxySecret: config.city.edgeProxySecret,
         ownerPageEnabled: config.city.ownerPage.enabled,
         invites: {
           enabled: config.city.invites.enabled,

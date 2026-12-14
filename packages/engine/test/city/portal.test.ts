@@ -427,17 +427,23 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
       in_transit: 1,
     });
 
-    // Top 5 热门地点：按人数降序，同人数按中文名称升序；不含私有住处、不含人名
+    // Top 5 热门地点：按人数降序，同人数按中文名称升序；不含私有住处、带在场公开显示名 names[]（只给名字，不含 id）
     expect(body1.hot_places).toHaveLength(5);
     expect(body1.hot_places.map((p) => p.count)).toEqual([3, 2, 2, 1, 1]);
     expect(body1.hot_places[0]!.id).toBe('ryokogai:kissa-tomoshibi');
+    expect([...body1.hot_places[0]!.names].sort()).toEqual(['访客一', '访客三', '访客二']);
     // 2 人组（面包店「麦之灯」 vs 书店「栞堂」）与 1 人组按 zh-Hans-CN 稳定排序
     const twoNames = [body1.hot_places[1]!.name, body1.hot_places[2]!.name];
     expect(twoNames).toEqual([...twoNames].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')));
     const oneNames = [body1.hot_places[3]!.name, body1.hot_places[4]!.name];
     expect(oneNames).toEqual([...oneNames].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')));
     for (const p of body1.hot_places) {
-      expect(Object.keys(p).sort()).toEqual(['area', 'area_name', 'count', 'id', 'name']);
+      expect(Object.keys(p).sort()).toEqual(['area', 'area_name', 'count', 'id', 'name', 'names']);
+      expect(p.names).toHaveLength(p.count);
+      for (const nm of p.names) {
+        expect(typeof nm).toBe('string');
+        expect(nm.startsWith('res_')).toBe(false);
+      }
     }
 
     // 住宅区空房计数
@@ -549,12 +555,30 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     expect(apiJson.residents.house).toBe(1);
     expect(apiJson.residents.external).toBe(2);
 
+    // 公开地点（南巷街口）在场居民显示名可出现在 hot_places[].names（只给名字，不含 resident_id）；
+    // 私有住处（alice）、私密店与包间（nia）、未入城室友（claire）、主人主体绝不出现在门户中。
+    const bobPlace = (apiJson.hot_places as Array<{ id: string; names: string[] }>).find(
+      (p) => p.id === 'ryokogai:south-alley',
+    );
+    expect(bobPlace?.names).toEqual(['外来绝密微风']);
+
+    // 另有居民在私密精品店（velours-intime）时，私密店和在场者都不进入 hot_places
+    const veloursVisitor = t.bot('丝绒隐身客', { id: '77665544', entry: 'kumominato:station' });
+    veloursVisitor.go('kumominato:velours-intime');
+    t.clock.t += 35_000;
+    const apiAfterVelours = await (await fetch(`${base}/city/api/portal`)).text();
+    expect(apiAfterVelours).not.toContain('velours-intime');
+    expect(apiAfterVelours).not.toContain('丝绒私语');
+    expect(apiAfterVelours).not.toContain('丝绒隐身客');
+
     const forbiddenSecrets = [
-      // 居民名字（外来与小屋都不列出）
+      // 非公开地点（私有住处/私密包间/未入城）的居民名字不得出现
       '外来绝密星尘',
-      '外来绝密微风',
       '妮娅',
       '克蕾雅',
+      // 在场公开居民的内部 resident_id 不得出现
+      bob.id,
+      alice.id,
       // 钱包/余额/流水
       '198750',
       '198,750',
