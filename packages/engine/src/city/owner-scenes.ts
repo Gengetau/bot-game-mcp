@@ -20,11 +20,17 @@ export interface PublicPlaceStill {
   time: SceneStillTime;
 }
 
-interface ParsedSceneEntry {
+export interface ParsedSceneEntry {
+  key?: string;
   file: string;
   thumb?: string;
   caption?: string;
   time: SceneStillTime;
+}
+
+export interface PublicPlaceManifestRow {
+  placeId: string;
+  entries: readonly ParsedSceneEntry[];
 }
 
 interface CachedManifest {
@@ -37,8 +43,9 @@ const manifestCache = new Map<string, CachedManifest>();
 
 const SAFE_WEBP_REL_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_./-]{1,200}\.webp$/i;
 
-function sanitizeRelWebpPath(raw: unknown): string | null {
+export function sanitizeRelWebpPath(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
+  if (raw.includes('\0')) return null;
   const cleaned = raw.trim().replace(/^\/+/, '');
   if (!cleaned || cleaned.includes('\\') || !SAFE_WEBP_REL_RE.test(cleaned)) return null;
   const norm = normalize(cleaned).replace(/\\/g, '/');
@@ -61,9 +68,11 @@ function parseEntry(raw: unknown): ParsedSceneEntry | null {
   const obj = raw as Record<string, unknown>;
   const file = sanitizeRelWebpPath(obj.file ?? obj.webp ?? obj.src ?? obj.url);
   if (!file) return null;
+  const key = typeof obj.key === 'string' && obj.key.trim() ? obj.key.trim() : undefined;
   const thumb = sanitizeRelWebpPath(obj.thumb) ?? undefined;
   const caption = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined;
   return {
+    ...(key ? { key } : {}),
     file,
     ...(thumb ? { thumb } : {}),
     ...(caption ? { caption } : {}),
@@ -111,8 +120,8 @@ function parseManifestObject(raw: unknown): Map<string, ParsedSceneEntry[]> {
   return byPlace;
 }
 
-function loadPublicScenesManifest(c: CityService): CachedManifest | null {
-  const dir = c.ownerPageScenesDir;
+function loadPublicScenesManifest(c: CityService, scenesDirOverride?: string | null): CachedManifest | null {
+  const dir = (typeof scenesDirOverride === 'string' && scenesDirOverride.trim()) || c.ownerPageScenesDir;
   if (!dir) return null;
   const manifestPath = join(dir, 'manifest.json');
   try {
@@ -148,13 +157,27 @@ function loadPublicScenesManifest(c: CityService): CachedManifest | null {
   }
 }
 
-function buildSceneUrl(baseUrl: string, relFile: string): string {
+export function buildSceneUrl(baseUrl: string, relFile: string): string {
   const trimmed = baseUrl.replace(/\/+$/, '');
   const encoded = relFile
     .split('/')
     .map((seg) => encodeURIComponent(seg))
     .join('/');
   return `${trimmed}/${encoded}`;
+}
+
+/** 列出当前 manifest 白名单内全部公开地点静帧条目（排除私密精品店与隐藏节点，供公开媒体索引复用）。 */
+export function listWhitelistedPublicPlaceStills(
+  c: CityService,
+  scenesDirOverride?: string | null,
+): PublicPlaceManifestRow[] {
+  const manifest = loadPublicScenesManifest(c, scenesDirOverride);
+  if (!manifest) return [];
+  const rows: PublicPlaceManifestRow[] = [];
+  for (const [placeId, entries] of manifest.byPlace) {
+    rows.push({ placeId, entries });
+  }
+  return rows;
 }
 
 /** 按地点与当前世界时刻解析已有公开静帧 WebP 地址；无素材、隐藏地点或私密店一律返回 null。 */
@@ -192,12 +215,16 @@ export function resolvePublicPlaceStill(
  * 校验并解析 /city/scenes/* 请求对应的磁盘文件路径：
  * 只允许读取 manifest.json 白名单中公开地点登记过的 .webp 文件，绝不允许路径穿越或读取未登记文件。
  */
-export function resolveAllowedPublicSceneFile(c: CityService, rawRelPath: string): string | null {
-  const dir = c.ownerPageScenesDir;
+export function resolveAllowedPublicSceneFile(
+  c: CityService,
+  rawRelPath: string,
+  scenesDirOverride?: string | null,
+): string | null {
+  const dir = (typeof scenesDirOverride === 'string' && scenesDirOverride.trim()) || c.ownerPageScenesDir;
   if (!dir) return null;
   const rel = sanitizeRelWebpPath(rawRelPath);
   if (!rel) return null;
-  const manifest = loadPublicScenesManifest(c);
+  const manifest = loadPublicScenesManifest(c, dir);
   if (!manifest || !manifest.allowedFiles.has(rel)) return null;
 
   const root = resolve(dir);
