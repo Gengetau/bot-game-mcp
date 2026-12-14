@@ -276,7 +276,7 @@
 |---|---|---|---|
 | `city.publicMedia.enabled` | `false` | `BOTGAME_CITY_PUBLIC_MEDIA` | 开放 `GET /city/api/media` 与 `/city/media/*` 静态分发 |
 | `city.publicMedia.scenesDir` | 未配（回退 `city.ownerPage.scenesDir`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR` | 地点静帧与空镜根目录（含 `manifest.json`） |
-| `city.publicMedia.scenesBaseUrl` | 默认 `/city/scenes`（独立目录时 `/city/media/scenes`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL` | 地点静帧公开 URL 前缀（不继承主人页 URL，仅接受已挂载公开路径或经校验的公网 URL） |
+| `city.publicMedia.scenesBaseUrl` | 默认 `/city/scenes`（独立目录时 `/city/media/scenes`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL` | 地点静帧公开 URL 前缀（不继承主人页 URL，仅接受引擎挂载的同源前缀 `/city/scenes` 或 `/city/media/scenes`，其余配置回退对应本地路由） |
 | `city.publicMedia.panoDir` | 未配 | `BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR` | 全景目录（可指向 `panos/` 或含 `panos/`、`thumbs/` 的上级目录） |
 | `city.publicMedia.panoThumbsDir` | 未配（自动探测） | `BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR` | 全景缩略图目录 |
 | `city.publicMedia.mapsDir` | 未配 | `BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR` | 4K 规划地图目录 |
