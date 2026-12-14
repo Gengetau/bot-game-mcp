@@ -29,6 +29,7 @@ import {
   PUBLIC_PANO_CATALOG,
   parseWebpDimensions,
   resolveClientIp,
+  sanitizePublicMediaBaseUrl,
   type CityService,
   type PublicMediaIndex,
 } from '../../src/city/index.js';
@@ -770,6 +771,130 @@ describe('公开媒体索引（GET /city/api/media）与静态分发（/city/med
     expect(idx.items[0]!.time).toBe('day');
     expect((await fetch(`${base}/city/media/macro/m1/a.webp`)).status).toBe(200);
     expect((await fetch(`${base}/city/media/macro/../../../escape.webp`)).status).toBe(404);
+  });
+
+  it('不继承主人页 scenesBaseUrl，且拒绝内网主机/未挂载内部路径，仅接受已挂载公开路径或经校验的公网源', async () => {
+    // 校验器单元测试
+    expect(sanitizePublicMediaBaseUrl(undefined)).toBe('/city/scenes');
+    expect(sanitizePublicMediaBaseUrl('/city/scenes/')).toBe('/city/scenes');
+    expect(sanitizePublicMediaBaseUrl('/city/media/scenes/')).toBe('/city/media/scenes');
+    expect(sanitizePublicMediaBaseUrl('/city/scenes', '/city/media/scenes', { allowDefaultScenesPath: false })).toBe(
+      '/city/media/scenes',
+    );
+    expect(sanitizePublicMediaBaseUrl('https://cdn.example.org/city-scenes/')).toBe('https://cdn.example.org/city-scenes');
+    // 拒绝内网主机、未挂载内部路径、协议非法与含凭据/查询串 URL
+    for (const bad of [
+      'https://box.tail99.ts.net/scenes',
+      'http://127.0.0.1:7700/scenes',
+      'http://100.64.0.1/scenes',
+      'http://localhost/scenes',
+      '/web/pano/scenes',
+      '/admin/scenes',
+      '//evil.example.org/scenes',
+      'javascript:alert(1)',
+      'https://user:pass@cdn.example.org/scenes',
+      'https://cdn.example.org/scenes?token=abc',
+    ]) {
+      expect(sanitizePublicMediaBaseUrl(bad), `非法值应回退默认：${bad}`).toBe('/city/scenes');
+    }
+
+    // 集成验证：主人页配了内网 scenesBaseUrl 时，公开媒体索引绝不继承、仍输出 /city/scenes/... 且 200 可取
+    const root = makeTmpDir('city-scenes-isolation-');
+    const scenesDir = join(root, 'scenes');
+    writeFileEnsureDir(join(scenesDir, 'images/hiyorizaka/bakery/exterior.webp'), makeVp8xWebp(1600, 900));
+    writeFileEnsureDir(join(scenesDir, 'images/hiyorizaka/bakery/exterior_thumb.webp'), makeVp8LossyWebp(480, 270));
+    writeFileEnsureDir(
+      join(scenesDir, 'manifest.json'),
+      JSON.stringify({
+        'hiyorizaka:bakery': [
+          {
+            key: 'exterior',
+            name: '面包房·门面',
+            file: 'images/hiyorizaka/bakery/exterior.webp',
+            thumb: 'images/hiyorizaka/bakery/exterior_thumb.webp',
+            time: 'day',
+          },
+        ],
+      }),
+    );
+
+    const t = makeCity({
+      ownerPage: {
+        enabled: true,
+        statusCard: true,
+        scenesDir,
+        scenesBaseUrl: 'https://internal-node.tail99.ts.net/web/scenes',
+      },
+    });
+    const base = await serveCity(t.c, {
+      publicMedia: { enabled: true },
+    });
+
+    const raw = await (await fetch(`${base}/city/api/media?kind=place_still`)).text();
+    expect(raw).not.toContain('tail99.ts.net');
+    expect(raw).not.toContain('/web/scenes');
+    const idx = JSON.parse(raw) as PublicMediaIndex;
+    expect(idx.total).toBe(1);
+    expect(idx.items[0]!.url).toBe('/city/scenes/images/hiyorizaka/bakery/exterior.webp');
+    expect((await fetch(`${base}${idx.items[0]!.url}`)).status).toBe(200);
+  });
+
+  it('publicMedia.scenesDir 与 ownerPage.scenesDir 不同时：保留主人页 /city/scenes，独立公开目录改挂 /city/media/scenes 互不 404', async () => {
+    const root = makeTmpDir('city-dual-scenes-dirs-');
+    const ownerDir = join(root, 'owner-scenes');
+    const publicDir = join(root, 'public-scenes');
+
+    // 主人页目录仅有 owner_only.webp；公开目录仅有 public_only.webp
+    const ownerWebp = makeVp8xWebp(800, 450, 32);
+    const publicWebp = makeVp8xWebp(1600, 900, 48);
+    writeFileEnsureDir(join(ownerDir, 'owner_only.webp'), ownerWebp);
+    writeFileEnsureDir(
+      join(ownerDir, 'manifest.json'),
+      JSON.stringify({
+        'hiyorizaka:bakery': [{ key: 'owner', name: '主人页静帧', file: 'owner_only.webp', time: 'any' }],
+      }),
+    );
+    writeFileEnsureDir(join(publicDir, 'public_only.webp'), publicWebp);
+    writeFileEnsureDir(join(publicDir, 'public_only_thumb.webp'), makeVp8LossyWebp(480, 270));
+    writeFileEnsureDir(
+      join(publicDir, 'manifest.json'),
+      JSON.stringify({
+        'hiyorizaka:bakery': [
+          {
+            key: 'pub',
+            name: '公开门户静帧',
+            file: 'public_only.webp',
+            thumb: 'public_only_thumb.webp',
+            time: 'day',
+          },
+        ],
+      }),
+    );
+
+    const t = makeCity({
+      ownerPage: { enabled: true, statusCard: true, scenesDir: ownerDir },
+    });
+    // 即使显式传 scenesBaseUrl: '/city/scenes'，也不允许覆盖主人页目录的 /city/scenes 路由
+    const base = await serveCity(t.c, {
+      publicMedia: { enabled: true, scenesDir: publicDir, scenesBaseUrl: '/city/scenes' },
+    });
+
+    // 主人页旧路由 /city/scenes/* 仍从 ownerDir 读取（200），且读不到 publicDir 的文件（404）
+    const ownerRes = await fetch(`${base}/city/scenes/owner_only.webp`);
+    expect(ownerRes.status).toBe(200);
+    expect(Buffer.from(await ownerRes.arrayBuffer())).toEqual(ownerWebp);
+    expect((await fetch(`${base}/city/scenes/public_only.webp`)).status).toBe(404);
+
+    // 公开索引自动指向独立专用路径 /city/media/scenes/*（200），且读不到 ownerDir 的文件（404）
+    const idx = (await (await fetch(`${base}/city/api/media?kind=place_still`)).json()) as PublicMediaIndex;
+    expect(idx.total).toBe(1);
+    expect(idx.items[0]!.url).toBe('/city/media/scenes/public_only.webp');
+    expect(idx.items[0]!.thumb_url).toBe('/city/media/scenes/public_only_thumb.webp');
+    const pubRes = await fetch(`${base}${idx.items[0]!.url}`);
+    expect(pubRes.status).toBe(200);
+    expect(Buffer.from(await pubRes.arrayBuffer())).toEqual(publicWebp);
+    expect((await fetch(`${base}${idx.items[0]!.thumb_url}`)).status).toBe(200);
+    expect((await fetch(`${base}/city/media/scenes/owner_only.webp`)).status).toBe(404);
   });
 });
 

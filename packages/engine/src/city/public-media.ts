@@ -28,6 +28,7 @@ import {
   sanitizeRelWebpPath,
   type SceneStillTime,
 } from './owner-scenes.js';
+import { sanitizePublicPortalUrl } from './portal.js';
 import type { CityService } from './service.js';
 
 export const PUBLIC_MEDIA_KINDS = ['place_still', 'pano', 'map', 'macro', 'video'] as const;
@@ -37,6 +38,8 @@ export type PublicMediaSeason = 'spring' | 'summer' | 'autumn' | 'winter';
 
 export const PUBLIC_MEDIA_INDEX_CACHE_SECONDS = 300;
 export const PUBLIC_MEDIA_STATIC_CACHE_SECONDS = 86_400;
+export const PUBLIC_SCENES_DEFAULT_BASE = '/city/scenes';
+export const PUBLIC_SCENES_DEDICATED_BASE = '/city/media/scenes';
 
 export interface PublicMediaVideoSource {
   url: string;
@@ -395,9 +398,57 @@ function loadMacroCatalog(macroManifestCandidates: readonly (string | null | und
   return DEFAULT_MACRO_CATALOG;
 }
 
+function sameDirectoryPath(a: string, b: string): boolean {
+  const norm = (dir: string): string => {
+    const abs = resolve(dir);
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * 校验公开媒体索引的静帧 URL 前缀：
+ *  - 绝不继承主人页 scenesBaseUrl，防止把内部主机名或内部路径泄入公开接口；
+ *  - 相对路径仅接受本应用已挂载的公开路径（/city/media/scenes，或未与主人页目录冲突时的 /city/scenes）；
+ *  - 绝对 URL 经 sanitizePublicPortalUrl 校验，拒绝内网/回环/ts.net 主机、非 http(s) 协议与含凭据/查询/片段的 URL；
+ *  - 未填或不合法时一律回退 defaultBase。
+ */
+export function sanitizePublicMediaBaseUrl(
+  raw: string | null | undefined,
+  defaultBase: typeof PUBLIC_SCENES_DEFAULT_BASE | typeof PUBLIC_SCENES_DEDICATED_BASE = PUBLIC_SCENES_DEFAULT_BASE,
+  opts: { allowDefaultScenesPath?: boolean } = {},
+): string {
+  if (typeof raw !== 'string') return defaultBase;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return defaultBase;
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return defaultBase;
+    if (trimmed === PUBLIC_SCENES_DEDICATED_BASE) return PUBLIC_SCENES_DEDICATED_BASE;
+    if (trimmed === PUBLIC_SCENES_DEFAULT_BASE && opts.allowDefaultScenesPath !== false) {
+      return PUBLIC_SCENES_DEFAULT_BASE;
+    }
+    return defaultBase;
+  }
+  const safeExternal = sanitizePublicPortalUrl(trimmed);
+  if (!safeExternal) return defaultBase;
+  try {
+    const u = new URL(safeExternal);
+    if (u.username || u.password || u.search || u.hash) return defaultBase;
+    return safeExternal.replace(/\/+$/, '');
+  } catch {
+    return defaultBase;
+  }
+}
+
 function resolveMediaDirectories(c: CityService, cfg: PublicMediaConfig): {
   scenesDir: string | null;
   scenesBaseUrl: string;
+  usesDefaultScenesRoute: boolean;
+  usesDedicatedScenesRoute: boolean;
   panoDir: string | null;
   panoThumbsDir: string | null;
   mapsDir: string | null;
@@ -408,7 +459,23 @@ function resolveMediaDirectories(c: CityService, cfg: PublicMediaConfig): {
     typeof v === 'string' && v.trim() ? v.trim() : null;
 
   const scenesDir = cleanDir(cfg.scenesDir) ?? c.ownerPageScenesDir;
-  const scenesBaseUrl = cleanDir(cfg.scenesBaseUrl) ?? c.ownerPageScenesBaseUrl ?? '/city/scenes';
+  // 若主人页已启用并占用本地 /city/scenes，且公开媒体指向不同目录，则保留主人页 /city/scenes，
+  // 公开媒体改挂独立路径 /city/media/scenes，避免两个目录抢同一路由导致旧链接 404
+  const ownerOwnsDefaultScenesRoute =
+    c.ownerPageStatusCardEffective && Boolean(c.ownerPageScenesDir) && !c.ownerPageScenesBaseUrl;
+  const conflictWithOwnerScenes = Boolean(
+    ownerOwnsDefaultScenesRoute &&
+      scenesDir &&
+      c.ownerPageScenesDir &&
+      !sameDirectoryPath(scenesDir, c.ownerPageScenesDir),
+  );
+  const defaultScenesBase = conflictWithOwnerScenes ? PUBLIC_SCENES_DEDICATED_BASE : PUBLIC_SCENES_DEFAULT_BASE;
+  // 绝不继承 c.ownerPageScenesBaseUrl，确保公开媒体索引与内部/主人页地址完全隔离
+  const scenesBaseUrl = sanitizePublicMediaBaseUrl(cfg.scenesBaseUrl, defaultScenesBase, {
+    allowDefaultScenesPath: !conflictWithOwnerScenes,
+  });
+  const usesDefaultScenesRoute = Boolean(scenesDir) && scenesBaseUrl === PUBLIC_SCENES_DEFAULT_BASE;
+  const usesDedicatedScenesRoute = Boolean(scenesDir) && scenesBaseUrl === PUBLIC_SCENES_DEDICATED_BASE;
 
   const rawPanoDir = cleanDir(cfg.panoDir);
   let panoDir: string | null = null;
@@ -444,7 +511,17 @@ function resolveMediaDirectories(c: CityService, cfg: PublicMediaConfig): {
     macroDir ? join(macroDir, 'macro.json') : null,
   ];
 
-  return { scenesDir, scenesBaseUrl, panoDir, panoThumbsDir, mapsDir, macroDir, macroManifestCandidates };
+  return {
+    scenesDir,
+    scenesBaseUrl,
+    usesDefaultScenesRoute,
+    usesDedicatedScenesRoute,
+    panoDir,
+    panoThumbsDir,
+    mapsDir,
+    macroDir,
+    macroManifestCandidates,
+  };
 }
 
 function countByKind(items: readonly PublicMediaItem[]): PublicMediaCounts {
@@ -465,6 +542,7 @@ function countByKind(items: readonly PublicMediaItem[]): PublicMediaCounts {
 export interface PublicMediaStore {
   readonly scenesDir: string | null;
   readonly scenesBaseUrl: string;
+  readonly usesDefaultScenesRoute: boolean;
   readonly etag: string;
   readonly serializedFullIndex: string;
   getIndex(): PublicMediaIndex;
@@ -512,6 +590,12 @@ export function createPublicMediaStore(c: CityService, cfg: PublicMediaConfig): 
         const dims = readWebpDimensionsFromFile(fileInfo.realPath);
         const url = buildSceneUrl(dirs.scenesBaseUrl, entry.file);
         const thumbUrl = thumbInfo && entry.thumb ? buildSceneUrl(dirs.scenesBaseUrl, entry.thumb) : url;
+        if (dirs.usesDedicatedScenesRoute) {
+          mediaFiles.set(`scenes/${entry.file}`, fileInfo.realPath);
+          if (thumbInfo && entry.thumb) {
+            mediaFiles.set(`scenes/${entry.thumb}`, thumbInfo.realPath);
+          }
+        }
         const keyPart = entry.key ?? basename(entry.file, '.webp');
         const id = claimId(`still:${pub.id}:${keyPart}`);
         const title = entry.caption ?? pub.name;
@@ -723,6 +807,7 @@ export function createPublicMediaStore(c: CityService, cfg: PublicMediaConfig): 
   return {
     scenesDir: dirs.scenesDir,
     scenesBaseUrl: dirs.scenesBaseUrl,
+    usesDefaultScenesRoute: dirs.usesDefaultScenesRoute,
     etag,
     serializedFullIndex,
     getIndex: () => fullIndex,
