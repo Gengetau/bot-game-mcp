@@ -303,6 +303,60 @@ describe('city 配置', () => {
     });
   });
 
+  it('公开媒体配置 city.publicMedia 与边缘反代暗号 city.edgeProxySecret 默认关/未设，支持配置与环境变量覆盖', () => {
+    const def = load({}).city;
+    expect(def.publicMedia).toEqual({ enabled: false });
+    expect(def.edgeProxySecret).toBeUndefined();
+
+    const fromCfg = load({
+      city: {
+        publicMedia: {
+          enabled: true,
+          scenesDir: '/data/example-media/scenes',
+          panoDir: '/data/example-media/pano/panos',
+          panoThumbsDir: '/data/example-media/pano/thumbs',
+          mapsDir: '/data/example-media/pano/maps',
+          macroDir: '/data/example-media/scenes/images/macro',
+        },
+        edgeProxySecret: 'edge-secret-0123456789abcdef',
+      },
+    }).city;
+    expect(fromCfg.publicMedia).toMatchObject({
+      enabled: true,
+      scenesDir: '/data/example-media/scenes',
+      panoDir: '/data/example-media/pano/panos',
+      panoThumbsDir: '/data/example-media/pano/thumbs',
+      mapsDir: '/data/example-media/pano/maps',
+      macroDir: '/data/example-media/scenes/images/macro',
+    });
+    expect(fromCfg.edgeProxySecret).toBe('edge-secret-0123456789abcdef');
+
+    const fromEnv = load(
+      {},
+      {
+        BOTGAME_CITY_PUBLIC_MEDIA: '1',
+        BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR: '/data/scenes',
+        BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR: '/data/panos',
+        BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR: '/data/thumbs',
+        BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR: '/data/maps',
+        BOTGAME_CITY_PUBLIC_MEDIA_MACRO_DIR: '/data/macro',
+        BOTGAME_CITY_EDGE_PROXY_SECRET: 'env-edge-secret-0123456789',
+      },
+    ).city;
+    expect(fromEnv.publicMedia).toMatchObject({
+      enabled: true,
+      scenesDir: '/data/scenes',
+      panoDir: '/data/panos',
+      panoThumbsDir: '/data/thumbs',
+      mapsDir: '/data/maps',
+      macroDir: '/data/macro',
+    });
+    expect(fromEnv.edgeProxySecret).toBe('env-edge-secret-0123456789');
+
+    // 暗号过短拒绝加载
+    expect(() => load({ city: { edgeProxySecret: 'short' } })).toThrow(/至少 16/);
+  });
+
   it('密钥范围 scope 支持 city / all，缺省合法，非法值拒绝', () => {
     const cfg = load({
       auth: {

@@ -8,6 +8,9 @@
  *   GET  /city/connect.txt               外来 bot 接入说明纯文本版（可直接整页交给 AI 模型）
  *   GET  /city/api/public                公开视图（JSON）
  *   GET  /city/api/portal                门户状态聚合（JSON，受 city.publicPortal.enabled 控制，30s 缓存）
+ *   GET  /city/api/media                 公开媒体索引（JSON，受 city.publicMedia.enabled 控制，启动扫描缓存，300s 缓存）
+ *   GET  /city/media/*                   公开全景/地图/空镜 WebP 静态分发（受 city.publicMedia.enabled 控制，白名单 + Range + 86400s 缓存，独立分桶）
+ *   GET  /city/scenes/*                  公开地点静帧 WebP 静态分发（manifest 白名单 + Range + 86400s 缓存，独立分桶）
  *   GET  /city/api/ready                 就绪探针：只回 {status}；status 为 running 时 200，
  *                                        recovering / degraded / closed 时 503；不带数据、不要凭据、不缓存
  *
@@ -79,12 +82,21 @@ import {
   publicPlaces,
   station,
 } from './catalog.js';
+import { isInternalProxyIp, isLoopbackIp, normalizeIpText, resolveClientIp } from './client-ip.js';
 import { effectiveDocParams } from './action-docs.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { clientSnippets, renderConnectPage, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
 import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
+import {
+  PUBLIC_MEDIA_INDEX_CACHE_SECONDS,
+  createPublicMediaStore,
+  etagMatchesIfNoneMatch,
+  sendStaticWebpFile,
+  type PublicMediaConfig,
+  type PublicMediaStore,
+} from './public-media.js';
 import { mappingsForBridge } from './mappings.js';
 import {
   addOwnerReservationOrder,
@@ -225,7 +237,11 @@ export interface CityHttpOptions {
   /** 人类网页端静态文件目录（默认 packages/engine/city） */
   webDir?: string | undefined;
   requestsPerMinute?: number;
+  /** 静态媒体（/city/scenes/*、/city/media/*）独立每 IP 每分钟上限（默认 1200），绝不占用 requestsPerMinute 主桶 */
+  mediaRequestsPerMinute?: number;
   authRequestsPerMinute?: number;
+  /** 可选：边缘反代共享校验暗号（config.city.edgeProxySecret），仅配置且本机对端带匹配 X-City-Edge 时采信 X-Real-IP */
+  edgeProxySecret?: string | null | undefined;
   /** 有没有设城市准入名单（config.city.allowedAgents），只用来让接入页写对口径 */
   admissionList?: boolean;
   /** 接入页显示的 MCP 公网地址（可选，未填时从 c.publicUrl 推导） */
@@ -239,6 +255,8 @@ export interface CityHttpOptions {
     enabled?: boolean;
     joinHowTo?: string | null | undefined;
   };
+  /** 公开媒体索引与静态分发配置（config.city.publicMedia），默认关 */
+  publicMedia?: Partial<PublicMediaConfig> | undefined;
   /** 主人页（/city/owner）开关（config.city.ownerPage.enabled），控制门户页与兑换结果页是否展示 /city/owner 入口链接，默认关 */
   ownerPageEnabled?: boolean | undefined;
 }
@@ -355,55 +373,6 @@ function clearOwnerAccountSessionCookie(res: Response, alsoClearKeyCookie = fals
   res.setHeader('Set-Cookie', clearAcct);
 }
 
-function normalizeIpText(raw: string): string {
-  const s = raw.trim().toLowerCase();
-  if (s.startsWith('::ffff:')) return s.slice('::ffff:'.length);
-  return s;
-}
-
-/** 判断地址是否属于本机回环或内网/反代私网段，仅对可信反代来源才采信 X-Forwarded-For。 */
-function isInternalProxyIp(rawIp: string): boolean {
-  const ip = normalizeIpText(rawIp);
-  if (!ip) return false;
-  if (ip === '::1' || ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
-  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
-  const m100 = /^100\.(\d+)\./.exec(ip);
-  if (m100) {
-    const second = Number(m100[1]);
-    if (second >= 64 && second <= 127) return true;
-  }
-  const m172 = /^172\.(\d+)\./.exec(ip);
-  if (m172) {
-    const second = Number(m172[1]);
-    if (second >= 16 && second <= 31) return true;
-  }
-  return false;
-}
-
-/**
- * 提取主人页登录请求的客户端 IP（适配反向代理 X-Forwarded-For）：
- * 仅当直连对端是本机或私网反代时采信 X-Forwarded-For，并从右向左取最右非私网地址，
- * 防止客户端在请求头左侧伪造假 IP 绕过限流和连错锁定。
- */
-function ownerClientIpOf(req: Request): string {
-  const peer = normalizeIpText(String(req.socket?.remoteAddress ?? req.ip ?? ''));
-  const xffRaw = req.headers['x-forwarded-for'];
-  if (xffRaw && isInternalProxyIp(peer)) {
-    const joined = Array.isArray(xffRaw) ? xffRaw.join(',') : String(xffRaw);
-    const parts = joined
-      .split(',')
-      .map((s) => normalizeIpText(s))
-      .filter((s) => s.length > 0 && s.length <= 64);
-    if (parts.length > 0) {
-      for (let i = parts.length - 1; i >= 0; i--) {
-        if (!isInternalProxyIp(parts[i]!)) return parts[i]!;
-      }
-      return parts[parts.length - 1]!;
-    }
-  }
-  return peer || 'unknown';
-}
-
 /**
  * 主人页写接口严格同源校验（Origin / Sec-Fetch-Site 双检，默认拒绝）：
  *  - 缺省要求 Content-Type: application/json，拦截跨站简单表单提交；
@@ -490,21 +459,6 @@ function requireJsonAndSameOrigin(req: Request): void {
   }
 }
 
-function isLoopbackAddr(addr: string | undefined): boolean {
-  return Boolean(addr && /^(127\.|::1$|::ffff:127\.)/.test(addr));
-}
-
-/** 经本机反代/隧道进来的请求信任代理头中的客户端 IP；直连请求只看 socket 地址。 */
-function clientIpOf(req: Request): string {
-  const direct = req.socket?.remoteAddress ?? req.ip ?? 'unknown';
-  if (!isLoopbackAddr(direct)) return String(direct).slice(0, 64);
-  const cf = req.header('cf-connecting-ip');
-  if (cf && cf.trim()) return cf.trim().slice(0, 64);
-  const xff = req.header('x-forwarded-for')?.split(',')[0];
-  if (xff && xff.trim()) return xff.trim().slice(0, 64);
-  return String(direct).slice(0, 64);
-}
-
 /**
  * 邀请码兑换接口的同源校验：
  *  - 若带有 Sec-Fetch-Site，只放行 same-origin / none；
@@ -517,7 +471,7 @@ function verifyInviteSameOrigin(req: Request, isForm: boolean): void {
     throw new CityError('FORBIDDEN', '拒绝跨站请求。', 'cross_origin');
   }
   const remote = req.socket?.remoteAddress ?? req.ip;
-  const rawHost = isLoopbackAddr(remote)
+  const rawHost = isLoopbackIp(String(remote ?? ''))
     ? (req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
     : (req.headers.host ?? '');
   const expectedHost = String(rawHost).split(',')[0]!.trim().toLowerCase();
@@ -654,7 +608,10 @@ ${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
 }
 
 export function mountCity(app: Express, c: CityService, log: (msg: string) => void, opts: CityHttpOptions = {}): () => void {
+  const clientIp = (req: Request): string => resolveClientIp(req, { edgeProxySecret: opts.edgeProxySecret });
   const allow = rateLimiter(opts.requestsPerMinute ?? 240);
+  // 静态媒体（/city/scenes/*、/city/media/*）单独计更宽的桶，绝不挤占 240/min 主桶
+  const allowMedia = rateLimiter(opts.mediaRequestsPerMinute ?? 1200);
   const allowAuth = rateLimiter(opts.authRequestsPerMinute ?? 20);
   const ownerLoginGuard = new OwnerLoginGuard(() => c.now());
   const ownerClaimGuard = new OwnerLoginGuard(() => c.now());
@@ -673,13 +630,27 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   const streamCountByIp = new Map<string, number>();
 
   const guard = (req: Request, res: Response, next: NextFunction): void => {
-    if (!allow(req.ip ?? 'unknown')) {
+    if (!allow(clientIp(req))) {
       res.setHeader('Retry-After', '10');
       res.status(429).json({ error: 'RATE_LIMITED', message: '请求太密了。', retryAfterMs: 10_000 });
       return;
     }
     next();
   };
+
+  const mediaGuard = (req: Request, res: Response, next: NextFunction): void => {
+    if (!allowMedia(clientIp(req))) {
+      res.setHeader('Retry-After', '5');
+      res.status(429).json({ error: 'RATE_LIMITED', message: '媒体请求太密了，请稍后再试。', retryAfterMs: 5_000 });
+      return;
+    }
+    next();
+  };
+
+  const publicMediaStore: PublicMediaStore | null =
+    opts.publicMedia?.enabled === true
+      ? createPublicMediaStore(c, { ...opts.publicMedia, enabled: true })
+      : null;
 
   const jsonObj = (req: Request): Record<string, unknown> => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
@@ -916,9 +887,18 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     res.send(readFileSync(filePath));
   });
 
-  // 公开地点静帧 WebP 只读静态分发（仅在配置了 scenesDir 且未指定外部 scenesBaseUrl、且状态卡开关开启时生效；严格按 manifest 公开地点白名单放行）
-  if (c.ownerPageStatusCardEffective && c.ownerPageScenesDir && !c.ownerPageScenesBaseUrl) {
-    app.use('/city/scenes', guard, (req, res) => {
+  // 公开地点静帧 WebP 只读静态分发（独立媒体桶，不占主桶；严格按 manifest 公开地点白名单放行，支持 ETag / Last-Modified / Range）
+  // 优先保留既有主人页 /city/scenes 路由，避免独立配置 publicMedia.scenesDir 时覆盖主人页静帧导致旧图 404；
+  // 当两个目录不同时，publicMediaStore 已自动为公开索引切换并注册专用路径 /city/media/scenes/*。
+  const ownerScenesMountDir =
+    c.ownerPageStatusCardEffective && c.ownerPageScenesDir && !c.ownerPageScenesBaseUrl
+      ? c.ownerPageScenesDir
+      : null;
+  const mountScenesDir =
+    ownerScenesMountDir ??
+    (publicMediaStore && publicMediaStore.usesDefaultScenesRoute ? publicMediaStore.scenesDir : null);
+  if (mountScenesDir) {
+    app.use('/city/scenes', mediaGuard, (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.status(404).type('text/plain').send('Not Found');
         return;
@@ -930,20 +910,35 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         res.status(404).type('text/plain').send('Not Found');
         return;
       }
-      const filePath = resolveAllowedPublicSceneFile(c, relPath);
+      const filePath = resolveAllowedPublicSceneFile(c, relPath, mountScenesDir);
       if (!filePath) {
         res.status(404).type('text/plain').send('Not Found');
         return;
       }
-      res.setHeader('Content-Type', 'image/webp');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Referrer-Policy', 'no-referrer');
-      if (req.method === 'HEAD') {
-        res.status(200).end();
+      sendStaticWebpFile(req, res, filePath);
+    });
+  }
+
+  // 公开全景/地图/季节空镜 WebP 静态分发（受 city.publicMedia.enabled 控制，走独立媒体桶，仅放行白名单相对路径）
+  if (publicMediaStore) {
+    app.use('/city/media', mediaGuard, (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.status(404).type('text/plain').send('Not Found');
         return;
       }
-      res.send(readFileSync(filePath));
+      let relPath: string;
+      try {
+        relPath = decodeURIComponent(req.path).replace(/^\/+/, '');
+      } catch {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      const filePath = publicMediaStore.resolveMediaFile(relPath);
+      if (!filePath) {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      sendStaticWebpFile(req, res, filePath);
     });
   }
 
@@ -981,6 +976,45 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   };
 
   api.get('/public', apiSync(() => publicCityView(c)));
+  if (publicMediaStore) {
+    // 公开媒体索引：启动时扫描缓存，请求期零读盘；支持 ?kind=/?area=/?place=/?season= 筛选
+    api.get('/media', (req, res) => {
+      try {
+        const q = req.query as Record<string, unknown>;
+        const kind = typeof q.kind === 'string' ? q.kind : undefined;
+        const area = typeof q.area === 'string' ? q.area : undefined;
+        const place = typeof q.place === 'string' ? q.place : undefined;
+        const season = typeof q.season === 'string' ? q.season : undefined;
+        const hasFilter = Boolean(kind?.trim() || area?.trim() || place?.trim() || season?.trim());
+
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', `public, max-age=${PUBLIC_MEDIA_INDEX_CACHE_SECONDS}`);
+
+        if (!hasFilter) {
+          res.setHeader('ETag', publicMediaStore.etag);
+          const inm = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined;
+          if (etagMatchesIfNoneMatch(inm, publicMediaStore.etag)) {
+            res.status(304).end();
+            return;
+          }
+          res.send(publicMediaStore.serializedFullIndex);
+          return;
+        }
+
+        const payload = JSON.stringify(publicMediaStore.query({ kind, area, place, season }));
+        const etag = `"${createHash('sha256').update(payload).digest('hex').slice(0, 24)}"`;
+        res.setHeader('ETag', etag);
+        const inm = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined;
+        if (etagMatchesIfNoneMatch(inm, etag)) {
+          res.status(304).end();
+          return;
+        }
+        res.send(payload);
+      } catch (e) {
+        sendError(res, e, log);
+      }
+    });
+  }
   if (publicPortalEnabled) {
     // 门户聚合接口：按世界时钟 c.now() 做 30 秒服务端缓存防刷（生产即 Date.now()，测试随假时钟推进），并覆盖默认 no-store 响应头
     let portalCache: { cachedAt: number; payload: string } | null = null;
@@ -988,7 +1022,12 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       try {
         const now = c.now();
         if (!portalCache || now < portalCache.cachedAt || now - portalCache.cachedAt >= PORTAL_CACHE_TTL_MS) {
-          portalCache = { cachedAt: now, payload: JSON.stringify(portalStatusView(c)) };
+          portalCache = {
+            cachedAt: now,
+            payload: JSON.stringify(
+              portalStatusView(c, publicMediaStore ? { mediaCounts: publicMediaStore.getCounts() } : undefined),
+            ),
+          };
         }
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=30');
@@ -1086,7 +1125,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         }
 
         const now = c.now();
-        const ip = clientIpOf(req);
+        const ip = clientIp(req);
         const ipCheck = ipLimiter.checkAndRecordAttempt(ip, now);
         if (!ipCheck.ok) {
           const retryAfterMs = Math.max(1000, ipCheck.retryAtMs - now);
@@ -1232,7 +1271,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   api.post(
     '/auth/exchange',
     apiSync((req, res) => {
-      if (!allowAuth(`ex:${req.ip ?? 'unknown'}`)) {
+      if (!allowAuth(`ex:${clientIp(req)}`)) {
         throw new CityError('RATE_LIMITED', '登录尝试太频繁，请稍后再试。', 'auth', { retryAfterMs: 15_000 });
       }
       requireJsonAndSameOrigin(req);
@@ -1252,7 +1291,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   api.post(
     '/auth/dev',
     apiSync((req, res) => {
-      if (!allowAuth(`dev:${req.ip ?? 'unknown'}`)) {
+      if (!allowAuth(`dev:${clientIp(req)}`)) {
         throw new CityError('RATE_LIMITED', '登录尝试太频繁，请稍后再试。', 'auth', { retryAfterMs: 15_000 });
       }
       requireJsonAndSameOrigin(req);
@@ -1444,7 +1483,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       const { rawToken, session } = requireSession(c, req);
       if (!session.resident) throw new CityError('UNAUTHENTICATED', '还没有进入晴空都，请先起名入城。', 'no_resident');
       const residentId = session.resident.resident_id;
-      const ip = req.ip ?? 'unknown';
+      const ip = clientIp(req);
       const resCount = streamCountByResident.get(residentId) ?? 0;
       const ipCount = streamCountByIp.get(ip) ?? 0;
       if (resCount >= 6 || ipCount >= 20) {
@@ -1633,7 +1672,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/login',
     apiSync((req, res) => {
       requireOwnerSameOrigin(req, { requireJson: true });
-      const ip = ownerClientIpOf(req);
+      const ip = clientIp(req);
       ownerLoginGuard.checkAndConsume(ip);
       const b = jsonObj(req);
       try {
@@ -1939,7 +1978,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/register',
     apiAsync(async (req, res) => {
       requireOwnerSameOrigin(req, { requireJson: true });
-      const ip = ownerClientIpOf(req);
+      const ip = clientIp(req);
       ownerAccountRegisterGuard.checkAndConsume(ip);
       const b = jsonObj(req);
       const currentSess = authenticateOwnerAccountSession(c, readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE));
@@ -1974,7 +2013,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/login',
     apiAsync(async (req, res) => {
       requireOwnerSameOrigin(req, { requireJson: true });
-      const ip = ownerClientIpOf(req);
+      const ip = clientIp(req);
       const b = jsonObj(req);
       const rawUser = typeof b.username === 'string' ? b.username.trim() : '';
       const userNorm = rawUser ? normalizeOwnerUsername(rawUser) : '';
@@ -2093,7 +2132,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     apiSync((req) => {
       requireOwnerSameOrigin(req, { requireJson: true });
       const sess = requireOwnerAccountSession(req);
-      const ip = ownerClientIpOf(req);
+      const ip = clientIp(req);
       ownerClaimGuard.checkAndConsume(ip);
       const b = jsonObj(req);
       try {

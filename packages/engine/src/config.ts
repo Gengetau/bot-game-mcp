@@ -352,6 +352,28 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
+      /** 对外公开媒体索引（GET /city/api/media）与公开静态分发（/city/media/*、/city/scenes/*）开关与目录配置；默认关 */
+      publicMedia: z
+        .object({
+          enabled: z.boolean().default(false),
+          /** 可选：公开场景静帧与空镜根目录（未填时回退复用 city.ownerPage.scenesDir） */
+          scenesDir: z.string().nullable().optional(),
+          /** 可选：公开场景静帧 URL 前缀（不继承 ownerPage.scenesBaseUrl；仅接受引擎挂载的同源前缀 /city/scenes 或 /city/media/scenes，其余一律回退对应本地路由） */
+          scenesBaseUrl: z.string().nullable().optional(),
+          /** 可选：360° 全景图目录（可指向 panos/ 目录或含 panos/、thumbs/ 的上级目录） */
+          panoDir: z.string().nullable().optional(),
+          /** 可选：360° 全景缩略图目录（未填时自动探测 panoDir/thumbs 或相邻 thumbs/） */
+          panoThumbsDir: z.string().nullable().optional(),
+          /** 可选：4K 规划地图目录 */
+          mapsDir: z.string().nullable().optional(),
+          /** 可选：季节空镜目录（未填时默认使用 scenesDir/images/macro） */
+          macroDir: z.string().nullable().optional(),
+          /** 可选：季节空镜元数据 macro.json 路径（未填时自动探测 scenesDir/macro.json 或回退内置定义） */
+          macroManifestFile: z.string().nullable().optional(),
+        })
+        .default({ enabled: false }),
+      /** 可选：边缘反代共享校验暗号（仅放配置/环境变量，不写入代码或日志）；配置后仅本机回环且 X-City-Edge 匹配时采信 X-Real-IP */
+      edgeProxySecret: z.string().min(16, '边缘代理校验暗号至少 16 个字符').optional(),
       /** 外来居民整套衣橱，默认关。 */
       wardrobe: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** 城市编年史（日/周报、站务提示及编者按），默认关。 */
@@ -458,6 +480,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
+      publicMedia: { enabled: false },
       transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false },
       ownerAccounts: {
@@ -573,6 +596,15 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_DIR !== undefined ||
+    env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_MANIFEST !== undefined ||
+    env.BOTGAME_CITY_EDGE_PROXY_SECRET !== undefined ||
     env.BOTGAME_CITY_FINANCE !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
     env.BOTGAME_CITY_TREATS !== undefined ||
@@ -698,6 +730,47 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       if (env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO !== undefined) {
         raw.city.publicPortal.joinHowTo = env.BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO || null;
       }
+    }
+    if (
+      env.BOTGAME_CITY_PUBLIC_MEDIA !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_DIR !== undefined ||
+      env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_MANIFEST !== undefined
+    ) {
+      raw.city.publicMedia = { ...(raw.city.publicMedia ?? {}) };
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA !== undefined) {
+        raw.city.publicMedia.enabled =
+          env.BOTGAME_CITY_PUBLIC_MEDIA === '1' || env.BOTGAME_CITY_PUBLIC_MEDIA === 'true';
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR !== undefined) {
+        raw.city.publicMedia.scenesDir = env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL !== undefined) {
+        raw.city.publicMedia.scenesBaseUrl = env.BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR !== undefined) {
+        raw.city.publicMedia.panoDir = env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR !== undefined) {
+        raw.city.publicMedia.panoThumbsDir = env.BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR !== undefined) {
+        raw.city.publicMedia.mapsDir = env.BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_DIR !== undefined) {
+        raw.city.publicMedia.macroDir = env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_DIR || null;
+      }
+      if (env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_MANIFEST !== undefined) {
+        raw.city.publicMedia.macroManifestFile = env.BOTGAME_CITY_PUBLIC_MEDIA_MACRO_MANIFEST || null;
+      }
+    }
+    if (env.BOTGAME_CITY_EDGE_PROXY_SECRET !== undefined) {
+      if (env.BOTGAME_CITY_EDGE_PROXY_SECRET) raw.city.edgeProxySecret = env.BOTGAME_CITY_EDGE_PROXY_SECRET;
+      else delete raw.city.edgeProxySecret;
     }
     if (env.BOTGAME_CITY_FINANCE !== undefined || env.BOTGAME_CITY_FINANCE_HOUSE !== undefined) {
       raw.city.finance = { ...(raw.city.finance ?? {}) };
