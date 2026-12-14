@@ -663,8 +663,64 @@ export const ACTIVITIES: readonly ActivityDef[] = [
 
 const ACTIVITY_BY_ID = new Map<string, ActivityDef>(ACTIVITIES.map((a) => [a.id, a]));
 
+/** 生态 C2 公开沙龙对应的 V2.3 持久活动模板（不挂在普通地点 activities 能力上，由沙龙开场作业统一拉起）。 */
+export const SALON_ACTIVITY_DEFS: readonly ActivityDef[] = [
+  {
+    id: 'salon:reading',
+    name: '沙龙读书会',
+    minutes: 60,
+    minutesRange: [30, 120],
+    results: [
+      { text: '大家轮流翻开带来的段落，交换了彼此记下的批注，这一场读书会在轻松的翻页声里告一段落。' },
+    ],
+    together: { text: '几位同场来客把各自的摘抄凑在一块儿聊到散场，意犹未尽。' },
+  },
+  {
+    id: 'salon:boardgame',
+    name: '沙龙桌游局',
+    minutes: 60,
+    minutesRange: [30, 120],
+    results: [
+      { text: '几轮有来有往的对局收官，桌上的牌与骰子慢慢收齐，这一场桌游局画上了句点。' },
+    ],
+    together: { text: '同桌的几位互相复盘了最后几手，笑声散在傍晚的空气里。' },
+  },
+  {
+    id: 'salon:walk',
+    name: '沙龙散步',
+    minutes: 60,
+    minutesRange: [30, 120],
+    results: [
+      { text: '沿着街巷与风景慢慢走完约定的一段路，吹着晴空都的风聊了一路，散步沙龙圆满结束。' },
+    ],
+    together: { text: '一路并肩同行的人在散场前互相记下了刚才路过的小店与风景。' },
+  },
+  {
+    id: 'salon:tea',
+    name: '沙龙茶会',
+    minutes: 60,
+    minutesRange: [30, 120],
+    results: [
+      { text: '热茶与点心慢慢见底，杯盏之间聊完了这一段闲话时光，茶会顺利散场。' },
+    ],
+    together: { text: '同席的几位端着余温未散的茶杯，各自记下了今天聊起的趣闻。' },
+  },
+  {
+    id: 'salon:craft-swap',
+    name: '沙龙手作交换',
+    minutes: 60,
+    minutesRange: [30, 120],
+    results: [
+      { text: '摊开各自带来的小物件与手账细细赏看交换，手作交换沙龙在满足的氛围里结束。' },
+    ],
+    together: { text: '大家彼此夸赞着手里的得意小作品，约定下次带着新收获再聚。' },
+  },
+];
+
+const SALON_ACTIVITY_BY_ID = new Map<string, ActivityDef>(SALON_ACTIVITY_DEFS.map((a) => [a.id, a]));
+
 export function findActivityDef(id: string): ActivityDef | undefined {
-  return ACTIVITY_BY_ID.get(id);
+  return ACTIVITY_BY_ID.get(id) ?? SALON_ACTIVITY_BY_ID.get(id);
 }
 
 /** 判定单个 ActivityCond 是否满足给定切面。 */

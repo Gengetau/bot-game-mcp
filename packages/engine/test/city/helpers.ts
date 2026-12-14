@@ -66,6 +66,8 @@ export interface CityTestOpts {
   transferGuard?: CityOptions['transferGuard'];
   law?: CityOptions['law'];
   civic?: CityOptions['civic'];
+  ugc?: CityOptions['ugc'];
+  chronicle?: CityOptions['chronicle'];
   finance?: CityOptions['finance'];
   venue?: CityOptions['venue'];
   buffs?: boolean;
@@ -193,6 +195,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitCivic =
     opts.civic !== undefined ||
     (opts.params !== undefined && 'civicEnabled' in opts.params);
+  const envUgc =
+    process.env.BOTGAME_CITY_UGC === '1' || process.env.BOTGAME_CITY_UGC === 'true';
+  const hasExplicitUgc =
+    opts.ugc !== undefined ||
+    (opts.params !== undefined && 'ugcEnabled' in opts.params);
   const envFinanceHouse =
     process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' ||
     process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true';
@@ -263,6 +270,12 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitCivic && envCivic
         ? { civic: { enabled: true } }
         : {}),
+    ...(opts.ugc
+      ? { ugc: opts.ugc }
+      : !hasExplicitUgc && envUgc
+        ? { ugc: { enabled: true } }
+        : {}),
+    ...(opts.chronicle ? { chronicle: opts.chronicle } : {}),
     ...(opts.finance
       ? { finance: opts.finance }
       : !hasExplicitFinanceHouse && envFinanceHouse

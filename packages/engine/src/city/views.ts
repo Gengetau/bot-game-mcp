@@ -14,6 +14,7 @@ import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js';
 import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
+import { placeSalonsView } from './ugc.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { hasPendingMicro, microHistory } from './micro-events.js';
 import { regionHere, regionStationBoard } from './region-events.js';
@@ -333,9 +334,19 @@ function placeCard(c: CityService, p: Place, at: number): Record<string, unknown
   };
 }
 
-/** 常规背包/储物柜列表视图绝不展开历任扉页批注，仅保留轻量摘要以防撑破 4 KB。 */
+/** 常规背包/储物柜列表视图绝不展开历任扉页批注或风物手账正文，仅保留轻量摘要以防撑破 4 KB。 */
 export function compactViewMeta(raw: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!raw) return null;
+  if ('entries' in raw || raw.readonly === true) {
+    const entries = Array.isArray(raw.entries) ? raw.entries : [];
+    const out: Record<string, unknown> = { untrusted: true, readonly: true };
+    if (typeof raw.title === 'string' && raw.title) {
+      const chars = [...raw.title];
+      out.title = chars.length > 18 ? `${chars.slice(0, 17).join('')}…` : raw.title;
+    }
+    out.entry_count = entries.length;
+    return out;
+  }
   if (!('flyleaf' in raw) && raw.reading_progress === undefined) {
     return raw;
   }
@@ -611,6 +622,7 @@ export function sceneView(
     dropRegion?: boolean;
     dropNpcs?: boolean;
     dropBounties?: boolean;
+    salonsCap?: number;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
     doorNotesCap?: number;
@@ -752,9 +764,11 @@ export function sceneView(
     ? cornerBooksAt(c, cornerMode, p.id, 5).map((b) => {
         const m = parseJson<Record<string, unknown> | null>(b.meta_json, null);
         const flyleafCount = Array.isArray(m?.flyleaf) ? m.flyleaf.length : 0;
+        const entryCount = Array.isArray(m?.entries) ? m.entries.length : 0;
         // 书名由玩家自定，进 JSON 视图时与扉页/聊天一致统一标 untrusted: true
         return {
           item_id: b.item_id,
+          ...(b.type === 'booklet' ? { type: 'booklet' as const, entry_count: entryCount } : {}),
           ...(typeof m?.title === 'string' && m.title ? { title: m.title } : {}),
           ...(cornerMode === 'shelf' ? { price_yen: Number(b.shelf_price_yen ?? BOOK_SHELF_RESALE_YEN) } : {}),
           flyleaf_count: flyleafCount,
@@ -815,6 +829,11 @@ export function sceneView(
   const bounties = c.financeCreditEffective && !opts.dropBounties
     ? placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at)
     : [];
+  // 生态 C2：该区布告板（车站/广场）展示同片区待开场/进行中公开沙龙，其余地点展示本处沙龙
+  const salonsLimit = opts.salonsCap ?? 3;
+  const salons = c.ugcEffective && salonsLimit > 0
+    ? placeSalonsView(c, p, isNoticeBoardPlace(p), salonsLimit)
+    : [];
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
   const placeBlurb =
@@ -835,6 +854,7 @@ export function sceneView(
     ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
     ...(npcs.length ? { npcs } : {}),
     ...(bounties.length ? { bounties } : {}),
+    ...(salons.length ? { salons } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
     people,
@@ -1236,6 +1256,7 @@ export function selfView(
   let dropHereChronicle = false;
   let dropHereNpcs = false;
   let dropHereBounties = false;
+  let salonsCap = 3;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
   let compactPeople = false;
@@ -1370,6 +1391,7 @@ export function selfView(
               dropRegion: !showRegion,
               dropNpcs: dropHereNpcs,
               dropBounties: dropHereBounties,
+              salonsCap,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
               ...(atPrivateHome
@@ -1457,6 +1479,10 @@ export function selfView(
       dropHereFamiliarity = true;
     } else if (c.financeCreditEffective && !dropHereBounties && herePlaceObj) {
       dropHereBounties = true;
+    } else if (c.ugcEffective && salonsCap > 1 && herePlaceObj) {
+      salonsCap = 1;
+    } else if (c.ugcEffective && salonsCap > 0 && herePlaceObj) {
+      salonsCap = 0;
     } else if (atNoticeBoard && noticesCap > 1) {
       // 预算紧张时先保留最近 1 条官方市政公告标题，极端紧预算下再降为 0
       noticesCap = 1;
@@ -1773,6 +1799,10 @@ export function enforceSelfViewBudget(
     }
     if ('ambiance' in here) {
       delete here.ambiance;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if ('salons' in here) {
+      delete here.salons;
       if (bytes(out) <= maxBytes) return out;
     }
     if (Array.isArray(here.official_notices) && here.official_notices.length > 0) {

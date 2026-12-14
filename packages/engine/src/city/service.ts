@@ -114,6 +114,8 @@ export interface CityOptions {
   law?: { enabled?: boolean; autoEnforce?: boolean };
   /** 第 2 层社区议事开关（来自配置 city.civic.enabled；须同时达到 schema v24 才生效，默认关） */
   civic?: { enabled?: boolean };
+  /** 生态 C2 声明式 UGC（公开沙龙 + 风物手账小册）开关（来自配置 city.ugc.enabled；须同时达到 schema v30 才生效，默认关） */
+  ugc?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -169,6 +171,8 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   locker_expire: 4,
   venue_table_tick: 4,
   venue_auction_settle: 4,
+  salon_start: 6,
+  salon_finish: 6,
   home_seal_check: 8,
   reconcile_daily: 9,
   bank_term_mature: 7,
@@ -221,6 +225,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'chronicle_weekly',
   'civic_tally',
   'civic_execute',
+  'salon_start',
+  'salon_finish',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -289,6 +295,8 @@ export class CityService {
   readonly walletMigrationSchemaReady: boolean;
   readonly civicEnabled: boolean;
   readonly civicSchemaReady: boolean;
+  readonly ugcEnabled: boolean;
+  readonly ugcSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -355,6 +363,11 @@ export class CityService {
   /** 第 2 层社区议事生效态：须打开 city.civic.enabled 且数据库达到 schema v24 才生效。 */
   get civicEffective(): boolean {
     return this.civicEnabled && this.civicSchemaReady;
+  }
+
+  /** 生态 C2 声明式 UGC（公开沙龙 + 风物手账小册）生效态：须打开 city.ugc.enabled 且数据库达到 schema v30 才生效。 */
+  get ugcEffective(): boolean {
+    return this.ugcEnabled && this.ugcSchemaReady;
   }
 
   /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
@@ -473,6 +486,7 @@ export class CityService {
     this.lawEnabled = Boolean(opts.law?.enabled ?? this.params.lawEnabled);
     this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
     this.civicEnabled = Boolean(opts.civic?.enabled ?? this.params.civicEnabled);
+    this.ugcEnabled = Boolean(opts.ugc?.enabled ?? this.params.ugcEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -548,6 +562,11 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('civic_proposals', 'civic_ballots', 'civic_resident_seen', 'civic_resident_status_log')",
       ) === 4;
+    this.ugcSchemaReady =
+      this.db.userVersion() >= 30 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('salons', 'salon_signups', 'booklet_bindings')",
+      ) === 3;
     this.enforcementSchemaReady =
       this.db.userVersion() >= 25 &&
       this.db.scalar(

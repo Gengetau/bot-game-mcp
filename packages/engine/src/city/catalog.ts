@@ -325,6 +325,7 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'coffee_beans', name: '咖啡豆', kind: 'thing' },
   { type: 'umbrella', name: '透明雨伞', kind: 'thing' },
   { type: 'paperback', name: '文库本', kind: 'thing' },
+  { type: 'booklet', name: '风物手账小册', kind: 'thing' },
   { type: 'postcard', name: '明信片', kind: 'thing' },
   { type: 'notebook', name: '笔记本', kind: 'thing' },
   { type: 'apparel_bundle', name: '服饰礼盒', kind: 'thing' },

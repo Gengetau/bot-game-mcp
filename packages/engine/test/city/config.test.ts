@@ -348,6 +348,13 @@ describe('city 配置', () => {
     expect(load({ city: { microEvents: true } }, { BOTGAME_CITY_MICRO_EVENTS: '0' }).city.microEvents).toBe(false);
   });
 
+  it('声明式 UGC 开关 city.ugc.enabled 默认关，支持配置文件与环境变量 BOTGAME_CITY_UGC', () => {
+    expect(load({}).city.ugc.enabled).toBe(false);
+    expect(load({ city: { ugc: { enabled: true } } }).city.ugc.enabled).toBe(true);
+    expect(load({}, { BOTGAME_CITY_UGC: '1' }).city.ugc.enabled).toBe(true);
+    expect(load({ city: { ugc: { enabled: true } } }, { BOTGAME_CITY_UGC: '0' }).city.ugc.enabled).toBe(false);
+  });
+
   it('参数：入口只能是两个车站之一', () => {
     expect(resolveCityParams({}).entryPlace).toBe('kumominato:station');
     expect(resolveCityParams({ entryPlace: 'ryokogai:station' }).entryPlace).toBe('ryokogai:station');

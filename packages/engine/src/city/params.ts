@@ -169,6 +169,8 @@ export const cityParamsSchema = z.object({
   civicQuorumRatio: z.number().min(0).max(1).default(0.25),
   /** 议事有效赞成率通过阈值 yes/(yes+no)，默认 0.6 */
   civicPassRatio: z.number().gt(0).lte(1).default(0.6),
+  /** 生态 C2 声明式 UGC（公开沙龙 host_salon + 风物手账小册 bind_booklet）开关（供测试/参数覆盖；生产配置以 city.ugc.enabled 为准，默认关） */
+  ugcEnabled: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

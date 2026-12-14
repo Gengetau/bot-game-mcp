@@ -18,6 +18,19 @@ import {
   type ProposeCivicInput,
   type VoteCivicInput,
 } from './civic.js';
+import {
+  checkBindBooklet,
+  checkHostSalon,
+  checkJoinSalon,
+  checkLeaveSalon,
+  executeBindBooklet,
+  executeHostSalon,
+  executeJoinSalon,
+  executeLeaveSalon,
+  type BindBookletInput,
+  type HostSalonInput,
+  type JoinLeaveSalonInput,
+} from './ugc.js';
 import { npcIssue, npcPresenceAt, parseNpcInput, talkNpc, type NpcInput } from './npcs.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
@@ -311,6 +324,10 @@ const REGISTERED_CITY_ACTION_LIST = [
   'appeal_case',
   'propose_civic',
   'vote_civic',
+  'host_salon',
+  'join_salon',
+  'leave_salon',
+  'bind_booklet',
   'go_home',
   'move_in',
   'move_home',
@@ -407,6 +424,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     if (x === 'region_join' && !c.regionEventsEffective) return false;
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
+    if ((x === 'host_salon' || x === 'join_salon' || x === 'leave_salon' || x === 'bind_booklet') && !c.ugcEffective) return false;
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
@@ -1847,15 +1865,26 @@ const driftBookDef: ActionDef<DriftBookInput> = {
         : held.find((i) => i.type === (sel.what.type ?? ''));
       if (!row) return [blocker('not_enough_items', '你身上没有这本书。')];
       if (isMementoType(row.type)) return [blocker('memento_not_marketable', '纪念小物不能寄售或放入漂流角。')];
-      if (row.type !== 'paperback') return [blocker('not_driftable', '只有文库本可以放上古书二手架或漂流角。')];
+      if (row.type === 'booklet') {
+        if (cap.mode === 'shelf') {
+          return [blocker('booklet_consignment_unavailable', '风物手账小册暂不支持古书寄售，可放入车站图书漂流角。')];
+        }
+        if (input.rawNote !== undefined && input.rawNote !== null && String(input.rawNote).trim() !== '') {
+          return [blocker('booklet_readonly', '风物手账小册正文为只读快照，放入漂流角时不能追加扉页批注。', { code: 'BAD_REQUEST' })];
+        }
+      } else if (row.type !== 'paperback') {
+        return [blocker('not_driftable', '只有文库本可以放上古书二手架或漂流角。')];
+      }
       if (row.instance !== 1) return [blocker('not_annotated', '需要先读过或写过批注（instance = 1）的文库本才能漂流或卖入二手架。')];
       if (row.origin_ref !== null) return [blocker('carried_from_home', '从家里带出来的物品不能放入漂流角。')];
       if (row.borrowed_from !== null) return [blocker('item_borrowed', '借来的书不能转手或漂流。')];
-      try {
-        cleanFlyleafInput(input.rawNote);
-      } catch (e) {
-        if (e instanceof CityError) return [blocker(e.reason ?? 'bad_note', e.message, { code: e.code })];
-        throw e;
+      if (row.type !== 'booklet') {
+        try {
+          cleanFlyleafInput(input.rawNote);
+        } catch (e) {
+          if (e instanceof CityError) return [blocker(e.reason ?? 'bad_note', e.message, { code: e.code })];
+          throw e;
+        }
       }
       return [];
     }
@@ -1874,8 +1903,11 @@ const driftBookDef: ActionDef<DriftBookInput> = {
     return [];
   },
   candidates(c, who, p) {
-    if (!findCapability(p, 'book_corner')) return [];
-    const books = heldItems(c.city, who.resident_id).filter((i) => i.type === 'paperback');
+    const cap = findCapability(p, 'book_corner');
+    if (!cap) return [];
+    const books = heldItems(c.city, who.resident_id).filter(
+      (i) => i.type === 'paperback' || (cap.mode === 'drift' && i.type === 'booklet'),
+    );
     // 已批注且可漂流本排前，让合法本先通过，未批注本按 not_annotated 进 blocked
     books.sort((a, b) => {
       const aOk = a.instance === 1 && a.origin_ref === null && a.borrowed_from === null ? 0 : 1;
@@ -3765,6 +3797,152 @@ const regionJoinDef: ActionDef<{ event_id: unknown; goods: unknown }> = {
   execute: (c, who, input) => joinRegionEvent(c.city, who, input.event_id, input.goods),
 };
 
+// 生态 C2 声明式 UGC：公开沙龙（host_salon / join_salon / leave_salon）与风物手账小册（bind_booklet）
+const hostSalonDef: ActionDef<HostSalonInput> = {
+  type: 'host_salon',
+  audience: 'both',
+  enabled: (c) => c.ugcEffective,
+  doc: docFor('host_salon', {
+    summary: '在公开地点发起一场公开沙龙（固定 5 类主题，标题 ≤60 字，1h–7d 内开始，30–120 分钟，2–12 人，可选押金 ≤¥1,000）。',
+    example: {
+      type: 'host_salon',
+      category: 'reading',
+      title: '棱光街午后短篇读书会',
+      place_id: 'ryokogai:kissa-tomoshibi',
+      starts_in_minutes: 60,
+      duration_minutes: 60,
+      max_participants: 6,
+      deposit_yen: 0,
+    },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        category: raw.category,
+        theme: raw.theme,
+        title: raw.title,
+        place_id: raw.place_id,
+        place: raw.place,
+        starts_at_ms: raw.starts_at_ms,
+        starts_at: raw.starts_at,
+        starts_in_minutes: raw.starts_in_minutes,
+        duration_minutes: raw.duration_minutes,
+        minutes: raw.minutes,
+        max_participants: raw.max_participants,
+        deposit_yen: raw.deposit_yen,
+        deposit: raw.deposit,
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkHostSalon(c.city, who, input, c.visit, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return executeHostSalon(c.city, who, input, c.visit, c.at);
+  },
+};
+
+const joinSalonDef: ActionDef<JoinLeaveSalonInput> = {
+  type: 'join_salon',
+  audience: 'both',
+  enabled: (c) => c.ugcEffective,
+  doc: docFor('join_salon', {
+    summary: '报名一场开放中的公开沙龙（按人数上限先到先得）。',
+    example: { type: 'join_salon', salon_id: 'sal_…' },
+  }),
+  input: {
+    parse(raw) {
+      return { salon_id: raw.salon_id, id: raw.id };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkJoinSalon(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return executeJoinSalon(c.city, who, input, c.at);
+  },
+};
+
+const leaveSalonDef: ActionDef<JoinLeaveSalonInput> = {
+  type: 'leave_salon',
+  audience: 'both',
+  enabled: (c) => c.ugcEffective,
+  doc: docFor('leave_salon', {
+    summary: '退出已报名的公开沙龙；主办人仅在尚无他人报名且未开场时可取消并退回押金。',
+    example: { type: 'leave_salon', salon_id: 'sal_…' },
+  }),
+  input: {
+    parse(raw) {
+      return { salon_id: raw.salon_id, id: raw.id };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkLeaveSalon(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return executeLeaveSalon(c.city, who, input, c.visit, c.at);
+  },
+};
+
+const bindBookletDef: ActionDef<BindBookletInput> = {
+  type: 'bind_booklet',
+  audience: 'both',
+  enabled: (c) => c.ugcEffective,
+  doc: docFor('bind_booklet', {
+    summary: '把本人 1–5 段已写过的留痕或扉页批注装订成 1 本只读风物手账小册（每人每周 2 本，可投入车站漂流角）。',
+    example: {
+      type: 'bind_booklet',
+      title: '晴空风物手账',
+      sources: [{ kind: 'trace', trace_id: 'tr_…' }],
+    },
+  }),
+  input: {
+    parse(raw) {
+      return { title: raw.title, sources: raw.sources, entries: raw.entries };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = checkBindBooklet(c.city, who, input, c.at);
+    if (!issue) return [];
+    const data =
+      issue.data || issue.until_ms !== undefined
+        ? { ...(issue.data ?? {}), ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}) }
+        : undefined;
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(data ? { data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return executeBindBooklet(c.city, who, input, c.visit, c.at);
+  },
+};
+
 /** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
@@ -3797,6 +3975,10 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   appealCaseDef,
   proposeCivicDef,
   voteCivicDef,
+  hostSalonDef,
+  joinSalonDef,
+  leaveSalonDef,
+  bindBookletDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -3928,6 +4110,10 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   appeal_case: '提起申诉',
   propose_civic: '发起议事提案',
   vote_civic: '盲投议事选票',
+  host_salon: '发起公开沙龙',
+  join_salon: '报名沙龙',
+  leave_salon: '退出沙龙',
+  bind_booklet: '装订风物手账',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',
