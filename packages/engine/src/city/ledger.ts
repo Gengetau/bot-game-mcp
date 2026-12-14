@@ -243,6 +243,17 @@ export interface FlyleafEntry {
   untrusted: true;
 }
 
+/** 生态 C2 风物手账小册的一条只读快照条目（来源于本人留痕或扉页批注，统一标 untrusted: true）。 */
+export interface BookletEntry {
+  source: 'trace' | 'flyleaf';
+  source_id: string;
+  text: string;
+  place_id?: string;
+  transit?: string;
+  at_ms: number;
+  untrusted: true;
+}
+
 export interface LockerDepositRow {
   deposit_id: string;
   item_id: string;
@@ -321,7 +332,33 @@ export function sanitizeItemMeta(raw: unknown): Record<string, unknown> | null {
   if (typeof src.reading_progress === 'number' && Number.isSafeInteger(src.reading_progress) && src.reading_progress >= 0) {
     out.reading_progress = src.reading_progress;
   }
+  if (src.readonly === true) out.readonly = true;
   if (typeof src.location_ref === 'string') out.location_ref = src.location_ref.slice(0, 80);
+  if (Array.isArray(src.entries)) {
+    const cleanBookletEntries: BookletEntry[] = [];
+    for (const item of src.entries.slice(0, 5)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const source = rec.source === 'trace' || rec.source === 'flyleaf' ? rec.source : null;
+      const sourceId = typeof rec.source_id === 'string' ? rec.source_id.slice(0, 96) : '';
+      const cleanText = [...sanitizeSingleLineText(sanitizeUserText(typeof rec.text === 'string' ? rec.text : ''))].slice(0, MAX_FLYLEAF_NOTE_CHARS).join('');
+      if (!source || !sourceId || !cleanText) continue;
+      const cleanTransit =
+        typeof rec.transit === 'string'
+          ? [...sanitizeSingleLineText(sanitizeUserText(rec.transit))].slice(0, 64).join('')
+          : '';
+      cleanBookletEntries.push({
+        source,
+        source_id: sourceId,
+        text: cleanText,
+        ...(typeof rec.place_id === 'string' ? { place_id: rec.place_id.slice(0, 64) } : {}),
+        ...(cleanTransit ? { transit: cleanTransit } : {}),
+        at_ms: typeof rec.at_ms === 'number' && Number.isSafeInteger(rec.at_ms) ? rec.at_ms : 0,
+        untrusted: true,
+      });
+    }
+    if (cleanBookletEntries.length > 0) out.entries = cleanBookletEntries;
+  }
   if (Array.isArray(src.flyleaf)) {
     const cleanEntries: FlyleafEntry[] = [];
     for (const item of src.flyleaf.slice(-MAX_FLYLEAF_ENTRIES)) {
@@ -984,7 +1021,7 @@ export function annotatePaperback(
   };
 }
 
-/** 将已读/写过批注的 instance=1 文库本放入古书二手架（shelf）或车站图书漂流角（drift），全程保持同一 item_id。 */
+/** 将已读/写过批注的 instance=1 文库本（或风物手账小册，仅限漂流角）放入古书二手架（shelf）或车站图书漂流角（drift），全程保持同一 item_id。 */
 export function driftBookToCorner(
   c: CityService,
   residentId: string,
@@ -996,17 +1033,26 @@ export function driftBookToCorner(
   at: number,
   note?: string,
   resaleYen?: number,
-): { item_id: string; type: string; flyleaf_count: number; title?: string } {
+): { item_id: string; type: string; flyleaf_count: number; entry_count?: number; title?: string } {
   const held = heldItems(c, residentId);
   const row = what.itemId ? held.find((i) => i.item_id === what.itemId) : held.find((i) => i.type === (what.type ?? ''));
   if (!row) throw cityPrecondition('你身上没有这本书。', 'not_enough_items');
   if (isMementoType(row.type)) throw cityPrecondition('纪念小物不能寄售或放入漂流角。', 'memento_not_marketable');
-  if (row.type !== 'paperback') throw cityPrecondition('只有文库本可以放上古书二手架或漂流角。', 'not_driftable');
+  if (row.type === 'booklet') {
+    if (mode === 'shelf') {
+      throw cityPrecondition('风物手账小册暂不支持古书寄售，可放入车站图书漂流角。', 'booklet_consignment_unavailable');
+    }
+    if (note !== undefined && note !== null && String(note).trim() !== '') {
+      throw cityBadRequest('风物手账小册正文为只读快照，放入漂流角时不能追加扉页批注。', 'booklet_readonly');
+    }
+  } else if (row.type !== 'paperback') {
+    throw cityPrecondition('只有文库本可以放上古书二手架或漂流角。', 'not_driftable');
+  }
   if (row.instance !== 1) throw cityPrecondition('需要先读过或写过批注（instance = 1）的文库本才能漂流或卖入二手架。', 'not_annotated');
   if (row.origin_ref !== null) throw cityPrecondition('从家里带出来的物品不能放入漂流角。', 'carried_from_home');
   if (row.borrowed_from !== null) throw cityPrecondition('借来的书不能转手或漂流。', 'item_borrowed');
 
-  const cleanNote = cleanFlyleafInput(note);
+  const cleanNote = row.type === 'booklet' ? '' : cleanFlyleafInput(note);
   let meta = parseMeta(row.meta_json);
   if (cleanNote) {
     meta = appendFlyleafNote(meta, { byId: residentId, byName: residentName, note: cleanNote, placeId, at });
@@ -1024,11 +1070,13 @@ export function driftBookToCorner(
   );
   logItem(c, row, visitId, 1, mode === 'shelf' ? 'sold' : 'placed', { counterparty: placeId });
   const count = Array.isArray(meta.flyleaf) ? meta.flyleaf.length : 0;
+  const entryCount = Array.isArray(meta.entries) ? meta.entries.length : 0;
   if (mode === 'drift') chronicleFact(c, at, 'book');
   return {
     item_id: row.item_id,
     type: row.type,
     flyleaf_count: count,
+    ...(row.type === 'booklet' ? { entry_count: entryCount } : {}),
     ...(typeof meta.title === 'string' ? { title: meta.title } : {}),
   };
 }

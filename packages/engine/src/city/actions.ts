@@ -11,6 +11,7 @@ import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performEscrow, performFinance } from './finance.js';
 import { performClaimTreat, performLeaveTreat } from './treats.js';
+import { performUgc } from './ugc.js';
 import { writeChronicleNote } from './chronicle.js';
 import { chooseMicro } from './micro-events.js';
 import { joinRegionEvent } from './region-events.js';
@@ -123,6 +124,10 @@ export const CITY_ACTIONS = [
   'appeal_case',
   'propose_civic',
   'vote_civic',
+  'host_salon',
+  'join_salon',
+  'leave_salon',
+  'bind_booklet',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -979,6 +984,12 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'vote_civic':
       if (!c.civicEffective) throw unknownAction(c, visit !== null);
       return performVoteCivic(c, r, { proposal_id: a.proposal_id, choice: a.choice }, at);
+    case 'host_salon':
+    case 'join_salon':
+    case 'leave_salon':
+    case 'bind_booklet':
+      if (!c.ugcEffective) throw unknownAction(c, visit !== null);
+      return performUgc(c, r, a.type, a, visit, at);
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -1025,6 +1036,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (x === 'region_join' && !c.regionEventsEffective) return false;
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
+    if ((x === 'host_salon' || x === 'join_salon' || x === 'leave_salon' || x === 'bind_booklet') && !c.ugcEffective) return false;
     return true;
   });
   if (house) allowed.push('do');

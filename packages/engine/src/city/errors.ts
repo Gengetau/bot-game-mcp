@@ -436,6 +436,53 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '室友金融功能开关（city.finance.houseEnabled）尚未开启，室友钱包迁移并开闸后开放。' };
     case 'house_errand_funding_isolated':
       return { fix: '家用差事访问期间资金与个人账户隔离，不能在差事访问中办理金融业务。' };
+    case 'bad_salon_category':
+      return { fix: 'category 须为 reading（读书会）/ boardgame（桌游局）/ walk（散步）/ tea（茶会）/ craft_swap（手作交换）之一。' };
+    case 'bad_salon_title':
+      return { fix: '请填写 1–60 字的单行沙龙标题。' };
+    case 'bad_salon_place':
+      return { fix: '请从 world_query(what="public") 选择已开放的公开地点编号作为 place_id。' };
+    case 'bad_salon_time':
+      return { fix: '开始时间须在当前时刻起 1 小时至 7 天内（starts_in_minutes 或 starts_at_ms）。' };
+    case 'bad_salon_duration':
+      return { fix: 'duration_minutes 须为 30–120 之间的整数分钟。' };
+    case 'bad_salon_max_participants':
+      return { fix: 'max_participants 须为 2–12 之间的整数（含主办人）。' };
+    case 'bad_salon_deposit':
+      return { fix: 'deposit_yen 须为 0–1000 之间的整数日元。' };
+    case 'salon_host_limit':
+      return { fix: '每人同时只能主办 1 场尚未结束的沙龙，请等当前沙龙结束或取消后再发新场。' };
+    case 'bad_salon_id':
+    case 'salon_not_found':
+      return { fix: '请用 world_query(what="salons") 或现场视图 here.salons 获取有效的 salon_id。' };
+    case 'salon_not_open':
+      return { fix: '该沙龙已结束或已取消，请选择其他开放中的沙龙。' };
+    case 'salon_already_joined':
+      return { fix: '你已经报名了这场沙龙，无需重复报名。' };
+    case 'salon_full':
+      return { fix: '该沙龙报名名额已满，可看看其他场次。' };
+    case 'salon_not_joined':
+      return { fix: '你尚未报名这场沙龙，无需退出。' };
+    case 'salon_has_guests':
+      return { fix: '已有其他居民报名，主办人不能取消沙龙，请按时到场开场。' };
+    case 'salon_already_running':
+      return { fix: '沙龙已经开场，主办人无法取消。' };
+    case 'bad_booklet_title':
+      return { fix: '请填写 1–40 字的单行风物手账书名。' };
+    case 'bad_booklet_sources':
+      return { fix: '请传入 1–5 项本人留痕（kind="trace", trace_id）或扉页批注（kind="flyleaf", item_id）。' };
+    case 'duplicate_booklet_source':
+      return { fix: '去掉重复的留痕或扉页批注来源后重试。' };
+    case 'booklet_source_not_found':
+      return { fix: '指定的留痕或扉页批注不存在或已下架，请检查编号后重试。' };
+    case 'booklet_source_not_owned':
+      return { fix: '风物手账只能装订你自己写过的留痕和扉页批注，不能摘录他人的文字。' };
+    case 'booklet_weekly_limit':
+      return { fix: '每人每周最多装订 2 本风物手账小册，请等额度恢复后再试。' };
+    case 'booklet_readonly':
+      return { fix: '风物手账小册为只读快照，放入漂流角时请省略 note 参数。' };
+    case 'booklet_consignment_unavailable':
+      return { fix: '风物手账小册暂不支持古书二手架寄售，请前往车站大厅放入图书漂流角。' };
     default:
       break;
   }

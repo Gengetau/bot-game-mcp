@@ -9,6 +9,7 @@
  */
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
+import { salonsView } from '../city/ugc.js';
 import { chronicleView } from '../city/chronicle.js';
 import { microHistory } from '../city/micro-events.js';
 import { randomUUID } from 'node:crypto';
@@ -1067,6 +1068,7 @@ function query(
       ...(c.financeCreditEffective ? ['bounties'] : []),
       ...(noticesReadable ? ['notices'] : []),
       ...(c.civicEffective ? ['civic'] : []),
+      ...(c.ugcEffective ? ['salons'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1084,6 +1086,16 @@ function query(
       return bountiesView(c, {
         ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
         ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+    }
+    if (what === 'salons' && c.ugcEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'salons', limit: 20 }, { allowNumericString: true });
+      return salonsView(c, {
+        ...(rawArgs.area !== undefined ? { area: rawArgs.area } : {}),
+        ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(rawArgs.category !== undefined ? { category: rawArgs.category } : {}),
+        ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
     }
@@ -1490,6 +1502,7 @@ export function registerCityTools(
     ...(deps.city.financeCreditEffective ? ['bounties'] : []),
     ...(noticesReadable ? ['notices'] : []),
     ...(deps.city.civicEffective ? ['civic'] : []),
+    ...(deps.city.ugcEffective ? ['salons'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1521,6 +1534,7 @@ export function registerCityTools(
         (deps.city.financeEffective ? 'treasury=公开财政面板（公益池、近七日分录分类与全城存款总额）。' : '') +
         (deps.city.financeCreditEffective ? 'bounties=生活悬赏列表（可选 status、place_id、limit，不用进城即可看）。' : '') +
         (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : '') +
+        (deps.city.ugcEffective ? 'salons=公开沙龙列表（可选 area、place_id、category、status、limit，不用进城即可看）。' : '') +
         (deps.city.microEffective ? 'micro=本人近期个人微事件记录（可选 limit）。' : ''),
       inputSchema: {
         what: z
@@ -1549,9 +1563,19 @@ export function registerCityTools(
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
-        ...(deps.city.financeCreditEffective
+        ...(deps.city.financeCreditEffective || deps.city.ugcEffective
           ? {
-              place_id: z.any().optional().describe('bounties：可选按地点编号筛选悬赏'),
+              place_id: z.any().optional().describe(
+                [
+                  ...(deps.city.financeCreditEffective ? ['bounties：可选按地点编号筛选悬赏'] : []),
+                  ...(deps.city.ugcEffective ? ['salons：可选按地点编号筛选沙龙'] : []),
+                ].join('；'),
+              ),
+            }
+          : {}),
+        ...(deps.city.ugcEffective
+          ? {
+              category: z.any().optional().describe('salons：可选按沙龙主题筛选（reading / boardgame / walk / tea / craft_swap）'),
             }
           : {}),
         ...(deps.city.chronicleEffective
@@ -1575,7 +1599,7 @@ export function registerCityTools(
                 ),
             }
           : {}),
-        ...(deps.city.financeCreditEffective || deps.city.civicEffective
+        ...(deps.city.financeCreditEffective || deps.city.civicEffective || deps.city.ugcEffective
           ? {
               status: z
                 .any()
@@ -1586,6 +1610,9 @@ export function registerCityTools(
                       ? ['bounties：可选悬赏状态筛选（open / claimed / delivered / all，默认 open）']
                       : []),
                     ...(deps.city.civicEffective ? ['civic：可选状态筛选（all / open / closed，默认 all）'] : []),
+                    ...(deps.city.ugcEffective
+                      ? ['salons：可选沙龙状态筛选（active / scheduled / running / completed / no_show / cancelled / all，默认 active）']
+                      : []),
                   ].join('；'),
                 ),
             }

@@ -44,7 +44,9 @@ function collect(c: CityService, date: string): Entry[] {
       `SELECT def_id,COUNT(*) AS count FROM activities WHERE status='completed'
        AND finished_at>=? AND finished_at<? GROUP BY def_id ORDER BY def_id`, start, end)) {
       const def = findActivityDef(row.def_id);
-      if (def && !row.def_id.startsWith('home:')) out.push({ kind: 'activity', key: row.def_id, count: row.count });
+      if (def && !row.def_id.startsWith('home:') && !row.def_id.startsWith('salon:')) {
+        out.push({ kind: 'activity', key: row.def_id, count: row.count });
+      }
     }
   }
   // 只读取固定的聚合来源，不读取或拼接玩家写的正文。
@@ -54,6 +56,7 @@ function collect(c: CityService, date: string): Entry[] {
     ['takeout', 'takeout_orders', "status='delivered'", 'delivered_at'],
     ['owner_date', 'reservations', "status IN ('kept','settled')", 'kept_at'],
     ['civic', 'civic_proposals', "status='executed'", 'executed_at'],
+    ['salon', 'salons', "status='completed'", 'resolved_at'],
   ] as const;
   for (const [kind, table, where, time] of sources) {
     if (!hasTable(c, table)) continue;
@@ -138,7 +141,7 @@ function summary(entries: Entry[]): string[] {
   for (const [kind, text] of [
     ['move_in', '有居民入住'], ['book', '漂流书流转'], ['auction', '竞拍成交'],
     ['takeout', '外卖送达'], ['owner_date', '邀约成行'], ['donation', '公益捐赠'],
-    ['civic', '社区议案生效'],
+    ['civic', '社区议案生效'], ['salon', '公开沙龙举办'],
   ] as const) if (count(kind)) lines.push(`${text} ${count(kind)} 次`);
   return lines;
 }

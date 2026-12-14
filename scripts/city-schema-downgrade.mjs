@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 29：仅 v30 -> v29（生态 C2 公开沙龙与风物手账回退；仅无待开场/进行中沙龙且无在押押金时允许，保留历史表，清理残留 salon_start/salon_finish 作业）。
  *  - --to 28：仅 v29 -> v28（个人微事件回退；仅无待选彩蛋时允许，保留历史表，清理残留 micro_expire 作业）。
  *  - --to 27：仅 v28 -> v27（区域活动结清后回退，保留历史）。
  *  - --to 26：仅 v27 -> v26（喫茶「灯」待用饮品回退；仅无未领取待用饮品且 sys:treats 托管余额清零时允许，保留历史表）。
@@ -99,6 +100,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [29, 30],
   [28, 29],
   [27, 28],
   [26, 27],
@@ -219,7 +221,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -302,6 +304,31 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+/** v30 -> v29 回退：存在待开场/进行中沙龙或未结清沙龙押金时拒绝降级；历史表与记录原样保留供无损重升，清理残留沙龙作业。 */
+function inspectV30ToV29Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 30) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('salons', 'salon_signups', 'booklet_bindings')").get()?.n ?? 0,
+  );
+  if (tables !== 3) throw new Error('v30 声明式 UGC 表缺失，拒绝降级。');
+  if (db.prepare("SELECT 1 FROM salons WHERE status IN ('scheduled', 'running') OR deposit_status = 'held' LIMIT 1").get()) {
+    throw new Error('存在未结清的公开沙龙或在押押金，请关闭 UGC 开关并等待既有沙龙结清后再降级。');
+  }
+  if (db.prepare("SELECT 1 FROM activities WHERE status = 'running' AND def_id LIKE 'salon:%' LIMIT 1").get()) {
+    throw new Error('存在进行中的沙龙持久活动，请等待结束后再降级。');
+  }
+  const salonsTotal = Number(db.prepare('SELECT count(*) AS n FROM salons').get()?.n ?? 0);
+  const bookletsTotal = Number(db.prepare('SELECT count(*) AS n FROM booklet_bindings').get()?.n ?? 0);
+  return { ugc_history_preserved: true, salons_total: salonsTotal, booklet_bindings_total: bookletsTotal };
+}
+
+function executeV30ToV29Downgrade(db) {
+  const gate = inspectV30ToV29Gates(db);
+  db.exec("DELETE FROM scheduled_jobs WHERE kind IN ('salon_start', 'salon_finish'); PRAGMA user_version = 29;");
+  return gate;
 }
 
 /** v29 -> v28 回退：存在待选微事件时拒绝降级；历史表与状态原样保留供无损重升，清理残留 micro_expire 作业。 */
@@ -2142,8 +2169,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 28
-        ? inspectV29ToV28Gates(db)
+      args.to === 29
+        ? inspectV30ToV29Gates(db)
+        : args.to === 28
+          ? inspectV29ToV28Gates(db)
         : args.to === 27
           ? inspectV28ToV27Gates(db)
           : args.to === 26
@@ -2202,7 +2231,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 28) {
+      if (args.to === 29) {
+        extraOut = executeV30ToV29Downgrade(db);
+      } else if (args.to === 28) {
         extraOut = executeV29ToV28Downgrade(db);
       } else if (args.to === 27) {
         extraOut = inspectV28ToV27Gates(db);
