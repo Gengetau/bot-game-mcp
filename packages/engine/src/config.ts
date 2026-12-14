@@ -358,7 +358,7 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
           /** 可选：公开场景静帧与空镜根目录（未填时回退复用 city.ownerPage.scenesDir） */
           scenesDir: z.string().nullable().optional(),
-          /** 可选：公开场景静帧 URL 前缀（未填时回退 city.ownerPage.scenesBaseUrl，默认 /city/scenes） */
+          /** 可选：公开场景静帧 URL 前缀（不继承 ownerPage.scenesBaseUrl；默认 /city/scenes，与主人页目录不同时自动走 /city/media/scenes，仅接受已挂载公开路径或经校验的公网源） */
           scenesBaseUrl: z.string().nullable().optional(),
           /** 可选：360° 全景图目录（可指向 panos/ 目录或含 panos/、thumbs/ 的上级目录） */
           panoDir: z.string().nullable().optional(),

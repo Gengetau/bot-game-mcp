@@ -888,14 +888,15 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   });
 
   // 公开地点静帧 WebP 只读静态分发（独立媒体桶，不占主桶；严格按 manifest 公开地点白名单放行，支持 ETag / Last-Modified / Range）
-  const isLocalScenesBase = (raw: string | null | undefined): boolean =>
-    !raw || raw.trim().replace(/\/+$/, '') === '/city/scenes';
+  // 优先保留既有主人页 /city/scenes 路由，避免独立配置 publicMedia.scenesDir 时覆盖主人页静帧导致旧图 404；
+  // 当两个目录不同时，publicMediaStore 已自动为公开索引切换并注册专用路径 /city/media/scenes/*。
+  const ownerScenesMountDir =
+    c.ownerPageStatusCardEffective && c.ownerPageScenesDir && !c.ownerPageScenesBaseUrl
+      ? c.ownerPageScenesDir
+      : null;
   const mountScenesDir =
-    publicMediaStore && publicMediaStore.scenesDir && isLocalScenesBase(publicMediaStore.scenesBaseUrl)
-      ? publicMediaStore.scenesDir
-      : c.ownerPageStatusCardEffective && c.ownerPageScenesDir && isLocalScenesBase(c.ownerPageScenesBaseUrl)
-        ? c.ownerPageScenesDir
-        : null;
+    ownerScenesMountDir ??
+    (publicMediaStore && publicMediaStore.usesDefaultScenesRoute ? publicMediaStore.scenesDir : null);
   if (mountScenesDir) {
     app.use('/city/scenes', mediaGuard, (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {

@@ -190,6 +190,7 @@
 | 路径前缀 | 内容 | 说明 |
 |---|---|---|
 | `GET /city/scenes/<rel>.webp` | 地点静帧及缩略图 | 沿用 `manifest.json` 公开地点白名单，自动排除隐藏节点与受限场所 |
+| `GET /city/media/scenes/<rel>.webp` | 独立公开目录地点静帧及缩略图 | 当 `publicMedia.scenesDir` 与已启用的主人页 `scenesDir` 指向不同目录时自动使用该专用路径，与 `/city/scenes/` 互不冲突 |
 | `GET /city/media/pano/<file>.webp` | 5 区 360° 全景图（4096×2048 等距柱状 WebP） | 仅放行 5 个白名单文件 |
 | `GET /city/media/pano/thumbs/<file>.webp` | 5 区全景缩略图（480×270 WebP） | 仅放行 5 个白名单缩略图 |
 | `GET /city/media/maps/<file>.webp` | 3 张 4K 规划地图（3840×2160 WebP） | 仅放行 3 个白名单文件 |
@@ -254,8 +255,8 @@
 城市全部按 IP 的限流与连续失败锁定（主接口 `guard`、静态媒体 `mediaGuard`、`/city/api/auth/*`、`/city/api/stream`、`/city/api/invite/redeem`、主人登录与注册接口）统一调用同一客户端 IP 提取规则：
 
 1. **直连公网对端**：直接取 TCP 对端 IP，绝不采信任何代理转发头。
-2. **已配置 `city.edgeProxySecret`（推荐生产配置）**：仅当 TCP 对端为本机回环（`127.0.0.0/8` / `::1`）且请求头 `X-City-Edge` 与配置暗号常数时间匹配时，才采信 `X-Real-IP`（缺有效 `X-Real-IP` 时退回 `X-Forwarded-For` 最右非私网 IP）；缺少暗号、暗号错误或重复头时一律不信转发头，退回本机对端地址（防止客户端绕过边缘反代伪造请求头）。
-3. **未配置 `city.edgeProxySecret`（默认兼容模式）**：仅当 TCP 对端属于本机/内网反代时取 `X-Forwarded-For` 最右非私网 IP（抗左侧伪造），不盲信 `X-Real-IP`。
+2. **经验证的边缘代理模式（已配置 `city.edgeProxySecret` — 公网 Funnel / 隧道部署必需）**：公网通过边缘反代经 Tailscale Funnel 或可被外网直连的隧道暴露时，**必须启用本模式**。仅当 TCP 对端为本机回环（`127.0.0.0/8` / `::1`）且请求头 `X-City-Edge` 与配置暗号常数时间匹配时，才采信 `X-Real-IP`（缺有效 `X-Real-IP` 时退回 `X-Forwarded-For` 最右非私网 IP）；缺少暗号、暗号错误或重复头时一律不信转发头，退回本机对端地址（防止客户端绕过边缘反代直连隧道伪造请求头）。
+3. **旧转发头兼容模式（未配置 `city.edgeProxySecret` — 仅限已有可信代理边界的部署）**：仅当 TCP 对端属于本机/内网反代时取 `X-Forwarded-For` 最右非私网 IP（抗左侧伪造），不盲信 `X-Real-IP`。该兼容模式**不校验代理来源身份**，仅适用于客户端无法绕过边缘直连的封闭可信代理边界或本地测试，不适用于对外暴露的公网 Funnel 部署。
 
 ### 4.2 独立限流分桶
 
@@ -275,7 +276,7 @@
 |---|---|---|---|
 | `city.publicMedia.enabled` | `false` | `BOTGAME_CITY_PUBLIC_MEDIA` | 开放 `GET /city/api/media` 与 `/city/media/*` 静态分发 |
 | `city.publicMedia.scenesDir` | 未配（回退 `city.ownerPage.scenesDir`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_DIR` | 地点静帧与空镜根目录（含 `manifest.json`） |
-| `city.publicMedia.scenesBaseUrl` | 未配（回退 `/city/scenes`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL` | 地点静帧 URL 前缀 |
+| `city.publicMedia.scenesBaseUrl` | 默认 `/city/scenes`（独立目录时 `/city/media/scenes`） | `BOTGAME_CITY_PUBLIC_MEDIA_SCENES_BASE_URL` | 地点静帧公开 URL 前缀（不继承主人页 URL，仅接受已挂载公开路径或经校验的公网 URL） |
 | `city.publicMedia.panoDir` | 未配 | `BOTGAME_CITY_PUBLIC_MEDIA_PANO_DIR` | 全景目录（可指向 `panos/` 或含 `panos/`、`thumbs/` 的上级目录） |
 | `city.publicMedia.panoThumbsDir` | 未配（自动探测） | `BOTGAME_CITY_PUBLIC_MEDIA_PANO_THUMBS_DIR` | 全景缩略图目录 |
 | `city.publicMedia.mapsDir` | 未配 | `BOTGAME_CITY_PUBLIC_MEDIA_MAPS_DIR` | 4K 规划地图目录 |
