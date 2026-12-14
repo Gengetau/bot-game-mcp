@@ -28,7 +28,6 @@ import {
   sanitizeRelWebpPath,
   type SceneStillTime,
 } from './owner-scenes.js';
-import { sanitizePublicPortalUrl } from './portal.js';
 import type { CityService } from './service.js';
 
 export const PUBLIC_MEDIA_KINDS = ['place_still', 'pano', 'map', 'macro', 'video'] as const;
@@ -413,9 +412,8 @@ function sameDirectoryPath(a: string, b: string): boolean {
 /**
  * 校验公开媒体索引的静帧 URL 前缀：
  *  - 绝不继承主人页 scenesBaseUrl，防止把内部主机名或内部路径泄入公开接口；
- *  - 相对路径仅接受本应用已挂载的公开路径（/city/media/scenes，或未与主人页目录冲突时的 /city/scenes）；
- *  - 绝对 URL 经 sanitizePublicPortalUrl 校验，拒绝内网/回环/ts.net 主机、非 http(s) 协议与含凭据/查询/片段的 URL；
- *  - 未填或不合法时一律回退 defaultBase。
+ *  - 仅接受本引擎实际挂载的两个同源前缀（/city/media/scenes，或未与主人页目录冲突时的 /city/scenes）；
+ *  - 任何绝对 URL（含单标签内网主机、带绝对 URL 的内部路径或未专门白名单化的外部源）及未挂载路径一律回退 defaultBase。
  */
 export function sanitizePublicMediaBaseUrl(
   raw: string | null | undefined,
@@ -425,23 +423,11 @@ export function sanitizePublicMediaBaseUrl(
   if (typeof raw !== 'string') return defaultBase;
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return defaultBase;
-  if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//')) return defaultBase;
-    if (trimmed === PUBLIC_SCENES_DEDICATED_BASE) return PUBLIC_SCENES_DEDICATED_BASE;
-    if (trimmed === PUBLIC_SCENES_DEFAULT_BASE && opts.allowDefaultScenesPath !== false) {
-      return PUBLIC_SCENES_DEFAULT_BASE;
-    }
-    return defaultBase;
+  if (trimmed === PUBLIC_SCENES_DEDICATED_BASE) return PUBLIC_SCENES_DEDICATED_BASE;
+  if (trimmed === PUBLIC_SCENES_DEFAULT_BASE && opts.allowDefaultScenesPath !== false) {
+    return PUBLIC_SCENES_DEFAULT_BASE;
   }
-  const safeExternal = sanitizePublicPortalUrl(trimmed);
-  if (!safeExternal) return defaultBase;
-  try {
-    const u = new URL(safeExternal);
-    if (u.username || u.password || u.search || u.hash) return defaultBase;
-    return safeExternal.replace(/\/+$/, '');
-  } catch {
-    return defaultBase;
-  }
+  return defaultBase;
 }
 
 function resolveMediaDirectories(c: CityService, cfg: PublicMediaConfig): {

@@ -773,7 +773,7 @@ describe('公开媒体索引（GET /city/api/media）与静态分发（/city/med
     expect((await fetch(`${base}/city/media/macro/../../../escape.webp`)).status).toBe(404);
   });
 
-  it('不继承主人页 scenesBaseUrl，且拒绝内网主机/未挂载内部路径，仅接受已挂载公开路径或经校验的公网源', async () => {
+  it('不继承主人页 scenesBaseUrl，仅接受引擎已挂载的两个同源前缀，绝对 URL 与未挂载路径一律回退本地路由', async () => {
     // 校验器单元测试
     expect(sanitizePublicMediaBaseUrl(undefined)).toBe('/city/scenes');
     expect(sanitizePublicMediaBaseUrl('/city/scenes/')).toBe('/city/scenes');
@@ -781,9 +781,12 @@ describe('公开媒体索引（GET /city/api/media）与静态分发（/city/med
     expect(sanitizePublicMediaBaseUrl('/city/scenes', '/city/media/scenes', { allowDefaultScenesPath: false })).toBe(
       '/city/media/scenes',
     );
-    expect(sanitizePublicMediaBaseUrl('https://cdn.example.org/city-scenes/')).toBe('https://cdn.example.org/city-scenes');
-    // 拒绝内网主机、未挂载内部路径、协议非法与含凭据/查询串 URL
+    // 拒绝任何绝对 URL（含单标签内网主机、带绝对 URL 的内部控制台路径、外部域名）与未挂载路径，全部回退默认本地路由
     for (const bad of [
+      'https://cdn.example.org/city-scenes/',
+      'https://example.org/web/pano/scenes',
+      'http://intranet/scenes',
+      'http://engine:7700/city/scenes',
       'https://box.tail99.ts.net/scenes',
       'http://127.0.0.1:7700/scenes',
       'http://100.64.0.1/scenes',
@@ -795,7 +798,11 @@ describe('公开媒体索引（GET /city/api/media）与静态分发（/city/med
       'https://user:pass@cdn.example.org/scenes',
       'https://cdn.example.org/scenes?token=abc',
     ]) {
-      expect(sanitizePublicMediaBaseUrl(bad), `非法值应回退默认：${bad}`).toBe('/city/scenes');
+      expect(sanitizePublicMediaBaseUrl(bad), `非同源挂载前缀应回退默认：${bad}`).toBe('/city/scenes');
+      expect(
+        sanitizePublicMediaBaseUrl(bad, '/city/media/scenes', { allowDefaultScenesPath: false }),
+        `独立目录模式下非同源挂载前缀应回退 /city/media/scenes：${bad}`,
+      ).toBe('/city/media/scenes');
     }
 
     // 集成验证：主人页配了内网 scenesBaseUrl 时，公开媒体索引绝不继承、仍输出 /city/scenes/... 且 200 可取
@@ -837,6 +844,21 @@ describe('公开媒体索引（GET /city/api/media）与静态分发（/city/med
     expect(idx.total).toBe(1);
     expect(idx.items[0]!.url).toBe('/city/scenes/images/hiyorizaka/bakery/exterior.webp');
     expect((await fetch(`${base}${idx.items[0]!.url}`)).status).toBe(200);
+
+    // 显式给 publicMedia.scenesBaseUrl 配绝对 URL（含单标签内网主机或内部控制台路径）同样回退同源挂载前缀
+    const baseAbs = await serveCity(t.c, {
+      publicMedia: {
+        enabled: true,
+        scenesDir,
+        scenesBaseUrl: 'https://example.org/web/pano/scenes',
+      },
+    });
+    const rawAbs = await (await fetch(`${baseAbs}/city/api/media?kind=place_still`)).text();
+    expect(rawAbs).not.toContain('example.org');
+    expect(rawAbs).not.toContain('/web/pano');
+    const idxAbs = JSON.parse(rawAbs) as PublicMediaIndex;
+    expect(idxAbs.items[0]!.url).toBe('/city/scenes/images/hiyorizaka/bakery/exterior.webp');
+    expect((await fetch(`${baseAbs}${idxAbs.items[0]!.url}`)).status).toBe(200);
   });
 
   it('publicMedia.scenesDir 与 ownerPage.scenesDir 不同时：保留主人页 /city/scenes，独立公开目录改挂 /city/media/scenes 互不 404', async () => {
