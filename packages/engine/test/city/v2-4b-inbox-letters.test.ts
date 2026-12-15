@@ -3,9 +3,10 @@
  * while_away 离线摘要、室友家域信件（对齐内核 #1066 39b2c00fc）、主人只读信箱与通知、
  * 律法举报（target_kind='letter'）与下架恢复、60 天正文清理与隐私红线测试。
  */
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -53,6 +54,7 @@ import { HOUR, KISSA, MIN, T0, makeCity, rejects, type CityTest } from './helper
 const OWNER_JS_PATH = fileURLToPath(new URL('../../city/owner.js', import.meta.url));
 const OWNER_HTML_PATH = fileURLToPath(new URL('../../city/owner.html', import.meta.url));
 const OWNER_ACCOUNTS_HTML_PATH = fileURLToPath(new URL('../../city/owner-accounts.html', import.meta.url));
+const TMP_ROOT = fileURLToPath(new URL('../../../../.tmp', import.meta.url));
 
 const BRIDGE_KEY = 'bridge_v24b_test_secret_0123456789';
 const ADMIN_KEY = 'admin_v24b_test_secret_0123456789';
@@ -1057,5 +1059,202 @@ describe('晴空都 V2.4b：信箱、信件、熟人、while_away 与社交设�
     expect(vC).not.toContain(CANARY);
     expect(vC).not.toContain(sent.letter_id);
     expect(vC).not.toContain('"acquaintance":true');
+  });
+
+  it('10. 排空回归：关掉 city.inbox.enabled 与 houseLetters 后，已入队的外来信与室友信整点仍完整落入 inbox_items / house_inbox 且不唤醒在线收件人', () => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    const dir = mkdtempSync(join(TMP_ROOT, 'v24b-drain-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'city.db');
+
+    // 1) 开开关寄出 1 封外来居民信 + 1 封室友信（均处于 queued）
+    const tOn = makeCity({
+      dbPath: file,
+      at: T0 + 10 * MIN,
+      seed: 'v24b-drain-on',
+      capabilityRegistry: { enabled: true },
+      inbox: { enabled: true, houseLetters: true },
+    });
+    const a = tOn.bot('排空寄件甲', { id: '901', entry: 'ryokogai:station' });
+    const b = tOn.bot('排空收件乙', { id: '902', entry: 'ryokogai:station', stay: true });
+    a.act({ type: 'say', text: '先认识一下乙' });
+    b.act({ type: 'say', text: '好的甲' });
+
+    const k = tOn.kernel('nia');
+    k.depart({ yen: 5_000, items: [], to: 'ryokogai:station', returnIn: 3 * HOUR });
+    tOn.run(30 * MIN);
+    a.act({ type: 'say', text: '妮娅你好' });
+    k.act({ type: 'say', text: '你好甲' });
+
+    tOn.c.commit(() => {
+      addPlain(tOn.c, a.id, 'postcard', 2, null, 'acquired', 'test');
+    });
+    const lExt = a.act({ type: 'write_letter', to: b.id, body: '关开关排空的外来居民来信。' }) as any;
+    const lHouse = a.act({ type: 'write_letter', to: tOn.residentOf('nia'), body: '关开关排空的室友来信。' }) as any;
+    expect(countItem(tOn.c, a.id, 'postcard')).toBe(0);
+    const deliverAt = Number(lExt.deliver_at_ms);
+    tOn.c.close();
+
+    // 2) 关闭两项开关重启等待整点排空（模拟回滚前的排空流程）
+    const tDrain = makeCity({
+      dbPath: file,
+      at: deliverAt - 2 * MIN,
+      seed: 'v24b-drain-off',
+      capabilityRegistry: { enabled: true },
+      inbox: { enabled: false, houseLetters: false },
+    });
+    cleanups.push(() => tDrain.c.close());
+    // 保持乙在线并监听 bump
+    tDrain.c.commit(() => {
+      tDrain.c.db.run('UPDATE residents SET in_city = 1, present_until = ? WHERE resident_id = ?', deliverAt + 30 * MIN, b.id);
+    });
+    let woken = 0;
+    const unsub = tDrain.c.onResidentBump(b.id, () => {
+      woken++;
+    });
+    cleanups.push(unsub);
+    const eventsBefore = tDrain.c.db.scalar("SELECT COUNT(*) FROM resident_events WHERE resident_id = ? AND type = 'letter_received'", b.id);
+
+    // 推进过整点，触发 letter_deliver 排空
+    tDrain.run(3 * MIN);
+
+    // 两封信均结清为 delivered，且零静默丢失：外来信进 inbox_items，室友信进 house_inbox
+    expect(tDrain.c.db.get<any>('SELECT status FROM letters WHERE letter_id = ?', lExt.letter_id)?.status).toBe('delivered');
+    expect(tDrain.c.db.get<any>('SELECT status FROM letters WHERE letter_id = ?', lHouse.letter_id)?.status).toBe('delivered');
+    expect(tDrain.c.db.scalar("SELECT COUNT(*) FROM inbox_items WHERE resident_id = ? AND ref_kind = 'letter' AND ref_id = ?", b.id, lExt.letter_id)).toBe(1);
+    const hi = readHouseInbox(tDrain.c, 0, 50);
+    expect(hi.items.some((x) => x.kind === 'letter' && x.payload.letter_id === lHouse.letter_id)).toBe(true);
+    // 关开关排空期间不唤醒在线收件人、不写 letter_received 事件
+    expect(woken).toBe(0);
+    expect(tDrain.c.db.scalar("SELECT COUNT(*) FROM resident_events WHERE resident_id = ? AND type = 'letter_received'", b.id)).toBe(eventsBefore);
+    tDrain.c.close();
+
+    // 3) 重新开回开关后，收件人立即可读到排空投递的来信
+    const tReopen = makeCity({
+      dbPath: file,
+      at: deliverAt + 5 * MIN,
+      seed: 'v24b-drain-reopen',
+      capabilityRegistry: { enabled: true },
+      inbox: { enabled: true, houseLetters: true },
+    });
+    cleanups.push(() => tReopen.c.close());
+    const inbox = queryInbox(tReopen.c, b.id, { letter_id: lExt.letter_id }) as any;
+    expect(inbox.unread).toBe(1);
+    expect(inbox.item.body).toBe('关开关排空的外来居民来信。');
+  });
+
+  it('11. 旧分支（capabilityRegistry=false）：selfView 顶层 can 在邮筒地点含 write_letter、外来居民含 set_social，关开关不出现', () => {
+    // (a) 开关全开 + 旧分支
+    const t = makeCity({
+      at: T0 + 10 * MIN,
+      capabilityRegistry: { enabled: false },
+      inbox: { enabled: true, houseLetters: true },
+    });
+    cleanups.push(() => t.c.close());
+    const a = t.bot('旧分支甲', { id: '901', entry: 'ryokogai:station' });
+    const vStation = selfView(t.c, t.c.mustResident(a.id));
+    expect(vStation.can as string[]).toContain('write_letter');
+    expect(vStation.can as string[]).toContain('set_social');
+
+    // 非邮筒地点：有 set_social，无 write_letter
+    a.go(KISSA);
+    const vKissa = selfView(t.c, t.c.mustResident(a.id));
+    expect(vKissa.can as string[]).not.toContain('write_letter');
+    expect(vKissa.can as string[]).toContain('set_social');
+
+    // 室友在邮筒地点（houseLetters=true）：有 write_letter，无 set_social
+    const k = t.kernel('nia');
+    k.depart({ yen: 5_000, items: [], to: 'ryokogai:station', returnIn: 3 * HOUR });
+    t.run(30 * MIN);
+    const vHouseOn = selfView(t.c, t.c.mustResident(t.residentOf('nia')));
+    expect(vHouseOn.can as string[]).toContain('write_letter');
+    expect(vHouseOn.can as string[]).not.toContain('set_social');
+
+    // (b) 室友子开关关（houseLetters=false）：室友不含 write_letter
+    const tNoHouse = makeCity({
+      at: T0 + 10 * MIN,
+      capabilityRegistry: { enabled: false },
+      inbox: { enabled: true, houseLetters: false },
+    });
+    cleanups.push(() => tNoHouse.c.close());
+    const kOff = tNoHouse.kernel('nia');
+    kOff.depart({ yen: 5_000, items: [], to: 'ryokogai:station', returnIn: 3 * HOUR });
+    tNoHouse.run(30 * MIN);
+    const vHouseOff = selfView(tNoHouse.c, tNoHouse.c.mustResident(tNoHouse.residentOf('nia')));
+    expect(vHouseOff.can as string[]).not.toContain('write_letter');
+    expect(vHouseOff.can as string[]).not.toContain('set_social');
+
+    // (c) 总开关关：旧分支 can 均不含 write_letter 与 set_social
+    const tOff = makeCity({
+      at: T0 + 10 * MIN,
+      capabilityRegistry: { enabled: false },
+      inbox: { enabled: false, houseLetters: false },
+    });
+    cleanups.push(() => tOff.c.close());
+    const aOff = tOff.bot('旧分支关', { id: '902', entry: 'ryokogai:station' });
+    const vOff = selfView(tOff.c, tOff.c.mustResident(aOff.id));
+    expect(vOff.can as string[]).not.toContain('write_letter');
+    expect(vOff.can as string[]).not.toContain('set_social');
+  });
+
+  it('12. while_away 回归上界与确认收口：回归后的现场聊天/新活动不渗入 while_away，执行动作或 world_wait 后收口不再常驻', async () => {
+    const t = makeCity({
+      at: T0 + 10 * MIN,
+      capabilityRegistry: { enabled: true },
+      activities: { enabled: true },
+      inbox: { enabled: true, houseLetters: true },
+    });
+    cleanups.push(() => t.c.close());
+
+    const a = t.bot('常驻甲', { id: '901', entry: 'ryokogai:station' });
+    const b = t.bot('归来乙', { id: '902', entry: 'ryokogai:station', stay: false });
+    a.act({ type: 'say', text: '先打个招呼' });
+    b.act({ type: 'say', text: '再见一会儿回来' });
+
+    // 1 分钟后乙离城，期间甲寄信并于整点投递
+    t.run(MIN);
+    leaveCity(t.c, b.id);
+    t.c.commit(() => {
+      addPlain(t.c, a.id, 'postcard', 2, null, 'acquired', 'test');
+    });
+    a.act({ type: 'write_letter', to: b.id, body: '离城期间寄来的一封信。' });
+    t.run(HOUR + MIN);
+
+    // 乙回归进城（此时还未执行动作，也不做 world_wait）
+    const pB = t.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', b.principalId);
+    enterCity(t.c, pB);
+
+    // 回归 1 分钟后，甲在现场说话（属于回归后的实时对话，不应混进 while_away.missed_chat）
+    t.run(MIN);
+    a.act({ type: 'say', text: '回归后的实时聊天不应进离线摘要' });
+
+    const vBeforeAck = selfView(t.c, t.c.mustResident(b.id));
+    expect(vBeforeAck.while_away).toBeDefined();
+    expect((vBeforeAck.while_away as any).inbox_new).toBe(1);
+    expect((vBeforeAck.while_away as any).missed_chat).toBeUndefined();
+
+    // 乙执行一次城市动作（确认回归进入正常会话）→ last_away_from 收口，后续 world_view 不再携带 while_away
+    b.act({ type: 'say', text: '我回来了，开始新对话' });
+    const vAfterAct = selfView(t.c, t.c.mustResident(b.id));
+    expect(vAfterAct.while_away).toBeUndefined();
+
+    // 即使在持续在线的长会话里再做完一次活动，也不再触发旧 while_away
+    t.online.set(b.id, { principalId: b.principalId });
+    b.go(KISSA);
+    b.act({ type: 'do', activity: 'kissa:watch-street' });
+    t.run(15 * MIN);
+    expect(t.c.mustResident(b.id).in_city).toBe(1);
+    expect(selfView(t.c, t.c.mustResident(b.id)).while_away).toBeUndefined();
+    t.online.delete(b.id);
+
+    // 再验证 MCP world_wait 路径收口：再次离城 → enter_world 看到 while_away → world_wait 后收口
+    leaveCity(t.c, b.id);
+    t.run(10 * MIN);
+    const mcpB = await connectCityMcp(t, { id: '902', name: '归来乙' });
+    const enterRes = parseToolJson(await mcpB.callTool({ name: 'enter_world', arguments: { format: 'json' } }));
+    expect(enterRes.while_away).toBeDefined();
+    await mcpB.callTool({ name: 'world_wait', arguments: { cursor: enterRes.cursor, wait_seconds: 0 } });
+    const wvAfterWait = parseToolJson(await mcpB.callTool({ name: 'world_view', arguments: { format: 'json' } }));
+    expect(wvAfterWait.while_away).toBeUndefined();
   });
 });
