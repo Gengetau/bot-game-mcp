@@ -35,6 +35,7 @@ import {
 } from './catalog.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
+import { addInboxItem } from './inbox.js';
 import { SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -1001,6 +1002,22 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
       },
       evalAt,
     );
+  }
+
+  if (who.origin !== 'house') {
+    const yieldHint =
+      yields.length > 0 ? `（获得 ${yields.map((y) => `${y.name}×${y.qty}`).join('、')}）` : '';
+    addInboxItem(c, {
+      residentId: who.resident_id,
+      kind: 'activity_result',
+      placeId: row.place_id,
+      summary: `在${p.name}完成了「${def.name}」${yieldHint}：${text}`,
+      refKind: 'activity',
+      refId: row.activity_id,
+      bodyText: text,
+      untrusted: false,
+      createdAt: evalAt,
+    });
   }
 
   if (who.origin === 'house' && row.visit_id) {

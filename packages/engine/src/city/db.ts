@@ -1968,6 +1968,146 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS booklet_bindings_resident_time
     ON booklet_bindings(resident_id, created_at DESC);
   `,
+  // v31（V2.4b 收件箱、寄信、熟人与社交偏好）：
+  // 扩充 law_cases.target_kind 支持 'letter'，新增 inbox_items / letters / social_settings / social_blocks / acquaintances 五表与查询索引；
+  // 降回 v30 时保留历史表与 law_cases 不删除，重升 v31 无损衔接。
+  `
+  CREATE TABLE law_cases_v31 (
+    case_id TEXT PRIMARY KEY,
+    reporter TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN (
+      'chat_message',
+      'place_trace',
+      'door_note',
+      'doorplate',
+      'flyleaf',
+      'book_title',
+      'bio',
+      'ledger_entry',
+      'letter'
+    )),
+    target_id TEXT NOT NULL,
+    target_resident_id TEXT,
+    reason_code TEXT NOT NULL CHECK (reason_code IN (
+      'ART-201',
+      'ART-202',
+      'ART-203',
+      'ART-204',
+      'ART-205',
+      'other'
+    )),
+    reason_text TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN (
+      'open',
+      'dismissed',
+      'actioned',
+      'appealed',
+      'closed'
+    )),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO law_cases_v31 SELECT * FROM law_cases;
+  DROP TABLE law_cases;
+  ALTER TABLE law_cases_v31 RENAME TO law_cases;
+  CREATE UNIQUE INDEX IF NOT EXISTS law_cases_reporter_target ON law_cases(reporter, target_kind, target_id);
+  CREATE INDEX IF NOT EXISTS law_cases_status_time ON law_cases(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS law_cases_reporter_day ON law_cases(reporter, business_date);
+  CREATE INDEX IF NOT EXISTS law_cases_target_resident ON law_cases(target_resident_id, created_at DESC) WHERE target_resident_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS inbox_items (
+    item_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    kind TEXT NOT NULL CHECK (kind IN (
+      'letter',
+      'door_note',
+      'door_knock',
+      'activity_result',
+      'system_notice',
+      'consignment_sold',
+      'appointment',
+      'auction_won'
+    )),
+    from_resident_id TEXT REFERENCES residents(resident_id),
+    from_name TEXT,
+    place_id TEXT,
+    summary TEXT NOT NULL,
+    ref_kind TEXT,
+    ref_id TEXT,
+    body_text TEXT,
+    untrusted INTEGER NOT NULL DEFAULT 0 CHECK (untrusted IN (0, 1)),
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+    read_at INTEGER,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS inbox_items_resident_time
+    ON inbox_items(resident_id, hidden, created_at DESC, item_id DESC);
+  CREATE INDEX IF NOT EXISTS inbox_items_resident_unread
+    ON inbox_items(resident_id, hidden, read_at, created_at DESC);
+  CREATE INDEX IF NOT EXISTS inbox_items_ref
+    ON inbox_items(ref_kind, ref_id) WHERE ref_kind IS NOT NULL AND ref_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS letters (
+    letter_id TEXT PRIMARY KEY,
+    sender_id TEXT NOT NULL REFERENCES residents(resident_id),
+    recipient_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    stationery_type TEXT NOT NULL DEFAULT 'postcard' CHECK (stationery_type IN ('postcard','letter_paper')),
+    body TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued','delivered','hidden')),
+    reply_to TEXT REFERENCES letters(letter_id),
+    business_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    deliver_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    body_cleared_at INTEGER,
+    hidden_at INTEGER,
+    CHECK (sender_id <> recipient_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS letters_sender_date ON letters(sender_id, business_date);
+  CREATE INDEX IF NOT EXISTS letters_recipient_status ON letters(recipient_id, status, delivered_at DESC, created_at DESC);
+  CREATE INDEX IF NOT EXISTS letters_deliver_due ON letters(status, deliver_at) WHERE status = 'queued';
+  CREATE INDEX IF NOT EXISTS letters_retention ON letters(status, delivered_at) WHERE status = 'delivered' AND body_cleared_at IS NULL;
+
+  CREATE TABLE IF NOT EXISTS social_settings (
+    resident_id TEXT PRIMARY KEY REFERENCES residents(resident_id),
+    mail_policy TEXT NOT NULL DEFAULT 'talked' CHECK (mail_policy IN ('all','talked','none')),
+    absent_since INTEGER,
+    last_away_from INTEGER,
+    last_return_at INTEGER,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS social_blocks (
+    blocker_id TEXT NOT NULL REFERENCES residents(resident_id),
+    blocked_id TEXT NOT NULL REFERENCES residents(resident_id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id),
+    CHECK (blocker_id <> blocked_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS social_blocks_blocked ON social_blocks(blocked_id, blocker_id);
+
+  CREATE TABLE IF NOT EXISTS acquaintances (
+    resident_a TEXT NOT NULL REFERENCES residents(resident_id),
+    resident_b TEXT NOT NULL REFERENCES residents(resident_id),
+    first_talked_at INTEGER NOT NULL,
+    first_place_id TEXT NOT NULL,
+    talk_count INTEGER NOT NULL DEFAULT 1 CHECK (talk_count >= 1),
+    last_met_at INTEGER NOT NULL,
+    last_place_id TEXT NOT NULL,
+    last_talked_at INTEGER NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (resident_a, resident_b),
+    CHECK (resident_a < resident_b)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS acquaintances_b ON acquaintances(resident_b, resident_a);
+
+  CREATE INDEX IF NOT EXISTS chat_messages_place_time ON chat_messages(place_id, sent_at);
+  CREATE INDEX IF NOT EXISTS item_events_resident_type ON item_events(resident_id, type, item_id);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

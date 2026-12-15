@@ -1334,6 +1334,9 @@
         },
         {
           "$ref": "#/$defs/ActionLeaveNote"
+        },
+        {
+          "$ref": "#/$defs/ActionWriteLetter"
         }
       ]
     },
@@ -2171,6 +2174,52 @@
       "required": [
         "type",
         "text"
+      ],
+      "additionalProperties": false
+    },
+    "ActionWriteLetter": {
+      "description": "在有邮筒的地点消耗 1 张明信片或信纸寄信（下个整点投递，正文 1..300 字，每天最多 3 封）；小屋室友须开启 city.inbox.houseLetters，且仅支持用已收来信编号（ltr_…）或熟人句柄（acq_…）作为 to / reply_to。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "write_letter"
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "stationery": {
+          "type": "string",
+          "enum": [
+            "postcard",
+            "letter_paper"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "body"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "reply_to"
+          ]
+        }
       ],
       "additionalProperties": false
     },
@@ -5296,7 +5345,7 @@
       ]
     },
     "VisitView": {
-      "description": "GET /visits/{id}/view：等同居民的 get_my_view，外加 visit_id 和 state。视图本身的字段由居民视图定义，这里不展开。",
+      "description": "GET /visits/{id}/view：等同居民的 get_my_view，外加 visit_id 和 state。开启 city.inbox.houseLetters 时，here.people[] 中的熟人额外附带 acquaintance: true 与不透明熟人句柄 acquaintance_handle（acq_…，供 write_letter 寻址）。视图本身的其余字段由居民视图定义，这里不展开。",
       "type": "object",
       "properties": {
         "visit_id": {
@@ -5304,6 +5353,31 @@
         },
         "state": {
           "$ref": "#/$defs/VisitState"
+        },
+        "here": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "people": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "acquaintance": {
+                    "type": "boolean"
+                  },
+                  "acquaintance_handle": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
         }
       },
       "required": [
@@ -5943,7 +6017,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆；V2.4b 扩展 letter（HouseInboxLetterPayload），承载外人寄给室友的整点投递信件，仅带显示名、地点与不透明句柄（ltr_… / acq_…），绝不带 sender_id / resident_id / principal_id。",
       "type": "object",
       "properties": {
         "seq": {
@@ -6191,6 +6265,89 @@
         "place_name",
         "excerpt",
         "body",
+        "untrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxLetterPayload": {
+      "description": "house_inbox kind='letter' 载荷（V2.4b）：外人寄给小屋室友的整点投递信件；仅带显示名、寄出地点、摘录/正文与不透明句柄（letter_id / handle / acquaintance_handle），绝不带 sender_id / resident_id / principal_id，固定标 untrusted: true。",
+      "type": "object",
+      "properties": {
+        "letter_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acquaintance_handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sender_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "met_place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "met_place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sent_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "delivered_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "untrusted": {
+          "const": true
+        }
+      },
+      "required": [
+        "letter_id",
+        "handle",
+        "acquaintance_handle",
+        "recipient_actor_id",
+        "recipient_name",
+        "sender_name",
+        "place_id",
+        "place_name",
+        "excerpt",
+        "body",
+        "sent_at_ms",
+        "delivered_at_ms",
         "untrusted"
       ],
       "additionalProperties": false

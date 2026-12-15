@@ -96,7 +96,7 @@ export interface CityHereView {
     rain_notice?: string;
     [k: string]: unknown;
   };
-  people: { id: string; name: string; bio?: string }[];
+  people: { id: string; name: string; bio?: string; acquaintance?: boolean }[];
   goods: { sku: string; name: string; type?: string; price_yen: number }[];
   actions?: string[];
   exits: {
@@ -277,7 +277,16 @@ export interface CityClaimResult {
   control: CityControlState;
 }
 
-export type CityQueryWhat = 'public' | 'residents' | 'history' | 'route' | 'stamps' | 'guide' | 'laws';
+export type CityQueryWhat =
+  | 'public'
+  | 'residents'
+  | 'history'
+  | 'route'
+  | 'stamps'
+  | 'guide'
+  | 'laws'
+  | 'inbox'
+  | 'acquaintances';
 
 export interface CityItemSelector {
   /** 指定具名实例件 ID（优先） */
@@ -880,7 +889,7 @@ export class CityClient {
     return this.leaveWorld(opts);
   }
 
-  /** 查询公开城市视图、在场居民、聊天历史、路线票价预览、印章帐、指南或城规。 */
+  /** 查询公开城市视图、在场居民、聊天历史、路线票价预览、印章帐、收件箱、熟人、指南或城规。 */
   query<T = any>(
     what: CityQueryWhat,
     opts: {
@@ -890,6 +899,11 @@ export class CityClient {
       to?: string;
       section?: string;
       format?: 'text' | 'json' | 'both';
+      item_id?: string;
+      ids?: string[];
+      unread_only?: boolean;
+      mark_read?: boolean;
+      offset?: number;
       signal?: AbortSignal;
     } = {},
   ): Promise<T> {
@@ -904,6 +918,11 @@ export class CityClient {
         ...(opts.to !== undefined ? { to: opts.to } : {}),
         ...(opts.section !== undefined ? { section: opts.section } : {}),
         ...(opts.format !== undefined ? { format: opts.format } : {}),
+        ...(opts.item_id !== undefined ? { item_id: opts.item_id } : {}),
+        ...(opts.ids !== undefined ? { ids: opts.ids } : {}),
+        ...(opts.unread_only !== undefined ? { unread_only: opts.unread_only } : {}),
+        ...(opts.mark_read !== undefined ? { mark_read: opts.mark_read } : {}),
+        ...(opts.offset !== undefined ? { offset: opts.offset } : {}),
       },
       { ...(opts.signal ? { signal: opts.signal } : {}) },
     );

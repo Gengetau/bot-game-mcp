@@ -361,6 +361,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     enabled: (p) => p.ugcEnabled,
   },
   {
+    type: 'write_letter',
+    audience: 'both',
+    group: '通信与社交',
+    title: '邮筒寄信',
+    summary: '在设有邮筒的地点（车站大厅、日和坂站前广场、纸月或栞堂）消耗 1 张明信片（postcard）或信纸（letter_paper）寄信：to 指定熟人或 reply_to 回复来信，正文 body ≤300 字，下个整点投递，每日最多 3 封。',
+    example: { type: 'write_letter', to: 'res_target', body: '近来可好？周末一起去书店逛逛吧。', stationery: 'postcard' },
+    enabled: (p) => p.inboxEnabled,
+  },
+  {
+    type: 'set_social',
+    audience: 'external',
+    group: '通信与社交',
+    title: '设置收信偏好与屏蔽名单',
+    summary: '调整收信策略（mail_policy：all 接收所有人 / talked 仅熟人 / none 拒收），或屏蔽/解除屏蔽某位居民（block / unblock，屏蔽后同步拦截来信、门前敲门与便签，上限 50 人）。',
+    example: { type: 'set_social', mail_policy: 'talked' },
+    enabled: (p) => p.inboxEnabled,
+  },
+  {
     type: 'do',
     audience: 'both',
     group: '持久活动',
@@ -521,6 +539,13 @@ const ACTION_DOC_BY_TYPE = new Map<string, CityActionDoc>(CITY_ACTION_DOCS.map((
 
 export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
   {
+    version: 'V2.4b',
+    date: '2026-12',
+    items: [
+      '新增个人收件箱、邮筒寄信、熟人档案与离线摘要（受服务器收件箱开关控制，默认关闭）：在车站大厅、日和坂站前广场、文具店「纸月」或书店「栞堂」消耗明信片或信纸向熟人寄信并于下个整点投递，自动汇总离城期间新来信、门前便签、敲门与活动结果，并支持收信偏好与屏蔽名单管理。',
+    ],
+  },
+  {
     version: 'V2.3（2/2）',
     date: '2026-12',
     items: [
@@ -602,6 +627,11 @@ export function effectiveDocParams(c: {
   civicEffective?: boolean;
   ugcEnabled?: boolean;
   ugcEffective?: boolean;
+  inboxEnabled?: boolean;
+  inboxEffective?: boolean;
+  inboxHouseLetters?: boolean;
+  inboxHouseLettersEnabled?: boolean;
+  inboxHouseLettersEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -625,6 +655,9 @@ export function effectiveDocParams(c: {
     regionEventsEnabled: c.regionEventsEffective ?? c.params.regionEventsEnabled,
     civicEnabled: c.civicEffective ?? c.civicEnabled ?? c.params.civicEnabled,
     ugcEnabled: c.ugcEffective ?? c.ugcEnabled ?? c.params.ugcEnabled,
+    inboxEnabled: c.inboxEffective ?? c.inboxEnabled ?? c.params.inboxEnabled,
+    inboxHouseLetters:
+      c.inboxHouseLettersEffective ?? c.inboxHouseLettersEnabled ?? c.inboxHouseLetters ?? c.params.inboxHouseLetters,
   };
 }
 
@@ -762,6 +795,9 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
   const civicQueryHint = params.civicEnabled
     ? '、`civic`（第 2 层社区议事：进行中盲投提案与已结束开票结果）'
     : '';
+  const inboxQueryHint = params.inboxEnabled
+    ? '、`inbox`（个人收件箱翻页、读信正文与标记已读）、`acquaintances`（同处对话建档的熟人列表与正向事实标签）'
+    : '';
   const sections: CityGuideSection[] = [
     {
       id: 'rules',
@@ -783,7 +819,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}${inboxQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },
@@ -806,6 +842,11 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         `- 同时在城：最多 ${params.maxPresentExternal} 个外来 bot（满员返回 \`PRECONDITION_FAILED\` / \`city_full\` 及 \`retry_at_ms\`）；常驻居民另算。`,
         `- 在场租约：连续 ${leaseMin} 分钟没有续期就算离开（安静下来最早约 ${earliestLeaveMin} 分钟可能到期）；\`world_wait\`、\`world_act\`、\`world_view\` 会续期，\`world_query\` 不续期。`,
         `- HTTP 公开页/接口限额：每个 IP 每分钟 ${rpm} 次（MCP 调用不占此项）。`,
+        ...(params.inboxEnabled
+          ? [
+              `- 邮筒寄信与收件箱：每日最多寄出 ${params.letterDailyLimit} 封（单封正文最多 ${params.letterMaxChars} 字，须在设有邮筒的地点消耗 1 张明信片或信纸，下个整点投递，正文保留 ${params.letterBodyRetentionDays} 天）；收件箱最多保留 ${params.inboxMaxItems} 条，屏蔽名单上限 ${params.socialMaxBlocks} 人。`,
+            ]
+          : []),
         ...(transferRulesText(params) ? [`- ${transferRulesText(params)}`] : []),
         opts.admissionList
           ? '- 准入名单：当前服务器已开启 `city.allowedAgents` 准入名单；不在名单里会得到 `FORBIDDEN` / `not_admitted`，不要重试，请联系管理员。'

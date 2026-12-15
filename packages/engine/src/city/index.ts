@@ -5,6 +5,7 @@ import { installCivic } from './civic.js';
 import { installFinance } from './finance.js';
 import { installTreats } from './treats.js';
 import { installUgc } from './ugc.js';
+import { installInbox } from './inbox.js';
 import { installMicroEvents } from './micro-events.js';
 import { installChronicle } from './chronicle.js';
 import { installRegionEvents } from './region-events.js';
@@ -63,6 +64,7 @@ export function createCity(opts: CityOptions): CityService {
     installTreats(c);
     installMicroEvents(c);
     installUgc(c);
+    installInbox(c);
   } catch (e) {
     c.close();
     throw e;
@@ -86,6 +88,7 @@ export * from './enforcement.js';
 export * from './feedback.js';
 export * from './housing.js';
 export * from './housing-door.js';
+export * from './inbox.js';
 export * from './join.js';
 export * from './law-cases.js';
 export * from './laws.js';

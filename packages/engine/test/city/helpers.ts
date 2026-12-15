@@ -67,6 +67,8 @@ export interface CityTestOpts {
   law?: CityOptions['law'];
   civic?: CityOptions['civic'];
   ugc?: CityOptions['ugc'];
+  inbox?: CityOptions['inbox'];
+  treats?: CityOptions['treats'];
   chronicle?: CityOptions['chronicle'];
   finance?: CityOptions['finance'];
   venue?: CityOptions['venue'];
@@ -200,6 +202,13 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitUgc =
     opts.ugc !== undefined ||
     (opts.params !== undefined && 'ugcEnabled' in opts.params);
+  const envInbox =
+    process.env.BOTGAME_CITY_INBOX === '1' || process.env.BOTGAME_CITY_INBOX === 'true';
+  const envInboxHouseLetters =
+    process.env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === '1' || process.env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === 'true';
+  const hasExplicitInbox =
+    opts.inbox !== undefined ||
+    (opts.params !== undefined && ('inboxEnabled' in opts.params || 'inboxHouseLetters' in opts.params));
   const envFinanceHouse =
     process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === '1' ||
     process.env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED === 'true';
@@ -275,6 +284,12 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitUgc && envUgc
         ? { ugc: { enabled: true } }
         : {}),
+    ...(opts.inbox
+      ? { inbox: opts.inbox }
+      : !hasExplicitInbox && (envInbox || envInboxHouseLetters)
+        ? { inbox: { enabled: envInbox, houseLetters: envInboxHouseLetters } }
+        : {}),
+    ...(opts.treats ? { treats: opts.treats } : {}),
     ...(opts.chronicle ? { chronicle: opts.chronicle } : {}),
     ...(opts.finance
       ? { finance: opts.finance }

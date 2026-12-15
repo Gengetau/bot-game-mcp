@@ -90,6 +90,10 @@ const CONTENT_KIND_ALIASES: Readonly<Record<string, HideableContentKind>> = {
   book_title: 'book_title',
   title: 'book_title',
   chronicle_note: 'chronicle_note',
+  letter: 'letter',
+  letters: 'letter',
+  信件: 'letter',
+  信: 'letter',
 };
 
 export type HideableContentKind =
@@ -100,7 +104,8 @@ export type HideableContentKind =
   | 'bio'
   | 'flyleaf'
   | 'book_title'
-  | 'chronicle_note';
+  | 'chronicle_note'
+  | 'letter';
 
 const CONTENT_KIND_LABELS: Readonly<Record<HideableContentKind, string>> = {
   chat_message: '公开聊天消息',
@@ -111,6 +116,7 @@ const CONTENT_KIND_LABELS: Readonly<Record<HideableContentKind, string>> = {
   flyleaf: '书本扉页',
   book_title: '自定书名',
   chronicle_note: '日报编者按',
+  letter: '信件',
 };
 
 export interface EnforcementLogRow extends Row {
@@ -884,6 +890,7 @@ function classifyAutoSignal(
   if (
     err.code === 'BAD_REQUEST' &&
     (reason === 'forbidden_content' ||
+      reason === 'forbidden_text' ||
       reason === 'trace_forbidden_content' ||
       reason === 'door_note_forbidden_content' ||
       reason === 'bad_doorplate_note' ||

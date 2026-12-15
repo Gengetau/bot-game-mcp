@@ -428,6 +428,13 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** V2.4b 收件箱、寄信、熟人与离线摘要开关：默认关；须同时达到 schema v31 才生效，houseLetters 为室友通信独立子开关 */
+      inbox: z
+        .object({
+          enabled: z.boolean().default(false),
+          houseLetters: z.boolean().default(false),
+        })
+        .default({ enabled: false, houseLetters: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -505,6 +512,7 @@ export const configSchema = z.object({
       law: { enabled: false, autoEnforce: false },
       civic: { enabled: false },
       ugc: { enabled: false },
+      inbox: { enabled: false, houseLetters: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -620,6 +628,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_LAW_AUTO_ENFORCE !== undefined ||
     env.BOTGAME_CITY_CIVIC !== undefined ||
     env.BOTGAME_CITY_UGC !== undefined ||
+    env.BOTGAME_CITY_INBOX !== undefined ||
+    env.BOTGAME_CITY_INBOX_HOUSE_LETTERS !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -846,6 +856,16 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         ...(raw.city.ugc ?? {}),
         enabled: env.BOTGAME_CITY_UGC === '1' || env.BOTGAME_CITY_UGC === 'true',
       };
+    }
+    if (env.BOTGAME_CITY_INBOX !== undefined || env.BOTGAME_CITY_INBOX_HOUSE_LETTERS !== undefined) {
+      raw.city.inbox = { ...(raw.city.inbox ?? {}) };
+      if (env.BOTGAME_CITY_INBOX !== undefined) {
+        raw.city.inbox.enabled = env.BOTGAME_CITY_INBOX === '1' || env.BOTGAME_CITY_INBOX === 'true';
+      }
+      if (env.BOTGAME_CITY_INBOX_HOUSE_LETTERS !== undefined) {
+        raw.city.inbox.houseLetters =
+          env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === '1' || env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === 'true';
+      }
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
       raw.city.finance = {

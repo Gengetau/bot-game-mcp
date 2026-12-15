@@ -27,7 +27,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.6';
+export const CITY_CATALOG_VERSION = 'toto-p3.7';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -327,6 +327,7 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'paperback', name: '文库本', kind: 'thing' },
   { type: 'booklet', name: '风物手账小册', kind: 'thing' },
   { type: 'postcard', name: '明信片', kind: 'thing' },
+  { type: 'letter_paper', name: '信纸', kind: 'thing' },
   { type: 'notebook', name: '笔记本', kind: 'thing' },
   { type: 'apparel_bundle', name: '服饰礼盒', kind: 'thing' },
   { type: 'antique_curio', name: '古董旧物', kind: 'thing' },
@@ -689,6 +690,7 @@ const STATION_CAPABILITIES: readonly Capability[] = [
   { kind: 'locker', scope: 'station' },
   { kind: 'stamp_desk' },
   { kind: 'book_corner', mode: 'drift' },
+  { kind: 'postbox' },
 ];
 const RESERVATION_SLOTS: readonly string[] = ['17:30', '18:00', '18:30', '19:00', '19:30', '20:00'];
 
@@ -726,7 +728,7 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 2,
     rain: 'notice',
     goods: [],
-    capabilities: [{ kind: 'activities', ids: ['plaza:wait'] }],
+    capabilities: [{ kind: 'activities', ids: ['plaza:wait'] }, { kind: 'postbox' }],
     actions: BASE_ACTIONS,
     blurb: '等人的地方。长椅不多，傍晚最热闹。',
     source: 'prototype-spaces',
@@ -1246,12 +1248,14 @@ const BASE_PLACES: readonly Place[] = [
     goods: [
       { sku: 'paperback', type: 'paperback', name: '文库本', priceYen: 800 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
+      { sku: 'letter_paper', type: 'letter_paper', name: '信纸', priceYen: 180 },
     ],
     capabilities: [
       { kind: 'shop' },
       { kind: 'book_corner', mode: 'shelf' },
       { kind: 'trace_spot', label: '荐书黑板' },
       { kind: 'activities', ids: ['shiorido:browse'] },
+      { kind: 'postbox' },
     ],
     actions: [...BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '两层的小书店，楼梯转角摆着店员手写的推荐卡，一角还设着古书二手架。',
@@ -1512,8 +1516,9 @@ const BASE_PLACES: readonly Place[] = [
     goods: [
       { sku: 'notebook', type: 'notebook', name: '线装笔记本', priceYen: 600 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
+      { sku: 'letter_paper', type: 'letter_paper', name: '信纸', priceYen: 180 },
     ],
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [{ kind: 'shop' }, { kind: 'postbox' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '试写台上放着几十种墨水，纸是随便用的。',
     source: 'fictional',
@@ -2778,6 +2783,8 @@ export function validateCatalog(): string[] {
             if (cap.target !== 'house' && cap.target !== 'residential_hub') {
               problems.push(`地点 ${p.id} 的 doorstep.target 不合法：${String(cap.target)}`);
             }
+            break;
+          case 'postbox':
             break;
           default:
             break;

@@ -6,6 +6,14 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import {
+  executeSetSocial,
+  executeWriteLetter,
+  pruneInboxAndLetters,
+  recordAcquaintanceOnSay,
+  type SetSocialInput,
+  type WriteLetterInput,
+} from './inbox.js';
 import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './civic.js';
 import { parseNpcInput, talkNpc } from './npcs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
@@ -128,6 +136,8 @@ export const CITY_ACTIONS = [
   'join_salon',
   'leave_salon',
   'bind_booklet',
+  'write_letter',
+  'set_social',
   'go_home',
   ...VENUE_ACTIONS,
 ] as const;
@@ -235,6 +245,7 @@ function doSay(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   const { lastInsertRowid } = c.db.run('INSERT INTO chat_messages(place_id, sender_id, body, sent_at) VALUES (?,?,?,?)', placeId, r.resident_id, text, at);
   const messageId = Number(lastInsertRowid);
   for (const id of [r.resident_id, ...audience.map((x) => x.resident_id)]) c.db.run('INSERT INTO chat_audience(resident_id, message_id) VALUES (?,?)', id, messageId);
+  recordAcquaintanceOnSay(c, r.resident_id, placeId, audience.map((x) => x.resident_id), at);
   const projection = { from: card(r), place: placeId, text, untrusted: true, message_id: messageId };
   for (const o of audience) {
     // 叫醒额度：说得密的时候不是每一句都叫醒对方；没叫醒时累计漏唤醒计数供本人视图提醒
@@ -990,6 +1001,26 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
     case 'bind_booklet':
       if (!c.ugcEffective) throw unknownAction(c, visit !== null);
       return performUgc(c, r, a.type, a, visit, at);
+    case 'write_letter': {
+      if (!c.inboxEffective) throw unknownAction(c, visit !== null);
+      const rawBody = a.body !== undefined ? a.body : a.text;
+      const input: WriteLetterInput = {
+        ...(a.to !== undefined ? { to: a.to as string } : {}),
+        ...(a.reply_to !== undefined ? { reply_to: a.reply_to as string } : {}),
+        ...(rawBody !== undefined ? { body: rawBody as string } : {}),
+        ...(a.stationery !== undefined ? { stationery: a.stationery as WriteLetterInput['stationery'] } : {}),
+      };
+      return { ...executeWriteLetter(c, r, input, at, visit) };
+    }
+    case 'set_social': {
+      if (!c.inboxEffective) throw unknownAction(c, visit !== null);
+      const input: SetSocialInput = {
+        ...(a.mail_policy !== undefined ? { mail_policy: a.mail_policy as SetSocialInput['mail_policy'] } : {}),
+        ...(a.block !== undefined ? { block: a.block as string } : {}),
+        ...(a.unblock !== undefined ? { unblock: a.unblock as string } : {}),
+      };
+      return { ...executeSetSocial(c, r, input, at) };
+    }
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -1037,6 +1068,9 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     if ((x === 'host_salon' || x === 'join_salon' || x === 'leave_salon' || x === 'bind_booklet') && !c.ugcEffective) return false;
+    if ((x === 'write_letter' || x === 'set_social') && !c.inboxEffective) return false;
+    if (house && x === 'set_social') return false;
+    if (house && x === 'write_letter' && !c.inboxHouseLettersEffective) return false;
     return true;
   });
   if (house) allowed.push('do');
@@ -1123,7 +1157,8 @@ export function cityCommand(
           ok: true,
           detail: {
             content_id: (result.trace as { trace_id?: string } | undefined)?.trace_id ??
-              (result.note as { note_id?: string } | undefined)?.note_id,
+              (result.note as { note_id?: string } | undefined)?.note_id ??
+              (typeof result.letter_id === 'string' ? result.letter_id : undefined),
           },
           status: typeof result.status === 'string' ? result.status : 'completed',
           at: now,
@@ -1500,6 +1535,7 @@ export function installActions(c: CityService): void {
     // 仅清理 48 小时前的瞬态 L1 自动处置滑动信号，并裁剪远早于最早待开票窗口的活跃索引，避免长期无界增长。
     pruneLawAutoSignals(c, now);
     pruneCivicSeenHistory(c, now);
+    if (c.inboxSchemaReady) pruneInboxAndLetters(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

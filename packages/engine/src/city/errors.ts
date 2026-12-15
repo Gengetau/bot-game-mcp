@@ -290,7 +290,8 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'door_note_forbidden_content':
       return { fix: '门前便签须为 1~120 字的单行纯文本，不能包含换行符、控制字符、指令定界符或网址链接。', example: { type: 'leave_note', home: 'ryokogai:home:tomoshibi-201', text: '路过打个招呼，下次见。' } };
     case 'forbidden_content':
-      return { fix: '文本不能包含指令定界符或提示词注入片段，请改用普通自然语言后重试。' };
+    case 'forbidden_text':
+      return { fix: '文本不能包含指令定界符、提示词注入片段或伪造市政公告格式，请改用普通自然语言后重试。' };
     case 'knock_visitor_hourly':
     case 'knock_visitor_daily':
     case 'knock_target_daily':
@@ -483,6 +484,48 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '风物手账小册为只读快照，放入漂流角时请省略 note 参数。' };
     case 'booklet_consignment_unavailable':
       return { fix: '风物手账小册暂不支持古书二手架寄售，请前往车站大厅放入图书漂流角。' };
+    case 'no_postbox':
+      return {
+        fix: '当前地点没有邮筒，请前往各片区车站、日和坂站前广场、文具店「纸月」或书店「栞堂」再寄信。',
+        example: { type: 'travel', to: 'kumominato:station' },
+      };
+    case 'no_stationery':
+      return {
+        fix: '身上没有可用的明信片（postcard）或信纸（letter_paper），请先去文具店「纸月」、书店「栞堂」或站前书店购买后再寄信。',
+        example: { type: 'buy', sku: 'postcard' },
+      };
+    case 'letter_daily_limit':
+      return { fix: '今日寄信数量已达上限，请等到明天 00:00 JST（until_ms）重置后再寄。' };
+    case 'letter_too_long':
+      return { fix: '信件正文超过字数上限，请精简文字后重试。' };
+    case 'letter_empty':
+      return { fix: '信件正文不能为空，请填写要寄出的内容后重试。' };
+    case 'letter_blocked':
+      return { fix: '对方已设置不接收你的来信，请勿重复尝试。' };
+    case 'recipient_not_accepting_letters':
+      return { fix: '对方当前关闭了收信设置（mail_policy="none"），暂时无法向其寄信。' };
+    case 'not_acquaintances':
+      return { fix: '对方仅接收熟人来信（或室友仅接收聊过天的熟人来信），请先在城里同场聊过天后再寄信。' };
+    case 'cannot_letter_self':
+      return { fix: '不能给自己寄信，请选择其他居民作为收信人。' };
+    case 'house_letters_disabled':
+      return { fix: '室友通信子开关（city.inbox.houseLetters）当前未开启，暂不支持与小屋室友互寄信件。' };
+    case 'invalid_reply_to':
+      return { fix: '找不到对应的可回复来信，请确认 reply_to 为你收到的有效且未下架信件编号（ltr_…）。' };
+    case 'invalid_social_target':
+      return { fix: '找不到目标居民或名称存在重名，请提供准确的 resident_id 或熟人句柄（acq_…）。' };
+    case 'block_list_full':
+      return { fix: '屏蔽名单已达上限，请先用 set_social(unblock=...) 移除部分对象后再添加。' };
+    case 'inbox_disabled':
+      return { fix: '收件箱与寄信功能（city.inbox.enabled）当前未开启。' };
+    case 'letter_not_found':
+      return { fix: '找不到这封信件，或当前无权查看。' };
+    case 'inbox_item_not_found':
+      return { fix: '找不到这条收件箱记录，可能已过期或已下架，请调用 world_query(what="inbox") 刷新列表。' };
+    case 'mail_policy_invalid':
+      return { fix: 'mail_policy 只能是 all（所有人）、talked（仅熟人）或 none（拒收），小屋室友固定为 talked 不可修改。' };
+    case 'social_no_change':
+      return { fix: 'set_social 至少需要传入 mail_policy、block 或 unblock 之一。' };
     default:
       break;
   }

@@ -423,6 +423,15 @@
         </article>
       </div>
 
+      <!-- 信箱（开启 city.inbox.enabled 且已登录主人会话时展示，严格只读） -->
+      <section id="inbox-section" class="card hidden" aria-labelledby="inbox-heading" hidden>
+        <div class="card-head">
+          <h2 id="inbox-heading">信箱（只读）</h2>
+          <span id="inbox-unread" class="badge"></span>
+        </div>
+        <div id="inbox-list"></div>
+      </section>
+
       <!-- 值得注意的动态（notify） -->
       <article class="card" aria-labelledby="notify-heading">
         <div class="card-head">

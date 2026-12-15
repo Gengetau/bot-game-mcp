@@ -24,6 +24,7 @@ import {
   SELF_TEXT_MAX_BYTES,
   SELF_VIEW_MAX_BYTES,
   buildFirstEntryWelcome,
+  buildWhileAway,
   card,
   chatHistory,
   cityCommand,
@@ -36,11 +37,13 @@ import {
   clearMissedWakes,
   defaultMcpClientId,
   effectiveDocParams,
+  enforceSelfViewBudget,
   enterCity,
   feedbackSubmitterOf,
   findPrincipal,
   homePlace,
   houseResidentOfActor,
+  inboxSummaryFor,
   inspectSingleItem,
   isHouseIdentity,
   issueCityTicket,
@@ -51,8 +54,10 @@ import {
   parseLawSection,
   publicCityView,
   publicPlace,
+  queryAcquaintances,
   queryEnforcementNoticesOnly,
   queryHomes,
+  queryInbox,
   queryOfficialNotices,
   recentCityUpdates,
   renderCityGuide,
@@ -595,6 +600,9 @@ function enter(
     const { welcome: _dropped, ...withoutWelcome } = jsonRes;
     jsonRes = withoutWelcome;
   }
+  if (mcpBytes(jsonRes) > SELF_VIEW_MAX_BYTES) {
+    jsonRes = enforceSelfViewBudget(jsonRes, SELF_VIEW_MAX_BYTES, 2);
+  }
 
   return formatViewOutput(format, jsonRes, viewForText, c.capabilityRegistryEnabled);
 }
@@ -642,12 +650,14 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     : null;
   const residence = residenceViewFor(c, r, now);
   const activityNotice = latestPendingActivityNotice(c, r.resident_id);
+  const inbox = c.inboxEffective ? inboxSummaryFor(c, r.resident_id) : undefined;
+  const whileAway = c.inboxEffective ? buildWhileAway(c, r, now) : undefined;
   const say = activeTrip
     ? `你现在不在城里，但有一趟在途行程正在前往「${destName}」（后台会照常到站）。调用 enter_world 即可回到城里。`
     : lastP
       ? `你现在不在城里，上次停留在「${lastPlaceName ?? lastP.name}」。调用 enter_world 即可回到城里，钱包和随身物品都会保留。`
       : '你现在不在城里。调用 enter_world 即可回到城里，钱包和随身物品都会保留。';
-  return {
+  const out: Record<string, unknown> = {
     world_id: c.worldId,
     at_ms: now,
     local_time: c.clock(now),
@@ -657,6 +667,8 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     me: { ...card(r), origin: r.origin, in_city: false },
     control: { epoch: r.control_epoch, mine: false },
     wallet: { yen: w.balance, held_yen: w.held, spendable_yen: canSpend.yen },
+    ...(inbox ? { inbox } : {}),
+    ...(whileAway ? { while_away: whileAway } : {}),
     ...(residence ? { residence } : {}),
     ...(activityNotice ? { activity_notice: activityNotice } : {}),
     location: null,
@@ -673,6 +685,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
       note: '调用 enter_world 即可回到城里；name 和 client_id 可省略。',
     },
   };
+  return c.inboxEffective ? enforceSelfViewBudget(out, SELF_VIEW_MAX_BYTES, 2) : out;
 }
 
 async function cityViewData(
@@ -1069,6 +1082,7 @@ function query(
       ...(noticesReadable ? ['notices'] : []),
       ...(c.civicEffective ? ['civic'] : []),
       ...(c.ugcEffective ? ['salons'] : []),
+      ...(c.inboxEffective ? ['inbox', 'acquaintances'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1217,6 +1231,96 @@ function query(
       return { micro: microHistory(c, r.resident_id, limit ?? 10) };
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
+    if (what === 'inbox' && c.inboxEffective) {
+      const itemId = parseOptionalString(rawArgs.item_id, 'item_id', 80, { what: 'inbox', item_id: 'inb_xxx' }, 'bad_item_id');
+      const letterId = parseOptionalString(
+        rawArgs.letter_id,
+        'letter_id',
+        80,
+        { what: 'inbox', item_id: 'ltr_xxx' },
+        'bad_letter_id',
+      );
+      const before = parseOptionalString(
+        rawArgs.before,
+        'before',
+        120,
+        { what: 'inbox', before: '1700000000000:inb_xxx' },
+        'bad_before',
+      );
+      const limit = parseOptionalInt(
+        rawArgs.limit,
+        'limit',
+        1,
+        c.params.inboxMaxItems,
+        { what: 'inbox', limit: 20 },
+        { allowNumericString: true },
+      );
+      let ids: string[] | undefined;
+      if (rawArgs.ids !== undefined && rawArgs.ids !== null) {
+        if (
+          !Array.isArray(rawArgs.ids) ||
+          rawArgs.ids.length > 200 ||
+          rawArgs.ids.some((x) => typeof x !== 'string' || x.trim().length === 0 || x.length > 80)
+        ) {
+          throw new CityError('BAD_REQUEST', 'ids 必须是非空字符串数组（最多 200 条）。', 'bad_ids', {
+            fix: '传入收件箱条目编号数组，例如 ids=["inb_xxx"]。',
+            example: { what: 'inbox', mark_read: true, ids: ['inb_xxx'] },
+          });
+        }
+        ids = rawArgs.ids.map((x) => x.trim());
+      }
+      let unreadOnly: boolean | undefined;
+      if (rawArgs.unread_only !== undefined && rawArgs.unread_only !== null) {
+        if (typeof rawArgs.unread_only !== 'boolean') {
+          throw new CityError('BAD_REQUEST', 'unread_only 必须是布尔值（true 或 false）。', 'bad_unread_only', {
+            fix: '把 unread_only 改成 true 或 false，或省略。',
+            example: { what: 'inbox', unread_only: true },
+          });
+        }
+        unreadOnly = rawArgs.unread_only;
+      }
+      let markRead: boolean | undefined;
+      if (rawArgs.mark_read !== undefined && rawArgs.mark_read !== null) {
+        if (typeof rawArgs.mark_read !== 'boolean') {
+          throw new CityError('BAD_REQUEST', 'mark_read 必须是布尔值（true 或 false）。', 'bad_mark_read', {
+            fix: '把 mark_read 改成 true 或 false，或省略。',
+            example: { what: 'inbox', mark_read: true },
+          });
+        }
+        markRead = rawArgs.mark_read;
+      }
+      return queryInbox(c, r.resident_id, {
+        ...(itemId !== undefined ? { item_id: itemId } : {}),
+        ...(letterId !== undefined ? { letter_id: letterId } : {}),
+        ...(ids !== undefined ? { ids } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(before !== undefined ? { before } : {}),
+        ...(unreadOnly !== undefined ? { unread_only: unreadOnly } : {}),
+        ...(markRead !== undefined ? { mark_read: markRead } : {}),
+      });
+    }
+    if (what === 'acquaintances' && c.inboxEffective) {
+      const limit = parseOptionalInt(
+        rawArgs.limit,
+        'limit',
+        1,
+        100,
+        { what: 'acquaintances', limit: 20 },
+        { allowNumericString: true },
+      );
+      const offset = parseOptionalInt(
+        rawArgs.offset,
+        'offset',
+        0,
+        10_000,
+        { what: 'acquaintances', offset: 0 },
+        { allowNumericString: true },
+      );
+      return queryAcquaintances(c, r.resident_id, {
+        ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+      });
+    }
     throw new CityError('BAD_REQUEST', `晴空都城市世界当前支持的查询有：${supportedList}。`, 'not_available', {
       fix: `把 what 改成 ${supportedList} 之一。`,
       example: { what: 'public' },
@@ -1503,6 +1607,7 @@ export function registerCityTools(
     ...(noticesReadable ? ['notices'] : []),
     ...(deps.city.civicEffective ? ['civic'] : []),
     ...(deps.city.ugcEffective ? ['salons'] : []),
+    ...(deps.city.inboxEffective ? ['inbox', 'acquaintances'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1535,14 +1640,24 @@ export function registerCityTools(
         (deps.city.financeCreditEffective ? 'bounties=生活悬赏列表（可选 status、place_id、limit，不用进城即可看）。' : '') +
         (deps.city.chronicleEffective ? 'chronicle=晴空日报/周报（可选 date、kind，不用进城即可看）。' : '') +
         (deps.city.ugcEffective ? 'salons=公开沙龙列表（可选 area、place_id、category、status、limit，不用进城即可看）。' : '') +
-        (deps.city.microEffective ? 'micro=本人近期个人微事件记录（可选 limit）。' : ''),
+        (deps.city.microEffective ? 'micro=本人近期个人微事件记录（可选 limit）。' : '') +
+        (deps.city.inboxEffective
+          ? 'inbox=查看本人收件箱列表或单条全文（可选 item_id、limit、before、unread_only、mark_read、ids，不在城里也可看）；acquaintances=查看双向熟人名单、正向标签与收信偏好（可选 limit、offset）。'
+          : ''),
       inputSchema: {
         what: z
           .any()
           .optional()
           .describe(`查询类型：${queryWhatList}`),
         world_id: z.any().optional().describe('世界编号（可省略，默认 city）'),
-        before: z.any().optional().describe('history 翻页：上一页返回的 next（支持数字或数字字符串）'),
+        before: z
+          .any()
+          .optional()
+          .describe(
+            deps.city.inboxEffective
+              ? 'history 翻页：上一页返回的 next（支持数字或数字字符串）；inbox 翻页：上一页返回的 next_before'
+              : 'history 翻页：上一页返回的 next（支持数字或数字字符串）',
+          ),
         limit: z
           .any()
           .optional()
@@ -1551,18 +1666,29 @@ export function registerCityTools(
               'history',
               ...(deps.city.noticesEffective ? ['notices'] : []),
               ...(deps.city.civicEffective ? ['civic'] : []),
+              ...(deps.city.inboxEffective ? ['inbox', 'acquaintances'] : []),
             ].length > 1
               ? `${[
                   'history',
                   ...(deps.city.noticesEffective ? ['notices'] : []),
                   ...(deps.city.civicEffective ? ['civic'] : []),
-                ].join(' / ')} 返回条数（1~50，history 默认 30${deps.city.noticesEffective ? '、notices 默认 20' : ''}${deps.city.civicEffective ? '、civic 默认 20' : ''}）`
+                  ...(deps.city.inboxEffective ? ['inbox', 'acquaintances'] : []),
+                ].join(' / ')} 返回条数（1~50，history 默认 30${deps.city.noticesEffective ? '、notices 默认 20' : ''}${deps.city.civicEffective ? '、civic 默认 20' : ''}${deps.city.inboxEffective ? '、inbox/acquaintances 默认 20' : ''}）`
               : 'history 返回条数（1~50，默认 30）',
           ),
         from: z.any().optional().describe('route：起点地点编号或地点名'),
         to: z.any().optional().describe('route：终点地点编号或地点名'),
         district: z.any().optional().describe('homes：可选住宅区编号或名称筛选'),
         area: z.any().optional().describe('homes：可选片区筛选'),
+        ...(deps.city.inboxEffective
+          ? {
+              item_id: z.any().optional().describe('inbox：查看单条收件箱记录或来信全文（传 item_id 或 letter_id）'),
+              ids: z.any().optional().describe('inbox：配合 mark_read=true 批量标记已读的条目编号数组'),
+              unread_only: z.any().optional().describe('inbox：为 true 时仅列出未读条目'),
+              mark_read: z.any().optional().describe('inbox：为 true 时将指定条目（item_id/ids）或全部未读标为已读'),
+              offset: z.any().optional().describe('acquaintances：分页起始偏移量（从 0 开始）'),
+            }
+          : {}),
         ...(deps.city.financeCreditEffective || deps.city.ugcEffective
           ? {
               place_id: z.any().optional().describe(
