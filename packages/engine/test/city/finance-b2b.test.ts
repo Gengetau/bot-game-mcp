@@ -433,7 +433,8 @@ describe('晴空金库 B2b：微型周转贷与生活悬赏托管', () => {
       t.c.commit(() => ledger(t.c, 'fix-escrow', 'test', '冲回异常托管', [[CIVIC_ESCROW, -1], [MINT, 1]]));
       expect(runReconcile(t.c, 'restored').ok).toBe(true);
 
-      // 有未结贷款与悬赏时拒绝降级（先由 v30 栈顶降至 v26）
+      // 有未结贷款与悬赏时拒绝降级（先由 v31 栈顶降至 v26）
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '30'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '29'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

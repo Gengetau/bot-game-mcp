@@ -30,6 +30,7 @@ export const LAW_TARGET_KINDS = [
   'book_title',
   'bio',
   'ledger_entry',
+  'letter',
 ] as const;
 export type LawTargetKind = (typeof LAW_TARGET_KINDS)[number];
 
@@ -75,6 +76,10 @@ const TARGET_KIND_ALIASES: Readonly<Record<string, LawTargetKind>> = {
   ledger: 'ledger_entry',
   transaction: 'ledger_entry',
   ledger_transaction: 'ledger_entry',
+  letter: 'letter',
+  letters: 'letter',
+  信件: 'letter',
+  信: 'letter',
 };
 
 const HOUSE_DOOR_NOTE_KEY = 'housing:house_door_note';
@@ -743,6 +748,64 @@ function resolveLedgerEntryTarget(c: CityService, actor: LawReportActor, rawTarg
   };
 }
 
+function resolveLetterTarget(c: CityService, actor: LawReportActor, rawTargetId: string, at: number): ResolvedReportTarget {
+  if (!c.inboxSchemaReady) throw notFoundTarget();
+  const row = c.db.get<
+    {
+      letter_id: string;
+      sender_id: string;
+      recipient_id: string;
+      place_id: string;
+      body: string;
+      status: 'queued' | 'delivered' | 'hidden';
+      reply_to: string | null;
+      created_at: number;
+      delivered_at: number | null;
+      body_cleared_at: number | null;
+    } & Row
+  >(
+    `SELECT letter_id, sender_id, recipient_id, place_id, body, status, reply_to, created_at, delivered_at, body_cleared_at
+     FROM letters
+     WHERE letter_id = ?`,
+    rawTargetId,
+  );
+  if (!row) throw notFoundTarget();
+  if (!actor.isAdmin) {
+    const viewerId = actor.viewerResident?.resident_id;
+    if (!viewerId) throw notFoundTarget();
+    const isSender = row.sender_id === viewerId;
+    const isRecipientDelivered = row.recipient_id === viewerId && row.status !== 'queued';
+    if (!isSender && !isRecipientDelivered) {
+      throw notFoundTarget();
+    }
+  }
+  const sender = c.resident(row.sender_id);
+  const recipient = c.resident(row.recipient_id);
+  const pl = place(row.place_id);
+  return {
+    canonicalTargetId: row.letter_id,
+    targetResidentId: row.sender_id,
+    snapshot: {
+      target_kind: 'letter',
+      letter_id: row.letter_id,
+      sender_id: row.sender_id,
+      sender_name: sender?.name ?? '',
+      recipient_id: row.recipient_id,
+      recipient_name: recipient?.name ?? '',
+      place_id: row.place_id,
+      place_name: pl?.name ?? row.place_id,
+      body: row.body,
+      status: row.status,
+      body_cleared: row.body_cleared_at !== null && row.body_cleared_at !== undefined,
+      reply_to: row.reply_to,
+      created_at_ms: Number(row.created_at),
+      delivered_at_ms: row.delivered_at !== null && row.delivered_at !== undefined ? Number(row.delivered_at) : null,
+      captured_at_ms: at,
+      untrusted: true,
+    },
+  };
+}
+
 function resolveReportTarget(
   c: CityService,
   actor: LawReportActor,
@@ -766,6 +829,8 @@ function resolveReportTarget(
       return resolveBioTarget(c, actor, parsed.rawTargetId, at);
     case 'ledger_entry':
       return resolveLedgerEntryTarget(c, actor, parsed.rawTargetId, at);
+    case 'letter':
+      return resolveLetterTarget(c, actor, parsed.rawTargetId, at);
   }
 }
 

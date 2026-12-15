@@ -17,6 +17,7 @@ export function residentActionRestriction(c: CityService, resident: CityResident
       a?.type === 'escrow_post' ||
       a?.type === 'host_salon' ||
       a?.type === 'bind_booklet' ||
+      a?.type === 'write_letter' ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book' || a?.type === 'leave_treat') && a.note !== undefined)) {
@@ -127,7 +128,7 @@ const textFields = new Map<string, [string, string, string, string]>([
   ['salon_title', ['salons', 'salon_id', 'title', 'host_id']],
 ]);
 
-function contentField(c: CityService, kind: string, id: string) {
+function contentField(c: CityService, kind: string, id: string, now: number) {
   const field = textFields.get(kind);
   if (field) {
     if (kind === 'salon_title' && !c.ugcSchemaReady) throw new CityError('NOT_FOUND', '找不到这条内容。');
@@ -140,8 +141,83 @@ function contentField(c: CityService, kind: string, id: string) {
     if (row) return {
       ownerId: row.owner_id,
       value: row.value || null,
-      write: (v: unknown) => c.db.run(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`, String(v ?? ''), keyVal),
+      write: (v: unknown) => {
+        c.db.run(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`, String(v ?? ''), keyVal);
+        if (kind === 'door_note' && c.inboxSchemaReady) {
+          c.db.run(
+            "UPDATE inbox_items SET hidden = ? WHERE ref_kind = 'door_note' AND ref_id = ?",
+            v === null ? 1 : 0,
+            id,
+          );
+        }
+      },
     };
+  } else if (kind === 'letter') {
+    if (!c.inboxSchemaReady) throw new CityError('NOT_FOUND', '找不到这条内容。');
+    const row = c.db.get<{
+      letter_id: string;
+      sender_id: string;
+      body: string;
+      status: 'queued' | 'delivered' | 'hidden';
+      deliver_at: number;
+      delivered_at: number | null;
+    }>(
+      'SELECT letter_id, sender_id, body, status, deliver_at, delivered_at FROM letters WHERE letter_id = ?',
+      id,
+    );
+    if (row) {
+      const isHidden = row.status === 'hidden' && row.body === '';
+      return {
+        ownerId: row.sender_id,
+        value: isHidden
+          ? null
+          : { body: row.body, status: row.status, delivered_at: row.delivered_at },
+        write: (v: unknown) => {
+          if (v === null) {
+            c.db.run(
+              "UPDATE letters SET body = '', status = 'hidden', hidden_at = ? WHERE letter_id = ?",
+              now,
+              id,
+            );
+            c.cancelJob(`letter_deliver:${id}`);
+            c.db.run(
+              "UPDATE inbox_items SET hidden = 1 WHERE ref_kind = 'letter' AND ref_id = ?",
+              id,
+            );
+          } else {
+            const snap = (v && typeof v === 'object' ? v : {}) as {
+              body?: unknown;
+              status?: unknown;
+              delivered_at?: unknown;
+            };
+            const restoredBody = typeof snap.body === 'string' ? snap.body : '';
+            const restoredStatus = snap.status === 'queued' ? 'queued' : 'delivered';
+            const restoredDeliveredAt =
+              restoredStatus === 'delivered'
+                ? typeof snap.delivered_at === 'number'
+                  ? snap.delivered_at
+                  : now
+                : null;
+            c.db.run(
+              'UPDATE letters SET body = ?, status = ?, delivered_at = ?, hidden_at = NULL WHERE letter_id = ?',
+              restoredBody,
+              restoredStatus,
+              restoredDeliveredAt,
+              id,
+            );
+            if (restoredStatus === 'queued' && Number.isFinite(row.deliver_at)) {
+              c.reschedule('letter_deliver', `letter_deliver:${id}`, Number(row.deliver_at), {
+                letterId: id,
+              });
+            }
+            c.db.run(
+              "UPDATE inbox_items SET hidden = 0 WHERE ref_kind = 'letter' AND ref_id = ?",
+              id,
+            );
+          }
+        },
+      };
+    }
   } else if (kind === 'flyleaf' || kind === 'book_title' || kind === 'booklet') {
     const typeClause =
       kind === 'flyleaf'
@@ -182,7 +258,7 @@ export function moderateContent(
   if (op !== 'restore' && op !== 'hide') throw new CityError('NOT_FOUND', '没有这个内容操作。');
   return c.commit(() => {
     const now = c.now();
-    const field = contentField(c, kind, id);
+    const field = contentField(c, kind, id, now);
     const last = c.db.get<{ operation: string; snapshot: string }>('SELECT operation, snapshot FROM content_moderation WHERE kind = ? AND target_id = ? ORDER BY seq DESC LIMIT 1', kind, id);
     let snapshot: string;
     if (op === 'hide') {
@@ -239,14 +315,24 @@ export function projectModeratedEvent(c: CityService, data: Record<string, unkno
     data.traces_summary = data.traces_summary.filter(trace =>
       !c.db.get('SELECT 1 FROM place_traces WHERE trace_id = ? AND length(body) = 0', trace.trace_id));
   }
+  if (typeof data.letter_id === 'string' && contentIsHidden(c, 'letter', data.letter_id)) {
+    delete data.excerpt;
+    delete data.body;
+  }
   return data;
 }
 
 export function contentIsHidden(c: CityService, kind: string, id: unknown): boolean {
-  return c.moderationSchemaReady && typeof id === 'string' && c.db.get<{ operation: string }>(
+  if (!c.moderationSchemaReady || typeof id !== 'string') return false;
+  const modHidden = c.db.get<{ operation: string }>(
     'SELECT operation FROM content_moderation WHERE kind = ? AND target_id = ? ORDER BY seq DESC LIMIT 1',
     kind, id,
   )?.operation === 'hide';
+  if (modHidden) return true;
+  if (kind === 'letter' && c.inboxSchemaReady) {
+    return Boolean(c.db.get("SELECT 1 AS x FROM letters WHERE letter_id = ? AND status = 'hidden'", id));
+  }
+  return false;
 }
 
 type Fields = Record<string, unknown>;
@@ -323,6 +409,16 @@ export function projectReceiptContent(c: CityService, result: Fields, residentId
   if (fields(result.trace) && contentIsHidden(c, 'trace', result.trace.trace_id)) delete result.trace.body;
   if (fields(result.note) && contentIsHidden(c, 'door_note', result.note.note_id)) delete result.note.body;
   if (fields(result.salon) && contentIsHidden(c, 'salon_title', result.salon.salon_id)) delete result.salon.title;
+  if (typeof result.letter_id === 'string' && contentIsHidden(c, 'letter', result.letter_id)) {
+    delete result.body;
+    delete result.excerpt;
+    result.moderated = true;
+  }
+  if (fields(result.letter) && contentIsHidden(c, 'letter', result.letter.letter_id)) {
+    delete result.letter.body;
+    delete result.letter.excerpt;
+    result.letter.moderated = true;
+  }
   if (fields(result.profile) && contentIsHidden(c, 'bio', result.profile.id)) delete result.profile.bio;
   if (fields(result.doorplate) && contentIsHidden(c, 'doorplate', residentId)) delete result.doorplate.note;
   if (result.target_kind === 'residence' && result.doorplate_note) {

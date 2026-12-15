@@ -150,7 +150,7 @@ function setupOwner(
 
 describe('V2.0d 1：目录（3 预约餐厅 + 3 礼物商店 + 8 件礼物）与 mappings v7', () => {
   it('3 家预约餐厅、14 间隐藏包间、3 家礼物商店与 8 件礼物规格齐全并通过 validateCatalog', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.6');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.7');
     expect(MAPPINGS.version).toBe(8);
     expect(validateCatalog()).toEqual([]);
     expect(publicPlaces()).toHaveLength(35);
@@ -1532,8 +1532,8 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     };
 
     const t1 = makeCity({ dbPath: file, at: jst('2026-11-17', 17, 45), ownerDates: { enabled: true } });
-    expect(CITY_SCHEMA_VERSION).toBe(30);
-    expect(t1.c.db.userVersion()).toBe(30);
+    expect(CITY_SCHEMA_VERSION).toBe(31);
+    expect(t1.c.db.userVersion()).toBe(31);
 
     const owner = setupOwner(t1, { topupYen: 80_000, tag: 'dg' });
     const startAt = jst('2026-11-17', 18, 0);
@@ -1607,7 +1607,8 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
     raw4.prepare('UPDATE residents SET place_id = NULL WHERE resident_id = ?').run(claireRow.resident_id);
     raw4.close();
 
-    // 先由 v26 栈顶降级至 v9，再验证 v9 -> v8 正式放行
+    // 先由 v31 栈顶降级至 v9，再验证 v9 -> v8 正式放行
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '30']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '29']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '28']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '27']);
@@ -1691,7 +1692,7 @@ describe('V2.0d 9：Schema v9 → v8 受控降级脚本与无损重升', () => {
 
     // 重升回最新版（v19）：历史钱包余额与账目原样保留且对账通过
     const t4 = makeCity({ dbPath: file, at: jst('2026-11-17', 18, 10), ownerDates: { enabled: true } });
-    expect(t4.c.db.userVersion()).toBe(30);
+    expect(t4.c.db.userVersion()).toBe(31);
     expect(getOwnerWallet(t4.c, owner.owner_id).balance_yen).toBe(80_000 - 2500);
     expect(runReconcile(t4.c, 'reupgrade-v9').ok).toBe(true);
     t4.c.close();

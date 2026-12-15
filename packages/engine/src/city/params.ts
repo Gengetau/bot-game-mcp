@@ -171,6 +171,30 @@ export const cityParamsSchema = z.object({
   civicPassRatio: z.number().gt(0).lte(1).default(0.6),
   /** 生态 C2 声明式 UGC（公开沙龙 host_salon + 风物手账小册 bind_booklet）开关（供测试/参数覆盖；生产配置以 city.ugc.enabled 为准，默认关） */
   ugcEnabled: z.boolean().default(false),
+  /** V2.4b 收件箱、寄信、熟人与离线摘要总开关（供测试/参数覆盖；生产配置以 city.inbox.enabled 为准，默认关） */
+  inboxEnabled: z.boolean().default(false),
+  /** V2.4b 室友通信子开关（须同时开启 inboxEnabled 且达到 schema v31 才生效，默认关） */
+  inboxHouseLetters: z.boolean().default(false),
+  /** 每位居民收件箱最多保留的条目数，默认 50 */
+  inboxMaxItems: z.number().int().min(10).max(200).default(50),
+  /** 单封信件正文字符上限，默认 300 */
+  letterMaxChars: z.number().int().min(50).max(1000).default(300),
+  /** 每位居民每天（世界时区自然日）寄信上限，默认 3 */
+  letterDailyLimit: z.number().int().min(1).max(20).default(3),
+  /** 已投递信件正文保留天数，到期后清空正文保留元信息，默认 60 天 */
+  letterBodyRetentionDays: z.number().int().min(1).max(365).default(60),
+  /** 同地点双向对话建立/续计熟人的时间窗（毫秒），默认 10 分钟 */
+  acquaintanceWindowMs: z.number().int().min(60_000).max(3_600_000).default(10 * 60_000),
+  /** 每位居民社交屏蔽名单上限，默认 50 */
+  socialMaxBlocks: z.number().int().min(5).max(500).default(50),
+  /** 正向熟人标签「同桌牌局」所需共同完赛局数阈值，默认 2 */
+  inboxTagSameTableMin: z.number().int().min(1).max(100).default(2),
+  /** 正向熟人标签「漂流书传阅者」所需共同经手漂流书本数阈值，默认 1 */
+  inboxTagDriftBookMin: z.number().int().min(1).max(100).default(1),
+  /** 正向熟人标签「沙龙发起人」所需举办沙龙场次阈值，默认 1 */
+  inboxTagSalonHostMin: z.number().int().min(1).max(100).default(1),
+  /** 正向熟人标签「热心帮手」所需具名待用饮品与已完成悬赏合计次数阈值，默认 1 */
+  inboxTagHelpfulMin: z.number().int().min(1).max(100).default(1),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

@@ -75,8 +75,8 @@ describe('bridge-v1.schema.json 本身', () => {
       'OwnerReservationOrderLine', 'OwnerReservationOrderCreateRequest', 'OwnerReservationOrderResponse',
       'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
-      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload',
-      'ActionLook', 'ActionKnock', 'ActionLeaveNote',
+      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload', 'HouseInboxLetterPayload',
+      'ActionLook', 'ActionKnock', 'ActionLeaveNote', 'ActionWriteLetter',
       'FundingMode', 'FundingPayer', 'WalletProjection',
       'WalletMigrationCreditRequest', 'WalletMigrationRevokeRequest', 'WalletMigrationRollbackRequest', 'WalletMigrationReceipt',
       'HouseAllowanceRequest', 'HouseAllowanceReceipt',
@@ -212,6 +212,8 @@ describe('协议产物和 schema 对得上', () => {
       { type: 'do', activity: 'reading', minutes: 45 },
       { type: 'do', activity: 'kissa:watch-street' },
       { type: 'stop_activity' },
+      { type: 'write_letter', to: 'acq_0123456789abcdef', body: '今天在站前广场看到落日很好看。' },
+      { type: 'write_letter', reply_to: 'ltr_abc123', body: '收到来信了，周末见！', stationery: 'letter_paper' },
     ]) {
       expectValid('Action', action);
     }

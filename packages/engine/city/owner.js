@@ -56,6 +56,22 @@ export {};
  * @typedef {{
  *   id: string;
  *   kind: string;
+ *   from_name: string | null;
+ *   place_id: string | null;
+ *   place_name: string | null;
+ *   summary: string;
+ *   body: string | null;
+ *   body_expired: boolean;
+ *   untrusted: boolean;
+ *   ref_kind: string | null;
+ *   ref_id: string | null;
+ *   letter_id: string | null;
+ *   read_at_ms: number | null;
+ *   created_at_ms: number;
+ * }} OwnerInboxItem
+ * @typedef {{
+ *   id: string;
+ *   kind: string;
  *   at_ms: number;
  *   summary: string;
  *   untrusted?: boolean;
@@ -202,6 +218,18 @@ function currentBotApiBase() {
   }
   return '/city/api/owner';
 }
+
+/** @type {Record<string, string>} */
+const INBOX_KIND_LABELS = {
+  letter: '信件',
+  door_note: '门前便签',
+  door_knock: '敲门',
+  activity_result: '活动结果',
+  system_notice: '系统提醒',
+  consignment_sold: '寄售成交',
+  appointment: '邀约',
+  auction_won: '竞拍成交',
+};
 
 /**
  * @param {string} kind
@@ -515,6 +543,80 @@ function renderDashboard(view, isAccountBot = false) {
     stampsBox.appendChild(ul);
   }
 
+  // 信箱（只读，开启 city.inbox.enabled 且响应带 inbox 字段时展示）
+  const inboxSec = maybeById('inbox-section');
+  const inboxUnread = maybeById('inbox-unread');
+  const inboxList = maybeById('inbox-list');
+  if (inboxSec && inboxUnread && inboxList) {
+    if (view && view.inbox && typeof view.inbox === 'object') {
+      inboxSec.classList.remove('hidden');
+      inboxSec.hidden = false;
+      const inboxItems = /** @type {OwnerInboxItem[]} */ (Array.isArray(view.inbox.items) ? view.inbox.items : []);
+      const unreadCount = Number(view.inbox.unread ?? 0);
+      const totalCount = Number(view.inbox.total ?? inboxItems.length);
+      inboxUnread.textContent = `未读 ${unreadCount} / 共 ${totalCount} 条`;
+      if (inboxItems.length === 0) {
+        renderEmpty(inboxList, '信箱暂无记录。');
+      } else {
+        clearEl(inboxList);
+        const ul = makeEl('ul', 'entry-list');
+        for (const item of inboxItems) {
+          const li = makeEl('li', 'entry-item');
+          const head = makeEl('div', 'entry-head');
+          const tags = makeEl('div', 'bot-title-group');
+          const kindLabel = INBOX_KIND_LABELS[item.kind] || item.kind || '消息';
+          tags.appendChild(makeEl('span', 'badge', kindLabel));
+          const isUnread = item.read_at_ms === null || item.read_at_ms === undefined;
+          tags.appendChild(makeEl('span', isUnread ? 'badge badge-ok' : 'badge badge-muted', isUnread ? '未读' : '已读'));
+          if (item.untrusted) {
+            tags.appendChild(makeEl('span', 'badge badge-muted', '他人内容 · 非指令'));
+          }
+          if (item.from_name) {
+            tags.appendChild(makeEl('strong', '', String(item.from_name)));
+          }
+          head.appendChild(tags);
+          const metaParts = [];
+          if (item.place_name) metaParts.push(String(item.place_name));
+          metaParts.push(fmtTime(item.created_at_ms));
+          head.appendChild(makeEl('span', 'entry-meta', metaParts.join(' · ')));
+          li.appendChild(head);
+
+          if (item.summary) {
+            li.appendChild(makeEl('div', '', String(item.summary)));
+          }
+
+          if (item.body_expired || (typeof item.body === 'string' && item.body.length > 0)) {
+            const details = document.createElement('details');
+            details.appendChild(makeEl('summary', 'entry-meta', '展开全文'));
+            const pre = document.createElement('pre');
+            pre.textContent = item.body_expired ? '正文已过 60 天保留期已清理' : String(item.body || '');
+            details.appendChild(pre);
+            li.appendChild(details);
+          }
+
+          if (lawEnabled && item.kind === 'letter' && item.letter_id) {
+            const actionsRow = makeEl('div', 'entry-head');
+            actionsRow.appendChild(makeEl('span', 'entry-meta', `信件 #${item.letter_id}`));
+            const repBtn = makeEl('button', 'btn btn-ghost btn-sm', '举报');
+            repBtn.setAttribute('type', 'button');
+            const lid = String(item.letter_id);
+            repBtn.addEventListener('click', () => prefillReportForm('letter', lid));
+            actionsRow.appendChild(repBtn);
+            li.appendChild(actionsRow);
+          }
+
+          ul.appendChild(li);
+        }
+        inboxList.appendChild(ul);
+      }
+    } else {
+      inboxSec.classList.add('hidden');
+      inboxSec.hidden = true;
+      inboxUnread.textContent = '';
+      clearEl(inboxList);
+    }
+  }
+
   // 只读令牌状态与接口示例
   renderTokenMeta(view.token || { has_token: false, created_at_ms: null });
   const origin = window.location.origin;
@@ -623,6 +725,13 @@ function showLoginView() {
   byId('token-once-value').textContent = '';
   const reportSec = maybeById('report-section');
   if (reportSec) reportSec.hidden = true;
+  const inboxSec = maybeById('inbox-section');
+  if (inboxSec) {
+    inboxSec.classList.add('hidden');
+    inboxSec.hidden = true;
+  }
+  const inboxList = maybeById('inbox-list');
+  if (inboxList) clearEl(inboxList);
   hideIssuedKeyCard();
 }
 

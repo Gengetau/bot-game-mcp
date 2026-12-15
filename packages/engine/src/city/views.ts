@@ -51,6 +51,7 @@ import {
   itemName,
   itemType,
   place,
+  placeHasCapability,
   planRoute,
   publicPlace,
   publicPlaces,
@@ -112,6 +113,14 @@ import { hasWalletMigrationTables, isHouseFinanceEligible, visitFundingOf } from
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
 import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
+import {
+  acquaintanceHandleFor,
+  acquaintanceSetFor,
+  buildWhileAway,
+  inboxSummaryFor,
+  type InboxSelfView,
+  type WhileAwaySummary,
+} from './inbox.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
   id: 'qingkong-weather',
@@ -779,12 +788,23 @@ export function sceneView(
   const books = opts.booksCap !== undefined ? allBooks.slice(0, Math.max(0, opts.booksCap)) : allBooks;
   const allPeers = c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id);
   const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
+  // V2.4b：仅对本人视角在场熟人标注 acquaintance: true；室友开启通信子开关时另附不透明熟人句柄 acquaintance_handle
+  const includeAcq = viewer.origin === 'house' ? c.inboxHouseLettersEffective : c.inboxEffective;
+  const acqSet = includeAcq ? acquaintanceSetFor(c, viewer.resident_id) : null;
   const people = peerSlice.map((r) => {
     // 即使在紧预算 compactPeople 模式下仍保留 untrusted: true，避免玩家自定昵称丢失不可信标记
     const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r);
-    if (!c.activitiesEffective) return base;
-    const focus = projectFocusForScenePerson(c, r, opts.compactPeople === true);
-    return focus ? { ...base, ...focus } : base;
+    const focus = c.activitiesEffective ? projectFocusForScenePerson(c, r, opts.compactPeople === true) : null;
+    const isAcq = Boolean(acqSet && acqSet.has(r.resident_id));
+    const acq = isAcq
+      ? {
+          acquaintance: true as const,
+          ...(viewer.origin === 'house' && c.inboxHouseLettersEffective
+            ? { acquaintance_handle: acquaintanceHandleFor(c, viewer.resident_id, r.resident_id) }
+            : {}),
+        }
+      : null;
+    return focus || acq ? { ...base, ...(focus ?? {}), ...(acq ?? {}) } : base;
   });
   const placeActivities =
     c.activitiesEffective && !opts.dropActivities && !(p.wave1SkyportPier && !c.wave1SkyportPierEffective)
@@ -803,10 +823,18 @@ export function sceneView(
   const events = opts.eventCap !== undefined ? allEvents.slice(0, Math.max(0, opts.eventCap)) : allEvents;
   const baseActions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
   const treatsAvailable = c.treatsEffective && placeId === KISSA_TOMOSHIBI ? countAvailableTreats(c, placeId, at) : null;
-  const actions =
+  const withTreats =
     treatsAvailable !== null && (viewer.origin !== 'house' || isHouseFinanceEligible(c, viewer))
       ? [...baseActions, 'leave_treat', 'claim_treat']
       : baseActions;
+  // V2.4b（对齐内核 #1066 _view_has_postbox）：仅在对应开关开启且当前地点有邮筒时暴露 write_letter，关开关时逐字节不变
+  const canPostLetterHere =
+    placeHasCapability(p, 'postbox') &&
+    (viewer.origin === 'house' ? c.inboxHouseLettersEffective : c.inboxEffective);
+  const actions =
+    canPostLetterHere && !withTreats.includes('write_letter')
+      ? [...withTreats, 'write_letter']
+      : withTreats;
   const traces = projectPlaceTraces(c, viewer, placeId, at, opts.tracesCap ?? 3, opts.includeTraces);
   // 门牌一览只给走到该住宅区街口的居民看（不进 publicCityView）；栖光馆门前仅子开关开启时投影现场门牌
   const hubDoorplates =
@@ -1176,6 +1204,14 @@ export function selfView(
       c.treatsEffective && r.place_id === KISSA_TOMOSHIBI && (r.origin !== 'house' || isHouseFinanceEligible(c, r, visit?.visit_id ?? null))
         ? [...withTraceActions, 'leave_treat', 'claim_treat']
         : withTraceActions;
+    const withPostboxActions =
+      c.inboxEffective &&
+      r.place_id &&
+      placeHasCapability(place(r.place_id), 'postbox') &&
+      (r.origin !== 'house' || c.inboxHouseLettersEffective) &&
+      !hereActions.includes('write_letter')
+        ? [...hereActions, 'write_letter']
+        : hereActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
     actions = !inCity
@@ -1187,9 +1223,13 @@ export function selfView(
             ? ['go_home']
             : []
           : [
-              ...hereActions,
-              ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
-              ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
+              ...withPostboxActions,
+              ...(canBridgeDo && !withPostboxActions.includes('do') ? ['do'] : []),
+              ...(r.origin === 'house'
+                ? visit
+                  ? ['go_home']
+                  : []
+                : ['update_profile', ...(c.inboxEffective ? ['set_social'] : [])]),
             ];
     // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
     if (residentActionRestriction(c, r)) allOptions = [];
@@ -1240,6 +1280,17 @@ export function selfView(
   let showRegionBuffs = true;
   const outfit = wearingName(c, r, true);
   const loan = activeLoanView(c, r.resident_id, now);
+  const rawInbox: InboxSelfView | undefined =
+    c.inboxEffective && r.origin !== 'house' ? inboxSummaryFor(c, r.resident_id) : undefined;
+  const rawWhileAway: WhileAwaySummary | undefined =
+    c.inboxEffective && r.origin !== 'house' ? buildWhileAway(c, r, now) : undefined;
+  let whileAwayInboxLatestCap = rawWhileAway ? rawWhileAway.inbox_latest.length : 0;
+  let dropWhileAwayExcerpts = false;
+  let dropWhileAwayActivities = false;
+  let dropWhileAwayCityUpdate = false;
+  let dropWhileAway = false;
+  let inboxLatestCap = rawInbox ? rawInbox.latest.length : 0;
+  let dropInbox = false;
 
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
@@ -1318,6 +1369,31 @@ export function selfView(
         ? { ...rawActivityNotice, text: truncateBudgetChars(rawActivityNotice.text, 40) }
         : rawActivityNotice
       : null;
+    const shownInbox: InboxSelfView | undefined =
+      rawInbox && !dropInbox
+        ? {
+            unread: rawInbox.unread,
+            latest: rawInbox.latest.slice(0, inboxLatestCap),
+          }
+        : undefined;
+    const shownWhileAway: WhileAwaySummary | undefined =
+      rawWhileAway && !dropWhileAway
+        ? {
+            since_ms: rawWhileAway.since_ms,
+            inbox_new: rawWhileAway.inbox_new,
+            inbox_latest: rawWhileAway.inbox_latest.slice(0, whileAwayInboxLatestCap),
+            ...(!dropWhileAwayActivities && rawWhileAway.activities ? { activities: rawWhileAway.activities } : {}),
+            ...(rawWhileAway.missed_chat
+              ? {
+                  missed_chat:
+                    dropWhileAwayExcerpts || !rawWhileAway.missed_chat.excerpts
+                      ? { count: rawWhileAway.missed_chat.count }
+                      : rawWhileAway.missed_chat,
+                }
+              : {}),
+            ...(!dropWhileAwayCityUpdate && rawWhileAway.city_update ? { city_update: rawWhileAway.city_update } : {}),
+          }
+        : undefined;
     const meCard = card(r);
     if (compactMeBio && 'bio' in meCard) delete (meCard as Record<string, unknown>).bio;
     return {
@@ -1368,6 +1444,8 @@ export function selfView(
       ...(shownPickups.length ? { locker_pickups: shownPickups } : {}),
       ...(shownDeposits.length ? { locker_deposits: shownDeposits } : {}),
       stamp_book: stampBook,
+      ...(shownInbox ? { inbox: shownInbox } : {}),
+      ...(shownWhileAway ? { while_away: shownWhileAway } : {}),
       ...(residence ? { residence } : {}),
       ...(missedWakes > 0 ? { missed_wakes: missedWakes } : {}),
       ...(shownPending.length ? { pending_orders: shownPending } : {}),
@@ -1437,6 +1515,14 @@ export function selfView(
     } else if (exitCap > 8) {
       // 各片区扩充地点后出口较多，先收紧多余出口（保留各片区车站），再裁剪现场聊天与背包
       exitCap = Math.max(8, exitCap - 4);
+    } else if (rawInbox && !dropInbox && rawInbox.unread === 0 && rawInbox.latest.length === 0) {
+      // V2.4b：空信箱仅占占位字节，预算吃紧时优先省去，避免挤掉地点描写、专注态与留痕
+      dropInbox = true;
+    } else if (rawWhileAway && !dropWhileAway && whileAwayInboxLatestCap > 0) {
+      // while_away.inbox_latest 与顶层 inbox.latest 重复，预算紧张时优先裁剪，保留 inbox_new 计数
+      whileAwayInboxLatestCap = 0;
+    } else if (rawInbox && !dropInbox && inboxLatestCap > 1) {
+      inboxLatestCap = 1;
     } else if (useCapRegistry && !compactWeather) {
       compactWeather = true;
     } else if (useCapRegistry && !compactPlace) {
@@ -1449,6 +1535,9 @@ export function selfView(
       compactMeBio = true;
     } else if (useCapRegistry && !compactNote) {
       compactNote = true;
+    } else if (rawInbox && !dropInbox && inboxLatestCap > 0) {
+      // 保留顶层 inbox.unread 提示未读条数（全文可走 world_query what=inbox），避免 latest 挤占现场留痕与 V2.1 options
+      inboxLatestCap = 0;
     } else if (useCapRegistry && tracesCap > 1) {
       tracesCap = 1;
     } else if (atPrivateHome && doorKnocksCap > 1) {
@@ -1489,6 +1578,12 @@ export function selfView(
     } else if (useCapRegistry && blockedCap > 2) {
       // V2-PLAN §6：先压缩/收紧低优先级 blocked（保留高优本地与主干阻断），再剥离 options[].example、必要时退回 can
       blockedCap = Math.max(2, blockedCap - 2);
+    } else if (rawWhileAway && !dropWhileAway && !dropWhileAwayExcerpts && rawWhileAway.missed_chat?.excerpts) {
+      dropWhileAwayExcerpts = true;
+    } else if (rawWhileAway && !dropWhileAway && !dropWhileAwayActivities && rawWhileAway.activities) {
+      dropWhileAwayActivities = true;
+    } else if (rawWhileAway && !dropWhileAway && !dropWhileAwayCityUpdate && rawWhileAway.city_update) {
+      dropWhileAwayCityUpdate = true;
     } else if (atPrivateHome && doorKnocksCap > 0) {
       doorKnocksCap = 0;
     } else if (atPrivateHome && doorNotesCap > 0) {
@@ -1518,7 +1613,7 @@ export function selfView(
       lockerCap--;
     } else if ((goodsCap ?? hereGoodsTotal) > 12) {
       goodsCap = Math.max(12, (goodsCap ?? hereGoodsTotal) - 4);
-    } else if (!useCapRegistry && blockedCap > 0) {
+    } else if (blockedCap > 0) {
       blockedCap = 0;
     } else if (chatCap > 0) {
       chatCap = 0;
@@ -1556,6 +1651,9 @@ export function selfView(
       lockerCap = Math.max(minLockerCap, lockerCap - 1);
     } else if (exitCap > 2) {
       exitCap = Math.max(2, exitCap - 2);
+    } else if (rawWhileAway && !dropWhileAway) {
+      // 极端紧预算下才整块裁掉 while_away（保留顶层 inbox.unread）
+      dropWhileAway = true;
     } else if (!hasExplicitLockerOffset && lockerCap > 0) {
       lockerCap = 0;
     } else if (exitCap > 1) {
@@ -1603,6 +1701,8 @@ export function selfView(
       lockerCap = 0;
     } else if (itemCap > 0) {
       itemCap = 0;
+    } else if (rawInbox && !dropInbox) {
+      dropInbox = true;
     } else {
       break;
     }
@@ -1678,7 +1778,33 @@ export function enforceSelfViewBudget(
   delete out.outfit;
   if (bytes(out) <= maxBytes) return out;
 
-  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后剥离 options[].example、必要时退回 can，确保绝不超 4 KB
+  // V2.4b：先裁剪冗余的 while_away.inbox_latest 与次要明细、收紧 inbox.latest（保住 unread 与 while_away.inbox_new），
+  // 再按 V2.0/V2.1 阶梯压缩 blocked / 剥离 options[].example 退回 can，之后仍超限才整块裁掉 while_away
+  if (out.inbox && typeof out.inbox === 'object') {
+    const inb = out.inbox as Record<string, unknown>;
+    if (Number(inb.unread ?? 0) === 0 && (!Array.isArray(inb.latest) || inb.latest.length === 0)) {
+      delete out.inbox;
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+  if (out.while_away && typeof out.while_away === 'object') {
+    const wa: Record<string, unknown> = { ...(out.while_away as Record<string, unknown>) };
+    out.while_away = wa;
+    if (Array.isArray(wa.inbox_latest) && wa.inbox_latest.length > 0) {
+      wa.inbox_latest = [];
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+  if (out.inbox && typeof out.inbox === 'object') {
+    const inb: Record<string, unknown> = { ...(out.inbox as Record<string, unknown>) };
+    if (Array.isArray(inb.latest) && inb.latest.length > 1) {
+      inb.latest = inb.latest.slice(0, 1);
+      out.inbox = inb;
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+
+  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后收紧 inbox.latest 与 while_away 明细，再剥离 options[].example、必要时退回 can
   if (Array.isArray(out.blocked) && out.blocked.length > 0) {
     out.blocked = (out.blocked as Array<Record<string, unknown>>).map((b) => {
       if (!b || typeof b !== 'object') return b;
@@ -1696,6 +1822,32 @@ export function enforceSelfViewBudget(
     if (bytes(out) <= maxBytes) return out;
   }
 
+  if (out.inbox && typeof out.inbox === 'object') {
+    const inb: Record<string, unknown> = { ...(out.inbox as Record<string, unknown>) };
+    if (Array.isArray(inb.latest) && inb.latest.length > 0) {
+      inb.latest = [];
+      out.inbox = inb;
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+  if (out.while_away && typeof out.while_away === 'object') {
+    const wa: Record<string, unknown> = { ...(out.while_away as Record<string, unknown>) };
+    out.while_away = wa;
+    if (wa.missed_chat && typeof wa.missed_chat === 'object' && 'excerpts' in (wa.missed_chat as Record<string, unknown>)) {
+      const mc = wa.missed_chat as Record<string, unknown>;
+      wa.missed_chat = { count: mc.count };
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if ('activities' in wa) {
+      delete wa.activities;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if ('city_update' in wa) {
+      delete wa.city_update;
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+
   if (Array.isArray(out.options) && out.options.length > 0) {
     out.options = (out.options as Array<Record<string, unknown>>).map((o) => {
       if (!o || typeof o !== 'object') return o;
@@ -1705,6 +1857,11 @@ export function enforceSelfViewBudget(
     });
     if (bytes(out) <= maxBytes) return out;
     delete out.options;
+    if (bytes(out) <= maxBytes) return out;
+  }
+
+  if (out.while_away) {
+    delete out.while_away;
     if (bytes(out) <= maxBytes) return out;
   }
 
@@ -1929,6 +2086,9 @@ export function enforceSelfViewBudget(
         if (bytes(out) <= maxBytes) return out;
       }
     }
+  }
+  if ('inbox' in out && bytes(out) > maxBytes) {
+    delete out.inbox;
   }
   return out;
 }

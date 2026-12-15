@@ -19,6 +19,7 @@ import { checkFinanceReconcile } from './finance.js';
 import { checkEnforcementReconcile, decayViolationPoints } from './enforcement.js';
 import { checkTreatsReconcile } from './treats.js';
 import { checkUgcReconcile } from './ugc.js';
+import { checkInboxReconcile } from './inbox.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
@@ -406,6 +407,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkEnforcementReconcile(c, err);
   checkCivicReconcile(c, err);
   checkUgcReconcile(c, err);
+  checkInboxReconcile(c, err);
 
   // V2.3 持久活动：核对进行中活动与 activity_finish 定时作业及居民位置一致性
   checkActivitiesReconcile(c, err);
