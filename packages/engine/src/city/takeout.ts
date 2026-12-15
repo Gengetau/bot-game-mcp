@@ -215,6 +215,7 @@ export function readHouseInbox(c: CityService, afterSeq = 0, limit = 50): HouseI
   const rows = c.db.all<Row>(
     `SELECT seq, kind, payload, created_at FROM house_inbox WHERE seq > ?
      ${c.moderationSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM door_notes WHERE length(body) = 0 AND note_id = json_extract(house_inbox.payload, '$.note_id'))` : ''}
+     ${c.inboxSchemaReady ? `AND NOT EXISTS (SELECT 1 FROM letters WHERE status = 'hidden' AND letter_id = json_extract(house_inbox.payload, '$.letter_id'))` : ''}
      ORDER BY seq ASC LIMIT ?`,
     afterSeq,
     limit + 1,

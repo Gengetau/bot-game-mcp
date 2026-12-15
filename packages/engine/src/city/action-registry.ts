@@ -10,6 +10,16 @@
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
 import {
+  executeSetSocial,
+  executeWriteLetter,
+  preflightSetSocial,
+  preflightWriteLetter,
+  recordAcquaintanceOnSay,
+  writeLetterCandidates,
+  type SetSocialInput,
+  type WriteLetterInput,
+} from './inbox.js';
+import {
   checkProposeCivic,
   checkVoteCivic,
   openCivicVoteCandidates,
@@ -328,6 +338,8 @@ const REGISTERED_CITY_ACTION_LIST = [
   'join_salon',
   'leave_salon',
   'bind_booklet',
+  'write_letter',
+  'set_social',
   'go_home',
   'move_in',
   'move_home',
@@ -397,6 +409,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     if (
       house &&
       (x === 'update_profile' ||
+        x === 'set_social' ||
         x === 'move_in' ||
         x === 'move_home' ||
         x === 'place_item' ||
@@ -405,6 +418,8 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     ) {
       return false;
     }
+    if ((x === 'write_letter' || x === 'set_social') && !c.inboxEffective) return false;
+    if (house && x === 'write_letter' && !c.inboxHouseLettersEffective) return false;
     if (!house && x === 'go_home' && !c.housingEffective) return false;
     if (
       (x === 'move_in' ||
@@ -1204,6 +1219,13 @@ const sayDef: ActionDef<SayInput> = {
     for (const id of [who.resident_id, ...audience.map((x) => x.resident_id)]) {
       c.city.db.run('INSERT INTO chat_audience(resident_id, message_id) VALUES (?,?)', id, messageId);
     }
+    recordAcquaintanceOnSay(
+      c.city,
+      who.resident_id,
+      placeId,
+      audience.map((x) => x.resident_id),
+      c.at,
+    );
     const projection = { from: card(who), place: placeId, text, untrusted: true, message_id: messageId };
     let realtimeCount = 0;
     let focusedCount = 0;
@@ -3943,6 +3965,80 @@ const bindBookletDef: ActionDef<BindBookletInput> = {
   },
 };
 
+const writeLetterDef: ActionDef<WriteLetterInput> = {
+  type: 'write_letter',
+  needs: 'postbox',
+  audience: 'both',
+  enabled: (c) => c.inboxEffective,
+  doc: docFor('write_letter', {
+    summary: '在设有邮筒的地点消耗 1 张明信片或信纸寄信给熟人或回复来信（下个整点投递，每日限 3 封，正文 ≤300 字）。',
+    example: { type: 'write_letter', to: 'res_target', body: '近来可好？周末约着去书店逛逛吧。', stationery: 'postcard' },
+  }),
+  input: {
+    parse(raw) {
+      const rawBody = raw.body !== undefined ? raw.body : raw.text;
+      return {
+        ...(raw.to !== undefined ? { to: raw.to as string } : {}),
+        ...(raw.reply_to !== undefined ? { reply_to: raw.reply_to as string } : {}),
+        ...(rawBody !== undefined ? { body: rawBody as string } : {}),
+        ...(raw.stationery !== undefined ? { stationery: raw.stationery as WriteLetterInput['stationery'] } : {}),
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightWriteLetter(c.city, who, input, c.at);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.fix !== undefined ? { fix: issue.fix } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(c, who) {
+    return writeLetterCandidates(c.city, who, c.at);
+  },
+  execute(c, who, input) {
+    return { ...executeWriteLetter(c.city, who, input, c.at, c.visit) };
+  },
+};
+
+const setSocialDef: ActionDef<SetSocialInput> = {
+  type: 'set_social',
+  audience: 'external',
+  enabled: (c) => c.inboxEffective,
+  doc: docFor('set_social', {
+    summary: '调整收信偏好（mail_policy：all / talked / none）或屏蔽/解除屏蔽某位居民（block / unblock）。',
+    example: { type: 'set_social', mail_policy: 'talked' },
+  }),
+  input: {
+    parse(raw) {
+      return {
+        ...(raw.mail_policy !== undefined ? { mail_policy: raw.mail_policy as SetSocialInput['mail_policy'] } : {}),
+        ...(raw.block !== undefined ? { block: raw.block as string } : {}),
+        ...(raw.unblock !== undefined ? { unblock: raw.unblock as string } : {}),
+      };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightSetSocial(c.city, who, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.fix !== undefined ? { fix: issue.fix } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  execute(c, who, input) {
+    return { ...executeSetSocial(c.city, who, input, c.at) };
+  },
+};
+
 /** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
@@ -3979,6 +4075,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   joinSalonDef,
   leaveSalonDef,
   bindBookletDef,
+  writeLetterDef,
+  setSocialDef,
   doDef,
   stopActivityDef,
   goHomeDef,
@@ -4114,6 +4212,8 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   join_salon: '报名沙龙',
   leave_salon: '退出沙龙',
   bind_booklet: '装订风物手账',
+  write_letter: '邮筒寄信',
+  set_social: '社交设置',
   do: '日常活动',
   stop_activity: '结束活动',
   go_home: '回家',
@@ -4216,6 +4316,12 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
       return typeof cand.home === 'string' && cand.home ? cand.home : undefined;
     case 'vote_civic':
       return typeof cand.proposal_id === 'string' && cand.proposal_id ? cand.proposal_id : undefined;
+    case 'write_letter':
+      return typeof cand.reply_to === 'string' && cand.reply_to
+        ? cand.reply_to
+        : typeof cand.to === 'string' && cand.to
+          ? cand.to
+          : undefined;
     default:
       return undefined;
   }
@@ -4536,6 +4642,13 @@ export function evaluateViewCapabilities(
     if (placeHasCapability(herePlace, 'book_corner')) actionNames.push('drift_book', 'take_book');
     if (placeHasCapability(herePlace, 'locker')) actionNames.push('store_locker', 'take_locker');
     if (placeHasCapability(herePlace, 'stamp_desk')) actionNames.push('stamp_station');
+    if (
+      c.inboxEffective &&
+      placeHasCapability(herePlace, 'postbox') &&
+      (who.origin !== 'house' || c.inboxHouseLettersEffective)
+    ) {
+      actionNames.push('write_letter');
+    }
     if (placeHasCapability(herePlace, 'trace_spot') && canLeaveTraceForViewer(c, who, herePlace.id)) {
       actionNames.push('leave_trace');
     }

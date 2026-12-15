@@ -25,6 +25,7 @@ import {
   type ResidentialDistrictSpec,
 } from './catalog.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
+import { addInboxItem } from './inbox.js';
 import { HOUSING, ledger, purseOf, wallet } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 import { preflightStartTrip, runningTrip, startTrip, tripView, type TripView } from './trips.js';
@@ -912,23 +913,35 @@ export function runHomeSealCheck(c: CityService, now: number): number {
       now,
       row.resident_id,
     );
+    const hp = homePlace(row.home_id);
+    const hubPlaceId = hp?.homeSpec?.hubPlaceId ?? c.params.entryPlace;
     // 3. 若离线前停在旧屋里，将离线坐标迁至所属街口，防止之后房源易主或本人回城时误站他人私有住处
     if (row.place_id === row.home_id) {
-      const hp = homePlace(row.home_id);
-      const fallbackPlace = hp?.homeSpec?.hubPlaceId ?? c.params.entryPlace;
       c.db.run(
         'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
-        fallbackPlace,
+        hubPlaceId,
         row.resident_id,
       );
     }
+    const frozenCount = countHomeBoxItems(c, row.resident_id);
+    const doorplateLabel = hp?.homeSpec?.doorplate ?? row.home_id;
+    addInboxItem(c, {
+      residentId: row.resident_id,
+      kind: 'system_notice',
+      placeId: hubPlaceId,
+      summary: `你的住处（${doorplateLabel}）因长期未进城已封存，屋内物品（${frozenCount} 项）已安全封箱，可随时免费重选新房。`,
+      refKind: 'residence',
+      refId: row.home_id,
+      untrusted: false,
+      createdAt: now,
+    });
     c.emitTo(
       [row.resident_id],
       'residence_sealed',
       {
         sealed_home_id: row.home_id,
         sealed_at_ms: now,
-        frozen_items_count: countHomeBoxItems(c, row.resident_id),
+        frozen_items_count: frozenCount,
       },
       now,
     );

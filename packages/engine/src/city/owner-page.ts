@@ -38,6 +38,7 @@ import {
 import { CityError, cityBadRequest } from './errors.js';
 import { activeResidenceOf, hasHousingTables, residenceViewFor } from './housing.js';
 import { formatHomeBoxItemSummary, homeBoxItems } from './housing-door.js';
+import { ownerInboxViewFor } from './inbox.js';
 import {
   activeLockerDepositsBySender,
   activeLockerDepositsForRecipient,
@@ -78,8 +79,8 @@ export const OWNER_LOGIN_LOCKOUT_MS = 15 * 60_000;
 /**
  * 值得通知主人的动态种类（按 V2-PLAN §5.8 预留扩展点）：
  *  - 本期已接入：chat（有人说话）、item_received（收到东西）、activity_finished（活动做完）、
- *    insufficient_funds（钱不够）、paused（被暂停，事件钩子预留供 V2.4b 接通）
- *  - 后续扩展预留：V2.4b letter_received（来信）、V2.6 appointment_received / appointment_reminder（邀约）
+ *    insufficient_funds（钱不够）、paused（被暂停）、letter_received（来信，V2.4b）
+ *  - 后续扩展预留：V2.6 appointment_received / appointment_reminder（邀约）
  */
 export const OWNER_NOTIFY_KINDS = [
   'chat',
@@ -87,6 +88,7 @@ export const OWNER_NOTIFY_KINDS = [
   'activity_finished',
   'insufficient_funds',
   'paused',
+  'letter_received',
 ] as const;
 
 export type OwnerNotifyKind = (typeof OWNER_NOTIFY_KINDS)[number];
@@ -965,6 +967,7 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
       recent_chat: [],
       missed_wakes: 0,
       stamps: null,
+      ...(c.inboxEffective ? { inbox: { unread: 0, total: 0, items: [] } } : {}),
       ...(c.lawEffective ? { law_enabled: true } : {}),
     };
   }
@@ -1058,13 +1061,14 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     recent_chat: recentChat,
     missed_wakes: readMissedWakesReadOnly(c, r.resident_id),
     stamps: stampBookView(c, r.resident_id),
+    ...(c.inboxEffective ? { inbox: ownerInboxViewFor(c, r.resident_id) } : {}),
     ...(c.lawEffective ? { law_enabled: true } : {}),
   };
 }
 
 // ───────────────────────── 增量通知流（GET /city/api/owner/notify） ─────────────────────────
 
-const NOTIFY_EVENT_TYPES = ['chat', 'gift_received', 'activity_finish', 'paused', 'owner_paused'] as const;
+const NOTIFY_EVENT_TYPES = ['chat', 'gift_received', 'activity_finish', 'paused', 'owner_paused', 'letter_received'] as const;
 
 function projectResidentEventToNotify(
   c: CityService,
@@ -1157,6 +1161,47 @@ function projectResidentEventToNotify(
       },
     };
   }
+  if (type === 'letter_received') {
+    if (!c.inboxEffective) return null;
+    const letterId = typeof data.letter_id === 'string' ? data.letter_id : '';
+    if (c.inboxSchemaReady && letterId) {
+      const letterRow = c.db.get<{ status: string }>('SELECT status FROM letters WHERE letter_id = ?', letterId);
+      if (letterRow && letterRow.status === 'hidden') return null;
+    }
+    const from = (data.from && typeof data.from === 'object' ? data.from : {}) as Record<string, unknown>;
+    const rawFromName =
+      typeof from.name === 'string' && from.name.trim()
+        ? from.name
+        : typeof data.from_name === 'string' && data.from_name.trim()
+          ? data.from_name
+          : '某位居民';
+    const fromName = truncateChars(sanitizeSingleLineText(rawFromName), 32) || '某位居民';
+    const rawExcerpt = typeof data.excerpt === 'string' ? data.excerpt : '';
+    const excerpt = rawExcerpt ? truncateChars(sanitizeSingleLineText(rawExcerpt), 60) : '';
+    const rawPlaceId =
+      typeof data.place_id === 'string' ? data.place_id : typeof data.place === 'string' ? data.place : '';
+    const pl = rawPlaceId ? visiblePlaceLabel(c, r, rawPlaceId) : null;
+    const placeName =
+      pl?.name ??
+      (typeof data.place_name === 'string' && data.place_name.trim()
+        ? truncateChars(sanitizeSingleLineText(data.place_name), 32)
+        : '');
+    return {
+      id,
+      kind: 'letter_received',
+      at_ms: at,
+      summary: excerpt ? `收到「${fromName}」的来信：${excerpt}` : `收到「${fromName}」的来信`,
+      data: {
+        ...(letterId ? { letter_id: letterId } : {}),
+        from: { id: String(from.id ?? ''), name: fromName },
+        ...(pl ? { place_id: pl.id, place_name: pl.name } : placeName ? { place_name: placeName } : {}),
+        ...(typeof data.stationery === 'string' ? { stationery: data.stationery } : {}),
+        excerpt,
+        ...(typeof data.reply_to === 'string' && data.reply_to ? { reply_to: data.reply_to } : {}),
+      },
+      untrusted: true,
+    };
+  }
   return null;
 }
 
@@ -1169,7 +1214,7 @@ interface CandidateNotify {
 
 /**
  * GET /city/api/owner/notify?cursor=&limit=：
- * 返回值得告诉主人的增量动态（有人说话、收到东西、活动做完、钱不够、被暂停）。
+ * 返回值得告诉主人的增量动态（有人说话、收到东西、活动做完、钱不够、被暂停、收到来信）。
  *  - 未传 cursor：返回最近 limit 条通知与当前最新 cursor（供后续按 cursor 增量轮询）；
  *  - cursor = "0"：从保留起点向后翻页；
  *  - 有效签名 cursor：严格返回其后的新增条目，无重复不漏条；

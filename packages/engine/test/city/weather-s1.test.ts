@@ -477,15 +477,16 @@ describe('S1 自研天象引擎', () => {
     });
     await c1.start();
     expect(c1.db.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
-    expect(CITY_SCHEMA_VERSION).toBe(30);
+    expect(CITY_SCHEMA_VERSION).toBe(31);
     c1.close();
 
-    // 000000) 不允许跳级；先从 v26 逐个回退至 v14。
+    // 000000) 不允许跳级；先从 v31 逐个回退至 v14。
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '13'], { stdio: 'pipe' })).toThrow();
     expect(() => execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '12'], { stdio: 'pipe' })).toThrow();
     const checkV15 = new DatabaseSync(dbPath);
-    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 });
+    expect(checkV15.prepare('PRAGMA user_version').get()).toEqual({ user_version: 31 });
     checkV15.close();
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '30']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '29']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '28']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '27']);
@@ -633,7 +634,7 @@ describe('S1 自研天象引擎', () => {
     const dbReopen = openCityDb(dbPath);
     expect(dbReopen.get<{ user_version: number }>('PRAGMA user_version')?.user_version).toBe(CITY_SCHEMA_VERSION);
     dbReopen.close();
-  });
+  }, 60_000);
 
   it('P2 与页脚回归：自然雨紧邻整点 18:00 停雨精确报告，且 qingkong 下城市公开页/视图不含 Open-Meteo', async () => {
     // P2 固定复现输入：seed='s1-hourly-test', hiyorizaka, 2026-11-01 17:20 JST

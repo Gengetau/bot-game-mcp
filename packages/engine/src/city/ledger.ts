@@ -9,8 +9,9 @@ import { chronicleFact } from './chronicle.js';
 import { sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isMementoType, isStorable, itemName, itemType } from './catalog.js';
+import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isMementoType, isStorable, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
+import { addInboxItem } from './inbox.js';
 import type { CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
@@ -1251,6 +1252,26 @@ export function createLockerDeposit(
     expiresAt,
   );
   c.schedule('locker_expire', `locker:${depositId}`, expiresAt, { depositId });
+  if (opts.recipientId && opts.recipientId !== senderId) {
+    const recipient = c.resident(opts.recipientId);
+    const sender = c.resident(senderId);
+    if (recipient && recipient.origin !== 'house' && sender) {
+      const senderName = sanitizeSingleLineText(sender.name) || '居民';
+      const placeName = place(placeId)?.name ?? placeId;
+      addInboxItem(c, {
+        residentId: recipient.resident_id,
+        kind: 'system_notice',
+        fromResidentId: sender.resident_id,
+        fromName: senderName,
+        placeId,
+        summary: `${senderName} 在${placeName}储物柜给你留了 ${itemName(targetType)}×${qty}（编号 ${depositId}），请在 72 小时内前往领取。`,
+        refKind: 'locker_pickup',
+        refId: depositId,
+        untrusted: true,
+        createdAt: at,
+      });
+    }
+  }
   const deposit = c.db.get<LockerDepositRow & Row>('SELECT * FROM locker_deposits WHERE deposit_id = ?', depositId)!;
   return { deposit, ...(voucherCode ? { voucherCode } : {}) };
 }
@@ -1373,6 +1394,41 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
   const addedEntry = hasPlainStack ? 0 : 1;
   const fits = personal.length + addedEntry <= c.params.maxLockerEntries && personalQty + returnQty <= c.params.maxLockerQty;
 
+  const notifyExpireInbox = (outcome: 'returned' | 'lost_found') => {
+    const placeName = place(deposit.place_id)?.name ?? deposit.place_id;
+    const senderRes = c.resident(deposit.sender_id);
+    if (senderRes && senderRes.origin !== 'house') {
+      addInboxItem(c, {
+        residentId: deposit.sender_id,
+        kind: 'system_notice',
+        placeId: deposit.place_id,
+        summary:
+          outcome === 'returned'
+            ? `你在${placeName}的代取储物柜寄存（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期未领，物品已退回个人储物柜。`
+            : `你在${placeName}的代取储物柜寄存（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期未领，因个人储物柜已满，物品已转入失物招领。`,
+        refKind: 'locker',
+        refId: depositId,
+        untrusted: false,
+        createdAt: at,
+      });
+    }
+    if (deposit.recipient_id && deposit.recipient_id !== deposit.sender_id) {
+      const recipientRes = c.resident(deposit.recipient_id);
+      if (recipientRes && recipientRes.origin !== 'house') {
+        addInboxItem(c, {
+          residentId: deposit.recipient_id,
+          kind: 'system_notice',
+          placeId: deposit.place_id,
+          summary: `在${placeName}留给你领取的储物柜物品（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期释放。`,
+          refKind: 'locker',
+          refId: depositId,
+          untrusted: false,
+          createdAt: at,
+        });
+      }
+    }
+  };
+
   if (fits) {
     c.db.run("UPDATE locker_deposits SET status = 'expired_returned', resolved_at = ?, voucher_hash = NULL WHERE deposit_id = ?", at, depositId);
     let returnedItemId = item.item_id;
@@ -1402,6 +1458,7 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
     if (deposit.recipient_id) {
       c.emitTo([deposit.recipient_id], 'locker_expired', { deposit_id: depositId, type: item.type, qty: returnQty, outcome: 'returned' }, at);
     }
+    notifyExpireInbox('returned');
     return 'returned';
   }
 
@@ -1411,6 +1468,7 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
   if (deposit.recipient_id) {
     c.emitTo([deposit.recipient_id], 'locker_expired', { deposit_id: depositId, type: item.type, outcome: 'lost_found' }, at);
   }
+  notifyExpireInbox('lost_found');
   return 'lost_found';
 }
 

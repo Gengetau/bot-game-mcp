@@ -116,6 +116,8 @@ export interface CityOptions {
   civic?: { enabled?: boolean };
   /** 生态 C2 声明式 UGC（公开沙龙 + 风物手账小册）开关（来自配置 city.ugc.enabled；须同时达到 schema v30 才生效，默认关） */
   ugc?: { enabled?: boolean };
+  /** V2.4b 收件箱、寄信、熟人与离线摘要开关（来自配置 city.inbox；须同时达到 schema v31 才生效，默认关） */
+  inbox?: { enabled?: boolean; houseLetters?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -171,6 +173,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   locker_expire: 4,
   venue_table_tick: 4,
   venue_auction_settle: 4,
+  letter_deliver: 5,
   salon_start: 6,
   salon_finish: 6,
   home_seal_check: 8,
@@ -227,6 +230,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'civic_execute',
   'salon_start',
   'salon_finish',
+  'letter_deliver',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -297,6 +301,9 @@ export class CityService {
   readonly civicSchemaReady: boolean;
   readonly ugcEnabled: boolean;
   readonly ugcSchemaReady: boolean;
+  readonly inboxEnabled: boolean;
+  readonly inboxHouseLettersEnabled: boolean;
+  readonly inboxSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -368,6 +375,16 @@ export class CityService {
   /** 生态 C2 声明式 UGC（公开沙龙 + 风物手账小册）生效态：须打开 city.ugc.enabled 且数据库达到 schema v30 才生效。 */
   get ugcEffective(): boolean {
     return this.ugcEnabled && this.ugcSchemaReady;
+  }
+
+  /** V2.4b 收件箱、寄信、熟人与离线摘要生效态：须打开 city.inbox.enabled 且数据库达到 schema v31 才生效。 */
+  get inboxEffective(): boolean {
+    return this.inboxEnabled && this.inboxSchemaReady;
+  }
+
+  /** V2.4b 室友通信生效态：须同时开启 city.inbox.enabled 与 city.inbox.houseLetters 且数据库达到 schema v31 才生效。 */
+  get inboxHouseLettersEffective(): boolean {
+    return this.inboxEffective && this.inboxHouseLettersEnabled;
   }
 
   /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
@@ -487,6 +504,8 @@ export class CityService {
     this.lawAutoEnforceEnabled = Boolean(opts.law?.autoEnforce ?? this.params.lawAutoEnforce);
     this.civicEnabled = Boolean(opts.civic?.enabled ?? this.params.civicEnabled);
     this.ugcEnabled = Boolean(opts.ugc?.enabled ?? this.params.ugcEnabled);
+    this.inboxEnabled = Boolean(opts.inbox?.enabled ?? this.params.inboxEnabled);
+    this.inboxHouseLettersEnabled = Boolean(opts.inbox?.houseLetters ?? this.params.inboxHouseLetters);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -567,6 +586,11 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('salons', 'salon_signups', 'booklet_bindings')",
       ) === 3;
+    this.inboxSchemaReady =
+      this.db.userVersion() >= 31 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('inbox_items','letters','social_settings','social_blocks','acquaintances')",
+      ) === 5;
     this.enforcementSchemaReady =
       this.db.userVersion() >= 25 &&
       this.db.scalar(
@@ -691,14 +715,21 @@ export class CityService {
     return { highWater: head?.high_water ?? 0, retainedFrom: head?.retained_from ?? 1 };
   }
 
-  /** 给指定居民各写一条私有事件（投影先落盘，提交后才唤醒）。投影里不能有别人的私密信息。 */
-  emitTo(residentIds: Iterable<string>, type: string, projection: Record<string, unknown>, occurredAt: number = this.now()): void {
+  /** 给指定居民各写一条私有事件（投影先落盘，提交后按 wake 选项决定是否唤醒 world_wait）。投影里不能有别人的私密信息。 */
+  emitTo(
+    residentIds: Iterable<string>,
+    type: string,
+    projection: Record<string, unknown>,
+    occurredAt: number = this.now(),
+    opts?: { wake?: boolean },
+  ): void {
     const body = JSON.stringify(projection);
     const created = this.now();
+    const shouldWake = opts?.wake !== false;
     for (const rid of new Set(residentIds)) {
       const cursor = this.nextCursor(`r:${rid}`);
       this.db.run('INSERT INTO resident_events(resident_id, cursor, type, projection, occurred_at, created_at) VALUES (?,?,?,?,?,?)', rid, cursor, type, body, occurredAt, created);
-      this.pendingBumps.add(rid);
+      if (shouldWake) this.pendingBumps.add(rid);
     }
   }
 
@@ -716,6 +747,11 @@ export class CityService {
 
   private mac(text: string): string {
     return createHmac('sha256', this.secret).update(text).digest('base64url').slice(0, 10);
+  }
+
+  /** 使用城市库密钥计算确定性 HMAC-SHA256 十六进制摘要（供不透明句柄派生等内部使用）。 */
+  hmacHex(input: string): string {
+    return createHmac('sha256', this.secret).update(input).digest('hex');
   }
 
   /**
