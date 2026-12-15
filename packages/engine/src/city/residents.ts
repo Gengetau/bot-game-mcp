@@ -16,6 +16,7 @@ import { place, publicPlace } from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
 import { CityError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
+import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -439,6 +440,7 @@ export function enterCity(
     // 启动资金：每个主体只发一次（原因键永久唯一），之后没有任何持续收入
     const granted = ledger(c, `grant:first-entry:${principal.principal_id}`, 'grant', '进城启动资金', [[MINT, -c.params.firstEntryGrantYen], [purseOf(r.resident_id), c.params.firstEntryGrantYen]]);
     const wasPresent = r.in_city === 1;
+    const prevLastSeenAt = !created && !wasPresent ? r.last_seen_at : null;
     const wasActive = r.in_city === 1 && r.present_until > now;
     if (!wasPresent && expectedOrigin === 'external') {
       const others = c.db.scalar("SELECT COUNT(*) FROM residents WHERE origin = 'external' AND in_city = 1 AND resident_id <> ?", r.resident_id);
@@ -500,6 +502,9 @@ export function enterCity(
       r.resident_id,
     );
     c.reschedule('presence_expire', `pres:${r.resident_id}`, until, { residentId: r.resident_id });
+    if (!wasPresent && !created) {
+      recordResidentEnter(c, r.resident_id, prevLastSeenAt, now);
+    }
     const fresh = c.mustResident(r.resident_id);
     if (notifyControl) {
       c.emitTo([fresh.resident_id], 'control', { epoch: controlEpoch }, now);
@@ -708,6 +713,7 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
     r.resident_id,
   );
   c.cancelJob(`pres:${r.resident_id}`);
+  recordResidentDepart(c, r.resident_id, at);
   for (const fn of c.hooks.departPlace) fn(r.resident_id, r.place_id, bumpEpoch ? 'left_city' : 'presence_expire', at);
   if (r.place_id && publicPlace(r.place_id, c.publicPlaceFilter())) {
     c.emitTo(c.presentAt(r.place_id).filter((x) => x.resident_id !== r.resident_id).map((x) => x.resident_id), 'left', { who: card(r), place: r.place_id }, at);

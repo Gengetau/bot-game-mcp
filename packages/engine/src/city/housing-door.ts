@@ -37,6 +37,7 @@ import {
   type ResidenceRow,
 } from './housing.js';
 import { heldItems, logItem, type ItemRow } from './ledger.js';
+import { addInboxItem, isSocialBlocked } from './inbox.js';
 import type { CityResident, CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
@@ -851,7 +852,7 @@ export function getBlockedIds(c: CityService, residentId: string): string[] {
 }
 
 export function isBlockedByResident(c: CityService, ownerId: string, visitorId: string): boolean {
-  return getBlockedIds(c, ownerId).includes(visitorId);
+  return getBlockedIds(c, ownerId).includes(visitorId) || (c.inboxEffective && isSocialBlocked(c, ownerId, visitorId));
 }
 
 function saveBlockedIds(c: CityService, residentId: string, ids: readonly string[]): void {
@@ -1619,6 +1620,21 @@ export function executeDoorKnock(
     );
   }
 
+  addInboxItem(c, {
+    residentId: occ.resident_id,
+    kind: 'door_knock',
+    fromResidentId: who.resident_id,
+    fromName: cleanName,
+    placeId: resolved.target.spec.hubPlaceId,
+    summary: quiet
+      ? `${cleanName} 在夜间敲了 ${resolved.target.spec.doorplate} 的门`
+      : `${cleanName} 敲了 ${resolved.target.spec.doorplate} 的门`,
+    refKind: 'door_event',
+    refId: eventId,
+    untrusted: true,
+    createdAt: at,
+  });
+
   return {
     status: 'completed',
     event_id: eventId,
@@ -1854,6 +1870,20 @@ export function executeDoorNote(
       at,
     );
   }
+
+  addInboxItem(c, {
+    residentId: occ!.resident_id,
+    kind: 'door_note',
+    fromResidentId: who.resident_id,
+    fromName: cleanName,
+    placeId: resolved.target.spec.hubPlaceId,
+    summary: `${cleanName} 在门前留了便签：${excerptOf(body, 40)}`,
+    refKind: 'door_note',
+    refId: noteId,
+    bodyText: body,
+    untrusted: true,
+    createdAt: at,
+  });
 
   return {
     status: 'completed',

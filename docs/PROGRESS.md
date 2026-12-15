@@ -1,5 +1,31 @@
 # 开发进度与测试记录
 
+## 2026-12-15：晴空都 V2.4b·引擎 收件箱、邮筒寄信、熟人（仅正向标签）、while_away 与收信偏好/屏蔽（#1065）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` AD-3、§4.6、§5.7、§6、§7、§8 不变量 4/5 与 §9 V2.4，补齐 V2.4 信箱、寄信、熟人与离线摘要引擎侧完整实现，并为 V2.5 经济预留收件箱种类（`consignment_sold` / `appointment` / `auction_won`）。新增两项默认关开关 `city.inbox.enabled`（环境变量 `BOTGAME_CITY_INBOX`）与 `city.inbox.houseLetters`（环境变量 `BOTGAME_CITY_INBOX_HOUSE_LETTERS`，须与总开关同时打开且达到 schema v31 才生效）；关闭时新动作、新查询与新视图字段零暴露，旧输出保持不变。
+- **Schema v31、离线降级与目录升版（`city/db.ts` / `scripts/city-schema-downgrade.mjs` / `city/catalog.ts` / `city/reconcile.ts`）**：
+  - `CITY_SCHEMA_VERSION` 30 → **31**：新增 `inbox_items`、`letters`、`social_settings`、`social_blocks`、`acquaintances` 五表及 `chat_messages_place_time`、`item_events_resident_type` 索引，并重建 `law_cases` 将 `target_kind` 约束扩展支持 `'letter'`；接入 `checkInboxReconcile()` 核对排队信与 `letter_deliver` 作业一致性。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 30`（`v31 → v30` 栈顶降级）：存在 `queued` 信件或待跑 `letter_deliver` 作业时拒绝降级，结清后 `VACUUM INTO` 预降级备份、清理 `letter_deliver` 作业、保留五张历史表与 `law_cases` 永久证据快照并回拨 `user_version = 30`，重升 v31 无损衔接。
+  - `CITY_CATALOG_VERSION` `toto-p3.6` → **`toto-p3.7`**（`docs/city/mappings.json` 保持 **v8**）：在三片车站（`hiyorizaka:station`、`ryokogai:station`、`kumominato:station`）、日和坂站前广场（`hiyorizaka:ekimae-plaza`）、纸月（`kumominato:kamitsuki`）与栞堂（`ryokogai:shiorido`）挂载 `{ kind: 'postbox' }` 能力，并在纸月与栞堂上架 `letter_paper`「信纸」（¥180）。
+- **收件箱、邮筒寄信与室友家域信件（`city/inbox.ts` / `city/action-registry.ts` / `city/actions.ts` / `city/activities.ts` / `city/housing.ts` / `city/housing-door.ts` / `city/ledger.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - `inbox_items` 接入 `letter`、外来居民住处 `door_note` / `door_knock`、`activity_result` 与 `system_notice`（住处封存、储物柜代取与到期提醒）；单人上限 50 条（优先淘汰已隐藏与最旧已读条目，保留未读）；`selfView` 增加 `inbox: { unread, latest }`（`latest ≤ 3`），并接入 4 KB JSON 与 1.5 KB 文字视图裁剪阶梯；`world_query what="inbox"` 支持翻页、单条全文与按编号/全部标已读（离城与在途均可调用）。
+  - `write_letter` 要求身处 `postbox` 地点并消耗 1 张 `postcard` 或 `letter_paper`（写入 `item_events` `fate='consumed'`），正文 ≤300 字、每日 3 封、支持 `reply_to`；入队后由下个整点 `letter_deliver`（`MUST_COMPLETE_JOBS`）投递且严格遵守叫醒令牌桶不绕额度；支持 `all` / `talked`（默认）/ `none` 与屏蔽拦截，任何拒绝均零扣文具并附 `say` 与 `fix`。
+  - 室友通信（`city.inbox.houseLetters`）：固定 `talked` 档，来信投递进 `house_inbox` 新种类 `letter`（与成对内核单 #1066 对齐，携带 `letter_id`、`handle`、`acquaintance_handle`、`recipient_actor_id`、`recipient_name`、`sender_name`、`place_id`、`place_name`、`met_place_id`、`met_place_name`、`excerpt`、`body`、`reply_to?`、`sent_at_ms`、`delivered_at_ms`、`untrusted: true`，绝不带内部 `sender_id`/`resident_id`/`principal_id`，绝不写 `bridge_outbox`）；桥接动作新增 `write_letter`，仅接受 `reply_to`（`ltr_…`）或熟人句柄 `to: acq_…` 防止改名串人，并同步更新 `docs/city/bridge-v1.schema.json`。
+- **熟人、正向标签、社交设置、`while_away`、主人页与律法/隐私闭环（`city/inbox.ts` / `city/views.ts` / `city/text-view.ts` / `city/residents.ts` / `city/owner-page.ts` / `city/owner*.html` / `city/owner.js` / `city/law-cases.ts` / `city/moderation.ts` / `city/enforcement.ts` / `city/takeout.ts` / `mcp/city.ts` / `packages/agent-kit/src/city.ts`）**：
+  - 同地点 10 分钟窗口内双方各发言一句即建档/续计 `acquaintances`（外来居民之间及外来居民与室友之间均生效），仅当事双方可见（`here.people[].acquaintance: true`、室友另附 `acquaintance_handle`、`world_query what="acquaintances"`）；仅计算基于真实引擎事实的 4 项正向标签（`same_table` / `drift_book` / `salon_host` / `helpful`，阈值可配，待用饮品仅统计 `signed = 1` 保护匿名赠予者），零负向标签、绝不公开。
+  - 新增 `set_social`（设置 `mail_policy` 及屏蔽/解封，屏蔽同步拦截来信、`knock` 与 `leave_note`，不影响公开 `say`）；`enter_world` / `world_view` 对离城归来或曾漏唤醒居民附带 `while_away`（新收件箱条目、完成活动、7 天内 ≤3 句错过对话单行摘录或 >3 句仅计数、单行城市更新），文字视图同步使用 `  │ ` 行前缀隔离不可信文本并严守 1.5 KB 预算。
+  - 主人侧 `OWNER_NOTIFY_KINDS` 接入 `letter_received`（关开关或下架自动隐藏），主人页（`owner.html` / `owner-accounts.html` / `owner.js`）新增只读信箱区块（纯 `.textContent` / DOM 节点渲染、零 `innerHTML`）。
+  - 全部跨玩家文本经 #937 禁词清洗并显式标 `untrusted: true`；信件接入 #945 举报（`target_kind='letter'`，仅寄/收件人与管理员可见、永久证据快照）与 #938 下架/恢复（同步隐藏/恢复 `inbox_items`、`readHouseInbox`、主人通知与回执）；已投递信件满 60 天由每小时 `prune` 清理正文而不影响举报快照。
+  - 同步更新 `docs/CITY.md`、`packages/engine/scripts/gen-docs.ts` 与 `npm run docs` 派生的 5 份文档及 `packages/agent-kit`。
+- **验证结果**（分支 `collab/1065`，基线 `24ce9a3e8`）：
+  - `npm run docs`：连续两次生成 5 份派生文档 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc）与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功；已用构建产物 `dist` 实测 `createCity` + `runReconcile` + `scripts/city-schema-downgrade.mjs --to 30` 预检与正式降级通过。
+  - 全量三包单测（`npx vitest run --maxWorkers=2`，开关默认关）：116 个测试文件、1,406 个测试全部通过（292.74s）。
+  - 最终微调后城市与接入端复测（`npx vitest run packages/engine/test/city packages/agent-kit/test --maxWorkers=2`，开关默认关）：77 个测试文件、733 个测试全部通过（144.70s）。
+  - 双开关全开城市全量单测（`BOTGAME_CITY_INBOX=1 BOTGAME_CITY_INBOX_HOUSE_LETTERS=1 npx vitest run packages/engine/test/city --maxWorkers=2`）：72 个测试文件、700 个测试全部通过（143.04s），含新增 `v2-4b-inbox-letters.test.ts`（9 项测试覆盖关开关不变、核心收寄闭环、拒信零扣文具、10 分钟熟人窗与 4 正向标签、50 条淘汰与在途查询、叫醒额度与 4 KB/1.5 KB 预算、室友家域来信与改名防串人回信、举报/下架/60 天清正文及 `/city/api/public`·门户·媒体·日报·脉冲·第三方零泄漏红线）与 `v2-4b-inbox-downgrade.test.ts`（真实 v30 → v31 → 排队信门禁拦截 → `--to 30` 备份与降级 → 真实 v30 回放对账 → 重升 v31 无损闭环）。
+  - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（81.2s）。
+
 ## 2026-12-11：晴空都邀请码自助换密钥（`/city/join`）与新居民 24 小时锁（#915）
 
 - **背景与范围**：2026-12-11 15:33 在住宅区（V2.2）与持久活动（V2.3）均已上线后，主人拍板「现在开邀请码」。依据 `docs/city/V2-PLAN.md` §5.2 与 §4.5 ①②，落地默认关总开关 `city.invites.enabled`（环境变量 `BOTGAME_CITY_INVITES`，默认 `false`）：开关关闭时 `/city/join` 与 `/city/api/invite/redeem` 均返回 404、管理员不暴露新 MCP 工具、24 小时锁与日限额不生效、`/city/connect(.txt)` 行为保持不变。**不改动 `city.db` schema（维持 v13）**，不改动 `issuedKeysFile` 既有格式（密钥哈希化另期单做），不附发 `owner_token`。
