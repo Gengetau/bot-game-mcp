@@ -7,6 +7,7 @@
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
 import {
+  ackWhileAway,
   executeSetSocial,
   executeWriteLetter,
   pruneInboxAndLetters,
@@ -1149,6 +1150,7 @@ export function cityCommand(
         const until = Math.max(curPresentUntil, now + c.params.presenceLeaseMs);
         c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, residentId);
         c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
+        if (c.inboxEffective) ackWhileAway(c, residentId, now);
       }
       const response = { ok: true, request_id: requestId, at_ms: now, ...result };
       c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);

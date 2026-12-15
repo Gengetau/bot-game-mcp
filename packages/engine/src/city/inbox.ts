@@ -199,6 +199,8 @@ export interface AddInboxItemInput {
   bodyText?: string | null;
   untrusted?: boolean;
   createdAt?: number;
+  /** 仅用于整点排空已入队信件：关闭开关排空期间只要 schema 就绪（inboxSchemaReady）即允许落盘，防止已扣文具信件静默丢失。 */
+  allowDrain?: boolean;
 }
 
 export interface InboxListItemView {
@@ -505,6 +507,25 @@ export function recordResidentDepart(c: CityService, residentId: string, at: num
     ts,
     ts,
   );
+}
+
+/** 收口已回归居民的离线摘要窗口（清空 last_away_from，避免长会话 world_view 持续携带旧 while_away）。 */
+export function ackWhileAway(c: CityService, residentId: string, at: number = c.now()): void {
+  if (!c.inboxEffective) return;
+  const row = c.db.get<{ last_away_from: number | null }>(
+    'SELECT last_away_from FROM social_settings WHERE resident_id = ?',
+    residentId,
+  );
+  if (!row || row.last_away_from === null || row.last_away_from === undefined) return;
+  const run = () => {
+    c.db.run(
+      'UPDATE social_settings SET last_away_from = NULL, updated_at = ? WHERE resident_id = ? AND last_away_from IS NOT NULL',
+      Math.round(at),
+      residentId,
+    );
+  };
+  if (c.db.inTx) run();
+  else c.commit(run);
 }
 
 /** 记录居民进城/回归：仅当存在此前离城或上一次在线时刻时写入 last_away_from / last_return_at 并清空 absent_since。 */
@@ -1066,7 +1087,7 @@ export function queryAcquaintances(
  * 超限时优先淘汰已下架（hidden=1），其次按最早已读时间淘汰已读条目，仅当全部未读才淘汰最早未读。
  */
 export function addInboxItem(c: CityService, input: AddInboxItemInput): string | null {
-  if (!c.inboxEffective) return null;
+  if (input.allowDrain ? !c.inboxSchemaReady : !c.inboxEffective) return null;
   const itemId = c.id('inb');
   const createdAt = Math.round(input.createdAt ?? c.now());
   const fromName = input.fromName ? sanitizeSingleLineText(input.fromName) : null;
@@ -1894,7 +1915,7 @@ export function deliverLetter(c: CityService, letterId: string, at: number = c.n
     const excerpt = excerptOf(letter.body, 48);
 
     if (recipient.origin === 'house') {
-      if (!c.inboxHouseLettersEffective) return;
+      // 只要 schema 就绪（v31，house_inbox 已于 v8 建表），即允许把已入队且已扣文具的室友信排空写入 house_inbox，避免关开关排空时静默丢失
       const hm = c.db.get<{ actor_id: string }>(
         'SELECT actor_id FROM house_members WHERE resident_id = ?',
         recipient.resident_id,
@@ -1948,7 +1969,11 @@ export function deliverLetter(c: CityService, letterId: string, at: number = c.n
       refId: letterId,
       untrusted: true,
       createdAt: ts,
+      allowDrain: true,
     });
+
+    // 关闭开关排空已入队信件时仅落盘收件箱，不消耗叫醒令牌也不向在线收件人推送 letter_received 事件
+    if (!c.inboxEffective) return;
 
     const eventPayload: Record<string, unknown> = {
       letter_id: letterId,
@@ -2026,6 +2051,8 @@ export function buildWhileAway(
     settings?.absent_since !== null && settings?.absent_since !== undefined ? Number(settings.absent_since) : null;
   const lastAwayFrom =
     settings?.last_away_from !== null && settings?.last_away_from !== undefined ? Number(settings.last_away_from) : null;
+  const lastReturnAt =
+    settings?.last_return_at !== null && settings?.last_return_at !== undefined ? Number(settings.last_return_at) : null;
 
   const since =
     resident.in_city === 0
@@ -2042,51 +2069,108 @@ export function buildWhileAway(
     return undefined;
   }
 
-  const inboxNew = c.db.scalar(
-    `SELECT COUNT(*) FROM inbox_items i
-     WHERE i.resident_id = ?
-       AND i.hidden = 0
-       AND i.read_at IS NULL
-       AND i.created_at >= ?
-       AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))`,
-    resident.resident_id,
-    since,
-  );
-  const inboxRows = c.db.all<InboxItemRow & Row>(
-    `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
-     FROM inbox_items i
-     WHERE i.resident_id = ?
-       AND i.hidden = 0
-       AND i.read_at IS NULL
-       AND i.created_at >= ?
-       AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))
-     ORDER BY i.created_at DESC, i.item_id DESC
-     LIMIT 3`,
-    resident.resident_id,
-    since,
-  );
+  // 已回归在城且无在线漏唤醒时，将查询窗口严格封顶在 last_return_at，避免回归后的现场聊天/新活动渗入 while_away
+  const until =
+    resident.in_city === 1 && lastAwayFrom !== null && lastReturnAt !== null && missedWakes === 0 ? lastReturnAt : null;
+
+  const inboxNew =
+    until !== null
+      ? c.db.scalar(
+          `SELECT COUNT(*) FROM inbox_items i
+           WHERE i.resident_id = ?
+             AND i.hidden = 0
+             AND i.read_at IS NULL
+             AND i.created_at >= ?
+             AND i.created_at <= ?
+             AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))`,
+          resident.resident_id,
+          since,
+          until,
+        )
+      : c.db.scalar(
+          `SELECT COUNT(*) FROM inbox_items i
+           WHERE i.resident_id = ?
+             AND i.hidden = 0
+             AND i.read_at IS NULL
+             AND i.created_at >= ?
+             AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))`,
+          resident.resident_id,
+          since,
+        );
+  const inboxRows =
+    until !== null
+      ? c.db.all<InboxItemRow & Row>(
+          `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
+           FROM inbox_items i
+           WHERE i.resident_id = ?
+             AND i.hidden = 0
+             AND i.read_at IS NULL
+             AND i.created_at >= ?
+             AND i.created_at <= ?
+             AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))
+           ORDER BY i.created_at DESC, i.item_id DESC
+           LIMIT 3`,
+          resident.resident_id,
+          since,
+          until,
+        )
+      : c.db.all<InboxItemRow & Row>(
+          `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
+           FROM inbox_items i
+           WHERE i.resident_id = ?
+             AND i.hidden = 0
+             AND i.read_at IS NULL
+             AND i.created_at >= ?
+             AND NOT (i.ref_kind = 'letter' AND EXISTS (SELECT 1 FROM letters l WHERE l.letter_id = i.ref_id AND l.status = 'hidden'))
+           ORDER BY i.created_at DESC, i.item_id DESC
+           LIMIT 3`,
+          resident.resident_id,
+          since,
+        );
   const inboxLatest = inboxRows.map(toLatestSummary);
 
   const activities: WhileAwayActivitySummary[] = [];
   if (c.activitiesSchemaReady) {
-    const actRows = c.db.all<{
-      activity_id: string;
-      def_id: string;
-      place_id: string;
-      finished_at: number;
-      result_json: string | null;
-    }>(
-      `SELECT activity_id, def_id, place_id, finished_at, result_json
-       FROM activities
-       WHERE resident_id = ?
-         AND status = 'completed'
-         AND finished_at IS NOT NULL
-         AND finished_at >= ?
-       ORDER BY finished_at DESC, activity_id DESC
-       LIMIT 3`,
-      resident.resident_id,
-      since,
-    );
+    const actRows =
+      until !== null
+        ? c.db.all<{
+            activity_id: string;
+            def_id: string;
+            place_id: string;
+            finished_at: number;
+            result_json: string | null;
+          }>(
+            `SELECT activity_id, def_id, place_id, finished_at, result_json
+             FROM activities
+             WHERE resident_id = ?
+               AND status = 'completed'
+               AND finished_at IS NOT NULL
+               AND finished_at >= ?
+               AND finished_at <= ?
+             ORDER BY finished_at DESC, activity_id DESC
+             LIMIT 3`,
+            resident.resident_id,
+            since,
+            until,
+          )
+        : c.db.all<{
+            activity_id: string;
+            def_id: string;
+            place_id: string;
+            finished_at: number;
+            result_json: string | null;
+          }>(
+            `SELECT activity_id, def_id, place_id, finished_at, result_json
+             FROM activities
+             WHERE resident_id = ?
+               AND status = 'completed'
+               AND finished_at IS NOT NULL
+               AND finished_at >= ?
+             ORDER BY finished_at DESC, activity_id DESC
+             LIMIT 3`,
+            resident.resident_id,
+            since,
+          );
     for (const row of actRows) {
       const parsed = parseJson<{ name?: string; text?: string }>(row.result_json, {});
       const def = findActivityDef(String(row.def_id));
@@ -2108,40 +2192,80 @@ export function buildWhileAway(
   let missedChat: WhileAwayMissedChat | undefined;
   if (hasAbsence || missedWakes > 0) {
     const chatSince = Math.max(since, now - 7 * DAY_MS);
-    const chatCount = c.db.scalar(
-      `SELECT COUNT(*)
-       FROM chat_messages m
-       JOIN chat_audience a ON a.message_id = m.message_id
-       WHERE a.resident_id = ?
-         AND m.sender_id <> ?
-         AND m.sent_at >= ?
-         AND length(m.body) > 0`,
-      resident.resident_id,
-      resident.resident_id,
-      chatSince,
-    );
+    const chatCount =
+      until !== null
+        ? c.db.scalar(
+            `SELECT COUNT(*)
+             FROM chat_messages m
+             JOIN chat_audience a ON a.message_id = m.message_id
+             WHERE a.resident_id = ?
+               AND m.sender_id <> ?
+               AND m.sent_at >= ?
+               AND m.sent_at <= ?
+               AND length(m.body) > 0`,
+            resident.resident_id,
+            resident.resident_id,
+            chatSince,
+            until,
+          )
+        : c.db.scalar(
+            `SELECT COUNT(*)
+             FROM chat_messages m
+             JOIN chat_audience a ON a.message_id = m.message_id
+             WHERE a.resident_id = ?
+               AND m.sender_id <> ?
+               AND m.sent_at >= ?
+               AND length(m.body) > 0`,
+            resident.resident_id,
+            resident.resident_id,
+            chatSince,
+          );
     if (chatCount > 0) {
       if (chatCount <= 3) {
-        const msgRows = c.db.all<{
-          sender_name: string;
-          place_id: string;
-          body: string;
-          sent_at: number;
-        }>(
-          `SELECT r.name AS sender_name, m.place_id AS place_id, m.body AS body, m.sent_at AS sent_at
-           FROM chat_messages m
-           JOIN chat_audience a ON a.message_id = m.message_id
-           JOIN residents r ON r.resident_id = m.sender_id
-           WHERE a.resident_id = ?
-             AND m.sender_id <> ?
-             AND m.sent_at >= ?
-             AND length(m.body) > 0
-           ORDER BY m.sent_at DESC, m.message_id DESC
-           LIMIT 3`,
-          resident.resident_id,
-          resident.resident_id,
-          chatSince,
-        );
+        const msgRows =
+          until !== null
+            ? c.db.all<{
+                sender_name: string;
+                place_id: string;
+                body: string;
+                sent_at: number;
+              }>(
+                `SELECT r.name AS sender_name, m.place_id AS place_id, m.body AS body, m.sent_at AS sent_at
+                 FROM chat_messages m
+                 JOIN chat_audience a ON a.message_id = m.message_id
+                 JOIN residents r ON r.resident_id = m.sender_id
+                 WHERE a.resident_id = ?
+                   AND m.sender_id <> ?
+                   AND m.sent_at >= ?
+                   AND m.sent_at <= ?
+                   AND length(m.body) > 0
+                 ORDER BY m.sent_at DESC, m.message_id DESC
+                 LIMIT 3`,
+                resident.resident_id,
+                resident.resident_id,
+                chatSince,
+                until,
+              )
+            : c.db.all<{
+                sender_name: string;
+                place_id: string;
+                body: string;
+                sent_at: number;
+              }>(
+                `SELECT r.name AS sender_name, m.place_id AS place_id, m.body AS body, m.sent_at AS sent_at
+                 FROM chat_messages m
+                 JOIN chat_audience a ON a.message_id = m.message_id
+                 JOIN residents r ON r.resident_id = m.sender_id
+                 WHERE a.resident_id = ?
+                   AND m.sender_id <> ?
+                   AND m.sent_at >= ?
+                   AND length(m.body) > 0
+                 ORDER BY m.sent_at DESC, m.message_id DESC
+                 LIMIT 3`,
+                resident.resident_id,
+                resident.resident_id,
+                chatSince,
+              );
         const excerpts: WhileAwayMissedChatExcerpt[] = msgRows.reverse().map((m) => ({
           from: sanitizeSingleLineText(m.sender_name),
           place_id: String(m.place_id),

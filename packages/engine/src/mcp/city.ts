@@ -23,6 +23,7 @@ import {
   LAWS_TEXT_MAX_BYTES,
   SELF_TEXT_MAX_BYTES,
   SELF_VIEW_MAX_BYTES,
+  ackWhileAway,
   buildFirstEntryWelcome,
   buildWhileAway,
   card,
@@ -1039,6 +1040,7 @@ async function wait(
     const r = residentOf(deps, ctx, me);
     const clientId = sessionClientId(ctx, me);
     touchPresence(c, r.resident_id);
+    if (c.inboxEffective && r.in_city === 1) ackWhileAway(c, r.resident_id);
     const hit = await c.waitResident(r.resident_id, cursor, Math.min(waitSeconds ?? 25, MAX_WAIT_SECONDS) * 1000, signal);
     touchPresence(c, r.resident_id);
     const read = c.readResidentEvents(r.resident_id, cursor, 50);

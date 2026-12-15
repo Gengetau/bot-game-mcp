@@ -1204,6 +1204,14 @@ export function selfView(
       c.treatsEffective && r.place_id === KISSA_TOMOSHIBI && (r.origin !== 'house' || isHouseFinanceEligible(c, r, visit?.visit_id ?? null))
         ? [...withTraceActions, 'leave_treat', 'claim_treat']
         : withTraceActions;
+    const withPostboxActions =
+      c.inboxEffective &&
+      r.place_id &&
+      placeHasCapability(place(r.place_id), 'postbox') &&
+      (r.origin !== 'house' || c.inboxHouseLettersEffective) &&
+      !hereActions.includes('write_letter')
+        ? [...hereActions, 'write_letter']
+        : hereActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
     actions = !inCity
@@ -1215,9 +1223,13 @@ export function selfView(
             ? ['go_home']
             : []
           : [
-              ...hereActions,
-              ...(canBridgeDo && !hereActions.includes('do') ? ['do'] : []),
-              ...(r.origin === 'house' ? (visit ? ['go_home'] : []) : ['update_profile']),
+              ...withPostboxActions,
+              ...(canBridgeDo && !withPostboxActions.includes('do') ? ['do'] : []),
+              ...(r.origin === 'house'
+                ? visit
+                  ? ['go_home']
+                  : []
+                : ['update_profile', ...(c.inboxEffective ? ['set_social'] : [])]),
             ];
     // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
     if (residentActionRestriction(c, r)) allOptions = [];
