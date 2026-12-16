@@ -614,17 +614,17 @@ function resolveExternalTargetResident(
   const byId = c.db.get<CityResident & Row>(
     `SELECT r.* FROM residents r
      JOIN principals p ON p.principal_id = r.principal_id
-     WHERE r.resident_id = ? AND p.provider <> ?`,
+     WHERE r.resident_id = ? AND p.provider <> ? AND p.provider <> 'system'`,
     trimmed,
     OWNER_PROVIDER,
   );
   if (byId) return { ok: true, resident: byId };
 
-  // 按显示名匹配：优先精确匹配，其次 NFKC 大小写折叠唯一匹配
+  // 按显示名匹配：优先精确匹配，其次 NFKC 大小写折叠唯一匹配（排除主人与 system 占位主体）
   const allNonOwner = c.db.all<CityResident & Row>(
     `SELECT r.* FROM residents r
      JOIN principals p ON p.principal_id = r.principal_id
-     WHERE p.provider <> ?`,
+     WHERE p.provider <> ? AND p.provider <> 'system'`,
     OWNER_PROVIDER,
   );
   const exact = allNonOwner.filter((r) => r.name === trimmed);

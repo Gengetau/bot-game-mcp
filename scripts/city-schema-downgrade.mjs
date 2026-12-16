@@ -2145,7 +2145,7 @@ function inspectV10ToV9Gates(db) {
       .prepare(
         `SELECT count(*) AS n FROM items i
          WHERE i.state = 'space' AND i.quantity > 0
-           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)`,
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')`,
       )
       .get()?.n ?? 0,
   );
@@ -2186,7 +2186,7 @@ function executeV10ToV9Downgrade(db, args) {
        JOIN residents r ON r.resident_id = i.owner_id
        LEFT JOIN residences res ON res.resident_id = i.owner_id
        WHERE i.state = 'space' AND i.quantity > 0
-         AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+         AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')
        ORDER BY i.owner_id ASC, i.created_at ASC, i.item_id ASC`,
     )
     .all();
@@ -2330,7 +2330,7 @@ function executeV10ToV9Downgrade(db, args) {
       .prepare(
         `SELECT count(*) AS n FROM items i
          WHERE i.state = 'space' AND i.quantity > 0
-           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)`,
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')`,
       )
       .get()?.n ?? 0,
   );
