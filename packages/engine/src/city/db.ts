@@ -57,7 +57,7 @@ const MIGRATIONS: readonly string[] = [
     account_id TEXT PRIMARY KEY,
     resident_id TEXT UNIQUE,
     kind TEXT NOT NULL CHECK (kind IN ('resident','system')),
-    -- 整数日元
+    -- 整数空币
     balance INTEGER NOT NULL,
     -- 被结果未知的交易锁住的钱（不能花，也带不回家）
     held INTEGER NOT NULL DEFAULT 0 CHECK (held >= 0),
@@ -1046,7 +1046,7 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (reservation_id, seq)
   ) STRICT, WITHOUT ROWID;
 
-  -- 若该库曾降级回 v11 并无损归档过 ¥0 已结算的 at_table 邀约，重升 v12 时严格还原并逐条校验预约与零元凭证均恢复成功后再删归档与占位；
+  -- 若该库曾降级回 v11 并无损归档过 0 空币已结算的 at_table 邀约，重升 v12 时严格还原并逐条校验预约与零额凭证均恢复成功后再删归档与占位；
   -- 任何碰撞（如 request_id / reservation_id 冲突）、凭证缺失或孤儿凭证均触发约束异常，整笔迁移事务回滚并保留归档。
   DROP TABLE IF EXISTS temp._v12_restore_guard;
   CREATE TEMP TABLE _v12_restore_guard (

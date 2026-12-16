@@ -4,7 +4,7 @@
  *  - 资金模式与绑定（funding_bindings）：访问、订单、外卖、邀约与礼物在创建时固化
  *    (funding_mode, payer, funding_account)，创建后不可变更；
  *  - 迁移状态机与凭证（house_wallet_states / wallet_migration_vouchers）：
- *    支持单户冻结/解冻、凭证幂等迁入（bridge:house-wallet-migration -> acct:<resident_id>，含 ¥0）、
+ *    支持单户冻结/解冻、凭证幂等迁入（bridge:house-wallet-migration -> acct:<resident_id>，含 0 空币）、
  *    未入账凭证永久撤销、按实际可退余额回迁（有未结清义务时拒绝回迁且绝不抹账）；
  *  - 零花钱入账（house_allowance_receipts）：sys:house_allowance -> acct:<resident_id>，
  *    允许发行账户记负，幂等键沿用内核原周期键 allowance:<YYYY-MM>:<actor_id>，同键同额重放、不同额冲突；
@@ -15,6 +15,7 @@
 import { sha256, stableStringify } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
 import {
   BRIDGE,
@@ -625,15 +626,15 @@ export function findMigrationBlockers(c: CityService, actorId: string, residentI
         residentId,
       );
   for (const o of pendingOrders) {
-    blockers.push({ code: 'pending_order', detail: `旧零钱账户上存在未决订单 ${o.order_id}（¥${o.yen}）`, order_id: o.order_id, yen: Number(o.yen) });
+    blockers.push({ code: 'pending_order', detail: `旧零钱账户上存在未决订单 ${o.order_id}（${formatKongbi(o.yen)}）`, order_id: o.order_id, yen: Number(o.yen) });
   }
 
   const w = walletOfAccount(c, acctId);
   if (w.balance !== 0) {
-    blockers.push({ code: 'nonzero_legacy_balance', detail: `旧零钱账户仍有余额 ¥${w.balance}，须先排空`, balance_yen: w.balance });
+    blockers.push({ code: 'nonzero_legacy_balance', detail: `旧零钱账户仍有余额 ${formatKongbi(w.balance)}，须先排空`, balance_yen: w.balance });
   }
   if (w.held !== 0) {
-    blockers.push({ code: 'nonzero_legacy_held', detail: `旧零钱账户仍有冻结额 ¥${w.held}，须先结清`, held_yen: w.held });
+    blockers.push({ code: 'nonzero_legacy_held', detail: `旧零钱账户仍有冻结额 ${formatKongbi(w.held)}，须先结清`, held_yen: w.held });
   }
 
   if (tableExists(c, 'takeout_orders')) {
@@ -644,7 +645,7 @@ export function findMigrationBlockers(c: CityService, actorId: string, residentI
     for (const tko of pendingSelfTakeouts) {
       blockers.push({
         code: 'pending_self_takeout',
-        detail: `存在未完成自费外卖 ${tko.takeout_id}（¥${tko.total_yen}）`,
+        detail: `存在未完成自费外卖 ${tko.takeout_id}（${formatKongbi(tko.total_yen)}）`,
         takeout_id: tko.takeout_id,
         yen: Number(tko.total_yen),
       });
@@ -659,7 +660,7 @@ export function findMigrationBlockers(c: CityService, actorId: string, residentI
     for (const b of activeBids) {
       blockers.push({
         code: 'active_auction_bid',
-        detail: `存在未结算竞拍出价 ${b.auction_id}（¥${b.held_yen}）`,
+        detail: `存在未结算竞拍出价 ${b.auction_id}（${formatKongbi(b.held_yen)}）`,
         auction_id: b.auction_id,
         held_yen: Number(b.held_yen),
       });
@@ -697,7 +698,7 @@ export function findRollbackBlockers(c: CityService, actorId: string, residentId
 
   const w = walletOfAccount(c, acctId);
   if (w.held !== 0) {
-    blockers.push({ code: 'nonzero_held', detail: `个人账户存在冻结额 ¥${w.held}`, held_yen: w.held });
+    blockers.push({ code: 'nonzero_held', detail: `个人账户存在冻结额 ${formatKongbi(w.held)}`, held_yen: w.held });
   }
 
   const pendingOrders = hasWalletMigrationTables(c)
@@ -713,7 +714,7 @@ export function findRollbackBlockers(c: CityService, actorId: string, residentId
         residentId,
       );
   for (const o of pendingOrders) {
-    blockers.push({ code: 'pending_order', detail: `个人账户存在未决订单 ${o.order_id}（¥${o.yen}）`, order_id: o.order_id, yen: Number(o.yen) });
+    blockers.push({ code: 'pending_order', detail: `个人账户存在未决订单 ${o.order_id}（${formatKongbi(o.yen)}）`, order_id: o.order_id, yen: Number(o.yen) });
   }
 
   if (tableExists(c, 'takeout_orders')) {
@@ -725,7 +726,7 @@ export function findRollbackBlockers(c: CityService, actorId: string, residentId
       if (takeoutFundingOf(c, tko).funding_mode === 'city_personal') {
         blockers.push({
           code: 'pending_personal_takeout',
-          detail: `存在未完成个人外卖 ${tko.takeout_id}（¥${tko.total_yen}）`,
+          detail: `存在未完成个人外卖 ${tko.takeout_id}（${formatKongbi(tko.total_yen)}）`,
           takeout_id: tko.takeout_id,
           yen: Number(tko.total_yen),
         });
@@ -741,7 +742,7 @@ export function findRollbackBlockers(c: CityService, actorId: string, residentId
     for (const b of activeBids) {
       blockers.push({
         code: 'active_auction_bid',
-        detail: `存在未结算竞拍出价 ${b.auction_id}（¥${b.held_yen}）`,
+        detail: `存在未结算竞拍出价 ${b.auction_id}（${formatKongbi(b.held_yen)}）`,
         auction_id: b.auction_id,
         held_yen: Number(b.held_yen),
       });
@@ -862,7 +863,7 @@ export function unfreezeHouseWallet(c: CityService, rawActorId: unknown): HouseW
  * 一次性单户迁移入账：
  *  - 凭证格式 wallet-migration:<epoch>:<actor_id>；
  *  - 同凭证同载荷返回原回执（replayed: true）；同凭证不同载荷 409 voucher_conflict；已撤销凭证 409 voucher_revoked；
- *  - 金额为 ¥0 同样写入零元账本交易头与永久凭证回执；
+ *  - 金额为 0 空币同样写入零额账本交易头与永久凭证回执；
  *  - 借贷平衡：bridge:house-wallet-migration 记 -amount_yen，acct:<resident_id> 记 +amount_yen。
  */
 export function creditWalletMigration(c: CityService, body: Record<string, unknown>): WalletMigrationReceipt {
@@ -883,7 +884,7 @@ export function creditWalletMigration(c: CityService, body: Record<string, unkno
   }
   const amountYen = body.amount_yen;
   if (!isSafeInt(amountYen) || amountYen < 0 || amountYen > MAX_MIGRATION_YEN) {
-    throw cityBadRequest(`amount_yen 必须是 0 到 ${MAX_MIGRATION_YEN} 之间的整数日元。`, 'bad_amount');
+    throw cityBadRequest(`amount_yen 必须是 0 到 ${MAX_MIGRATION_YEN} 之间的整数空币。`, 'bad_amount');
   }
 
   const contentHash = sha256(
@@ -1115,7 +1116,7 @@ export function revokeWalletMigrationVoucher(c: CityService, body: Record<string
  * 钱包回迁（见 docs/city/HOUSE-WALLET-MIGRATION.md 第 4、5 条）：
  *  - 凭证格式 wallet-migration-rollback:<epoch>:<actor_id>，必须引用原迁移凭证 orig_voucher_id；
  *  - 任何未结清访问、订单、冻结、自费外卖、竞拍、存款、贷款、托管义务均阻止回迁且绝不抹账；
- *  - 按城里当前实际可退余额反向搬迁（不按迁移初值快照退），¥0 同样写回执与交易头；
+ *  - 按城里当前实际可退余额反向搬迁（不按迁移初值快照退），0 空币同样写回执与交易头；
  *  - 同凭证同载荷幂等重放，不同载荷 409 voucher_conflict，同一原凭证禁止二次回迁。
  */
 export function rollbackWalletMigration(c: CityService, body: Record<string, unknown>): WalletMigrationReceipt {
@@ -1138,7 +1139,7 @@ export function rollbackWalletMigration(c: CityService, body: Record<string, unk
   }
   const amountYen = body.amount_yen;
   if (!isSafeInt(amountYen) || amountYen < 0 || amountYen > MAX_MIGRATION_YEN) {
-    throw cityBadRequest(`amount_yen 必须是 0 到 ${MAX_MIGRATION_YEN} 之间的整数日元。`, 'bad_amount');
+    throw cityBadRequest(`amount_yen 必须是 0 到 ${MAX_MIGRATION_YEN} 之间的整数空币。`, 'bad_amount');
   }
 
   const contentHash = sha256(
@@ -1331,7 +1332,7 @@ export function creditHouseAllowance(c: CityService, body: Record<string, unknow
   }
   const amountYen = body.amount_yen;
   if (!isSafeInt(amountYen) || amountYen < 1 || amountYen > MAX_ALLOWANCE_YEN) {
-    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_ALLOWANCE_YEN} 之间的整数日元。`, 'bad_amount');
+    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_ALLOWANCE_YEN} 之间的整数空币。`, 'bad_amount');
   }
   const label =
     typeof body.label === 'string' && body.label.trim()
@@ -1453,7 +1454,7 @@ export function chargeHousePersonal(c: CityService, body: Record<string, unknown
   const actorId = typeof body.actor_id === 'string' ? body.actor_id.trim() : '';
   const amountYen = body.amount_yen;
   if (!isSafeInt(amountYen) || amountYen < 1 || amountYen > MAX_PERSONAL_TX_YEN) {
-    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_PERSONAL_TX_YEN} 之间的整数日元。`, 'bad_amount');
+    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_PERSONAL_TX_YEN} 之间的整数空币。`, 'bad_amount');
   }
   const label =
     typeof body.label === 'string' && body.label.trim()
@@ -1555,7 +1556,7 @@ export function refundHousePersonal(c: CityService, body: Record<string, unknown
   const actorId = typeof body.actor_id === 'string' ? body.actor_id.trim() : '';
   const amountYen = body.amount_yen;
   if (!isSafeInt(amountYen) || amountYen < 1 || amountYen > MAX_PERSONAL_TX_YEN) {
-    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_PERSONAL_TX_YEN} 之间的整数日元。`, 'bad_amount');
+    throw cityBadRequest(`amount_yen 必须是 1 到 ${MAX_PERSONAL_TX_YEN} 之间的整数空币。`, 'bad_amount');
   }
   const label =
     typeof body.label === 'string' && body.label.trim()

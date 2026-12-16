@@ -221,7 +221,7 @@ export function checkFinance(
     if (!raw) return null;
     const amount = yen(raw.amount);
     if (!amount || amount > LOAN_MAX_YEN) {
-      return issue('bad_loan_amount', `借款金额须为 1～${LOAN_MAX_YEN.toLocaleString('en-US')} 的整数日元。`, 'BAD_REQUEST');
+      return issue('bad_loan_amount', `借款金额须为 1～${LOAN_MAX_YEN.toLocaleString('en-US')} 的整数空币。`, 'BAD_REQUEST');
     }
     if (accountBalance(c, BANK_VAULT) < amount) {
       return issue('insufficient_vault_funds', '晴空金库可用资金不足，暂无法放款。');
@@ -241,7 +241,7 @@ export function checkFinance(
     let pay = remaining;
     if (raw.amount !== undefined) {
       const amount = yen(raw.amount);
-      if (!amount) return issue('bad_loan_amount', '还款金额须为正整数日元。', 'BAD_REQUEST');
+      if (!amount) return issue('bad_loan_amount', '还款金额须为正整数空币。', 'BAD_REQUEST');
       pay = Math.min(amount, remaining);
     }
     const money = spendable(c, who);
@@ -260,7 +260,7 @@ export function checkFinance(
   }
   const amount = yen(raw.amount);
   if (!amount || (type === 'donate_civic' && amount < 100)) {
-    return issue('bad_bank_amount', type === 'donate_civic' ? '捐赠至少 ¥100，须为整数。' : '金额须为正整数日元。', 'BAD_REQUEST');
+    return issue('bad_bank_amount', type === 'donate_civic' ? '捐赠至少 100 空币，须为整数。' : '金额须为正整数空币。', 'BAD_REQUEST');
   }
   if (type === 'bank_deposit' && raw.kind !== 'safe' && raw.kind !== 'term7') {
     return issue('bad_bank_kind', '存款种类须为 safe（活期）或 term7（7 日定期）。', 'BAD_REQUEST');
@@ -500,7 +500,7 @@ function parseEscrowPostInput(c: CityService, raw: EscrowInput, now: number): Pa
   }
   const rewardYen = yen(raw.reward_yen ?? raw.reward);
   if (!rewardYen || rewardYen > BOUNTY_MAX_REWARD_YEN) {
-    return issue('bad_bounty_reward', `悬赏赏金须为 1～${BOUNTY_MAX_REWARD_YEN.toLocaleString('en-US')} 的整数日元。`, 'BAD_REQUEST');
+    return issue('bad_bounty_reward', `悬赏赏金须为 1～${BOUNTY_MAX_REWARD_YEN.toLocaleString('en-US')} 的整数空币。`, 'BAD_REQUEST');
   }
   let placeId: string | null = null;
   if (raw.place_id !== undefined && raw.place_id !== null && raw.place_id !== '') {

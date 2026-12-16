@@ -141,6 +141,8 @@ export interface CityView {
   world_id: string;
   at_ms: number;
   local_time: string;
+  /** 晴空都当前时间（ISO 8601，含时区偏移如 +09:00） */
+  local_time_at?: string;
   /** 不在城里时（V2.0 world_view 不报错）顶层或 me.in_city 为 false */
   in_city?: boolean;
   /** 不在城里时上次所在地点（可能是 { id, name, area } 对象、地点字符串或 null） */
@@ -748,7 +750,7 @@ export class CityClient {
 
   /**
    * 进入晴空都（world_id = "city"）。
-   * 首次进城可省略 name（默认用密钥昵称），发放一次性启动日元；后续重入回到原地点或在途电车。
+   * 首次进城可省略 name（默认用密钥昵称），发放一次性启动空币；后续重入回到原地点或在途电车。
    * 默认 claim = false：若已有另一活跃客户端持有控制权，返回 control.mine === false（只读旁观，不暗抢）。
    * 显式传 format="json" 保证连城市专用入口 /mcp/city 时仍返回类型化 JSON 视图。
    */
@@ -877,7 +879,7 @@ export class CityClient {
     return r;
   }
 
-  /** 主动离开晴空都休息：立即下线释放控制权，日元、背包、储物柜与在途电车保留。 */
+  /** 主动离开晴空都休息：立即下线释放控制权，空币、背包、储物柜与在途电车保留。 */
   async leaveWorld(opts: { signal?: AbortSignal } = {}): Promise<{ ok: true }> {
     const r = await this.raw<{ ok: true }>('leave_world', {}, { ...(opts.signal ? { signal: opts.signal } : {}) });
     this.state.controlMine = false;

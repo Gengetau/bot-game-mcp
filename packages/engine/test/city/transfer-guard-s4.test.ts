@@ -101,7 +101,7 @@ describe('LC-S4 配置与参数：city.transferGuard.sameAccount 与 sameAccount
     });
     expect(custom.transferGuardSameAccountEnabled).toBe(true);
     expect(custom.sameAccountTransferDailyYen).toBe(3_000);
-    expect(transferRulesText(custom)).toContain('¥3,000');
+    expect(transferRulesText(custom)).toContain('3,000 空币');
 
     // 允许配置为 ¥0（完全禁止同账号有价互转）
     const zero = resolveCityParams({ sameAccountTransferDailyYen: 0 });
@@ -142,7 +142,7 @@ describe('LC-S4 规则 1：同一主人账号名下 bot 之间每日总额上限
         'PRECONDITION_FAILED',
         'same_account_transfer_daily_limit',
       );
-      expect(errGive.message).toContain('¥5,000');
+      expect(errGive.message).toContain('5,000 空币');
       expect(errGive.data?.used_yen).toBe(4_500);
       expect(errGive.data?.limit_yen).toBe(5_000);
       expect(errGive.data?.remaining_yen).toBe(500);

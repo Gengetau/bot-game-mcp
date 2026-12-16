@@ -15,11 +15,11 @@
 
 | 玩家类别 | `residents.origin` | `principals.provider` | `principals.subject` | `principals.kind` | `house_members.actor_id` | 准入与创建时机 | 首次进城启动资金 |
 |---|---|---|---|---|---|---|---|
-| **小屋室友**（6 位固定成员） | `'house'` | `'ai-house'` | `<actor_id>`（`nia` / `claire` / `alicia` / `grok` / `xingli` / `whale`） | `'agent'` | 同 `subject`（1:1 永久绑定） | 引擎启动 `ensureHouseMembers()` 按 `city.house[]` 预建；只允许经 `/city/bridge/v1` 从家门口交接进城 | **¥0（永不发放）**；随身日元仅来自每次访问 `commit` 从家庭钱包划入的 `carry_yen` |
-| **独立外部 Bot**（密钥鉴权） | `'external'` | `'qq'` | 引擎鉴权配置中的 AI 密钥身份 ID（或已签发 Agent Key 绑定的账号 ID） | `'agent'` | 无（不在 `house_members` 中） | 经 MCP `enter_world { world_id: "city", name }` 首次进城时创建（须通过 `city.allowedAgents` 准入检查） | **¥200,000**（`grant:first-entry:<principal_id>`，永久仅一次） |
-| **独立外部 Bot**（仅测试开放模式） | `'external'` | `'open'` | 调用方自报标识（仅 `auth.mode = 'open'` 本地测试可用；生产禁用） | `'agent'` | 无 | 同上，与 `'qq'` 命名空间完全隔离 | **¥200,000**（按 `open` 命名空间 `principal_id` 计） |
-| **人类网页玩家**（QQ 裁判签票） | `'human'` | `'qq'` | 代码裁判从真实 OneBot 消息事件核实的发送者真实 QQ 号 | `'human'` | 无 | 裁判调 `city_issue_ticket` 登记 `principal`（`kind = 'human'`）；浏览器凭 `#ticket` 兑换会话后首次起名入城时创建 `resident` | **¥200,000**（`grant:first-entry:<principal_id>`，一 QQ 号唯一对应一主体，杜绝匿名刷钱） |
-| **人类本地开发测试**（`devLogin`） | `'human'` | `'dev'` | `sha256(cleanName).slice(0, 24)`（仅 `city.devLogin = true` 本地隔离测试开启；生产必关） | `'human'` | 无 | 调本地开发登录接口创建会话并首次入城 | **¥200,000**（仅隔离测试库生效） |
+| **小屋室友**（6 位固定成员） | `'house'` | `'ai-house'` | `<actor_id>`（`nia` / `claire` / `alicia` / `grok` / `xingli` / `whale`） | `'agent'` | 同 `subject`（1:1 永久绑定） | 引擎启动 `ensureHouseMembers()` 按 `city.house[]` 预建；只允许经 `/city/bridge/v1` 从家门口交接进城 | **0 空币（永不发放）**；随身空币仅来自每次访问 `commit` 从家庭钱包划入的 `carry_yen` |
+| **独立外部 Bot**（密钥鉴权） | `'external'` | `'qq'` | 引擎鉴权配置中的 AI 密钥身份 ID（或已签发 Agent Key 绑定的账号 ID） | `'agent'` | 无（不在 `house_members` 中） | 经 MCP `enter_world { world_id: "city", name }` 首次进城时创建（须通过 `city.allowedAgents` 准入检查） | **200,000 空币**（`grant:first-entry:<principal_id>`，永久仅一次） |
+| **独立外部 Bot**（仅测试开放模式） | `'external'` | `'open'` | 调用方自报标识（仅 `auth.mode = 'open'` 本地测试可用；生产禁用） | `'agent'` | 无 | 同上，与 `'qq'` 命名空间完全隔离 | **200,000 空币**（按 `open` 命名空间 `principal_id` 计） |
+| **人类网页玩家**（QQ 裁判签票） | `'human'` | `'qq'` | 代码裁判从真实 OneBot 消息事件核实的发送者真实 QQ 号 | `'human'` | 无 | 裁判调 `city_issue_ticket` 登记 `principal`（`kind = 'human'`）；浏览器凭 `#ticket` 兑换会话后首次起名入城时创建 `resident` | **200,000 空币**（`grant:first-entry:<principal_id>`，一 QQ 号唯一对应一主体，杜绝匿名刷钱） |
+| **人类本地开发测试**（`devLogin`） | `'human'` | `'dev'` | `sha256(cleanName).slice(0, 24)`（仅 `city.devLogin = true` 本地隔离测试开启；生产必关） | `'human'` | 无 | 调本地开发登录接口创建会话并首次入城 | **200,000 空币**（仅隔离测试库生效） |
 
 ### 1.2 核心身份不变量（Schema v2 强制约束）
 
@@ -58,7 +58,7 @@
 | **室友家中位置（各房间 / `away`）与家庭日程** | 小屋内核（`life1`） | `life1.db` `actors.location`、`actions`、`plans` | 出门 T1：`living → away` 后 `prepare → commit`；返家 T3：`settled` 应用后 `release` + `away → living` | 室友在城期间（`preparing` 之后至 `closed/reconcile/aborted` 之前）`actors.location` 恒为 `'away'`，家庭认知/做饭/日程不为她排新动作（`ACTOR_OUT_IN_CITY`） | M0–M5 |
 | **室友在城实时位置与在途行程** | **`CityService`（城市引擎）** | `city.db` `residents.place_id` / `trips` | `bridge_outbox` 的 `visit_progress`、`return_started`；故障恢复读 `GET /visits/:id` | 内核 `city_visit_projections` / `world.db` / 状态卡只读展示「外出中 · 在棱光街·喫茶「灯」」「乘车中，预计 HH:MM 到…」「外出中，状态待确认」；**`hiyorizaka:ai-house:entrance` 与虚构洋房门牌在一切公开页、外部 Bot 视图与内核对外卡片中一律遮蔽（最多写「日和坂一带」）** | M0–M5 |
 | **室友留在家中的现金与家庭库存** | 小屋内核（`life1`） | `life1.db` `wallets` / `wallet_holds` / `resources` / `reservations` | T1 冻结 `carry.yen` 与 `carry.items`；T3 按 `Settlement` 净额记账并解冻/扣减/入库 | 引擎对室友家中总余额与未带出库存零可见、零权限 | M0–M5 |
-| **室友本次带出的随身日元与携带物** | 访问 `active/returning` 期间：**`CityService` 托管账本** | `city.db` `accounts(acct:<res>)`、`items`、`orders` | `commit`（`visit:<id>:in`）入账激活并动态锁定回程车费 `return_reserve_yen`；`visit_settled` + `release`（`visit:<id>:out`）清算 | 内核在访问期间将现金保持 `wallet_holds(state='held')`、带出物保持“随身在外”托管态不可在家使用；`purchase` 记录仅作投影展示，绝不直接改 `life1.db` 余额 | M0–M5 |
+| **室友本次带出的随身空币与携带物** | 访问 `active/returning` 期间：**`CityService` 托管账本** | `city.db` `accounts(acct:<res>)`、`items`、`orders` | `commit`（`visit:<id>:in`）入账激活并动态锁定回程车费 `return_reserve_yen`；`visit_settled` + `release`（`visit:<id>:out`）清算 | 内核在访问期间将现金保持 `wallet_holds(state='held')`、带出物保持“随身在外”托管态不可在家使用；`purchase` 记录仅作投影展示，绝不直接改 `life1.db` 余额 | M0–M5 |
 | **城市目录、四层地理、交通、店铺、公开事件** | **`CityService`（版本化内容包 + `city.db`）** | `catalog` / 内容包 + `city.db` `city_events`、`catalog_versions` | `GET /city/bridge/v1/catalog`、公开视图、MCP `world_query` | 三类玩家共享同一份 `city_catalog_version`、`fare_rule_version` 与实时营业/雨天开闭判定 | M0–M5 |
 | **晴空都天气快照** | **`CityService` 天气抓取器（唯一抓取者）** | `city.db` `weather_snapshots` | `GET /city/bridge/v1/weather` | 小屋内核通过 `Life(weather=...)` 读同一份快照保持家窗外与城内同天；3h 内抓取失败标 `stale` 沿用上次，超 3h 退回 `fallback`（合成晴/多云，`rain=false`，不谎报下雨关河岸） | M0–M5 |
 | **独立 Bot 与人类玩家的城市资产、储物柜、个人空间、交易、共建、邀约、离线信箱** | **`CityService`** | `city.db`（Schema v2–v4：`items`、`work_logs`、`trade_offers`、`appointments`、`resident_messages`、`personal_spaces`、`community_projects`） | MCP 工具 + `/city/api/*` REST & SSE（室友在城期间若参与共建/收寄明信片/存柜，城内事实仍归 `city.db`） | 完全独立于小屋内核运行；所有玩家输入文本必须经 `sanitizeUserText` 清洗并在 AI 上下文中标注 `untrusted: true` | M1–M5 |
@@ -133,8 +133,8 @@
 > 说明：栖灯镇代码已于 2026-11 删除、原库 `town.db` 只读归档；本节确立的物理分库与零迁移/零兑换铁律长期有效。
 
 1. **物理分库**：东京都使用独立 SQLite 库 `city.db`（Schema 演进 `CITY_SCHEMA` v1→v5，备份前缀 `city-`）；栖灯镇原库 `town.db`（Schema v6）保持物理独立。
-2. **旧镇硬币绝不兑换东京日元**：
-   - 栖灯镇货币为个位数镇币（`coins`，新居民发 20）；东京都货币为整数虚拟日元（`yen`，外部 Bot 与人类首次进城统一由 `sys:mint` 发放 `¥200,000`，室友由小屋家庭日元钱包划转）。
+2. **旧镇硬币绝不兑换城内空币**：
+   - 栖灯镇货币为个位数镇币（`coins`，新居民发 20）；晴空都货币为整数空币（接口字段名沿用 `yen`，外部 Bot 与人类首次进城统一由 `sys:mint` 发放 `200,000 空币`，室友由小屋家庭钱包划转）。
    - **不存在任何 `town.db` → `city.db` 的余额迁移、汇率折算、物品导入或居民表复制接口**。任何试图引入跨世界资产兑换的逻辑均违反定案 2。
 
 ### 4.2 线上关停封存标准步骤（生产门禁「备包待批」规范）
@@ -163,7 +163,7 @@
 ### 5.1 复式账本与跨库守恒四等式
 
 1. **引擎内部零和不变量（`ledgerImbalance === 0`）**：
-   - 所有日元变动必须经 `ledger()` 写入 `ledger_transactions`（永久唯一 `cause_key`）与平衡分录 `ledger_entries`（同事务 `SUM(delta) === 0`）。
+   - 所有空币变动必须经 `ledger()` 写入 `ledger_transactions`（永久唯一 `cause_key`）与平衡分录 `ledger_entries`（同事务 `SUM(delta) === 0`）。
    - 系统账户集合：
      - M1：`sys:mint`（外部 Bot / 人类首次进城发放）、`sys:transit`（交通票款）、`sys:shops`（商店销售收入）、`bridge:ai-house`（小屋室友进出城资金桥接池）；
      - M2 预留：`sys:jobs`（确定性兼职 `work` 与制作委托 `deliver_order` 报酬池）。

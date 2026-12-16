@@ -10,7 +10,7 @@
  *    开启后支持 mode='menu' 按下单时菜品单价锁定 total_yen 与 per_head_yen = Math.round(total_yen / 2)，后续菜单改价不影响已发起邀约。
  *  - 子开关 city.ownerDates.atTable.enabled（V2.0f）默认关、依赖 city.ownerDates.enabled 且与 menu 开关互不依赖：
  *    关着时拒绝 mode='at_table' 与在席点菜接口；开启后支持发起时只订座不锁金额（仅验钱包余额 >= 本店最便宜菜品），
- *    双方都到达包间（kept）后、结算前可由主人或受邀居民多轮加点（写入 reservation_orders 锁单价、不可删），散场按实点合计结算（零点菜 ¥0 结算照记流水）。
+ *    双方都到达包间（kept）后、结算前可由主人或受邀居民多轮加点（写入 reservation_orders 锁单价、不可删），散场按实点合计结算（零点菜 0 空币结算照记流水）。
  *  - 隐私边界：主人主体（provider = 'owner-bridge'）不占公开名额、不发启动资金、不可通过公开入口登录/进城，
  *    绝不出现在公开视图、名录、在途人数或非本人包间现场视图里；仅与本人有 confirmed / kept 订位的居民在包间内可见。
  *  - 记账边界：主人补额经 sys:owner_topup -> acct:<owner_id>（与 sys:mint 及 bridge:ai-house 独立分列）；
@@ -32,6 +32,7 @@ import {
   type ReservationMenuCategory,
 } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
+import { formatKongbi } from './currency.js';
 import {
   OWNER_TOPUP,
   SHOPS,
@@ -56,7 +57,7 @@ export const ARRIVE_EARLY_MS = 15 * 60_000;
 /** 开餐后最晚到场宽限（30 分钟）；超过此时限未双方同在包间即按爽约（missed）处理。 */
 export const ARRIVE_LATE_MS = 30 * 60_000;
 
-/** v12→v11 降级时无损归档 ¥0 已结算 at_table 邀约的 meta 键名，重升 v12 时自动还原并清理。 */
+/** v12→v11 降级时无损归档 0 空币已结算 at_table 邀约的 meta 键名，重升 v12 时自动还原并清理。 */
 const ZERO_SETTLED_V12_ARCHIVE_KEY = 'owner_dates_v12_zero_settled_archive';
 /** v12→v11 降级时保留零元结账账本凭证的兼容 kind（无分录、不破坏未改动 v11 对账，重升 v12 时恢复为 owner_date_settle）。 */
 const ZERO_SETTLED_V12_LEDGER_KIND = 'owner_date_settle_zero_v12';
@@ -127,6 +128,8 @@ export interface OwnerVenueCourse {
 export interface OwnerVenueSlot {
   time: string;
   start_at_ms: number;
+  /** 带显式时区偏移的 ISO 8601 预约开始时刻（如 2026-12-16T17:30:00+09:00） */
+  start_at: string;
   available_rooms: number;
   total_rooms: number;
   bookable: boolean;
@@ -210,7 +213,7 @@ export interface OwnerVenuesResponse {
   enabled: true;
   date: string;
   at_ms: number;
-  /** 单笔点菜合计上限（日元，等于 city.params.ownerDateMaxTotalYen）；仅在点菜模式生效时下发，供调用方提前校验与禁交 */
+  /** 单笔点菜合计上限（空币，等于 city.params.ownerDateMaxTotalYen）；仅在点菜模式生效时下发，供调用方提前校验与禁交 */
   max_order_yen?: number;
   venues: OwnerVenue[];
 }
@@ -696,7 +699,7 @@ function reservationById(c: CityService, reservationId: string): ReservationRow 
   return c.db.get<ReservationRow & Row>('SELECT * FROM reservations WHERE reservation_id = ?', reservationId);
 }
 
-/** 读取 v12→v11 降级归档的 ¥0 已结算 at_table 邀约记录（未归档返回空数组，JSON 损坏时标记 corrupt 供对账拦截）。 */
+/** 读取 v12→v11 降级归档的 0 空币已结算 at_table 邀约记录（未归档返回空数组，JSON 损坏时标记 corrupt 供对账拦截）。 */
 function readZeroSettledV12Archive(c: CityService): { rows: ReservationRow[]; corrupt: boolean } {
   const raw = c.db.getMeta(ZERO_SETTLED_V12_ARCHIVE_KEY);
   if (raw === undefined) return { rows: [], corrupt: false };
@@ -1194,7 +1197,7 @@ export function topupOwnerWallet(c: CityService, body: Record<string, unknown>):
 
     const amount = body.amount;
     if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 1 || amount > MAX_TOPUP_YEN) {
-      throw cityBadRequest(`amount 必须是 1 到 ${MAX_TOPUP_YEN} 之间的正整数日元。`, 'bad_amount');
+      throw cityBadRequest(`amount 必须是 1 到 ${MAX_TOPUP_YEN} 之间的正整数空币。`, 'bad_amount');
     }
 
     const owner = resolveOwner(c, body.owner_id);
@@ -1289,6 +1292,7 @@ export function listOwnerVenues(c: CityService, rawDate?: unknown): OwnerVenuesR
       return {
         time,
         start_at_ms: startAtMs,
+        start_at: c.isoTime(startAtMs),
         available_rooms: availableRooms,
         total_rooms: spec.privateRooms,
         bookable: open && startAtMs > now && availableRooms > 0,
@@ -1520,7 +1524,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
 
       if (lockedTotalYen > c.params.ownerDateMaxTotalYen) {
         throw cityBadRequest(
-          `点菜合计 ¥${lockedTotalYen} 超过单笔上限 ¥${c.params.ownerDateMaxTotalYen}，请减少菜品或份数。`,
+          `点菜合计 ${formatKongbi(lockedTotalYen)} 超过单笔上限 ${formatKongbi(c.params.ownerDateMaxTotalYen)}，请减少菜品或份数。`,
           'exceeds_max_total',
           { total_yen: lockedTotalYen, max_total_yen: c.params.ownerDateMaxTotalYen },
         );
@@ -1530,7 +1534,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
       if (ownerWallet.available < lockedTotalYen) {
         throw new CityError(
           'PRECONDITION_FAILED',
-          `主人钱包可用余额不足（点菜合计 ¥${lockedTotalYen}，当前可用 ¥${ownerWallet.available}）。`,
+          `主人钱包可用余额不足（点菜合计 ${formatKongbi(lockedTotalYen)}，当前可用 ${formatKongbi(ownerWallet.available)}）。`,
           'insufficient_funds',
           { required_yen: lockedTotalYen, available_yen: ownerWallet.available },
         );
@@ -1546,7 +1550,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
       if (ownerWallet.available < minDishPrice) {
         throw new CityError(
           'PRECONDITION_FAILED',
-          `主人钱包可用余额不足（本店最便宜一道菜 ¥${minDishPrice}，当前可用 ¥${ownerWallet.available}）。`,
+          `主人钱包可用余额不足（本店最便宜一道菜 ${formatKongbi(minDishPrice)}，当前可用 ${formatKongbi(ownerWallet.available)}）。`,
           'insufficient_funds',
           { required_yen: minDishPrice, available_yen: ownerWallet.available },
         );
@@ -1687,7 +1691,7 @@ export function createOwnerReservation(c: CityService, body: Record<string, unkn
   });
 }
 
-/** GET /city/bridge/v1/owner/reservations/:id：查询单条订位详情（含 v11 降级期间归档的 ¥0 已结算记录）。 */
+/** GET /city/bridge/v1/owner/reservations/:id：查询单条订位详情（含 v11 降级期间归档的 0 空币已结算记录）。 */
 export function getOwnerReservation(c: CityService, reservationId: string): OwnerReservationDetail {
   assertOwnerDatesEnabled(c);
   const row = reservationById(c, reservationId) ?? findZeroSettledV12ArchivedById(c, reservationId);
@@ -2040,7 +2044,7 @@ export function addOwnerReservationOrder(
     // 单笔上限先于钱包余额校验，便于调用方精准区分超限（over_limit）与余额不足（insufficient_funds）
     if (nextTotalYen > c.params.ownerDateMaxTotalYen) {
       throw cityBadRequest(
-        `累计点菜合计 ¥${nextTotalYen} 超过单笔上限 ¥${c.params.ownerDateMaxTotalYen}，请减少本次菜品或份数。`,
+        `累计点菜合计 ${formatKongbi(nextTotalYen)} 超过单笔上限 ${formatKongbi(c.params.ownerDateMaxTotalYen)}，请减少本次菜品或份数。`,
         'over_limit',
         {
           current_total_yen: currentTotalYen,
@@ -2056,7 +2060,7 @@ export function addOwnerReservationOrder(
     if (ownerWallet.available < addedYen) {
       throw new CityError(
         'PRECONDITION_FAILED',
-        `主人钱包可用余额不足（本轮加点 ¥${addedYen}，累计点菜 ¥${nextTotalYen}，当前可用 ¥${ownerWallet.available}）。`,
+        `主人钱包可用余额不足（本轮加点 ${formatKongbi(addedYen)}，累计点菜 ${formatKongbi(nextTotalYen)}，当前可用 ${formatKongbi(ownerWallet.available)}）。`,
         'insufficient_funds',
         {
           current_total_yen: currentTotalYen,
@@ -2318,7 +2322,7 @@ export function processOwnerDateCheck(c: CityService, reservationId: string, now
   }
 }
 
-/** 约会结账（提前 finish 或 end_at 到点结算）：course/menu 按发起时锁定 total_yen 扣款，at_table 按 reservation_orders 实点合计扣款（零点菜 ¥0 结算，不扣钱但照记流水）。 */
+/** 约会结账（提前 finish 或 end_at 到点结算）：course/menu 按发起时锁定 total_yen 扣款，at_table 按 reservation_orders 实点合计扣款（零点菜 0 空币结算，不扣钱但照记流水）。 */
 export function settleReservation(c: CityService, row: ReservationRow, at: number): void {
   if (row.status !== 'kept') return;
   const mode: OwnerReservationMode =
@@ -3064,7 +3068,7 @@ export function ownerDatesReconcileSummary(c: CityService): OwnerDatesReconcileS
  * 核对主人邀约所有账目与业务表的一致性：
  *  1. sys:owner_topup 余额 = -Σ(owner_topup)，且每笔补额借 sys:owner_topup、贷有效主人钱包；
  *  2. 每条 settled 订位有且仅有精确金额（course_price_yen * 2 / 实点合计）的 owner_date_settle 分录，非 settled 无结账分录，无孤儿分录；
- *     v11 降级库中无损归档的 ¥0 已结算 at_table 记录与 owner_date_settle_zero_v12 零元凭证亦须一一对应；
+ *     v11 降级库中无损归档的 0 空币已结算 at_table 记录与 owner_date_settle_zero_v12 零额凭证亦须一一对应；
  *  3. 每条 owner_gift_orders 有精确金额（price_yen）的 owner_gift 分录，无孤儿分录。
  */
 export function checkOwnerDatesReconcile(
@@ -3304,7 +3308,7 @@ export function checkOwnerDatesReconcile(
     }
   }
 
-  // 2b. 核对 v12→v11 降级无损归档的 ¥0 已结算 at_table 邀约、零元账本凭证与请求占位（重升 v12 后不应再残留）
+  // 2b. 核对 v12→v11 降级无损归档的 0 空币已结算 at_table 邀约、零额账本凭证与请求占位（重升 v12 后不应再残留）
   const zeroArchive = readZeroSettledV12Archive(c);
   const expectedZeroCauses = new Set<string>();
   const expectedZeroRequestIds = new Set<string>();

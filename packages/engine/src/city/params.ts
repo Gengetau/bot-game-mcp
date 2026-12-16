@@ -3,13 +3,14 @@
  */
 import { z } from 'zod';
 import { ENTRY_PLACES } from './catalog.js';
+import { formatKongbi } from './currency.js';
 
 const DEFAULT_ENTRY_PLACE = ENTRY_PLACES[0] ?? 'kumominato:station';
 
 export const cityParamsSchema = z.object({
   /** 世界时区。营业时间、「每天一次」的去重、天气事件都按它算 */
   timezone: z.string().default('Asia/Tokyo'),
-  /** 外部 bot 首次进城发的虚拟日元（主人 2026-11-17 定，Q2） */
+  /** 外部 bot 首次进城发的空币（主人 2026-11-17 定，Q2） */
   firstEntryGrantYen: z.number().int().min(0).default(200_000),
   /** 外部 bot 进城的入口地点（由目录 livable 片区入城站动态派生） */
   entryPlace: z
@@ -87,7 +88,7 @@ export const cityParamsSchema = z.object({
   ownerDatesMenuEnabled: z.boolean().default(false),
   /** 主人邀约到店点菜子开关（供测试/参数覆盖；生产配置以 city.ownerDates.atTable.enabled 为准，须同时开启 ownerDatesEnabled，与 menu 互不依赖，默认关） */
   ownerDatesAtTableEnabled: z.boolean().default(false),
-  /** 主人邀约单笔点菜合计上限（日元，默认 ¥200,000） */
+  /** 主人邀约单笔点菜合计上限（空币，默认 200,000 空币） */
   ownerDateMaxTotalYen: z.number().int().min(1).default(200_000),
   /** 地点能力注册表开关（供测试/参数覆盖；生产配置以 city.capabilityRegistry.enabled 为准，默认关） */
   capabilityRegistryEnabled: z.boolean().default(false),
@@ -126,17 +127,17 @@ export const cityParamsSchema = z.object({
   transferLock24hEnabled: z.boolean().default(true),
   /** 新外来居民跨居民转出高价物品/现金的冷却时长（毫秒），默认 24 小时（V2-PLAN §4.5 ①） */
   newResidentLockMs: z.number().int().min(60_000).default(24 * 3600_000),
-  /** 新居民 24 小时锁生效的物品原价下限（日元，含），默认 ¥1,000；低于此原价的小物品照常可送 */
+  /** 新居民 24 小时锁生效的物品原价下限（空币，含），默认 1,000 空币；低于此原价的小物品照常可送 */
   newResidentLockMinItemYen: z.number().int().min(1).default(1_000),
-  /** 外来居民每日（JST）对其他居民转出折算上限（日元），默认 ¥20,000（V2-PLAN §4.5 ②） */
+  /** 外来居民每日（晴空都时间 UTC+9）对其他居民转出折算上限（空币），默认 20,000 空币（V2-PLAN §4.5 ②） */
   externalTransferOutDailyYen: z.number().int().min(1).default(20_000),
-  /** 每位居民每日（JST）从其他外来居民累计接收折算上限（日元），默认 ¥30,000（V2-PLAN §4.5 ②） */
+  /** 每位居民每日（晴空都时间 UTC+9）从其他外来居民累计接收折算上限（空币），默认 30,000 空币（V2-PLAN §4.5 ②） */
   externalTransferInDailyYen: z.number().int().min(1).default(30_000),
   /** 同主人账号名下 bot 之间跨居民流转日上限开关（供测试/参数覆盖；生产配置以 city.transferGuard.sameAccount 为准，默认关） */
   transferGuardSameAccountEnabled: z.boolean().default(false),
-  /** 同一主人账号（owner_account_bots）名下 bot 之间每日（JST）流转折算总额上限（日元），默认 ¥5,000（LC-S4） */
+  /** 同一主人账号（owner_account_bots）名下 bot 之间每日（晴空都时间 UTC+9）流转折算总额上限（空币），默认 5,000 空币（LC-S4） */
   sameAccountTransferDailyYen: z.number().int().min(0).default(5_000),
-  /** 搬家手续费（日元），进入 sys:housing */
+  /** 搬家手续费（空币），进入 sys:housing */
   housingMoveFeeYen: z.number().int().min(0).default(3000),
   /** 搬家冷却时长（毫秒），默认 7 天 */
   housingMoveCooldownMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
@@ -271,15 +272,14 @@ export function resolveCityParams(raw: Record<string, unknown> = {}): CityParams
 
 /** 对外说明与检查共用当前参数，转出冷却、邀请码日限额与同账号限额分别呈现。 */
 export function transferRulesText(p: CityParams): string {
-  const yen = (n: number) => `¥${n.toLocaleString('en-US')}`;
   const lock = p.transferLock24hEnabled
-    ? `新居民流转保护：进城未满 ${Math.round(p.newResidentLockMs / 3_600_000)} 小时，外来居民不能转出现金或原价 ≥ ${yen(p.newResidentLockMinItemYen)} 的物品。`
+    ? `新居民流转保护：进城未满 ${Math.round(p.newResidentLockMs / 3_600_000)} 小时，外来居民不能转出现金或原价 ≥ ${formatKongbi(p.newResidentLockMinItemYen)} 的物品。`
     : '';
   const daily = (p.invitesEnabled || p.ownerAccountsEnabled)
-    ? `每天（JST）外来居民对人转出折算合计 ≤ ${yen(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${yen(p.externalTransferInDailyYen)}。`
+    ? `每天（晴空都时间 UTC+9）外来居民对人转出折算合计 ≤ ${formatKongbi(p.externalTransferOutDailyYen)}，从外来居民接收合计 ≤ ${formatKongbi(p.externalTransferInDailyYen)}。`
     : '';
   const sameAccount = p.transferGuardSameAccountEnabled
-    ? `同一主人账号名下 bot 之间每天（JST）流转折算合计 ≤ ${yen(p.sameAccountTransferDailyYen)}。`
+    ? `同一主人账号名下 bot 之间每天（晴空都时间 UTC+9）流转折算合计 ≤ ${formatKongbi(p.sameAccountTransferDailyYen)}。`
     : '';
   return lock + daily + sameAccount;
 }

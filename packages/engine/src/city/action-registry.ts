@@ -41,6 +41,7 @@ import {
   type HostSalonInput,
   type JoinLeaveSalonInput,
 } from './ugc.js';
+import { formatKongbi } from './currency.js';
 import { npcIssue, npcPresenceAt, parseNpcInput, talkNpc, type NpcInput } from './npcs.js';
 import { unpackBundle, unpackCandidates, unpackIssue, wardrobeAvailable, wearCandidates, wearIssue, wearOutfit } from './wardrobe.js';
 import { residentActionRestriction } from './moderation.js';
@@ -1427,13 +1428,13 @@ const buyDef: ActionDef<BuyInput> = {
         return [
           blocker(
             'return_fare_reserved',
-            `买了就回不了家：这要 ¥${total}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            `买了就回不了家：这要 ${formatKongbi(total)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
             { data: { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen } },
           ),
         ];
       }
       return [
-        blocker('insufficient_funds', `钱不够：这要 ¥${total}，你能花的只有 ¥${can.yen}。`, {
+        blocker('insufficient_funds', `钱不够：这要 ${formatKongbi(total)}，你能花的只有 ${formatKongbi(can.yen)}。`, {
           data: { price_yen: total, spendable_yen: can.yen },
         }),
       ];
@@ -2256,7 +2257,7 @@ const takeBookDef: ActionDef<TakeBookInput> = {
           return [
             blocker(
               'return_fare_reserved',
-              `买了就回不了家：这要 ¥${price}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+              `买了就回不了家：这要 ${formatKongbi(price)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
               {
                 data: {
                   price_yen: price,
@@ -2268,7 +2269,7 @@ const takeBookDef: ActionDef<TakeBookInput> = {
           ];
         }
         return [
-          blocker('insufficient_funds', `钱不够：这要 ¥${price}，你能花的只有 ¥${can.yen}。`, {
+          blocker('insufficient_funds', `钱不够：这要 ${formatKongbi(price)}，你能花的只有 ${formatKongbi(can.yen)}。`, {
             data: { price_yen: price, spendable_yen: can.yen },
           }),
         ];
@@ -2711,7 +2712,7 @@ const leaveTreatDef: ActionDef<LeaveTreatInput> = {
   audience: 'both',
   enabled: (c) => c.treatsEffective,
   doc: docFor('leave_treat', {
-    summary: '在喫茶「灯」预付一杯店内饮品作为待用饮品（单杯 ≤ ¥980）。',
+    summary: '在喫茶「灯」预付一杯店内饮品作为待用饮品（单杯 ≤ 980 空币）。',
     example: { type: 'leave_treat', sku: 'coffee' },
   }),
   input: { parse: (raw) => ({ sku: raw.sku, note: raw.note, signed: raw.signed }) },
@@ -2990,7 +2991,7 @@ function preflightLegacyBridgeDo(c: ReadCtx, who: CityResident, input?: Partial<
         return [
           blocker(
             'return_fare_reserved',
-            `花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            `花了就回不了家：这要 ${formatKongbi(costYen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
             {
               data: {
                 price_yen: costYen,
@@ -3002,7 +3003,7 @@ function preflightLegacyBridgeDo(c: ReadCtx, who: CityResident, input?: Partial<
         ];
       }
       return [
-        blocker('insufficient_funds', `钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, {
+        blocker('insufficient_funds', `钱不够：这要 ${formatKongbi(costYen)}，你能花的只有 ${formatKongbi(can.yen)}。`, {
           data: { price_yen: costYen, spendable_yen: can.yen },
         }),
       ];
@@ -3577,7 +3578,7 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
     const bidYen = input.rawYen;
     if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {
       return [
-        blocker('invalid_bid', `出价必须是不少于起拍价 ¥${auction.reserve_yen} 的正整数日元。`, { code: 'BAD_REQUEST' }),
+        blocker('invalid_bid', `出价必须是不少于起拍价 ${formatKongbi(auction.reserve_yen)} 的正整数空币。`, { code: 'BAD_REQUEST' }),
       ];
     }
     if (getActiveVenueBid(c.city, auction.auction_id, who.resident_id)) {
@@ -3593,13 +3594,13 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
         return [
           blocker(
             'return_fare_reserved',
-            `出价后就回不了家：出价 ¥${bidYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+            `出价后就回不了家：出价 ${formatKongbi(bidYen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
             { data: { bid_yen: bidYen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen } },
           ),
         ];
       }
       return [
-        blocker('insufficient_funds', `钱不够：出价 ¥${bidYen}，你能花的只有 ¥${can.yen}。`, {
+        blocker('insufficient_funds', `钱不够：出价 ${formatKongbi(bidYen)}，你能花的只有 ${formatKongbi(can.yen)}。`, {
           data: { bid_yen: bidYen, spendable_yen: can.yen },
         }),
       ];
@@ -3689,13 +3690,13 @@ const moveInDef: ActionDef<HomeSelectInput> = {
   },
 };
 
-// 26. move_home（V2.2 搬家：须站在目标住宅区公开街口当面办，¥3,000 进 sys:housing，7 天一次，储物箱与陈设跟走）
+// 26. move_home（V2.2 搬家：须站在目标住宅区公开街口当面办，3,000 空币进 sys:housing，7 天一次，储物箱与陈设跟走）
 const moveHomeDef: ActionDef<HomeSelectInput> = {
   type: 'move_home',
   audience: 'external',
   enabled: (c) => c.housingEffective,
   doc: docFor('move_home', {
-    summary: '在目标住宅区公开街口当面办理搬家（¥3,000，7 天冷却，储物箱与陈设跟走）。',
+    summary: '在目标住宅区公开街口当面办理搬家（3,000 空币，7 天冷却，储物箱与陈设跟走）。',
     example: { type: 'move_home', home: 'kumominato:home:shiomidai-401' },
   }),
   input: {
@@ -4040,7 +4041,7 @@ const microChooseDef: ActionDef<{ event_id: unknown; choice: unknown }> = {
   audience: 'both',
   enabled: (c) => c.microEffective,
   doc: docFor('micro_choose', {
-    summary: '对本人待选彩蛋选择 keep（收下纪念小物）或 remember（获得正向小状态），超时按 keep 结算，无日元奖励。',
+    summary: '对本人待选彩蛋选择 keep（收下纪念小物）或 remember（获得正向小状态），超时按 keep 结算，无空币奖励。',
     example: { type: 'micro_choose', event_id: 'micro_…', choice: 'keep' },
   }),
   input: {
@@ -4091,7 +4092,7 @@ const hostSalonDef: ActionDef<HostSalonInput> = {
   audience: 'both',
   enabled: (c) => c.ugcEffective,
   doc: docFor('host_salon', {
-    summary: '在公开地点发起一场公开沙龙（固定 5 类主题，标题 ≤60 字，1h–7d 内开始，30–120 分钟，2–12 人，可选押金 ≤¥1,000）。',
+    summary: '在公开地点发起一场公开沙龙（固定 5 类主题，标题 ≤60 字，1h–7d 内开始，30–120 分钟，2–12 人，可选押金 ≤ 1,000 空币）。',
     example: {
       type: 'host_salon',
       category: 'reading',
@@ -5113,7 +5114,7 @@ function formatCandidateBlockerSay(
   } else if (type === 'buy' && typeof cand.sku === 'string') {
     const good = findGoodAtPlace(herePlace.id, cand.sku, c.catalogTime(at), false);
     if (good && !b.say.includes(good.name)) {
-      return `买${good.name}（¥${good.priceYen}）：${b.say}`;
+      return `买${good.name}（${formatKongbi(good.priceYen)}）：${b.say}`;
     }
   } else if (type === 'do' && typeof cand.activity === 'string') {
     const v23 = c.activitiesEffective ? resolveActivityDef(cand.activity) : undefined;

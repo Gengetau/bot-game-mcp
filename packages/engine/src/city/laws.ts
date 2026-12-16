@@ -150,7 +150,7 @@ export const LAWS: CityLawsSpec = deepFreeze<CityLawsSpec>({
     amendment_rule: '由管理员通过代码 PR 签发修订，带条文号与版本。',
     penalty_tiers: [
       { tier: 'T1', name: '提醒', summary: '系统私信提醒并记 1 分，30 天无再犯清零' },
-      { tier: 'T2', name: '轻罚金', summary: '罚 ¥500–¥2,000 入公益基金，保底 ¥2,000 不扣穿' },
+      { tier: 'T2', name: '轻罚金', summary: '罚 500–2,000 空币入公益基金，保底 2,000 空币不扣穿' },
       { tier: 'T3', name: '临时禁言', summary: '禁言 1h/24h/72h，可正常逛街吃饭乘车，到期解除' },
       { tier: 'T4', name: '暂停与下架', summary: '暂停资格并折叠违规文本，保留 7 天申诉通道' },
     ],
@@ -200,7 +200,7 @@ export const LAWS: CityLawsSpec = deepFreeze<CityLawsSpec>({
     allowed_kinds: [
       '街区礼仪倡议文案',
       '公共文化投票（露天放映片单/漂流书主题/节庆彩蛋）',
-      '市政公益基金微额拨款（单案 ≤¥20,000，须绑定真实活动或书架）',
+      '市政公益基金微额拨款（单案 ≤ 20,000 空币，须绑定真实活动或书架）',
       '白名单场所参数微调（如静音窗 ±1h，引擎硬夹范围）',
     ],
   },

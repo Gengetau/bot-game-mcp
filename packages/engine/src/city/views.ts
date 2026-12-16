@@ -39,6 +39,7 @@ import {
 import { appointmentsSelfView } from './appointments.js';
 import { calendarUpcomingForSelf, calendarWeekView } from './calendar.js';
 import { pendingTradeOffersFor } from './trade.js';
+import { formatKongbi } from './currency.js';
 import {
   ALL_SOURCES,
   AREAS,
@@ -312,7 +313,7 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
   return {
     here: placeName,
     granted_yen: grantedYen,
-    summary: `已到${placeName}（${placeId}），启动资金 ¥${grantedYen.toLocaleString('en-US')}（只发一次）。`,
+    summary: `已到${placeName}（${placeId}），启动资金 ${formatKongbi(grantedYen)}（只发一次）。`,
     ...(c.housingEffective ? { housing: welcomeHousingSummary(c) } : {}),
     first_steps: [
       { do: `去${nearbyName}`, example: { type: 'travel', to: nearbyId } },
@@ -486,6 +487,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
     name: c.worldName,
     at_ms: now,
     local_time: c.clock(now),
+    local_time_at: c.isoTime(now),
     timezone: displayTimezone,
     city_catalog_version: CITY_CATALOG_VERSION,
     city_text_version: CITY_TEXT_VERSION,
@@ -599,7 +601,11 @@ export function publicCityView(c: CityService): Record<string, unknown> {
        WHERE r.in_city = 1 AND r.trip_id IS NOT NULL AND p.provider <> ?`,
       OWNER_PROVIDER,
     ),
-    events_today: eventsToday(c, now),
+    events_today: eventsToday(c, now).map((e) => ({
+      ...e,
+      starts_at: c.isoTime(e.starts_at_ms),
+      ends_at: c.isoTime(e.ends_at_ms),
+    })),
     ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now) } : {}),
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
       ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
@@ -1673,6 +1679,7 @@ export function selfView(
       world_id: c.worldId,
       at_ms: now,
       local_time: c.clock(now),
+      local_time_at: c.isoTime(now),
       me: { ...meCard, origin: r.origin, in_city: inCity },
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
@@ -1875,6 +1882,9 @@ export function selfView(
     } else if (hasHereEconomyCard(out) && exitCap > 2) {
       // 经济卡片地点仍吃紧时再收紧多余出口至 2 条，优先保住主卡片、地点描写与现场感
       exitCap = 2;
+    } else if (useCapRegistry && !compactNote) {
+      // 新增 local_time_at 约 43 字节；预算吃紧时先压缩固定免责说明（保留完整语义），避免挤掉地点描写与专注态 focus_label
+      compactNote = true;
     } else if (useCapRegistry && !compactPlace) {
       compactPlace = true;
     } else if (useCapRegistry && eventCap === undefined) {
@@ -1883,8 +1893,6 @@ export function selfView(
       compactPeople = true;
     } else if (useCapRegistry && !compactMeBio) {
       compactMeBio = true;
-    } else if (useCapRegistry && !compactNote) {
-      compactNote = true;
     } else if (rawInbox && !dropInbox && inboxLatestCap > 0) {
       // 保留顶层 inbox.unread 提示未读条数（全文可走 world_query what=inbox），避免 latest 挤占现场留痕与 V2.1 options
       inboxLatestCap = 0;

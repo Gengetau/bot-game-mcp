@@ -1,6 +1,6 @@
 /**
  * 喫茶「灯」待用饮品（LC-T1）：
- *  - 在 ryokogai:kissa-tomoshibi 预付一杯店内饮品（单杯 ≤ ¥980），钱从本人随身钱包进托管户 sys:treats；
+ *  - 在 ryokogai:kissa-tomoshibi 预付一杯店内饮品（单杯 ≤ 980 空币），钱从本人随身钱包进托管户 sys:treats；
  *  - 另一位客人到店领走时，从 sys:treats 结给 sys:shops 并发放一杯饮品，默认匿名不暴露留杯人；
  *  - 无人领取满 7 天（按 c.now()）经 MUST_COMPLETE_JOBS 持久作业原路退回留杯人，重启只补退款且幂等；
  *  - 所有状态与账本写入在同一城市事务内完成，0 LLM、0 发钞，守住全账本零和与 sys:treats 对账不变量。
@@ -9,6 +9,7 @@ import type { Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
 import { findGoodAtPlace, goodsForPlace, itemName, itemType, place, type Good } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityPrecondition } from './errors.js';
 import { SHOPS, TREATS, accountBalance, addPlain, ledger, purseOf, wallet } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
@@ -87,7 +88,7 @@ function treatIssueToError(i: TreatIssue): CityError {
   return new CityError(i.code, i.say, i.reason, Object.keys(data).length > 0 ? data : undefined);
 }
 
-/** 喫茶「灯」当前可作为待用饮品预付的店内饮品清单（限定 kind === 'drink' 且单杯 ≤ ¥980）。 */
+/** 喫茶「灯」当前可作为待用饮品预付的店内饮品清单（限定 kind === 'drink' 且单杯 ≤ 980 空币）。 */
 export function treatDrinksAtKissa(c: CityService, at: number = c.now()): Good[] {
   const p = place(KISSA_TOMOSHIBI);
   if (!p) return [];
@@ -203,8 +204,8 @@ export function checkLeaveTreat(
     const money = spendable(c, who);
     if (money.yen < cheapest) {
       return money.returnReserveYen > 0 && wallet(c, who.resident_id).available >= cheapest
-        ? issue('return_fare_reserved', `留一杯至少要 ¥${cheapest}，需要留出 ¥${money.returnReserveYen} 的回程车费。`)
-        : issue('insufficient_funds', `钱不够：留一杯至少要 ¥${cheapest}，你能花的只有 ¥${money.yen}。`);
+        ? issue('return_fare_reserved', `留一杯至少要 ${formatKongbi(cheapest)}，需要留出 ${formatKongbi(money.returnReserveYen)} 的回程车费。`)
+        : issue('insufficient_funds', `钱不够：留一杯至少要 ${formatKongbi(cheapest)}，你能花的只有 ${formatKongbi(money.yen)}。`);
     }
     return null;
   }
@@ -221,7 +222,7 @@ export function checkLeaveTreat(
     return issue('treat_drink_only', `待用饮品只能选店里的饮品（如 ${drinks.map((d) => `${d.name} ${d.sku}`).join('、')}）。`);
   }
   if (good.priceYen > MAX_TREAT_PRICE_YEN) {
-    return issue('treat_price_exceeded', `待用饮品单杯不能超过 ¥${MAX_TREAT_PRICE_YEN}。`);
+    return issue('treat_price_exceeded', `待用饮品单杯不能超过 ${formatKongbi(MAX_TREAT_PRICE_YEN)}。`);
   }
 
   const signedRes = parseSigned(raw.signed);
@@ -234,11 +235,11 @@ export function checkLeaveTreat(
     if (money.returnReserveYen > 0 && wallet(c, who.resident_id).available >= good.priceYen) {
       return issue(
         'return_fare_reserved',
-        `留这杯就回不了家：需要 ¥${good.priceYen}，你得留 ¥${money.returnReserveYen} 的回程车费。`,
+        `留这杯就回不了家：需要 ${formatKongbi(good.priceYen)}，你得留 ${formatKongbi(money.returnReserveYen)} 的回程车费。`,
         { data: { price_yen: good.priceYen, return_reserve_yen: money.returnReserveYen, spendable_yen: money.yen } },
       );
     }
-    return issue('insufficient_funds', `钱不够：这杯需要 ¥${good.priceYen}，你能花的只有 ¥${money.yen}。`, {
+    return issue('insufficient_funds', `钱不够：这杯需要 ${formatKongbi(good.priceYen)}，你能花的只有 ${formatKongbi(money.yen)}。`, {
       data: { price_yen: good.priceYen, spendable_yen: money.yen },
     });
   }
@@ -275,7 +276,7 @@ function selectClaimableTreat(c: CityService, who: CityResident, at: number, vis
           : `今日待用饮品已达领取上限（每日限 ${TREAT_DAILY_LIMIT_REGULAR} 杯，今日已领 ${claimedToday} 杯）。`,
         {
           until_ms: dayEndMs,
-          fix: `明天 00:00 JST（还需等待 ${waitText}）重置领取额度。`,
+          fix: `明天 00:00 晴空都时间（UTC+9，还需等待 ${waitText}）重置领取额度。`,
           data: { claimed_today: claimedToday, daily_limit: dailyLimit, is_new_resident: isNewbie },
         },
       ),
@@ -555,7 +556,7 @@ function refundExpiredTreat(c: CityService, treatId: string, now: number): boole
       sku: row.item_sku,
       name: resolved.name,
       price_yen: priceYen,
-      say: `你在喫茶「灯」留下的${resolved.name}满 7 天无人领取，已原路退回 ¥${priceYen}。`,
+      say: `你在喫茶「灯」留下的${resolved.name}满 7 天无人领取，已原路退回 ${formatKongbi(priceYen)}。`,
     },
     refundedAt,
   );

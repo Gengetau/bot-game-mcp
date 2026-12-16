@@ -39,7 +39,7 @@ export interface RecipeDef {
   ingredients: readonly RecipeIngredientSpec[];
   /** 制作完成产出 */
   output: RecipeOutputSpec;
-  /** 单件成品参考原价（日元；用于跨居民流转折算与寄售价带计算） */
+  /** 单件成品参考原价（空币；用于跨居民流转折算与寄售价带计算） */
   unitRefPriceYen: number;
   /** 简短说明（用于 world_query 与视图摘要） */
   blurb: string;
@@ -344,7 +344,7 @@ export function validateRecipesCatalog(
       problems.push(`制作配方 ${r.id} 的时长不对：${String(r.minutes)}`);
     }
     if (!Number.isInteger(r.unitRefPriceYen) || r.unitRefPriceYen <= 0) {
-      problems.push(`制作配方 ${r.id} 的参考原价必须是正整数日元`);
+      problems.push(`制作配方 ${r.id} 的参考原价必须是正整数空币`);
     }
     if (r.ingredients.length === 0) {
       problems.push(`制作配方 ${r.id} 的材料清单不能为空`);

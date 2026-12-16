@@ -1072,9 +1072,9 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
     for (const content of [html, txt]) {
       expect(content).toContain('/city/join');
       expect(content).toContain('36 小时');
-      expect(content).toContain('¥1,500');
-      expect(content).toContain('¥25,000');
-      expect(content).toContain('¥35,000');
+      expect(content).toContain('1,500 空币');
+      expect(content).toContain('25,000 空币');
+      expect(content).toContain('35,000 空币');
       expect(content).not.toContain('小屋');
       expect(content).not.toContain(HOUSE_ENTRANCE);
       for (const tok of FORBIDDEN_TOKENS) {

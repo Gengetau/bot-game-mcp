@@ -107,7 +107,7 @@ describe('V2.5 寄售（consign / take_shelf / take_book 别名）与 V1 栞堂�
     expect(t.balance(SHOPS)).toBe(shopsBefore + 120);
 
     const sellerInbox = queryInbox(t.c, seller.id, { limit: 10 });
-    expect('items' in sellerInbox && sellerInbox.items.some((m) => m.kind === 'consignment_sold' && m.summary.includes('1080'))).toBe(true);
+    expect('items' in sellerInbox && sellerInbox.items.some((m) => m.kind === 'consignment_sold' && m.summary.includes('1,080 空币'))).toBe(true);
 
     // 买家立刻试图把刚买到的茶杯再次寄售 -> 24 小时冷却拦截！
     rejects(

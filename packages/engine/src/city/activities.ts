@@ -35,6 +35,7 @@ import {
   place,
   type Place,
 } from './catalog.js';
+import { formatKongbi, formatSignedKongbi } from './currency.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
@@ -712,14 +713,14 @@ export function preflightPersistentDo(
         return {
           code: 'PRECONDITION_FAILED',
           reason: 'return_fare_reserved',
-          say: `花了就回不了家：做「${def.name}」要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+          say: `花了就回不了家：做「${def.name}」要 ${formatKongbi(costYen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
           data: { price_yen: costYen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen },
         };
       }
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'insufficient_funds',
-        say: `钱不够：做「${def.name}」要 ¥${costYen}，你能花的只有 ¥${can.yen}。`,
+        say: `钱不够：做「${def.name}」要 ${formatKongbi(costYen)}，你能花的只有 ${formatKongbi(can.yen)}。`,
         data: { price_yen: costYen, spendable_yen: can.yen },
       };
     }
@@ -1143,7 +1144,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   if (who.origin !== 'house') {
     const yieldHint =
       yields.length > 0 ? `（获得 ${yields.map((y) => `${y.name}×${y.qty}`).join('、')}）` : '';
-    const wageHint = earnedYen > 0 ? `（+¥${earnedYen}）` : '';
+    const wageHint = earnedYen > 0 ? `（${formatSignedKongbi(earnedYen)}）` : '';
     const summary = isJob
       ? `在${p.name}打完「${defName}」${wageHint}：${text}`
       : `在${p.name}完成了「${defName}」${yieldHint}：${text}`;
@@ -1154,7 +1155,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
       summary,
       refKind: 'activity',
       refId: row.activity_id,
-      bodyText: earnedYen > 0 ? `${text}（报酬 +¥${earnedYen}）` : text,
+      bodyText: earnedYen > 0 ? `${text}（报酬 ${formatSignedKongbi(earnedYen)}）` : text,
       untrusted: false,
       createdAt: evalAt,
     });

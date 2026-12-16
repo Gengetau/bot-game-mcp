@@ -97,6 +97,7 @@ export * from './catalog.js';
 export * from './client-ip.js';
 export * from './consignment.js';
 export * from './craft.js';
+export * from './currency.js';
 export * from './currency-panel.js';
 export { CITY_SCHEMA, CITY_SCHEMA_VERSION } from './db.js';
 export * from './errors.js';

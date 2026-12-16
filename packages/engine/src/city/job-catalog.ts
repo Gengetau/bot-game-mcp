@@ -4,7 +4,7 @@
  * 与 catalog.ts / activity-catalog.ts 一致：不读数据库、不取当前时间、不自带随机源。
  * 数值与岗位配置对齐 docs/city/V2-PLAN.md §4.4，并包含 Wave 1 第 4 块花房与爵士黑胶行两个岗位：
  *  - 岗位通过地点的 { kind: 'workplace', jobs: [...] } 能力声明；
- *  - 时长 15–30 分钟、单班报酬 ¥340–¥750（折合时薪约 ¥1,350–¥1,500），受每班名额、营业时间、天气与全局小时/日上限约束；
+ *  - 时长 15–30 分钟、单班报酬 340–750 空币（折合时薪约 1,350–1,500 空币），受每班名额、营业时间、天气与全局小时/日上限约束；
  *  - 完成后由系统账户 sys:jobs 按原因键 work:<activity_id> 结算发薪。
  */
 import type { Rng } from '../core/rng.js';
@@ -28,7 +28,7 @@ export interface JobDef {
   placeId: string;
   /** 单班时长（分钟） */
   minutes: number;
-  /** 单班报酬（正整数日元，按原值从 sys:jobs 发放） */
+  /** 单班报酬（正整数空币，按原值从 sys:jobs 发放） */
   wageYen: number;
   /** 岗位招工时段（世界时区 HH:MM，左闭右开）；null 表示随地点全天开放 */
   hours: JobHoursWindow | null;
@@ -45,7 +45,7 @@ export interface JobDef {
 }
 
 export const JOBS_CATALOG: readonly JobDef[] = [
-  // ── 1. 日和坂站前便利店：货架补货与伞架整理（20 分钟，¥450，24h，每班 2 人） ──
+  // ── 1. 日和坂站前便利店：货架补货与伞架整理（20 分钟，450 空币，24h，每班 2 人） ──
   {
     id: 'hiyorizaka:conbini-stock',
     name: '便利店补货与伞架整理',
@@ -75,7 +75,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '同班有人搭把手递货箱，两个人一前一后把冷柜和伞架收拾得格外顺手。' },
   },
 
-  // ── 2. 浮光川河岸：步道巡检与花坛照料（15 分钟，¥340，07:00-18:00，晴/多云，每班 3 人） ──
+  // ── 2. 浮光川河岸：步道巡检与花坛照料（15 分钟，340 空币，07:00-18:00，晴/多云，每班 3 人） ──
   {
     id: 'hiyorizaka:riverbank-care',
     name: '河岸步道巡检与花坛照料',
@@ -106,7 +106,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '同班的伙伴分头负责上下游花坛，收工前在桥边核对完巡检表，轻松不少。' },
   },
 
-  // ── 3. 书店「栞堂」：新刊文库本上架与荐书卡整理（25 分钟，¥580，10:00-20:30，每班 2 人） ──
+  // ── 3. 书店「栞堂」：新刊文库本上架与荐书卡整理（25 分钟，580 空币，10:00-20:30，每班 2 人） ──
   {
     id: 'ryokogai:shiorido-shelve',
     name: '新刊上架与荐书卡整理',
@@ -136,7 +136,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '有人在一旁报书号、你顺手插架，两个人配合着很快把新刊展台理得井井有条。' },
   },
 
-  // ── 4. 喫茶「灯」：虹吸壶擦拭与吧台备杯协助（20 分钟，¥480，11:00-19:00，每班 2 人） ──
+  // ── 4. 喫茶「灯」：虹吸壶擦拭与吧台备杯协助（20 分钟，480 空币，11:00-19:00，每班 2 人） ──
   {
     id: 'ryokogai:kissa-prep',
     name: '吧台备杯与虹吸壶擦拭',
@@ -166,7 +166,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '吧台里多了一双手递杯擦碟，你们俩默契地避开彼此的动线，备班比平时快了半拍。' },
   },
 
-  // ── 5. 云港站：站厅换乘问询与路线指引协助（30 分钟，¥750，08:00-21:00，每班 3 人） ──
+  // ── 5. 云港站：站厅换乘问询与路线指引协助（30 分钟，750 空币，08:00-21:00，每班 3 人） ──
   {
     id: 'kumominato:station-guide',
     name: '站厅换乘指引协助',
@@ -196,7 +196,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '站厅两侧都有同伴一起照应人流，忙起来互相打个照面，半小时过得一点不累。' },
   },
 
-  // ── 6. Wave 1 花房与爵士黑胶行：花房打理与鲜花换水（20 分钟，¥480，10:00-20:30，每班 2 人） ──
+  // ── 6. Wave 1 花房与爵士黑胶行：花房打理与鲜花换水（20 分钟，480 空币，10:00-20:30，每班 2 人） ──
   {
     id: 'flower-jazz:florist-care',
     name: '花房打理与鲜花换水',
@@ -226,7 +226,7 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     together: { text: '同班有人一起提水桶、剪花枝，花房里伴着低低的爵士鼓点说说笑笑，很快就收了尾。' },
   },
 
-  // ── 7. Wave 1 花房与爵士黑胶行：黑胶唱片整架与试听区维护（25 分钟，¥600，10:00-20:30，每班 2 人） ──
+  // ── 7. Wave 1 花房与爵士黑胶行：黑胶唱片整架与试听区维护（25 分钟，600 空币，10:00-20:30，每班 2 人） ──
   {
     id: 'flower-jazz:vinyl-shelf',
     name: '黑胶整架与试听区维护',
@@ -308,7 +308,7 @@ export function validateJobsCatalog(places: readonly Place[]): string[] {
       problems.push(`打工岗位 ${job.id} 时长须为 10–60 分钟整数`);
     }
     if (!Number.isInteger(job.wageYen) || job.wageYen <= 0) {
-      problems.push(`打工岗位 ${job.id} 报酬须为正整数日元`);
+      problems.push(`打工岗位 ${job.id} 报酬须为正整数空币`);
     }
     if (!Number.isInteger(job.maxSlots) || job.maxSlots < 1 || job.maxSlots > 20) {
       problems.push(`打工岗位 ${job.id} 每班名额须为 1–20 整数`);
