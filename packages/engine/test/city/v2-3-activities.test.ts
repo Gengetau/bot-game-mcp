@@ -124,11 +124,12 @@ describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
     expect(resolveCityParams({}).activitiesEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.activities.enabled).toBe(false);
 
-    // 仅开 activities 不开 capabilityRegistry → 不生效
+    // 仅开 activities 不开 capabilityRegistry → 不生效（显式关闭 jobs 避免受 env BOTGAME_CITY_JOBS=1 干扰 stop_activity）
     const tOnlyAct = makeCity({
       capabilityRegistry: { enabled: false },
       activities: { enabled: true },
       housing: { enabled: false },
+      jobs: { enabled: false },
     });
     expect(tOnlyAct.c.activitiesEnabled).toBe(true);
     expect(tOnlyAct.c.capabilityRegistryEnabled).toBe(false);
@@ -155,6 +156,7 @@ describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
       capabilityRegistry: { enabled: true },
       activities: { enabled: false },
       housing: { enabled: false },
+      jobs: { enabled: false },
     });
     const b = tOff.bot('观察者', { entry: 'ryokogai:station' });
     b.go(KISSA);
@@ -185,8 +187,8 @@ describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
 describe('晴空都 V2.3：首批 12 条活动目录、条件文案、c.rng 与小产出', () => {
   it('目录自检通过、挂齐 §4.3 全部 12 条活动与 42 间私有住处且零旧词', () => {
     expect(validateCatalog()).toEqual([]);
-    // V2.3 首批 12 条 + Wave 1 云港飞艇栈桥 3 条
-    expect(ACTIVITIES).toHaveLength(15);
+    // V2.3 首批 12 条 + Wave 1 云港飞艇栈桥 3 条 + Wave 1 花房与爵士黑胶行 1 条
+    expect(ACTIVITIES).toHaveLength(16);
     expect(ACTIVITY_YIELD_ITEM_TYPES).toEqual(['river_stone', 'pressed_flower', 'sea_glass', 'bookmark_leaf']);
 
     const expectedPlaces: Record<string, string[]> = {

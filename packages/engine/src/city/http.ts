@@ -161,6 +161,7 @@ import {
   type OwnerKeyVerifier,
 } from './owner-page.js';
 import { resolveAllowedPublicSceneFile } from './owner-scenes.js';
+import { currencyPanelRecentDays } from './currency-panel.js';
 import { latestReconcile } from './reconcile.js';
 import {
   ENTRY_PLACES,
@@ -2459,6 +2460,41 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     return jsonObj(req);
   };
 
+  // V2.5 货币面板（近 N 天「发行与回收」聚合，不用开关、仅管理员密钥可访问，绝不进公开页面）
+  api.get(
+    '/admin/currency',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const rawDays = req.query.days;
+      const parsed = rawDays === undefined || rawDays === '' ? 7 : Number(rawDays);
+      const days = Number.isFinite(parsed) && parsed >= 1 ? Math.min(30, Math.floor(parsed)) : 7;
+      return {
+        world_id: c.worldId,
+        at_ms: c.now(),
+        ...currencyPanelRecentDays(c, days),
+      };
+    }),
+  );
+  api.get(
+    '/admin/reconcile',
+    apiSync((req) => {
+      requireAdminKey(req);
+      const rawLimit = req.query.limit;
+      const parsedLimit = rawLimit === undefined || rawLimit === '' ? 10 : Number(rawLimit);
+      const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(50, Math.floor(parsedLimit)) : 10;
+      return {
+        world_id: c.worldId,
+        at_ms: c.now(),
+        reports: latestReconcile(c, limit),
+        currency_panel: currencyPanelRecentDays(c, 7),
+        takeout: takeoutReconcileSummary(c),
+        owner_dates: ownerDatesReconcileSummary(c),
+        wallet_migration: walletMigrationReconcileSummary(c),
+        house_allowance: houseAllowanceReconcileSummary(c),
+      };
+    }),
+  );
+
   if (c.chronicleEffective) {
     api.get('/chronicle', apiSync((req) => chronicleView(c, req.query.kind, req.query.date)));
     // 接同一内容下架 URL；具体类型路由放在通用 :kind 路由之前。
@@ -2876,6 +2912,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/reconcile',
     sync(() => ({
       reports: latestReconcile(c, 10),
+      currency_panel: currencyPanelRecentDays(c, 7),
       takeout: takeoutReconcileSummary(c),
       owner_dates: ownerDatesReconcileSummary(c),
       wallet_migration: walletMigrationReconcileSummary(c),

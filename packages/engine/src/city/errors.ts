@@ -321,6 +321,24 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '不认识这个活动编号，请查看当前地点 here.activities 或 options 里的示例。', example: { type: 'do', activity: 'kissa:watch-street' } };
     case 'bad_duration':
       return { fix: '活动时长参数不合法，固定时长活动可省略 minutes，区间活动请在允许分钟范围内填整数。' };
+    case 'unknown_job':
+      return { fix: '不认识这个打工岗位编号，请用 world_query(what="jobs") 或查看当前地点 here.jobs 里的岗位列表。', example: { type: 'work', job: 'hiyorizaka:conbini-stock' } };
+    case 'job_not_available':
+      return { fix: '当前地点没有这个打工岗位，请用 world_query(what="jobs") 查找支持打工的地点并前往。', example: { type: 'travel', to: 'hiyorizaka:ekimae-conbini' } };
+    case 'job_closed_hours':
+      return { fix: '该岗位目前不在招工时段，请等开班时刻（until_ms）再来，或用 world_query(what="jobs") 看看现在开着的其他岗位。' };
+    case 'job_closed_rain':
+      return { fix: '下雨天这个户外岗位暂停招工，请等雨停（until_ms）再来，或去室内地点打工。' };
+    case 'job_condition_not_met':
+      return { fix: '当前不满足该岗位的上岗条件，请稍后再来或换一个岗位。' };
+    case 'job_slots_full':
+      return { fix: '这个岗位本班名额已满，请等有人交班（until_ms）后再试，或换一个有空位的岗位。' };
+    case 'job_hourly_limit':
+      return { fix: '每小时最多打 2 班工，请等到 until_ms 之后再接下一班。' };
+    case 'job_daily_limit':
+      return { fix: '每天（04:00 切日）最多打 3 班工，今天额度已用完，明天 04:00（until_ms）之后再来吧。' };
+    case 'house_errand_work_forbidden':
+      return { fix: '家用差事外出期间不能接打工班次，请先完成采购或回家后再外出打工。', example: { type: 'go_home' } };
     case 'bad_target_kind':
       return {
         fix: 'target_kind 只能是 chat_message、place_trace、door_note、doorplate、flyleaf、book_title、bio 或 ledger_entry。',

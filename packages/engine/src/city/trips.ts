@@ -12,6 +12,7 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { noteMicroEvent } from './micro-events.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
+  EAST_FLOWER_JAZZ,
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
@@ -705,9 +706,12 @@ function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, re
   }
 }
 
-/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 云港飞艇栈桥关闸后）。 */
+/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 云港飞艇栈桥或花房与爵士黑胶行关闸后）。 */
 function isDisabledDestination(c: CityService, p: Place | undefined): boolean {
-  return Boolean(p?.wave1SkyportPier && !c.wave1SkyportPierEffective);
+  return Boolean(
+    (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+      (p?.wave1EastFlowerJazz && !c.jobsEffective),
+  );
 }
 
 /** 目的地因开关关闭无法进入时的约定回退车站（优先取该地点所属片区车站，兜底默认入口站）。 */
@@ -719,42 +723,46 @@ export function installTrips(c: CityService): void {
   // 关闸重启疏散：对仍在线且停留在已关停支路地点的居民（含访问中室友），在恢复追赶到期作业前迁回约定回退车站；
   // 离线居民（in_city = 0）不动，继续由 residents.ts::enterCity 在重新进城时回退。
   c.hooks.recover.push((now) => {
-    if (c.wave1SkyportPierEffective) return;
-    const disabledPlace = place(SKYPORT_PIER);
-    if (!disabledPlace) return;
-    const stranded = c.db.all<CityResident & Row>(
-      'SELECT * FROM residents WHERE in_city = 1 AND trip_id IS NULL AND place_id = ? ORDER BY resident_id',
-      SKYPORT_PIER,
-    );
-    if (stranded.length === 0) return;
-    const fallback = disabledFallbackStation(c, disabledPlace);
-    for (const r of stranded) {
-      // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
-      for (const fn of c.hooks.departPlace) fn(r.resident_id, SKYPORT_PIER, 'place_disabled', now);
-      c.db.run(
-        'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
-        fallback,
-        r.resident_id,
+    const disabledIds: string[] = [];
+    if (!c.wave1SkyportPierEffective) disabledIds.push(SKYPORT_PIER);
+    if (!c.jobsEffective) disabledIds.push(EAST_FLOWER_JAZZ);
+    for (const disabledId of disabledIds) {
+      const disabledPlace = place(disabledId);
+      if (!disabledPlace) continue;
+      const stranded = c.db.all<CityResident & Row>(
+        'SELECT * FROM residents WHERE in_city = 1 AND trip_id IS NULL AND place_id = ? ORDER BY resident_id',
+        disabledId,
       );
-      const moved = c.mustResident(r.resident_id);
-      for (const fn of c.hooks.arrivePlace) fn(moved.resident_id, fallback, now);
-      announceArrival(c, moved, fallback, now);
-      c.emitTo(
-        [moved.resident_id],
-        'you_arrived',
-        { place: fallback, diverted_from: SKYPORT_PIER, reason: 'place_disabled' },
-        now,
-      );
-      if (moved.origin === 'house') {
-        const visit = openVisitOf(c, moved.resident_id);
-        if (visit && visit.state === 'active') {
-          progress(c, visit, 'arrived_place', now, {
-            place: fallback,
-            diverted_from: SKYPORT_PIER,
-            reason: 'place_disabled',
-          });
-          wake(c, visit, 'diverted', now, { place: fallback, reason: 'place_disabled' });
-          afterMove(c, visit, fallback);
+      if (stranded.length === 0) continue;
+      const fallback = disabledFallbackStation(c, disabledPlace);
+      for (const r of stranded) {
+        // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
+        for (const fn of c.hooks.departPlace) fn(r.resident_id, disabledId, 'place_disabled', now);
+        c.db.run(
+          'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
+          fallback,
+          r.resident_id,
+        );
+        const moved = c.mustResident(r.resident_id);
+        for (const fn of c.hooks.arrivePlace) fn(moved.resident_id, fallback, now);
+        announceArrival(c, moved, fallback, now);
+        c.emitTo(
+          [moved.resident_id],
+          'you_arrived',
+          { place: fallback, diverted_from: disabledId, reason: 'place_disabled' },
+          now,
+        );
+        if (moved.origin === 'house') {
+          const visit = openVisitOf(c, moved.resident_id);
+          if (visit && visit.state === 'active') {
+            progress(c, visit, 'arrived_place', now, {
+              place: fallback,
+              diverted_from: disabledId,
+              reason: 'place_disabled',
+            });
+            wake(c, visit, 'diverted', now, { place: fallback, reason: 'place_disabled' });
+            afterMove(c, visit, fallback);
+          }
         }
       }
     }

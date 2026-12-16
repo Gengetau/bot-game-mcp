@@ -128,7 +128,6 @@ const ALL_PRECONDITION_REASONS = [
 ] as const;
 
 const RESERVED_V2_CAPABILITIES: readonly CapabilityKind[] = [
-  'workplace',
   'workbench',
   'commission_board',
   'consignment',
@@ -436,8 +435,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 60 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all60 = [
+  it('ACTION_REGISTRY 精确注册全部 61 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all61 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'appeal_case',
@@ -450,6 +449,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'write_letter',
       'set_social',
       'stop_activity',
+      'work',
       'move_in',
       'move_home',
       'place_item',
@@ -467,11 +467,12 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'leave_treat', 'claim_treat', 'region_join',
       'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(60);
-    expect(ACTION_REGISTRY.size).toBe(60);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all60].sort());
+    expect(ACTION_DEFS).toHaveLength(61);
+    expect(ACTION_REGISTRY.size).toBe(61);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all61].sort());
+    expect(getActionDef('work')!.needs).toBe('workplace');
 
-    for (const type of all60) {
+    for (const type of all61) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);

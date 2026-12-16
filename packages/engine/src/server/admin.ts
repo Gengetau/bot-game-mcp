@@ -25,6 +25,7 @@ import {
 import type { Runtime } from './runtime.js';
 
 import { moderateResident, moderateContent } from '../city/moderation.js';
+import { currencyPanelRecentDays } from '../city/currency-panel.js';
 
 const ADMIN_DIR = new URL('../../admin/', import.meta.url);
 const FILES: Record<string, string> = {
@@ -171,6 +172,23 @@ export async function startAdminServer(rt: Runtime, log: (msg: string) => void):
     try {
       if (!auth.revokeKey(ADMIN, String(req.params.id))) throw new GameError('NOT_FOUND', `没有发给 ${req.params.id} 的密钥。`);
       res.json(overview());
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  // V2.5 货币面板（近 N 天「发行与回收」聚合，仅内网管理页只读查看，不含个人明细）
+  app.get('/api/city/currency', (req, res) => {
+    if (!rt.city) return void res.status(404).json({ error: 'not_found' });
+    try {
+      const rawDays = req.query.days;
+      const parsed = rawDays === undefined || rawDays === '' ? 7 : Number(rawDays);
+      const days = Number.isFinite(parsed) && parsed >= 1 ? Math.min(30, Math.floor(parsed)) : 7;
+      res.json({
+        world_id: rt.city.worldId,
+        at_ms: rt.city.now(),
+        ...currencyPanelRecentDays(rt.city, days),
+      });
     } catch (e) {
       fail(res, e);
     }

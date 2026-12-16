@@ -28,6 +28,14 @@ import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
 import { performViaRegistry } from './action-registry.js';
+import {
+  ACTIVITIES_ALLOWED_WHILE_BUSY,
+  activityOrJobName,
+  executeStopActivity,
+  preflightStopActivity,
+  runningActivity,
+} from './activities.js';
+import { executeWork, preflightWork } from './jobs.js';
 import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, findGoodAtPlace, isCarryHome, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
@@ -875,6 +883,19 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
   }
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
+  // 旧 switch 分支下开启 city.jobs.enabled 时，同样遵守进行中班次的忙碌守卫
+  if (c.jobsEffective && typeof a.type === 'string' && !ACTIVITIES_ALLOWED_WHILE_BUSY.has(a.type)) {
+    const active = runningActivity(c, r.resident_id);
+    if (active) {
+      const actName = activityOrJobName(active.def_id);
+      throw new CityError(
+        'PRECONDITION_FAILED',
+        `你正在「${actName}」（预计 ${c.clock(active.ends_at)} 结束），现在只能说话、吃喝、看书、看物品，或出发离开/结束活动。`,
+        'busy',
+        { activity_id: active.activity_id, def_id: active.def_id, ends_at_ms: active.ends_at, until_ms: active.ends_at },
+      );
+    }
+  }
   switch (a.type) {
     case 'travel':
       return doTravel(c, r, a, at, visit);
@@ -1022,6 +1043,29 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       };
       return { ...executeSetSocial(c, r, input, at) };
     }
+    case 'work': {
+      if (!c.jobsEffective) throw unknownAction(c, visit !== null);
+      const job = str(a.job).trim();
+      const issue = preflightWork(c, r, visit, at, { job });
+      if (issue) {
+        throw new CityError(issue.code, issue.say, issue.reason, {
+          ...(issue.data ?? {}),
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        });
+      }
+      return executeWork(c, r, visit, at, { job });
+    }
+    case 'stop_activity': {
+      if (!c.activitiesEffective && !c.jobsEffective) throw unknownAction(c, visit !== null);
+      const issue = preflightStopActivity(c, r);
+      if (issue) {
+        throw new CityError(issue.code, issue.say, issue.reason, {
+          ...(issue.data ?? {}),
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        });
+      }
+      return executeStopActivity(c, r, at);
+    }
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
       if (!visit) throw unknownAction(c, false);
@@ -1075,6 +1119,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     return true;
   });
   if (house) allowed.push('do');
+  if (c.jobsEffective) allowed.push('work', 'stop_activity');
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
 };
 

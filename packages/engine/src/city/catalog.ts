@@ -1,5 +1,6 @@
 import { HOME_ACTIVITY_IDS, validateActivitiesCatalog } from './activity-catalog.js';
 import { APPAREL_SHOP_PLACES, apparelWindowForPlace, shopApparelBySku } from './apparel-catalog.js';
+import { validateJobsCatalog } from './job-catalog.js';
 import { validatePlaceAtmospheres } from './place-atmosphere.js';
 import {
   MOUNTED_CONTENT_PACKS,
@@ -27,7 +28,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.7';
+export const CITY_CATALOG_VERSION = 'toto-p3.8';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -44,6 +45,8 @@ export const HOUSE_DOOR = 'hiyorizaka:seikokan-door';
 export const HOUSE_STATION = 'hiyorizaka:station';
 /** Wave 1 第一块扩展地点：云港飞艇栈桥（合并南侧音乐翼，受独立开关 city.wave1.skyportPier.enabled 控制，默认关）。 */
 export const SKYPORT_PIER = 'kumominato:skyport-pier';
+/** Wave 1 第四块扩展地点：棱光街东侧花房与爵士黑胶行（随 V2.5 打工开关 city.jobs.enabled 启用，默认关）。 */
+export const EAST_FLOWER_JAZZ = 'ryokogai:east-flower-jazz';
 
 export type { CityContentPack, DistrictSpec, OpennessLevel, PackPrototypeSpec, StationStampSpec, TransportKind, WardSpec };
 export { MOUNTED_CONTENT_PACKS };
@@ -392,6 +395,11 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'pressed_flower', name: '押花', kind: 'thing' },
   { type: 'sea_glass', name: '海玻璃', kind: 'thing' },
   { type: 'bookmark_leaf', name: '干叶书签', kind: 'thing' },
+  // ── v2.5 / Wave 1 花房与爵士黑胶行小摆件（M2 §2.7 价带 ¥580–¥1,480，可随身带回或摆家里陈设位） ──
+  { type: 'mini_bouquet', name: '小束鲜切花', kind: 'thing', carry_home: true },
+  { type: 'mini_potted_plant', name: '窗台小盆栽', kind: 'thing', carry_home: true },
+  { type: 'jazz_vinyl_ep', name: '爵士七寸黑胶', kind: 'thing', carry_home: true },
+  { type: 'vinyl_coaster_set', name: '黑胶纹杯垫', kind: 'thing', carry_home: true },
   // ── LC-E1：个人微事件纪念小物（无价、可赠与、可存箱或陈设，禁寄售/回收/拍卖/悬赏） ──
   { type: 'memento:city-ticket', name: '晴空纪念票根', kind: 'thing' },
   { type: 'memento:station-stub', name: '站台旧车票', kind: 'thing' },
@@ -663,6 +671,10 @@ export interface Place {
   houseDoor?: boolean;
   /** 若为 Wave 1 云港飞艇栈桥试点地点，受独立开关 city.wave1.skyportPier.enabled 控制（默认关） */
   wave1SkyportPier?: boolean;
+  /** 若为 Wave 1 花房与爵士黑胶行扩展地点，随 V2.5 打工开关 city.jobs.enabled 启用（默认关） */
+  wave1EastFlowerJazz?: boolean;
+  /** 建筑/立面主入口朝向（EXPANSION-ROADMAP 决定 ④-c：东侧花房与爵士黑胶行固定朝向 +X） */
+  entryFacing?: '+X' | '-X' | '+Z' | '-Z';
   /**
    * 若为支路扩展地点，声明仅双向挂接的父节点列表（防同区扇出膨胀突破 exits <= 24 红线）。
    * 双向挂接同时约束 here.exits / travel 候选出口与 planRoute 路径拼接：进出支路必须经由挂接父节点，禁止普通同站步行兜底绕过。
@@ -747,7 +759,10 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 3,
     rain: 'none',
     goods: CONBINI_GOODS,
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'workplace', jobs: ['hiyorizaka:conbini-stock'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '二十四小时开着，提供透明雨伞与夜间歇脚简餐。下雨天门口的伞架会空得很快。',
     source: 'fictional',
@@ -769,6 +784,7 @@ const BASE_PLACES: readonly Place[] = [
     capabilities: [
       { kind: 'trace_spot', label: '河堤木牌' },
       { kind: 'activities', ids: ['fukogawa:watch-river', 'fukogawa:stroll'] },
+      { kind: 'workplace', jobs: ['hiyorizaka:riverbank-care'] },
     ],
     actions: BASE_ACTIONS,
     blurb: '河堤上的步道，天晴的傍晚能看到很远的桥。下雨时堤上很滑，不开放。',
@@ -1227,6 +1243,7 @@ const BASE_PLACES: readonly Place[] = [
       { kind: 'shop' },
       { kind: 'trace_spot', label: '吧台留言簿' },
       { kind: 'activities', ids: ['kissa:read', 'kissa:watch-street'] },
+      { kind: 'workplace', jobs: ['ryokogai:kissa-prep'] },
     ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '一楼只有吧台和四张小桌，墙上挂着一盏老煤油灯。',
@@ -1256,6 +1273,7 @@ const BASE_PLACES: readonly Place[] = [
       { kind: 'trace_spot', label: '荐书黑板' },
       { kind: 'activities', ids: ['shiorido:browse'] },
       { kind: 'postbox' },
+      { kind: 'workplace', jobs: ['ryokogai:shiorido-shelve'] },
     ],
     actions: [...BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '两层的小书店，楼梯转角摆着店员手写的推荐卡，一角还设着古书二手架。',
@@ -1431,7 +1449,10 @@ const BASE_PLACES: readonly Place[] = [
     walkMinutes: 0,
     rain: 'none',
     goods: [],
-    capabilities: STATION_CAPABILITIES,
+    capabilities: [
+      ...STATION_CAPABILITIES,
+      { kind: 'workplace', jobs: ['kumominato:station-guide'] },
+    ],
     actions: STATION_ACTIONS,
     blurb: '南口的检票口外，立着 24 小时自动售货机、投币储物柜与漂流书角。',
     source: 'prototype-network',
@@ -1665,6 +1686,37 @@ const BASE_PLACES: readonly Place[] = [
     ],
     actions: BASE_ACTIONS,
     blurb: '架在云港高处的飞艇栈桥，系留塔与候船廊连着看海的观景台，南侧廊下傍晚常有街头乐手演奏。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: EAST_FLOWER_JAZZ,
+    area: 'ryokogai',
+    neighborhood: 'ryokogai:east',
+    name: '花房与爵士黑胶行',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '10:00', close: '21:00' },
+    capacity: 24,
+    station: 'st:ryokogai',
+    walkMinutes: 6,
+    rain: 'none',
+    goods: [
+      { sku: 'mini_bouquet', type: 'mini_bouquet', name: '小束鲜切花', priceYen: 680 },
+      { sku: 'mini_potted_plant', type: 'mini_potted_plant', name: '窗台小盆栽', priceYen: 980 },
+      { sku: 'jazz_vinyl_ep', type: 'jazz_vinyl_ep', name: '爵士七寸黑胶', priceYen: 1480 },
+      { sku: 'vinyl_coaster_set', type: 'vinyl_coaster_set', name: '黑胶纹杯垫', priceYen: 580 },
+    ],
+    wave1EastFlowerJazz: true,
+    entryFacing: '+X',
+    attachedTo: ['ryokogai:suzuran-closet', 'ryokogai:ekimae-conbini'],
+    capabilities: [
+      { kind: 'workplace', jobs: ['flower-jazz:florist-care', 'flower-jazz:vinyl-shelf'] },
+      { kind: 'shop' },
+      { kind: 'activities', ids: ['flower-jazz:listen-vinyl'] },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '棱光街东侧拱廊里的玻璃花房兼黑胶唱片行，门口朝向东侧拱廊，花架与木质唱片箱挨在一起，飘着淡花香与低缓的爵士乐。',
     source: 'fictional',
     fictional: true,
   },
@@ -2094,6 +2146,9 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   // ── Wave 1 云港飞艇栈桥支路步行连接（仅双向接云港站与云港南口露台步道） ──
   { a: SKYPORT_PIER, b: 'kumominato:station', minutes: 4 },
   { a: SKYPORT_PIER, b: 'kumominato:southern-terrace', minutes: 3 },
+  // ── Wave 1 花房与爵士黑胶行支路步行连接（仅双向接铃兰衣橱与站前便利店，避免主干扇出膨胀） ──
+  { a: EAST_FLOWER_JAZZ, b: 'ryokogai:suzuran-closet', minutes: 2 },
+  { a: EAST_FLOWER_JAZZ, b: 'ryokogai:ekimae-conbini', minutes: 3 },
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -2179,12 +2234,14 @@ export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpe
 export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
 export const isHouseDoor = (p: Place | undefined): boolean => Boolean(p?.houseDoor);
 export const isWave1SkyportPier = (p: Place | undefined): boolean => Boolean(p?.wave1SkyportPier);
+export const isWave1EastFlowerJazz = (p: Place | undefined): boolean => Boolean(p?.wave1EastFlowerJazz);
 
 /** 公开地点与能力枚举的开关过滤选项（未传对应项时默认关闭，确保关开关时现状逐字节不变）。 */
 export interface PublicPlaceFilterOpts {
   includeHousing?: boolean;
   includeHouseDoor?: boolean;
   includeSkyportPier?: boolean;
+  includeEastFlowerJazz?: boolean;
 }
 
 /** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口、栖光馆门前与 Wave 1 试点地点，保证关开关时现状逐字节不变。 */
@@ -2194,6 +2251,7 @@ export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | u
   if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
   if (p.houseDoor && opts?.includeHouseDoor !== true) return undefined;
   if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) return undefined;
+  if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) return undefined;
   return p;
 };
 export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
@@ -2202,7 +2260,8 @@ export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
       !p.hidden &&
       (opts?.includeHousing === true || !p.residentialDistrict) &&
       (opts?.includeHouseDoor === true || !p.houseDoor) &&
-      (opts?.includeSkyportPier === true || !p.wave1SkyportPier),
+      (opts?.includeSkyportPier === true || !p.wave1SkyportPier) &&
+      (opts?.includeEastFlowerJazz === true || !p.wave1EastFlowerJazz),
   );
 
 /**
@@ -2257,6 +2316,7 @@ export function placesWithCapability<K extends CapabilityKind>(
     if ((p.residentialDistrict || p.homeSpec) && opts?.includeHousing !== true) continue;
     if (p.houseDoor && opts?.includeHouseDoor !== true) continue;
     if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) continue;
+    if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) continue;
     const cap = findCapability(p, kind);
     if (cap) out.push({ place: p, capability: cap });
   }
@@ -2837,6 +2897,7 @@ export function validateCatalog(): string[] {
     }
   }
   problems.push(...validateActivitiesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
+  problems.push(...validateJobsCatalog(PLACES));
   problems.push(...validatePlaceAtmospheres(PLACES));
   for (const st of STATION_STAMPS) {
     const sp = PLACE_BY_ID.get(st.placeId);
@@ -2866,6 +2927,22 @@ export function validateCatalog(): string[] {
     placeHasAnyCapability(pier, ['stamp_desk', 'shop', 'vending', 'workplace', 'workbench', 'commission_board', 'consignment'])
   ) {
     problems.push('云港飞艇栈桥节点缺失或能力声明不合 Wave 1 规范');
+  }
+  const flowerJazz = PLACE_BY_ID.get(EAST_FLOWER_JAZZ);
+  if (
+    !flowerJazz ||
+    flowerJazz.hidden ||
+    !flowerJazz.wave1EastFlowerJazz ||
+    flowerJazz.entryFacing !== '+X' ||
+    !placeHasCapability(flowerJazz, 'workplace') ||
+    !placeHasCapability(flowerJazz, 'shop') ||
+    !placeHasCapability(flowerJazz, 'activities') ||
+    !flowerJazz.attachedTo ||
+    flowerJazz.attachedTo.length !== 2 ||
+    !flowerJazz.attachedTo.includes('ryokogai:suzuran-closet') ||
+    !flowerJazz.attachedTo.includes('ryokogai:ekimae-conbini')
+  ) {
+    problems.push('花房与爵士黑胶行节点缺失或能力/挂接/朝向不合 Wave 1 规范');
   }
   // 住宅区与私有住处目录自检：四片区、唯一门牌、楼层与上下楼耗时、街口寻路可达
   dup(RESIDENTIAL_DISTRICTS.map((d) => d.id), '住宅区');
