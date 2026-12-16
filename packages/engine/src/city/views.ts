@@ -679,6 +679,60 @@ export function chatHistory(c: CityService, residentId: string, before: number |
   };
 }
 
+/** 紧预算下将岗位卡压成紧凑形态（保留 id/name/minutes/wage_yen/available_now/blocked_reason）。 */
+function compactJobCard(j: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: j.id,
+    name: j.name,
+    minutes: j.minutes,
+    wage_yen: j.wage_yen,
+    available_now: j.available_now,
+  };
+  if (j.blocked_reason) out.blocked_reason = j.blocked_reason;
+  return out;
+}
+
+/** 紧预算下将配方卡压成紧凑形态（保留 id/name/minutes）。 */
+function compactRecipeCard(r: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: r.id,
+    name: r.name,
+    minutes: r.minutes,
+  };
+}
+
+/** 紧预算下将委托单压成紧凑形态（保留 order_code/title/item_type/qty/reward_yen，省略默认值与重复 item_name）。 */
+function compactCommissionCard(o: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    order_code: o.order_code,
+    title: o.title,
+    item_type: o.item_type,
+    qty: o.qty,
+    reward_yen: o.reward_yen,
+  };
+  if (o.featured === true) out.featured = true;
+  if (typeof o.delivered_today === 'number' && o.delivered_today > 0) out.delivered_today = o.delivered_today;
+  if (typeof o.max_per_resident === 'number' && o.max_per_resident !== 1) out.max_per_resident = o.max_per_resident;
+  return out;
+}
+
+/** 紧预算下将寄售条目压成紧凑形态（始终保留 untrusted: true 与交易必需字段）。 */
+function compactConsignmentCard(g: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    consignment_id: g.consignment_id,
+    item_id: g.item_id,
+    type: g.type,
+    name: g.name,
+    price_yen: g.price_yen,
+    seller_name: g.seller_name,
+  };
+  if (g.is_mine === true) out.is_mine = true;
+  if (typeof g.status === 'string' && g.status !== 'active') out.status = g.status;
+  if (typeof g.title === 'string' && g.title) out.title = g.title;
+  out.untrusted = true;
+  return out;
+}
+
 /** 现场视图：viewer 站在 placeId 看到的。小屋门口只有室友自己会站在那里，那里没有别人、没有店。 */
 export function sceneView(
   c: CityService,
@@ -700,9 +754,15 @@ export function sceneView(
     dropActions?: boolean;
     dropActivities?: boolean;
     dropJobs?: boolean;
+    compactJobs?: boolean;
     dropRecipes?: boolean;
+    compactRecipes?: boolean;
     dropCommissions?: boolean;
+    compactCommissions?: boolean;
+    commissionsCap?: number;
     dropConsignments?: boolean;
+    compactConsignments?: boolean;
+    consignmentsCap?: number;
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
@@ -838,7 +898,8 @@ export function sceneView(
           ...(c.craftEffective && !opts.dropRecipes
             ? (() => {
                 const recs = projectPlaceRecipesCompact(p);
-                return recs.length > 0 ? { recipes: recs } : {};
+                if (recs.length === 0) return {};
+                return { recipes: opts.compactRecipes ? recs.map((rec) => compactRecipeCard(rec)) : recs };
               })()
             : {}),
           ...homeExtras,
@@ -902,7 +963,7 @@ export function sceneView(
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? projectPlaceActivities(p)
       : [];
-  const placeJobs =
+  const rawPlaceJobs =
     c.jobsEffective &&
     !opts.dropJobs &&
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
@@ -910,21 +971,34 @@ export function sceneView(
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? projectPlaceJobs(c, p, at)
       : [];
-  const placeRecipes =
+  const placeJobs = opts.compactJobs
+    ? rawPlaceJobs.map((j) => compactJobCard(j as unknown as Record<string, unknown>))
+    : rawPlaceJobs;
+  const rawPlaceRecipes =
     c.craftEffective &&
     !opts.dropRecipes &&
     placeHasCapability(p, 'workbench') &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective)
       ? projectPlaceRecipesCompact(p)
       : [];
-  const placeCommissions =
+  const placeRecipes = opts.compactRecipes
+    ? rawPlaceRecipes.map((rec) => compactRecipeCard(rec))
+    : rawPlaceRecipes;
+  const allPlaceCommissions =
     c.craftEffective &&
     !opts.dropCommissions &&
     placeHasCapability(p, 'commission_board') &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? projectPlaceCommissions(c, p.id, viewer.resident_id, at)
       : [];
-  const placeConsignments =
+  const slicedCommissions =
+    opts.commissionsCap !== undefined
+      ? allPlaceCommissions.slice(0, Math.max(0, opts.commissionsCap))
+      : allPlaceCommissions;
+  const placeCommissions = opts.compactCommissions
+    ? slicedCommissions.map((o) => compactCommissionCard(o as unknown as Record<string, unknown>))
+    : slicedCommissions;
+  const allPlaceConsignments =
     c.consignmentEffective &&
     !opts.dropConsignments &&
     placeHasCapability(p, 'consignment') &&
@@ -932,6 +1006,13 @@ export function sceneView(
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? listConsignmentsAtPlace(c, p.id, viewer.resident_id, 6)
       : [];
+  const slicedConsignments =
+    opts.consignmentsCap !== undefined
+      ? allPlaceConsignments.slice(0, Math.max(0, opts.consignmentsCap))
+      : allPlaceConsignments;
+  const placeConsignments = opts.compactConsignments
+    ? slicedConsignments.map((g) => compactConsignmentCard(g as unknown as Record<string, unknown>))
+    : slicedConsignments;
   const allGoods = goodsForPlace(p, ct).map((g) => ({
     sku: g.sku,
     name: g.name,
@@ -1032,7 +1113,13 @@ export function sceneView(
     ...(placeJobs.length > 0 ? { jobs: placeJobs } : {}),
     ...(placeRecipes.length > 0 ? { recipes: placeRecipes } : {}),
     ...(placeCommissions.length > 0 ? { commissions: placeCommissions } : {}),
+    ...(placeCommissions.length > 0 && placeCommissions.length < allPlaceCommissions.length
+      ? { commissions_truncated: allPlaceCommissions.length - placeCommissions.length }
+      : {}),
     ...(placeConsignments.length > 0 ? { consignments: placeConsignments } : {}),
+    ...(placeConsignments.length > 0 && placeConsignments.length < allPlaceConsignments.length
+      ? { consignments_truncated: allPlaceConsignments.length - placeConsignments.length }
+      : {}),
     ...(books.length > 0 ? { books } : {}),
     ...(opts.dropActions ? {} : { actions }),
     ...(hubDoorplates
@@ -1478,9 +1565,15 @@ export function selfView(
   let dropHereActions = false;
   let dropHereActivities = false;
   let dropHereJobs = false;
+  let compactJobs = false;
   let dropHereRecipes = false;
+  let compactRecipes = false;
   let dropHereCommissions = false;
+  let compactCommissions = false;
+  let commissionsCap: number | undefined;
   let dropHereConsignments = false;
+  let compactConsignments = false;
+  let consignmentsCap: number | undefined;
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
   let dropHereNpcs = false;
@@ -1645,9 +1738,15 @@ export function selfView(
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
               ...(dropHereJobs ? { dropJobs: true } : {}),
+              ...(compactJobs ? { compactJobs: true } : {}),
               ...(dropHereRecipes ? { dropRecipes: true } : {}),
+              ...(compactRecipes ? { compactRecipes: true } : {}),
               ...(dropHereCommissions ? { dropCommissions: true } : {}),
+              ...(compactCommissions ? { compactCommissions: true } : {}),
+              ...(commissionsCap !== undefined ? { commissionsCap } : {}),
               ...(dropHereConsignments ? { dropConsignments: true } : {}),
+              ...(compactConsignments ? { compactConsignments: true } : {}),
+              ...(consignmentsCap !== undefined ? { consignmentsCap } : {}),
               dropChronicle: dropHereChronicle,
               dropRegion: !showRegion,
               dropNpcs: dropHereNpcs,
@@ -1683,6 +1782,18 @@ export function selfView(
     };
   };
 
+  const hereObj = (v: Record<string, unknown>): Record<string, unknown> | null =>
+    v.here && typeof v.here === 'object' ? (v.here as Record<string, unknown>) : null;
+  const hereArrLen = (v: Record<string, unknown>, key: string): number => {
+    const h = hereObj(v);
+    return h && Array.isArray(h[key]) ? (h[key] as unknown[]).length : 0;
+  };
+  const hasHereEconomyCard = (v: Record<string, unknown>): boolean =>
+    hereArrLen(v, 'jobs') > 0 ||
+    hereArrLen(v, 'recipes') > 0 ||
+    hereArrLen(v, 'commissions') > 0 ||
+    hereArrLen(v, 'consignments') > 0;
+
   let out = build();
   while (byteLen(out) > maxBytes) {
     if (!dropHereNpcs && out.here && typeof out.here === 'object' && 'npcs' in out.here) {
@@ -1709,42 +1820,50 @@ export function selfView(
     } else if (useCapRegistry && !compactWeather) {
       compactWeather = true;
     } else if (
-      (c.jobsEffective || c.craftEffective || c.consignmentEffective) &&
-      useCapRegistry &&
-      out.here &&
-      typeof out.here === 'object' &&
-      ('jobs' in out.here || 'recipes' in out.here || 'commissions' in out.here || 'consignments' in out.here) &&
-      exitCap > 6
-    ) {
-      // V2.5：带岗位/工坊/委托板/寄售架卡片的地点预算较紧，优先微收多余出口以保全地点描写、专注态与经济摘要
-      exitCap = 6;
-    } else if (c.jobsEffective && !dropHereJobs && herePlaceObj && out.here && typeof out.here === 'object' && 'jobs' in out.here) {
-      // V2.5：极端拥挤时先省去 here.jobs（options 与 world_query what=jobs 仍可查看），避免挤掉地点描写与专注态
-      dropHereJobs = true;
-    } else if (
-      (c.craftEffective || c.consignmentEffective || c.tradeEffective) &&
-      useCapRegistry &&
+      (hasHereEconomyCard(out) || ((c.craftEffective || c.consignmentEffective || c.tradeEffective) && useCapRegistry)) &&
       !dropHereActions &&
-      herePlaceObj
+      herePlaceObj &&
+      hereObj(out) &&
+      'actions' in hereObj(out)!
     ) {
-      // V2.5 经济开关开启时，先省去与顶层 can/options 冗余的 here.actions，保住配方/委托/寄售卡片与 blurb/focus_label
+      // 地点主卡片（jobs/commissions/recipes/consignments）优先保留：先省去与顶层 can/options 冗余的 here.actions
       dropHereActions = true;
     } else if (
-      (c.craftEffective || c.consignmentEffective || c.tradeEffective) &&
-      useCapRegistry &&
+      (hasHereEconomyCard(out) || ((c.craftEffective || c.consignmentEffective || c.tradeEffective) && useCapRegistry)) &&
       exitCap > 4
     ) {
-      // V2.5 经济开关开启时微收多余出口至 4 条，优先保住配方/委托/寄售卡片、地点描写、现场感与同场人物专注态
+      // 有经济卡片的地点先微收多余出口至 4 条（保留各片区枢纽车站），保住主卡片与 blurb/focus_label
       exitCap = Math.max(4, exitCap - 2);
-    } else if (c.craftEffective && !dropHereRecipes && herePlaceObj && !atPrivateHome && out.here && typeof out.here === 'object' && 'recipes' in out.here) {
-      // V2.5：公开工坊仍超 4KB 时先省去 here.recipes（完整清单可走 world_query what=recipes），避免挤掉 blurb/ambiance/focus_label
-      dropHereRecipes = true;
-    } else if (c.craftEffective && !dropHereCommissions && herePlaceObj && out.here && typeof out.here === 'object' && 'commissions' in out.here) {
-      dropHereCommissions = true;
-    } else if (c.consignmentEffective && !dropHereConsignments && herePlaceObj && out.here && typeof out.here === 'object' && 'consignments' in out.here) {
-      dropHereConsignments = true;
+    } else if (hereArrLen(out, 'commissions') > 0 && !compactCommissions) {
+      // 委托板全量 7 单约 1.6 KB，先压成紧凑形态（保留 order_code/title/item_type/qty/reward_yen/featured）再按需收条数
+      compactCommissions = true;
+    } else if (hereArrLen(out, 'consignments') > 0 && !compactConsignments) {
+      // 寄售架先压成紧凑形态（始终保留 untrusted 与交易必需字段）
+      compactConsignments = true;
     } else if (tradeOffersCap > 1) {
       tradeOffersCap = 1;
+    } else if (hasHereEconomyCard(out) && !compactNote) {
+      compactNote = true;
+    } else if (hasHereEconomyCard(out) && !compactMeBio && Boolean(r.bio)) {
+      compactMeBio = true;
+    } else if (hasHereEconomyCard(out) && exitCap > 3) {
+      // 收至 3 条出口仍覆盖三片区枢纽车站，同时为地点主卡片与 blurb/focus_label 腾出预算
+      exitCap = 3;
+    } else if (hereArrLen(out, 'jobs') > 0 && !compactJobs) {
+      compactJobs = true;
+    } else if (hereArrLen(out, 'recipes') > 0 && !compactRecipes) {
+      compactRecipes = true;
+    } else if (hereArrLen(out, 'consignments') > 2) {
+      consignmentsCap = Math.max(2, hereArrLen(out, 'consignments') - 2);
+    } else if (hereArrLen(out, 'commissions') > 3) {
+      // 今日加价主推单排在最前，先收紧至 3 条（保留全部主推单 + 1 条常规单），避免整块删空委托板
+      commissionsCap = Math.max(3, hereArrLen(out, 'commissions') - 2);
+    } else if (hasHereEconomyCard(out) && !atPrivateHome && c.activitiesEffective && !dropHereActivities && hereArrLen(out, 'activities') > 0) {
+      // 同时挂有经济主卡片与休闲活动列表的地点（如喫茶「灯」/栞堂），先省去与 options 重复的 here.activities 以保全 blurb/ambiance 与主卡片
+      dropHereActivities = true;
+    } else if (hasHereEconomyCard(out) && exitCap > 2) {
+      // 经济卡片地点仍吃紧时再收紧多余出口至 2 条，优先保住主卡片、地点描写与现场感
+      exitCap = 2;
     } else if (useCapRegistry && !compactPlace) {
       compactPlace = true;
     } else if (useCapRegistry && eventCap === undefined) {
@@ -1784,9 +1903,6 @@ export function selfView(
       dropHereAmbiance = true;
     } else if (c.activitiesEffective && !dropHereActivities && herePlaceObj) {
       dropHereActivities = true;
-    } else if (c.craftEffective && !dropHereRecipes && atPrivateHome && out.here && typeof out.here === 'object' && 'recipes' in out.here) {
-      // V2.5：私有住处优先省去 note 与 here.activities 以保留小厨房配方，仍超 4KB 时再省 recipes（在 blockedCap / homeDisplaysCap 之前）
-      dropHereRecipes = true;
     } else if (c.activitiesEffective && !dropHereFamiliarity && herePlaceObj && !herePlaceObj.hidden) {
       dropHereFamiliarity = true;
     } else if (c.financeCreditEffective && !dropHereBounties && herePlaceObj) {
@@ -1821,9 +1937,16 @@ export function selfView(
       homeDisplaysCap = Math.max(0, homeDisplaysCap - 2);
     } else if (atPrivateRoom && dateOrdersCap > 0) {
       dateOrdersCap = Math.max(0, dateOrdersCap - 4);
-    } else if (c.tradeEffective && useCapRegistry && exitCap > 2 && allOptions?.some((o) => o.type === 'offer')) {
-      // V2.5 当面交易开启时，options 新增 offer 约占 110 字节；先微收多余出口以保住全部 options[].example 不变量
+    } else if (
+      ((c.tradeEffective && useCapRegistry && allOptions?.some((o) => o.type === 'offer')) || hasHereEconomyCard(out)) &&
+      exitCap > 2
+    ) {
+      // V2.5 经济卡片或当面交易开启时，先微收多余出口至 2 条，保住主卡片与 options[].example 不变量
       exitCap = Math.max(2, exitCap - 2);
+    } else if (hereArrLen(out, 'consignments') > 1) {
+      consignmentsCap = 1;
+    } else if (hereArrLen(out, 'commissions') > 2) {
+      commissionsCap = 2;
     } else if (useCapRegistry && !dropOptionExamples && allOptions && allOptions.length > 0) {
       dropOptionExamples = true;
     } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {
@@ -1925,6 +2048,17 @@ export function selfView(
     } else if ((peopleCap ?? 2) > 0) {
       // 尽量保留至少 1~2 位同场居民可见，直到出口与商品都裁剪完才归零
       peopleCap = 0;
+    } else if (hereArrLen(out, 'commissions') > 1) {
+      // 地点主卡片在退出/人物/商品等次要字段都裁尽后再收至最后 1 条、最后才整块移除
+      commissionsCap = 1;
+    } else if (c.consignmentEffective && !dropHereConsignments && hereArrLen(out, 'consignments') > 0) {
+      dropHereConsignments = true;
+    } else if (c.craftEffective && !dropHereRecipes && hereArrLen(out, 'recipes') > 0) {
+      dropHereRecipes = true;
+    } else if (c.craftEffective && !dropHereCommissions && hereArrLen(out, 'commissions') > 0) {
+      dropHereCommissions = true;
+    } else if (c.jobsEffective && !dropHereJobs && hereArrLen(out, 'jobs') > 0) {
+      dropHereJobs = true;
     } else if (lockerCap > 0) {
       lockerCap = 0;
     } else if (itemCap > 0) {
@@ -2248,22 +2382,6 @@ export function enforceSelfViewBudget(
       delete here.activities;
       if (bytes(out) <= maxBytes) return out;
     }
-    if (Array.isArray(here.jobs) && here.jobs.length > 0) {
-      delete here.jobs;
-      if (bytes(out) <= maxBytes) return out;
-    }
-    if (Array.isArray(here.recipes) && here.recipes.length > 0) {
-      delete here.recipes;
-      if (bytes(out) <= maxBytes) return out;
-    }
-    if (Array.isArray(here.commissions) && here.commissions.length > 0) {
-      delete here.commissions;
-      if (bytes(out) <= maxBytes) return out;
-    }
-    if (Array.isArray(here.consignments) && here.consignments.length > 0) {
-      delete here.consignments;
-      if (bytes(out) <= maxBytes) return out;
-    }
     if ('familiarity' in here) {
       delete here.familiarity;
       if (bytes(out) <= maxBytes) return out;
@@ -2279,6 +2397,52 @@ export function enforceSelfViewBudget(
         }
         if (bytes(out) <= maxBytes) return out;
       }
+    }
+    // 地点主卡片（jobs/commissions/recipes/consignments）晚于 exits/weather/goods/activities/familiarity/people：
+    // 先压成紧凑形态并按需收紧委托单/寄售架条数至 1 条，仍超限时再整块移除
+    if (Array.isArray(here.commissions) && here.commissions.length > 0) {
+      here.commissions = (here.commissions as unknown[]).map((o) =>
+        o && typeof o === 'object' ? compactCommissionCard(o as Record<string, unknown>) : o,
+      );
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.consignments) && here.consignments.length > 0) {
+      here.consignments = (here.consignments as unknown[]).map((g) =>
+        g && typeof g === 'object' ? compactConsignmentCard(g as Record<string, unknown>) : g,
+      );
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.jobs) && here.jobs.length > 0) {
+      here.jobs = (here.jobs as unknown[]).map((j) =>
+        j && typeof j === 'object' ? compactJobCard(j as Record<string, unknown>) : j,
+      );
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.recipes) && here.recipes.length > 0) {
+      here.recipes = (here.recipes as unknown[]).map((rec) =>
+        rec && typeof rec === 'object' ? compactRecipeCard(rec as Record<string, unknown>) : rec,
+      );
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.consignments) && here.consignments.length > 1) {
+      const totalConsign =
+        (here.consignments as unknown[]).length +
+        (typeof here.consignments_truncated === 'number' ? here.consignments_truncated : 0);
+      while ((here.consignments as unknown[]).length > 1 && bytes(out) > maxBytes) {
+        (here.consignments as unknown[]).pop();
+        here.consignments_truncated = Math.max(0, totalConsign - (here.consignments as unknown[]).length);
+      }
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.commissions) && here.commissions.length > 1) {
+      const totalComms =
+        (here.commissions as unknown[]).length +
+        (typeof here.commissions_truncated === 'number' ? here.commissions_truncated : 0);
+      while ((here.commissions as unknown[]).length > 1 && bytes(out) > maxBytes) {
+        (here.commissions as unknown[]).pop();
+        here.commissions_truncated = Math.max(0, totalComms - (here.commissions as unknown[]).length);
+      }
+      if (bytes(out) <= maxBytes) return out;
     }
   }
 
@@ -2337,6 +2501,26 @@ export function enforceSelfViewBudget(
   }
   if ('inbox' in out && bytes(out) > maxBytes) {
     delete out.inbox;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (here) {
+    if (Array.isArray(here.consignments) && here.consignments.length > 0) {
+      delete here.consignments;
+      delete here.consignments_truncated;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.recipes) && here.recipes.length > 0) {
+      delete here.recipes;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.commissions) && here.commissions.length > 0) {
+      delete here.commissions;
+      delete here.commissions_truncated;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.jobs) && here.jobs.length > 0) {
+      delete here.jobs;
+    }
   }
   return out;
 }
