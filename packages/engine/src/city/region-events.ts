@@ -148,14 +148,38 @@ function view(e: EventRow) {
   return { event_id: e.event_id, slug: e.slug, area: e.area, place_id: e.place_id, status: e.status, title: safeText(t.title), untrusted: true as const,
     body: safeText(e.degraded_once ? t.body + ' 天气变化，流程改为简版。' : t.body), starts_at_ms: e.starts_at, ends_at_ms: e.ends_at };
 }
-export function regionHere(c: CityService, placeId: string, at: number, origin: CityResident['origin']) {
+export interface RegionJoinIssue {
+  code: 'BAD_REQUEST' | 'PRECONDITION_FAILED';
+  reason: string;
+  say: string;
+}
+
+export function hasJoinedRegionEvent(c: CityService, eventId: string, residentId: string): boolean {
+  return Boolean(c.db.get('SELECT 1 FROM event_contributions WHERE event_id=? AND resident_id=?', eventId, residentId));
+}
+
+export function regionHere(
+  c: CityService,
+  placeId: string,
+  at: number,
+  origin: CityResident['origin'],
+  residentId?: string,
+) {
   if (!c.regionEventsEffective) return undefined;
   const e = c.db.get<EventRow>(`SELECT * FROM dynamic_event_instances WHERE place_id=? AND status IN ('active','degraded','winding_down') AND ends_at>?
   ORDER BY starts_at LIMIT 1`, placeId, at);
   if (!e) return undefined;
   const t = template(e.slug);
-  const price = e.slug === 'shiorido-bag' && origin === 'external' ? findGoodAtPlace(e.place_id, 'paperback', c.catalogTime(at))?.priceYen : undefined;
-  return { ...view(e), ...(origin !== 'human' && e.status !== 'winding_down' && at < e.wind_at ? { act: safeText(t.act), ...(price ? { price_yen: price } : {}) } : {}) };
+  // 已参加本场的居民不再展示参加提示和付费预订报价，避免视图与 options 继续诱导补订或重复参加。
+  const joined = residentId ? hasJoinedRegionEvent(c, e.event_id, residentId) : false;
+  const price = !joined && e.slug === 'shiorido-bag' && origin === 'external'
+    ? findGoodAtPlace(e.place_id, 'paperback', c.catalogTime(at))?.priceYen : undefined;
+  return {
+    ...view(e),
+    ...(!joined && origin !== 'human' && e.status !== 'winding_down' && at < e.wind_at
+      ? { act: safeText(t.act), ...(price ? { price_yen: price } : {}) }
+      : {}),
+  };
 }
 export function regionStationBoard(c: CityService, area: AreaId, at: number) {
   if (!c.regionEventsEffective) return undefined;
@@ -181,36 +205,61 @@ export function cancelRegionEvent(c: CityService, id: string) {
     return { event_id: id, status: 'cancelled', refunded_yen: close(c, e, 'cancelled', c.now()) };
   });
 }
-export function joinRegionEvent(c: CityService, r: CityResident, id: unknown, wantsGoods: unknown) {
+/** 只读校验参加区域活动的前置条件，供能力注册表 preflight 与实际执行入口共用。 */
+export function checkJoinRegionEvent(
+  c: CityService,
+  r: CityResident,
+  id: unknown,
+  wantsGoods: unknown,
+  at = c.now(),
+): RegionJoinIssue | null {
   if (typeof id !== 'string' || id.length > 64 || (wantsGoods !== undefined && typeof wantsGoods !== 'boolean')) {
-    throw cityBadRequest('请填写 event_id，goods 可选 true 或 false。', 'bad_region_event');
+    return { code: 'BAD_REQUEST', reason: 'bad_region_event', say: '请填写 event_id，goods 可选 true 或 false。' };
   }
-  const at = c.now();
   const e = event(c, id);
   if (!c.regionEventsEffective || !e || !r.in_city || r.trip_id !== null || r.origin === 'human' || r.place_id !== e.place_id ||
     (e.status !== 'active' && e.status !== 'degraded') || at >= e.wind_at) {
-    throw cityPrecondition('活动没有开放，或你不在现场。', 'region_event_unavailable');
+    return { code: 'PRECONDITION_FAILED', reason: 'region_event_unavailable', say: '活动没有开放，或你不在现场。' };
   }
-  const previous = c.db.get<Contribution>('SELECT * FROM event_contributions WHERE event_id=? AND resident_id=?', id, r.resident_id);
-  if (previous) return { event_id: id, contribution_id: previous.contribution_id, paid_yen: previous.paid_yen };
+  // 同一 request_id 重试已由外层回执幂等重放；换新请求号重复参加或硬选预订必须明确拒绝，不能返回旧参与号冒充成功。
+  if (hasJoinedRegionEvent(c, id, r.resident_id)) {
+    return { code: 'PRECONDITION_FAILED', reason: 'region_already_joined', say: '你已参加本场区域活动，不能重复参加或追加预订。' };
+  }
   // 免费活动适用所有 bot；购买是可选商家商品，访客桥接钱包在返家时清算，不能留跨访问预付款。
   const good = wantsGoods && e.slug === 'shiorido-bag' && r.origin === 'external'
     ? findGoodAtPlace(e.place_id, 'paperback', c.catalogTime(at)) : undefined;
-  if (wantsGoods && (!good || !place(e.place_id)))
-    throw cityPrecondition('这场活动没有为你开放付费商品。', 'region_goods_unavailable');
+  if (wantsGoods && (!good || !place(e.place_id))) {
+    return { code: 'PRECONDITION_FAILED', reason: 'region_goods_unavailable', say: '这场活动没有为你开放付费商品。' };
+  }
+  if (good && good.priceYen > 0 && wallet(c, r.resident_id).available < good.priceYen) {
+    return { code: 'PRECONDITION_FAILED', reason: 'not_enough_yen', say: '余额不足。' };
+  }
+  return null;
+}
+
+export function joinRegionEvent(c: CityService, r: CityResident, id: unknown, wantsGoods: unknown) {
+  const at = c.now();
+  const issue = checkJoinRegionEvent(c, r, id, wantsGoods, at);
+  if (issue) {
+    throw issue.code === 'BAD_REQUEST'
+      ? cityBadRequest(issue.say, issue.reason)
+      : cityPrecondition(issue.say, issue.reason);
+  }
+  const eventId = id as string;
+  const e = event(c, eventId)!;
+  const good = wantsGoods && e.slug === 'shiorido-bag' && r.origin === 'external'
+    ? findGoodAtPlace(e.place_id, 'paperback', c.catalogTime(at)) : undefined;
   const yen = good?.priceYen ?? 0;
   const item = good?.type ?? null;
   const payer = yen > 0 ? purseOf(r.resident_id) : null;
   const cid = c.id('dynpart');
   if (payer) {
-    if (wallet(c, r.resident_id).available < yen)
-      throw cityPrecondition('余额不足。', 'not_enough_yen');
     ledger(c, 'dyn:charge:' + cid, 'purchase', good!.name, [[payer, -yen], [SHOPS, yen]], null);
   }
   c.db.run(`INSERT INTO event_contributions(contribution_id,event_id,resident_id,paid_yen,payer_account,item_type,status,created_at)
-  VALUES (?,?,?,?,?,?,'joined',?)`, cid, id, r.resident_id, yen, payer, item, at);
-  c.emitTo([r.resident_id], 'region_event_joined', { event_id: id, contribution_id: cid, paid_yen: yen }, at);
-  return { event_id: id, contribution_id: cid, paid_yen: yen };
+  VALUES (?,?,?,?,?,?,'joined',?)`, cid, eventId, r.resident_id, yen, payer, item, at);
+  c.emitTo([r.resident_id], 'region_event_joined', { event_id: eventId, contribution_id: cid, paid_yen: yen }, at);
+  return { event_id: eventId, contribution_id: cid, paid_yen: yen };
 }
 export function installRegionEvents(c: CityService) {
   const scheduleNext = (at: number) => {
