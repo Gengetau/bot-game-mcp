@@ -383,7 +383,9 @@ describe('协议产物和 schema 对得上', () => {
     expect(cat.status).toBe(200);
     expectValid('Catalog', cat.body);
     expect(cat.body.city_text_version).toBe('toto-text-1.1');
-    expect(cat.body.mappings).toEqual(mappingsForBridge(c.ownerDatesMenuEffective));
+    expect(cat.body.mappings).toEqual(
+      mappingsForBridge(c.ownerDatesMenuEffective, c.expansionCatalogedWardsEnabled),
+    );
     expectValid('MappingsTable', JSON.parse(readFileSync(new URL('../../../../docs/city/mappings.json', import.meta.url), 'utf8')));
     expectValid('WeatherResponse', (await call('GET', '/weather')).body, 'http weather');
     expectValid('ReconcileResponse', (await call('GET', '/reconcile')).body, 'http reconcile');
@@ -944,7 +946,7 @@ describe('反例：schema 不是什么都放过', () => {
     expectValid('OwnerVenuesResponse', venuesRes);
     expectInvalid('OwnerVenuesResponse', { ...venuesRes, enabled: false });
     expectInvalid('OwnerVenuesResponse', { ...venuesRes, date: '2026/12/04' });
-    expectInvalid('OwnerVenue', { ...venuesRes.venues[0], area: 'osaka' });
+    expectInvalid('OwnerVenue', { ...venuesRes.venues[0], area: 'Invalid_Area' });
     expectInvalid('OwnerVenue', { ...venuesRes.venues[0], private_rooms: 0 });
     expectInvalid('OwnerVenueCourse', { ...venuesRes.venues[0]!.courses[0], duration_minutes: 0 });
     expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], time: '18:0' });

@@ -121,7 +121,7 @@ describe('V2.0e 1：餐厅菜单目录与 mappings v8', () => {
   it('三家预约餐厅各有 8~16 道菜品、覆盖四类分类，并与 mappings v8 逐字对齐', () => {
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(CITY_SCHEMA_VERSION).toBe(33);
-    expect(MAPPINGS.version).toBe(8);
+    expect(MAPPINGS.version).toBe(9);
     expect(validateCatalog()).toEqual([]);
 
     const venues = reservationPlaces();
@@ -156,14 +156,20 @@ describe('V2.0e 1：餐厅菜单目录与 mappings v8', () => {
       );
     }
 
-    // 开关关时 mappingsForBridge(false) 不下发 restaurant_menus；开时与 MAPPINGS 一致
+    // 开关关时 mappingsForBridge(false) 不下发 restaurant_menus；开菜单时含 restaurant_menus，全开时与 MAPPINGS 一致
     expect(mappingsForBridge(false)).toEqual({
-      version: 8,
+      version: 9,
       items: MAPPINGS.items,
       effects: MAPPINGS.effects,
     });
     expect('restaurant_menus' in mappingsForBridge(false)).toBe(false);
-    expect(mappingsForBridge(true)).toEqual(MAPPINGS);
+    expect(mappingsForBridge(true)).toEqual({
+      version: 9,
+      items: MAPPINGS.items,
+      effects: MAPPINGS.effects,
+      restaurant_menus: MAPPINGS.restaurant_menus,
+    });
+    expect(mappingsForBridge(true, true)).toEqual(MAPPINGS);
   });
 });
 
@@ -588,7 +594,7 @@ describe('V2.0e 4：HTTP 桥接全链路与隐私隔离', () => {
     const cat = await call('GET', '/catalog');
     expect(cat.status).toBe(200);
     expectSchemaValid('Catalog', cat.body, 'HTTP GET /catalog (menu enabled)');
-    expect(cat.body.mappings.version).toBe(8);
+    expect(cat.body.mappings.version).toBe(9);
     expect(Object.keys(cat.body.mappings.restaurant_menus).sort()).toEqual([MIZUNE, KUMOKAIDAN, SEIRYO].sort());
 
     // 2. GET /owner/venues 含顶层 max_order_yen 与三家餐厅 menu
@@ -648,7 +654,7 @@ describe('V2.0e 4：HTTP 桥接全链路与隐私隔离', () => {
       request_id: 'http-menu-prep-01',
       protocol: 'city-bridge/1',
       vocab_version: 'vocab-test',
-      mappings_version: 8,
+      mappings_version: 9,
       visit_id: 'v-http-menu-01',
       actor_id: 'nia',
       owner_date_id: 'http-od-menu-01',
@@ -1016,7 +1022,7 @@ describe('V2.0e 5：Schema v10 → v11 迁移与 --to 10 回退脚本', () => {
     const cat = await call('GET', '/catalog');
     expect(cat.status).toBe(200);
     expectSchemaValid('Catalog', cat.body, 'HTTP GET /catalog (menu disabled)');
-    expect(cat.body.mappings.version).toBe(8);
+    expect(cat.body.mappings.version).toBe(9);
     expect('restaurant_menus' in cat.body.mappings).toBe(false);
 
     const venues = await call('GET', '/owner/venues?date=2026-11-18');

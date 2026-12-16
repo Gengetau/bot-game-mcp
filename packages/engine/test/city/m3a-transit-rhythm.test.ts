@@ -64,8 +64,12 @@ describe('M3-A 1：模拟首末班运营时间窗（05:00–00:20 JST，source=s
     lateWalker.act({ type: 'travel', to: 'kumominato:southern-terrace' });
     t.run(19 * MIN); // 00:19 JST：rider 与 nightBot 在日和坂站，lateWalker 在云港南口露台
 
-    // 00:19 仍在运营窗内：站内直接上车出发，预计 00:38 到达云港站
-    expect((publicCityView(t.c).transit as any).edges.every((e: any) => e.open === true)).toBe(true);
+    // 00:19 仍在运营窗内：站内直接上车出发，预计 00:38 到达云港站（规划中 cataloged 边始终 open=false）
+    expect(
+      (publicCityView(t.c).transit as any).edges
+        .filter((e: any) => e.openness !== 'cataloged')
+        .every((e: any) => e.open === true),
+    ).toBe(true);
     const accepted = rider.act({ type: 'travel', to: 'kumominato:station' });
     expect(accepted.trip).toMatchObject({
       from: 'hiyorizaka:station',
@@ -126,7 +130,11 @@ describe('M3-A 1：模拟首末班运营时间窗（05:00–00:20 JST，source=s
       depart_at_ms: jst('2026-11-18', 5, 0),
     });
     t.run(1 * MIN); // 05:00 JST
-    expect((publicCityView(t.c).transit as any).edges.every((e: any) => e.open === true)).toBe(true);
+    expect(
+      (publicCityView(t.c).transit as any).edges
+        .filter((e: any) => e.openness !== 'cataloged')
+        .every((e: any) => e.open === true),
+    ).toBe(true);
     rider.go('ryokogai:station');
     expect(rider.view().location).toEqual({ place: 'ryokogai:station' });
     expect(ledgerImbalance(t.c)).toBe(0);

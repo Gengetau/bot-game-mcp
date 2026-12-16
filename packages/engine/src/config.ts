@@ -6,6 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
+import { isKnownResidentialDistrictId } from './city/catalog.js';
 import { stderrLog } from './server/log.js';
 
 /** 邀请码兑换时默认拒绝的保留名（配置里的 city.house 室友名与 actorId 也会在运行时自动并入） */
@@ -301,15 +302,15 @@ export const configSchema = z.object({
       housing: z
         .object({
           enabled: z.boolean().default(false),
-          /** 当前开放的住宅区列表（默认第一批：南巷、露台南；坂上、河畔目录已就绪、默认不开） */
+          /** 当前开放的住宅区列表（由目录住宅区动态校验；默认第一批：南巷、露台南；坂上、河畔目录已就绪、默认不开） */
           openDistricts: z
-            .array(z.enum(['south-alley', 'terrace-south', 'sakaue', 'kawabe']))
+            .array(z.string().refine(isKnownResidentialDistrictId, '未知的住宅区编号'))
             .default(['south-alley', 'terrace-south']),
           /** 同楼低区住满该比例（默认 0.7 即七成）自动扩开同楼高区 */
           autoExpandThreshold: z.number().min(0).max(1).default(0.7),
           /** 直接放开高区的住宅区列表（默认空，由入住率达标自动扩开） */
           openHighTierDistricts: z
-            .array(z.enum(['south-alley', 'terrace-south', 'sakaue', 'kawabe']))
+            .array(z.string().refine(isKnownResidentialDistrictId, '未知的住宅区编号'))
             .default([]),
           /** 栖光馆门前独立子开关（默认关；须同时开启 capabilityRegistry 与 housing.enabled 才生效） */
           houseDoor: z
@@ -461,6 +462,18 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** Wave 2（AD-6）片区骨架扩展开关：默认关；关着时对外目录与三片区现网逐字节一致，开启后 9 个规划新片区以 cataloged 形态出现在地图与公开目录中 */
+      expansion: z
+        .object({
+          catalogedWards: z.boolean().default(false),
+        })
+        .default({ catalogedWards: false }),
+      /** Wave 2（AD-6）多式联运寻路开关：默认关；关着时仅铁路边参与寻路，开启后允许 ferry / airship 边按开放级别与天气规则参与寻路 */
+      transit: z
+        .object({
+          multimodal: z.boolean().default(false),
+        })
+        .default({ multimodal: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -543,6 +556,8 @@ export const configSchema = z.object({
       craft: { enabled: false },
       consignment: { enabled: false },
       trade: { enabled: false },
+      expansion: { catalogedWards: false },
+      transit: { multimodal: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -665,6 +680,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_CRAFT !== undefined ||
     env.BOTGAME_CITY_CONSIGNMENT !== undefined ||
     env.BOTGAME_CITY_TRADE !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined ||
+    env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -929,6 +946,22 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.trade = {
         ...(raw.city.trade ?? {}),
         enabled: env.BOTGAME_CITY_TRADE === '1' || env.BOTGAME_CITY_TRADE === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        catalogedWards:
+          env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
+          env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined) {
+      raw.city.transit = {
+        ...(raw.city.transit ?? {}),
+        multimodal:
+          env.BOTGAME_CITY_TRANSIT_MULTIMODAL === '1' ||
+          env.BOTGAME_CITY_TRANSIT_MULTIMODAL === 'true',
       };
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {

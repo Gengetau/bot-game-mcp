@@ -34,6 +34,7 @@ import { projectPlaceCommissions, projectPlaceRecipesCompact } from './craft.js'
 import { listConsignmentsAtPlace } from './consignment.js';
 import { pendingTradeOffersFor } from './trade.js';
 import {
+  ALL_SOURCES,
   AREAS,
   BOOK_SHELF_RESALE_YEN,
   CITY_CATALOG_VERSION,
@@ -43,9 +44,12 @@ import {
   SOURCES,
   STATIONS,
   TRANSIT_EDGES,
+  TRANSIT_LINES,
   area,
   bookCornerMode,
   bridgeActivitiesAtPlace,
+  deriveLoopOperationalState,
+  findCatalogedAreaTarget,
   formatPlaceHours,
   goodsForPlace,
   homePlace,
@@ -61,15 +65,20 @@ import {
   publicPlace,
   publicPlaces,
   residentialDistrict,
+  selectBoundedExits,
   station,
   stationStamp,
   transitHoursOpenAt,
+  transitModeOf,
+  visibleAreas,
+  visibleStations,
+  visibleTransitEdges,
   type Place,
   type PublicPlaceFilterOpts,
   type SourceReference,
   type TransitHours,
 } from './catalog.js';
-import { CityError, cityBadRequest } from './errors.js';
+import { CityError, areaNotOpenError, cityBadRequest } from './errors.js';
 import { activeNoticesForPlace, isNoticeBoardPlace } from './notices.js';
 import { REGULAR_VISIT_THRESHOLD, regularBlurbForPlace } from './place-atmosphere.js';
 import {
@@ -107,6 +116,7 @@ import {
   nextRainClearMs,
   nextTransitOpenMs,
   placeOpen,
+  planRouteFor,
   routeTransitCheck,
   runningTrip,
   spendable,
@@ -306,12 +316,20 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   return out;
 }
 
+const PREFERRED_WELCOME_NEARBY: Readonly<Record<string, string>> = {
+  'kumominato:station': 'kumominato:muginohi',
+  'ryokogai:station': 'ryokogai:kissa-tomoshibi',
+};
+
 /** 首次进城欢迎摘要（V2.0 5.4）：精简控制在 ~500 B（pretty JSON），避免挤占首次进城 4 KB 视图预算。 */
 export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedYen: number): Record<string, unknown> {
   const here = r.place_id ? publicPlace(r.place_id) : undefined;
   const placeId = here?.id ?? c.params.entryPlace;
   const placeName = here?.name ?? placeId;
-  const nearbyId = placeId === 'kumominato:station' ? 'kumominato:muginohi' : 'ryokogai:kissa-tomoshibi';
+  const sameAreaFallback = here
+    ? publicPlaces(c.publicPlaceFilter()).find((p) => p.area === here.area && p.id !== here.id && p.type !== 'station')?.id
+    : undefined;
+  const nearbyId = PREFERRED_WELCOME_NEARBY[placeId] ?? sameAreaFallback ?? 'ryokogai:kissa-tomoshibi';
   const nearbyName = publicPlace(nearbyId)?.name ?? nearbyId;
   const isStation = here?.type === 'station';
 
@@ -480,7 +498,13 @@ export function publicCityView(c: CityService): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now);
   const places = publicPlaces(c.publicPlaceFilter());
+  const includeCataloged = c.expansionCatalogedWardsEnabled;
+  const scope = c.catalogScope();
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
+  const areaList = visibleAreas(scope);
+  const stationList = visibleStations(scope);
+  const edgeList = visibleTransitEdges(scope);
+  const sourceList = includeCataloged ? ALL_SOURCES : SOURCES;
   return {
     world_id: c.worldId,
     name: c.worldName,
@@ -489,66 +513,109 @@ export function publicCityView(c: CityService): Record<string, unknown> {
     timezone: displayTimezone,
     city_catalog_version: CITY_CATALOG_VERSION,
     city_text_version: CITY_TEXT_VERSION,
-    areas: AREAS.map((a) => ({
-      id: a.id,
-      ...(a.districtId ? { district_id: a.districtId } : {}),
-      ...(a.wardId ? { ward_id: a.wardId } : {}),
-      ...(a.openness ? { openness: a.openness } : {}),
-      ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
-      name: a.name,
-      ...(a.ward ? { ward: a.ward } : {}),
-      blurb: a.blurb,
-      weather: weatherBrief(c, a.id),
-      places: places
-        .filter((p) => p.area === a.id)
-        .map((p) => ({
-          ...placeCard(c, p, now),
-          blurb: p.blurb,
-          walk_minutes_from_station: p.walkMinutes,
-          rain_policy: p.rain,
-          goods: goodsForPlace(p, ct).map((g) => ({
-            sku: g.sku,
-            name: g.name,
-            price_yen: g.priceYen,
-            ...(g.originalPriceYen !== undefined ? { original_price_yen: g.originalPriceYen } : {}),
-            ...(g.discountLabel ? { discount_label: g.discountLabel } : {}),
-          })),
-          here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name, untrusted: true as const })),
-        })),
-    })),
+    areas: areaList.map((a) => {
+      const isCataloged = a.openness === 'cataloged';
+      const wardIdOut = isCataloged ? (a.masterplanWardId ?? a.wardId) : a.wardId;
+      return {
+        id: a.id,
+        ...(a.districtId ? { district_id: a.districtId } : {}),
+        ...(wardIdOut ? { ward_id: wardIdOut } : {}),
+        ...(a.openness ? { openness: a.openness } : {}),
+        ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
+        ...(includeCataloged && a.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
+        ...(includeCataloged && a.stationCode ? { station_code: a.stationCode } : {}),
+        name: a.name,
+        ...(a.ward && a.ward !== a.name ? { ward: a.ward } : {}),
+        blurb: a.blurb,
+        weather: isCataloged ? null : weatherBrief(c, a.id),
+        places: isCataloged
+          ? []
+          : places
+              .filter((p) => p.area === a.id)
+              .map((p) => ({
+                ...placeCard(c, p, now),
+                blurb: p.blurb,
+                walk_minutes_from_station: p.walkMinutes,
+                rain_policy: p.rain,
+                goods: goodsForPlace(p, ct).map((g) => ({
+                  sku: g.sku,
+                  name: g.name,
+                  price_yen: g.priceYen,
+                  ...(g.originalPriceYen !== undefined ? { original_price_yen: g.originalPriceYen } : {}),
+                  ...(g.discountLabel ? { discount_label: g.discountLabel } : {}),
+                })),
+                here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name, untrusted: true as const })),
+              })),
+      };
+    }),
     ...(c.housingEffective ? { residential_districts: publicResidentialSummary(c) } : {}),
     transit: {
       note: '耗时、票价与首末班时间都是模拟值，不是真实时刻表和实时运价。',
       source: 'simulated',
       rule_version: FARE_RULE_VERSION,
-      stations: STATIONS.map((s) => {
+      stations: stationList.map((s) => {
         const stp = stationStamp(s.id);
+        const areaMeta = area(s.area);
         return {
           id: s.id,
           place_id: s.placeId,
           name: s.name,
           area: s.area,
           lines: s.stops.map((x) => x.line),
+          ...(includeCataloged
+            ? {
+                openness: s.openness ?? areaMeta?.openness ?? 'livable',
+                ...(s.code ? { code: s.code } : {}),
+                ...(s.isSubStation ? { is_sub_station: true, parent_station_id: s.parentStationId } : {}),
+                ...(areaMeta?.mapCenterKm ? { map_center_km: areaMeta.mapCenterKm } : {}),
+              }
+            : {}),
           ...(stp ? { stamp: { stamp_id: stp.stampId, title: stp.title, ink_color: stp.inkColor, emblem: stp.emblem } } : {}),
         };
       }),
-      edges: TRANSIT_EDGES.map((e) => ({
-        id: e.id,
-        from_station: e.a,
-        to_station: e.b,
-        from_place: station(e.a)!.placeId,
-        to_place: station(e.b)!.placeId,
-        from: station(e.a)!.name,
-        to: station(e.b)!.name,
-        line: e.line,
-        ...(e.operator ? { operator: e.operator } : {}),
-        ...(e.transportKind ? { transport_kind: e.transportKind } : {}),
-        ...(e.distanceKm !== undefined ? { distance_km: e.distanceKm } : {}),
-        minutes: e.minutes,
-        fare_yen: e.fareYen,
-        hours: `${e.hours.first}–${e.hours.last}`,
-        open: transitHoursOpenAt(e.hours, c.minuteOfDay(now)),
-      })),
+      edges: edgeList.map((e) => {
+        const isCat = e.openness === 'cataloged';
+        return {
+          id: e.id,
+          from_station: e.a,
+          to_station: e.b,
+          from_place: station(e.a)!.placeId,
+          to_place: station(e.b)!.placeId,
+          from: station(e.a)!.name,
+          to: station(e.b)!.name,
+          line: e.line,
+          ...(includeCataloged && e.lineId ? { line_id: e.lineId } : {}),
+          ...(includeCataloged ? { mode: transitModeOf(e) } : {}),
+          ...(e.operator ? { operator: e.operator } : {}),
+          ...(e.transportKind ? { transport_kind: e.transportKind } : {}),
+          ...(e.distanceKm !== undefined ? { distance_km: e.distanceKm } : {}),
+          minutes: e.minutes,
+          fare_yen: e.fareYen,
+          hours: `${e.hours.first}–${e.hours.last}`,
+          open: isCat ? false : transitHoursOpenAt(e.hours, c.minuteOfDay(now)),
+          ...(includeCataloged
+            ? {
+                openness: e.openness ?? 'livable',
+                weather_exposed: Boolean(e.weatherExposed),
+                ...(e.serviceWindow ? { service_window: e.serviceWindow } : {}),
+                ...(e.berthStationId ? { berth_station_id: e.berthStationId } : {}),
+                ...(e.emergencyOnly ? { emergency_only: true } : {}),
+              }
+            : {}),
+        };
+      }),
+      ...(includeCataloged
+        ? {
+            lines: TRANSIT_LINES.map((l) => ({
+              id: l.id,
+              code: l.code,
+              name: l.name,
+              mode: l.mode,
+              color: l.color,
+              is_loop: deriveLoopOperationalState(l.id),
+            })),
+          }
+        : {}),
     },
     in_transit: c.db.scalar(
       `SELECT COUNT(*) FROM residents r
@@ -560,7 +627,9 @@ export function publicCityView(c: CityService): Record<string, unknown> {
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
       ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
       : {}),
-    sources: isQingkongMode(c) ? SOURCES.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s)) : SOURCES,
+    sources: isQingkongMode(c)
+      ? sourceList.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s))
+      : sourceList,
   };
 }
 
@@ -653,11 +722,11 @@ export function sceneView(
 ): Record<string, unknown> {
   const p = place(placeId)!;
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
-  // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接：常规地点含同区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（上限 <= 24）
+  // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接 + AD-6 selectBoundedExits 保跨区主站：常规地点含同区公开地点 + 其他开放街区代表车站（上限 <= 24）
   const allExits = publicPlaces(c.publicPlaceFilter())
     .filter((x) => isExitVisible(p, x))
     .map((x) => {
-      const route = planRoute(placeId, x.id);
+      const route = planRouteFor(c, placeId, x.id);
       const o = placeOpen(c, x, at);
       if (!route) return null;
       const transitOk = routeTransitCheck(c, route, at).ok;
@@ -675,7 +744,7 @@ export function sceneView(
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
     .sort((a, b) => Number(a.area !== p.area) - Number(b.area !== p.area) || a.minutes - b.minutes);
-  const boundedExits = allExits.slice(0, 24);
+  const boundedExits = selectBoundedExits(allExits, 24, p.area);
   let exits: typeof boundedExits;
   if (exitCap >= boundedExits.length) {
     exits = boundedExits;
@@ -1013,7 +1082,13 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
 export function routePreview(c: CityService, fromRaw: string, toRaw: string): Record<string, unknown> {
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
     const res = resolvePublicPlaceInput(raw, c.publicPlaceFilter());
-    if (!res) throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
+    if (!res) {
+      if (c.expansionCatalogedWardsEnabled) {
+        const catArea = findCatalogedAreaTarget(raw);
+        if (catArea) throw areaNotOpenError(catArea);
+      }
+      throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
+    }
     if ('ambiguous' in res) {
       const candidates = res.ambiguous.map((p) => ({ id: p.id, name: p.name }));
       throw cityBadRequest(
@@ -1049,7 +1124,7 @@ export function routePreview(c: CityService, fromRaw: string, toRaw: string): Re
       source: 'simulated',
     };
   }
-  const r = planRoute(fromId, toId);
+  const r = planRouteFor(c, fromId, toId);
   if (!r) throw new CityError('NOT_FOUND', '这两个地点之间没有可达路线。', 'no_route');
   const transitCheck = routeTransitCheck(c, r, now);
   const o = placeOpen(c, to, now + r.minutes * 60_000);

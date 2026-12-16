@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "items": [
     {
       "kernel": {
@@ -910,5 +910,597 @@
         "limited": false
       }
     ]
-  }
+  },
+  "wards": [
+    {
+      "area_slug": "hiyorizaka",
+      "ward_id": "hiyorizaka",
+      "name": "日和坂",
+      "openness": "livable",
+      "hub_station_id": "st:hiyorizaka"
+    },
+    {
+      "area_slug": "ryokogai",
+      "ward_id": "ryokogai",
+      "name": "棱光街",
+      "openness": "livable",
+      "hub_station_id": "st:ryokogai"
+    },
+    {
+      "area_slug": "kumominato",
+      "ward_id": "kumominato",
+      "name": "云港",
+      "openness": "livable",
+      "hub_station_id": "st:kumominato"
+    },
+    {
+      "area_slug": "shinonome",
+      "ward_id": "shinonome_cbd",
+      "name": "东云新都心",
+      "openness": "cataloged",
+      "hub_station_id": "st:shinonome"
+    },
+    {
+      "area_slug": "sumizomecho",
+      "ward_id": "sumizomecho",
+      "name": "墨染町",
+      "openness": "cataloged",
+      "hub_station_id": "st:sumizomecho"
+    },
+    {
+      "area_slug": "hotaruzawa",
+      "ward_id": "hotaruzawa",
+      "name": "萤泽",
+      "openness": "cataloged",
+      "hub_station_id": "st:hotaruzawa"
+    },
+    {
+      "area_slug": "aoiumi",
+      "ward_id": "aoiumi_bayfront",
+      "name": "碧海湾岸",
+      "openness": "cataloged",
+      "hub_station_id": "st:aoiumi"
+    },
+    {
+      "area_slug": "tsukimi",
+      "ward_id": "tsukimi_island",
+      "name": "月见花园岛",
+      "openness": "cataloged",
+      "hub_station_id": "st:tsukimi"
+    },
+    {
+      "area_slug": "hoshioka",
+      "ward_id": "hoshioka_campus",
+      "name": "星冈",
+      "openness": "cataloged",
+      "hub_station_id": "st:hoshioka"
+    },
+    {
+      "area_slug": "kagurazaka",
+      "ward_id": "kagurazaka_media",
+      "name": "镜花",
+      "openness": "cataloged",
+      "hub_station_id": "st:kagurazaka"
+    },
+    {
+      "area_slug": "shirakawa",
+      "ward_id": "shirakawa_civic",
+      "name": "白川",
+      "openness": "cataloged",
+      "hub_station_id": "st:shirakawa"
+    },
+    {
+      "area_slug": "tenku",
+      "ward_id": "tenku_skyhub",
+      "name": "天穹",
+      "openness": "cataloged",
+      "hub_station_id": "st:tenku"
+    }
+  ],
+  "stations": [
+    {
+      "station_id": "st:hiyorizaka",
+      "masterplan_id": "ST_HIY_STA",
+      "area_slug": "hiyorizaka",
+      "name": "日和坂站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:ryokogai",
+      "masterplan_id": "ST_RYK_CEN",
+      "area_slug": "ryokogai",
+      "name": "棱光街站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:kumominato",
+      "masterplan_id": "ST_KMN_TRM",
+      "area_slug": "kumominato",
+      "name": "云港站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:hiyorizaka-river",
+      "masterplan_id": "ST_HIY_RIV",
+      "area_slug": "hiyorizaka",
+      "name": "浮光川水运站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hiyorizaka"
+    },
+    {
+      "station_id": "st:hiyorizaka-shrine",
+      "masterplan_id": "ST_HIY_SHR",
+      "area_slug": "hiyorizaka",
+      "name": "日和神社前站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hiyorizaka"
+    },
+    {
+      "station_id": "st:kumominato-shiomidai",
+      "masterplan_id": "ST_KMN_SHM",
+      "area_slug": "kumominato",
+      "name": "汐见台站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:kumominato"
+    },
+    {
+      "station_id": "st:shinonome",
+      "masterplan_id": "ST_SHN_CBD",
+      "area_slug": "shinonome",
+      "name": "东云新都心站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:shinonome-north",
+      "masterplan_id": "ST_SHN_NTH",
+      "area_slug": "shinonome",
+      "name": "东云北站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:shinonome"
+    },
+    {
+      "station_id": "st:sumizomecho",
+      "masterplan_id": "ST_SMZ_OLD",
+      "area_slug": "sumizomecho",
+      "name": "墨染町本町站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:sumizomecho-canal",
+      "masterplan_id": "ST_SMZ_CNL",
+      "area_slug": "sumizomecho",
+      "name": "墨染运河码头站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:sumizomecho"
+    },
+    {
+      "station_id": "st:hotaruzawa",
+      "masterplan_id": "ST_HTR_ECO",
+      "area_slug": "hotaruzawa",
+      "name": "萤泽生态公园站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:hotaruzawa-gate",
+      "masterplan_id": "ST_HTR_GTW",
+      "area_slug": "hotaruzawa",
+      "name": "萤泽南门溪谷站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hotaruzawa"
+    },
+    {
+      "station_id": "st:aoiumi",
+      "masterplan_id": "ST_AOI_BAY",
+      "area_slug": "aoiumi",
+      "name": "碧海湾岸站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:aoiumi-port",
+      "masterplan_id": "ST_AOI_PRT",
+      "area_slug": "aoiumi",
+      "name": "碧海水上总站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:aoiumi"
+    },
+    {
+      "station_id": "st:tsukimi",
+      "masterplan_id": "ST_TSK_ISL",
+      "area_slug": "tsukimi",
+      "name": "月见花园岛站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:tsukimi-beach",
+      "masterplan_id": "ST_TSK_BCH",
+      "area_slug": "tsukimi",
+      "name": "月见东滩站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:tsukimi"
+    },
+    {
+      "station_id": "st:hoshioka",
+      "masterplan_id": "ST_HSK_CAM",
+      "area_slug": "hoshioka",
+      "name": "星冈学园站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:kagurazaka",
+      "masterplan_id": "ST_KGR_ART",
+      "area_slug": "kagurazaka",
+      "name": "镜花艺文站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:shirakawa",
+      "masterplan_id": "ST_SRK_MED",
+      "area_slug": "shirakawa",
+      "name": "白川民生站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:tenku",
+      "masterplan_id": "ST_TNK_AIR",
+      "area_slug": "tenku",
+      "name": "天穹航空枢纽站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    }
+  ],
+  "transit_edges": [
+    {
+      "edge_id": "te:hiyorizaka-ryokogai",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:ryokogai",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:hiyorizaka-kumominato",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:kumominato",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:ryokogai-kumominato",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:kumominato",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-ryokogai-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-hiyorizaka-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-kumominato-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-kumominato-shinonome",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-shinonome-shirakawa",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l1-shinonome-shirakawa",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l1-hoshioka-shinonome",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:hoshioka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hoshioka-shinonome",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hoshioka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l3-shinonome-shirakawa",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-shinonome-north-shinonome",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:shinonome-north",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:shuttle-shinonome-north-cbd",
+      "line_id": "S1_shinonome_shuttle",
+      "mode": "train",
+      "from_station_id": "st:shinonome-north",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false,
+      "emergency_only": true
+    },
+    {
+      "edge_id": "te:l1-kumominato-sumizomecho",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l5-ryokogai-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-kumominato-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l3-aoiumi-sumizomecho",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-aoiumi-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-kagurazaka-sumizomecho",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:kagurazaka",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-kagurazaka-sumizomecho",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:kagurazaka",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l2-hiyorizaka-hotaruzawa",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-hiyorizaka-hotaruzawa",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hiyorizaka-hotaruzawa",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-hotaruzawa-kagurazaka",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:hotaruzawa",
+      "to_station_id": "st:kagurazaka",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hotaruzawa-kagurazaka",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hotaruzawa",
+      "to_station_id": "st:kagurazaka",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-aoiumi-kumominato",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l6-aoiumi-ryokogai",
+      "line_id": "L6_qingkong_express",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:ryokogai",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l6-aoiumi-kumominato",
+      "line_id": "L6_qingkong_express",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a2-aoiumi-kumominato",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-aoiumi-tsukimi",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-aoiumi-tsukimi",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-aoiumi-tsukimi",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:a2-aoiumi-tsukimi",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-tenku-tsukimi",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-tenku-tsukimi",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:a2-tenku-tsukimi",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    }
+  ]
 }

@@ -59,6 +59,8 @@ export interface CityTestOpts {
   activities?: { enabled?: boolean };
   housing?: CityOptions['housing'];
   wave1?: CityOptions['wave1'];
+  expansion?: CityOptions['expansion'];
+  transit?: CityOptions['transit'];
   ownerPage?: CityOptions['ownerPage'];
   ownerAccounts?: CityOptions['ownerAccounts'];
   notices?: CityOptions['notices'];
@@ -242,6 +244,18 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     process.env.BOTGAME_CITY_TRADE === '1' || process.env.BOTGAME_CITY_TRADE === 'true';
   const hasExplicitTrade =
     opts.trade !== undefined || (opts.params !== undefined && 'tradeEnabled' in opts.params);
+  const envExpansionCataloged =
+    process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
+    process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true';
+  const hasExplicitExpansion =
+    opts.expansion !== undefined ||
+    (opts.params !== undefined && 'expansionCatalogedWards' in opts.params);
+  const envTransitMultimodal =
+    process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === '1' ||
+    process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === 'true';
+  const hasExplicitTransit =
+    opts.transit !== undefined ||
+    (opts.params !== undefined && 'transitMultimodal' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -282,6 +296,16 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { wave1: opts.wave1 }
       : !hasExplicitWave1SkyportPier && envWave1SkyportPier
         ? { wave1: { skyportPier: { enabled: true } } }
+        : {}),
+    ...(opts.expansion
+      ? { expansion: opts.expansion }
+      : !hasExplicitExpansion && envExpansionCataloged
+        ? { expansion: { catalogedWards: true } }
+        : {}),
+    ...(opts.transit
+      ? { transit: opts.transit }
+      : !hasExplicitTransit && envTransitMultimodal
+        ? { transit: { multimodal: true } }
         : {}),
     ...(opts.ownerPage
       ? { ownerPage: opts.ownerPage }

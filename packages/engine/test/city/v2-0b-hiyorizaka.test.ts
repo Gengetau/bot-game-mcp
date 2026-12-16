@@ -298,7 +298,7 @@ describe('V2.0b 1：日和坂目录、营业时间、星期公休、堂食与 4K
 
 describe('V2.0b 2：mappings v5 食材回向映射、结算 fate=back 与出门禁止携带', () => {
   it('version=5，23 种 raw 食材与 8 种新食饮映射 kind=ingredient direction=home，买回家 fate=back 带正确 kernel，出门禁止带回向-only 食材', () => {
-    expect(MAPPINGS.version).toBe(8);
+    expect(MAPPINGS.version).toBe(9);
     for (const id of [...RAW_INGREDIENTS, ...DAILY_INGREDIENTS]) {
       const m = MAPPINGS.items.find((x) => x.engine_type === id);
       expect(m, id).toMatchObject({
