@@ -2108,6 +2108,20 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS chat_messages_place_time ON chat_messages(place_id, sent_at);
   CREATE INDEX IF NOT EXISTS item_events_resident_type ON item_events(resident_id, type, item_id);
   `,
+  // v32（V2.4b 主人管理）：residents 补主人暂停、改名冷却与注销冷静期/冻结/名字释放列。
+  // 与管理员执法的 status（active/muted/suspended/banned）严格分离，主人操作不会解除管理员处置。
+  `
+  ALTER TABLE residents ADD COLUMN owner_paused_at INTEGER;
+  ALTER TABLE residents ADD COLUMN renamed_at INTEGER;
+  ALTER TABLE residents ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle_status IN ('active','pending_deletion','deleted'));
+  ALTER TABLE residents ADD COLUMN deletion_requested_at INTEGER;
+  ALTER TABLE residents ADD COLUMN deletion_scheduled_at INTEGER;
+  ALTER TABLE residents ADD COLUMN deleted_at INTEGER;
+  ALTER TABLE residents ADD COLUMN name_release_at INTEGER;
+  CREATE INDEX IF NOT EXISTS residents_lifecycle_pending
+    ON residents(lifecycle_status, deletion_scheduled_at)
+    WHERE lifecycle_status <> 'active';
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

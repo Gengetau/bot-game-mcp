@@ -865,7 +865,7 @@ export function sceneView(
       : { notices: [], total: 0 };
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
-  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin) : undefined;
+  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin, viewer.resident_id) : undefined;
   const ambiance = localEvent?.body ?? (c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined);
   const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
@@ -1256,7 +1256,7 @@ export function selfView(
     // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
     if (residentActionRestriction(c, r)) allOptions = [];
     if (inCity && !trip && r.place_id && r.origin !== 'human' && visit?.state !== 'returning' &&
-        regionHere(c, r.place_id, now, r.origin)?.act) actions.push('region_join');
+        regionHere(c, r.place_id, now, r.origin, r.resident_id)?.act) actions.push('region_join');
     actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
     if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
@@ -1295,7 +1295,7 @@ export function selfView(
   const micro = microHistory(c, r.resident_id, 1)[0];
   let microWithBody = true;
   let showMicro = true;
-  const eventHere = herePlaceObj ? regionHere(c, herePlaceObj.id, now, r.origin) : undefined;
+  const eventHere = herePlaceObj ? regionHere(c, herePlaceObj.id, now, r.origin, r.resident_id) : undefined;
   const hasRegionBoard = herePlaceObj?.type === 'station' && Boolean(regionStationBoard(c, herePlaceObj.area, now));
   let regionWithAct = true;
   let showRegion = true;

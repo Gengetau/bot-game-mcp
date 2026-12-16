@@ -9028,7 +9028,7 @@
       ]
     },
     "Error": {
-      "description": "失败响应。HTTP 状态：BAD_REQUEST 400、UNAUTHENTICATED 401、FORBIDDEN 403、NOT_FOUND 404、CONFLICT 409、PRECONDITION_FAILED 422、RATE_LIMITED 429、RECOVERING 503、REQUEST_EXPIRED 410、ENTRY_VIA_HOME_ONLY 403、STALE_DOMAIN_EPOCH 409、VISIT_NOT_ACTIVE 409、VERSION_MISMATCH 422、INTERNAL 500。只有 RECOVERING、RATE_LIMITED、INTERNAL 用同一个 request_id 重试有意义；其余重试也没用。「不存在」和「无权访问」统一成 NOT_FOUND。reason 是机器可读的细分原因（insufficient_funds、place_closed、request_conflict ……）；还可能带若干附加字段（expected、last_epoch、domain_epoch、state、visit_id、retryAfterMs ……）。",
+      "description": "失败响应。HTTP 状态：BAD_REQUEST 400、UNAUTHENTICATED 401、FORBIDDEN 403、NOT_FOUND 404、CONFLICT 409、PRECONDITION_FAILED 422、RATE_LIMITED 429、RECOVERING 503、REQUEST_EXPIRED 410、ENTRY_VIA_HOME_ONLY 403、STALE_DOMAIN_EPOCH 409、VISIT_NOT_ACTIVE 409、VERSION_MISMATCH 422、CONTROL_LOST 409、PAUSED_BY_OWNER 403、INTERNAL 500。只有 RECOVERING、RATE_LIMITED、INTERNAL 用同一个 request_id 重试有意义；其余重试也没用。「不存在」和「无权访问」统一成 NOT_FOUND。reason 是机器可读的细分原因（insufficient_funds、place_closed、request_conflict ……）；还可能带若干附加字段（expected、last_epoch、domain_epoch、state、visit_id、retryAfterMs ……）。",
       "type": "object",
       "properties": {
         "error": {
@@ -9064,6 +9064,7 @@
         "VISIT_NOT_ACTIVE",
         "VERSION_MISMATCH",
         "CONTROL_LOST",
+        "PAUSED_BY_OWNER",
         "INTERNAL"
       ]
     }

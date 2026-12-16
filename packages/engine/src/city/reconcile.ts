@@ -28,6 +28,7 @@ import { checkHousingReconcile } from './housing.js';
 import { checkJobsReconcile } from './jobs.js';
 import { BRIDGE, VISIT_HOUSE_ACCOUNT_PREFIX, accountBalance, ledgerImbalance, purseOf, visitHouseAccountOf } from './ledger.js';
 import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './owner-dates.js';
+import { checkOwnerManageReconcile } from './owner-manage.js';
 import type { CityService } from './service.js';
 import { checkTakeoutReconcile, type TakeoutReconcileSummary } from './takeout.js';
 import {
@@ -414,6 +415,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkCivicReconcile(c, err);
   checkUgcReconcile(c, err);
   checkInboxReconcile(c, err);
+  checkOwnerManageReconcile(c, err);
 
   // V2.3 持久活动与 V2.5 打工：核对进行中活动/岗位名额、activity_finish 定时作业、发薪分录及居民位置一致性
   checkActivitiesReconcile(c, err);

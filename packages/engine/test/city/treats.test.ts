@@ -27,6 +27,7 @@ import {
 } from '../../src/city/index.js';
 import { npcPresenceAt, talkNpc } from '../../src/city/npcs.js';
 import { RYOKOGAI_NPC_PACK } from '../../src/city/packs/npcs-ryokogai.js';
+import { freezeHouseWallet } from '../../src/city/wallet-migration.js';
 import { HOUR, KISSA, MIN, T0, makeCity, rejects, type Bot, type CityTest, type CityTestOpts } from './helpers.js';
 
 const DAY = 24 * HOUR;
@@ -322,8 +323,11 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
   it('店长 NPC 台词接入 treatEventHookAt：有杯、领完/到期、关开关与非在岗状态回归', () => {
     const tomoshibiSpec = RYOKOGAI_NPC_PACK.npcs.find((n) => n.id === 'npc:tomoshibi-master')!;
     const treatLines = (tomoshibiSpec.lines as { treat?: readonly string[] }).treat ?? [];
+    const treatNoticeLines = (tomoshibiSpec.lines as { treatNotice?: readonly string[] }).treatNotice ?? [];
     expect(treatLines.length).toBeGreaterThanOrEqual(3);
+    expect(treatNoticeLines.length).toBeGreaterThanOrEqual(1);
     const treatLineSet = new Set(treatLines);
+    const treatNoticeLineSet = new Set(treatNoticeLines);
 
     const workAt = localToUtc('Asia/Tokyo', '2026-11-17', 10, 0);
     const dir = makeTmpDir('treats-npc-');
@@ -373,8 +377,10 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       const housePresenceOff = npcPresenceAt(t.c, KISSA, t.clock.t, niaAtKissa);
       expect(housePresenceOff).toHaveLength(1);
       expect(treatLineSet.has(housePresenceOff[0]!.line)).toBe(false);
+      expect(treatNoticeLineSet.has(housePresenceOff[0]!.line)).toBe(false);
       const houseTalkOff = talkNpc(t.c, niaAtKissa, { npcId: 'npc:tomoshibi-master', topic: 'greet' }, t.clock.t);
       expect(treatLineSet.has(String(houseTalkOff.line))).toBe(false);
+      expect(treatNoticeLineSet.has(String(houseTalkOff.line))).toBe(false);
 
       // 店长非在岗状态（15:05 休息 break / 20:50 收店 closing）：即使有未领杯也不说待用饮品台词
       const breakAt = localToUtc('Asia/Tokyo', '2026-11-17', 15, 5);
@@ -403,7 +409,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       giver.act({ type: 'leave_treat', sku: 'milk_tea' });
       t.c.close();
 
-      // 4) 开关组合回归 A：city.treats 与 houseEnabled 两开关都有效时，室友视角也命中待用饮品台词
+      // 4) 开关组合回归 A：city.treats 与 houseEnabled 两开关都有效时，未迁室友只听「店里还有待用的杯」（不承诺能领），迁入后才命中可领台词
       const bothOn = makeCity({
         dbPath,
         at: workAt + 20 * MIN,
@@ -413,9 +419,17 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       });
       try {
         const niaBothOn = { ...bothOn.c.mustResident(bothOn.residentOf('nia')), in_city: 1, place_id: KISSA, trip_id: null };
-        const housePresenceOn = npcPresenceAt(bothOn.c, KISSA, bothOn.clock.t, niaBothOn);
-        expect(housePresenceOn[0]!.state).toBe('working');
-        expect(treatLineSet.has(housePresenceOn[0]!.line)).toBe(true);
+        const housePresenceUnmigrated = npcPresenceAt(bothOn.c, KISSA, bothOn.clock.t, niaBothOn);
+        expect(housePresenceUnmigrated[0]!.state).toBe('working');
+        expect(treatLineSet.has(housePresenceUnmigrated[0]!.line)).toBe(false);
+        expect(treatNoticeLineSet.has(housePresenceUnmigrated[0]!.line)).toBe(true);
+        expect(housePresenceUnmigrated[0]!.line).toContain('店里还有待用的杯');
+        expect(housePresenceUnmigrated[0]!.line).not.toContain('领');
+
+        creditWalletMigration(bothOn.c, { voucher_id: 'wallet-migration:treats-npc:nia', actor_id: 'nia', amount_yen: 5_000 });
+        const housePresenceMigrated = npcPresenceAt(bothOn.c, KISSA, bothOn.clock.t, niaBothOn);
+        expect(housePresenceMigrated[0]!.state).toBe('working');
+        expect(treatLineSet.has(housePresenceMigrated[0]!.line)).toBe(true);
         const houseTalkOn = talkNpc(bothOn.c, niaBothOn, { npcId: 'npc:tomoshibi-master', topic: 'drink' }, bothOn.clock.t);
         expect(treatLineSet.has(String(houseTalkOn.line))).toBe(true);
       } finally {
@@ -435,6 +449,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
         const niaOff = { ...treatsOff.c.mustResident(treatsOff.residentOf('nia')), in_city: 1, place_id: KISSA, trip_id: null };
         expect(treatLineSet.has(npcPresenceAt(treatsOff.c, KISSA, treatsOff.clock.t, guestOff)[0]!.line)).toBe(false);
         expect(treatLineSet.has(npcPresenceAt(treatsOff.c, KISSA, treatsOff.clock.t, niaOff)[0]!.line)).toBe(false);
+        expect(treatNoticeLineSet.has(npcPresenceAt(treatsOff.c, KISSA, treatsOff.clock.t, niaOff)[0]!.line)).toBe(false);
       } finally {
         treatsOff.c.close();
       }
@@ -452,6 +467,85 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('店长 NPC 待用饮品室友未迁与冻结视角：复用金融资格检查，只说店里还有待用的杯且不承诺能领', () => {
+    const tomoshibiSpec = RYOKOGAI_NPC_PACK.npcs.find((n) => n.id === 'npc:tomoshibi-master')!;
+    const treatLineSet = new Set((tomoshibiSpec.lines as { treat?: readonly string[] }).treat ?? []);
+    const treatNoticeLines = (tomoshibiSpec.lines as { treatNotice?: readonly string[] }).treatNotice ?? [];
+    expect(treatNoticeLines.length).toBeGreaterThanOrEqual(1);
+    const treatNoticeLineSet = new Set(treatNoticeLines);
+    for (const line of treatNoticeLines) {
+      expect(line).toContain('店里还有待用的杯');
+      expect(line).not.toContain('领');
+    }
+
+    const workAt = localToUtc('Asia/Tokyo', '2026-11-17', 10, 0);
+    const t = makeTreats({
+      at: workAt,
+      house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+      params: { npcEnabled: true, treatsEnabled: true, financeHouseEnabled: true },
+    });
+    const giver = botAtKissa(t, '留杯旅人');
+    giver.act({ type: 'leave_treat', sku: 'coffee', signed: true, note: '不要进店长台词' });
+
+    const niaId = t.residentOf('nia');
+    const niaAtKissa = { ...t.c.mustResident(niaId), in_city: 1, place_id: KISSA, trip_id: null };
+
+    // 未迁移室友：claim_treat 拒绝，店长在现场与对话均只说「店里还有待用的杯」，不承诺能领
+    expect(checkClaimTreat(t.c, niaAtKissa, t.clock.t)?.reason).toBe('wallet_not_migrated');
+    const unmigratedPresence = npcPresenceAt(t.c, KISSA, t.clock.t, niaAtKissa);
+    expect(unmigratedPresence).toHaveLength(1);
+    expect(treatLineSet.has(unmigratedPresence[0]!.line)).toBe(false);
+    expect(treatNoticeLineSet.has(unmigratedPresence[0]!.line)).toBe(true);
+    expect(unmigratedPresence[0]!.line).toContain('店里还有待用的杯');
+    expect(unmigratedPresence[0]!.line).not.toContain('领');
+    const unmigratedTalk = talkNpc(t.c, niaAtKissa, { npcId: 'npc:tomoshibi-master', topic: 'drink' }, t.clock.t);
+    expect(treatLineSet.has(String(unmigratedTalk.line))).toBe(false);
+    expect(treatNoticeLineSet.has(String(unmigratedTalk.line))).toBe(true);
+    expect(String(unmigratedTalk.line)).toContain('店里还有待用的杯');
+    expect(String(unmigratedTalk.line)).not.toContain('领');
+
+    // 已迁但被冻结（rollback_frozen）的室友：同样不承诺能领，只说「店里还有待用的杯」
+    creditWalletMigration(t.c, { voucher_id: 'wallet-migration:treats-freeze:nia', actor_id: 'nia', amount_yen: 5_000 });
+    freezeHouseWallet(t.c, 'nia', { reason: 'test_freeze' });
+    expect(checkClaimTreat(t.c, niaAtKissa, t.clock.t)?.reason).toBe('wallet_frozen');
+    const frozenPresence = npcPresenceAt(t.c, KISSA, t.clock.t, niaAtKissa);
+    expect(treatLineSet.has(frozenPresence[0]!.line)).toBe(false);
+    expect(treatNoticeLineSet.has(frozenPresence[0]!.line)).toBe(true);
+    expect(frozenPresence[0]!.line).toContain('店里还有待用的杯');
+    expect(frozenPresence[0]!.line).not.toContain('领');
+    const frozenTalk = talkNpc(t.c, niaAtKissa, { npcId: 'npc:tomoshibi-master', topic: 'greet' }, t.clock.t);
+    expect(treatLineSet.has(String(frozenTalk.line))).toBe(false);
+    expect(treatNoticeLineSet.has(String(frozenTalk.line))).toBe(true);
+    t.c.close();
+  });
+
+  it('店长 NPC 待用饮品室友已迁视角：金融资格通过时可听到完整待用饮品台词且能领杯', () => {
+    const tomoshibiSpec = RYOKOGAI_NPC_PACK.npcs.find((n) => n.id === 'npc:tomoshibi-master')!;
+    const treatLineSet = new Set((tomoshibiSpec.lines as { treat?: readonly string[] }).treat ?? []);
+
+    const workAt = localToUtc('Asia/Tokyo', '2026-11-17', 10, 0);
+    const t = makeTreats({
+      at: workAt,
+      house: [{ actorId: 'nia', name: '妮娅', qqIds: ['3001'] }],
+      params: { npcEnabled: true, treatsEnabled: true, financeHouseEnabled: true },
+    });
+    const giver = botAtKissa(t, '留杯旅人');
+    giver.act({ type: 'leave_treat', sku: 'coffee' });
+
+    const niaId = t.residentOf('nia');
+    creditWalletMigration(t.c, { voucher_id: 'wallet-migration:treats-ok:nia', actor_id: 'nia', amount_yen: 5_000 });
+    const niaAtKissa = { ...t.c.mustResident(niaId), in_city: 1, place_id: KISSA, trip_id: null };
+
+    expect(checkClaimTreat(t.c, niaAtKissa, t.clock.t)).toBeNull();
+    const migratedPresence = npcPresenceAt(t.c, KISSA, t.clock.t, niaAtKissa);
+    expect(migratedPresence).toHaveLength(1);
+    expect(migratedPresence[0]!.state).toBe('working');
+    expect(treatLineSet.has(migratedPresence[0]!.line)).toBe(true);
+    const migratedTalk = talkNpc(t.c, niaAtKissa, { npcId: 'npc:tomoshibi-master', topic: 'drink' }, t.clock.t);
+    expect(treatLineSet.has(String(migratedTalk.line))).toBe(true);
+    t.c.close();
   });
 
   it('开关关闭时动作拒绝，且视图 JSON 与纯文本与基线逐字节一致', () => {
@@ -485,7 +579,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
   });
 
   it('Schema v27 降级 --to 26：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(31);
+    expect(CITY_SCHEMA_VERSION).toBe(32);
     const dir = makeTmpDir('treats-downgrade-');
     const dbPath = join(dir, 'city.db');
     const downgrade = (to: string, extra: string[] = []) =>
@@ -498,7 +592,8 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       const a = botAtKissa(t, '降级甲');
       const b = botAtKissa(t, '降级乙');
       a.act({ type: 'leave_treat', sku: 'coffee' });
-      // 先从 v31 栈顶逐级降到 v27，再校验 v27 -> v26 门禁
+      // 先从 v32 栈顶逐级降到 v27，再校验 v27 -> v26 门禁
+      expect(JSON.parse(downgrade('31'))).toMatchObject({ from_version: 32, to_version: 31 });
       expect(JSON.parse(downgrade('30'))).toMatchObject({ from_version: 31, to_version: 30, inbox_history_preserved: true });
       expect(JSON.parse(downgrade('29'))).toMatchObject({ from_version: 30, to_version: 29, ugc_history_preserved: true });
       expect(JSON.parse(downgrade('28'))).toMatchObject({ from_version: 29, to_version: 28, micro_history_preserved: true });
@@ -515,7 +610,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
 
       const re = makeTreats({ dbPath, seed: 'treats-reupgrade' });
       try {
-        expect(re.c.db.userVersion()).toBe(31);
+        expect(re.c.db.userVersion()).toBe(32);
         expect(re.c.db.scalar('SELECT COUNT(*) FROM suspended_treats')).toBe(1);
         expect(runReconcile(re.c, 'treats_rollback_reupgrade').ok).toBe(true);
       } finally {

@@ -92,7 +92,14 @@ export class CityTest {
   private keepOnline(): void {
     for (const [residentId, b] of this.online) {
       const r = this.c.mustResident(residentId);
-      if (!r.in_city) continue;
+      if (
+        !r.in_city ||
+        r.owner_paused_at != null ||
+        r.lifecycle_status === 'pending_deletion' ||
+        r.lifecycle_status === 'deleted' ||
+        r.status === 'suspended' ||
+        r.status === 'banned'
+      ) continue;
       const p = this.c.db.get<any>('SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE principal_id = ?', b.principalId);
       enterCity(this.c, p);
     }

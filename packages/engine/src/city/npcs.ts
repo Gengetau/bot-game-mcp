@@ -8,6 +8,7 @@ import { RYOKOGAI_NPC_PACK } from './packs/npcs-ryokogai.js';
 import type { NpcLinePool, NpcRole, NpcSpec } from './packs/types.js';
 import type { CityResident, CityService } from './service.js';
 import { treatEventHookAt, type TreatEventHook } from './treats.js';
+import { checkHouseFinanceEligibility } from './wallet-migration.js';
 import { isRaining, weatherOf } from './weather.js';
 
 export const NPC_TOPICS = ['greet', 'weather', 'book', 'drink', 'table', 'event', 'station', 'chronicle'] as const;
@@ -36,6 +37,8 @@ interface PresenceContext {
   minute: number;
   eventHook?: NpcEventHook;
   treatHook?: TreatEventHook;
+  /** 当前视角是否有资格直接领取待用饮品；为 false 时仅告知店里还有待用的杯，不承诺能领。 */
+  treatClaimable?: boolean;
 }
 
 const MINUTE = 60_000;
@@ -77,11 +80,13 @@ function eventHooksAt(_c: CityService, _placeId: string, _at: number): readonly 
   return [];
 }
 
+type NpcViewer = Pick<CityResident, 'origin'> & Partial<Pick<CityResident, 'resident_id'>>;
+
 function liveContext(
   c: CityService,
   spec: NpcSpec,
   at: number,
-  viewer?: Pick<CityResident, 'origin'>,
+  viewer?: NpcViewer,
 ): PresenceContext | undefined {
   const p = place(spec.placeId);
   if (!p) return undefined;
@@ -94,16 +99,38 @@ function liveContext(
   const state = deriveNpcState(scheduled, at, { rain, minuteOfDay: minute }, hooks, c.presentAt(spec.placeId).length);
   const hook = eventFor(spec, hooks);
   // 待用饮品台词钩子：仅在店长在岗（working）、有未过期可领杯、city.treats 有效且角色匹配时生效；
-  // 室友视角（origin === 'house'）还须同时开启 city.finance.houseEnabled，避免向尚不可领杯的室友提示待用饮品。
-  const rawTreatHook =
-    state === 'working' && (viewer?.origin !== 'house' || c.financeHouseEnabled)
-      ? treatEventHookAt(c, spec.placeId, at)
-      : null;
+  // 室友视角（origin === 'house'）复用 checkHouseFinanceEligibility 核验资格：
+  // 开关未开时回退普通台词；开关已开但未迁移/冻结/差事隔离时只告知「店里还有待用的杯」，不承诺能领。
+  let allowTreatHook = state === 'working';
+  let treatClaimable = true;
+  if (allowTreatHook && viewer?.origin === 'house') {
+    if (!viewer.resident_id) {
+      allowTreatHook = c.financeHouseEnabled;
+      treatClaimable = false;
+    } else {
+      const elig = checkHouseFinanceEligibility(c, { resident_id: viewer.resident_id, origin: viewer.origin });
+      if (!elig.eligible) {
+        if (elig.reason === 'finance_house_disabled') {
+          allowTreatHook = false;
+        } else {
+          treatClaimable = false;
+        }
+      }
+    }
+  }
+  const rawTreatHook = allowTreatHook ? treatEventHookAt(c, spec.placeId, at) : null;
   const treatHook =
     rawTreatHook && (rawTreatHook.npc_role_hints as readonly NpcRole[]).includes(spec.role_key) ? rawTreatHook : undefined;
   return state === 'off'
     ? undefined
-    : { spec, state, rain, minute, ...(hook ? { eventHook: hook } : {}), ...(treatHook ? { treatHook } : {}) };
+    : {
+        spec,
+        state,
+        rain,
+        minute,
+        ...(hook ? { eventHook: hook } : {}),
+        ...(treatHook ? { treatHook, treatClaimable } : {}),
+      };
 }
 
 function presentPlace(ctx: PresenceContext): string {
@@ -127,7 +154,10 @@ function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, final: bo
 }
 
 function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: string, final = false): string {
-  const treatLines = ctx.spec.lines.treat;
+  const noticeOnly = ctx.treatClaimable === false;
+  const treatLines = noticeOnly
+    ? (ctx.spec.lines.treatNotice ?? ['店里还有待用的杯，先慢慢坐吧。'])
+    : ctx.spec.lines.treat;
   if (
     !final &&
     ctx.state === 'working' &&
@@ -137,8 +167,9 @@ function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: stri
     (topic === 'greet' || topic === 'drink' || (topic === 'event' && !ctx.eventHook))
   ) {
     // 仅从待用饮品固定台词表取模选择，绝不拼接留杯人姓名或玩家留言原文。
+    const poolTag = noticeOnly ? 'treat_notice' : 'treat';
     const seed = createHash('sha256')
-      .update(JSON.stringify([key, ctx.spec.id, ctx.state, 'treat', ctx.rain, ctx.treatHook.slot, tier]))
+      .update(JSON.stringify([key, ctx.spec.id, ctx.state, poolTag, ctx.rain, ctx.treatHook.slot, tier]))
       .digest();
     return treatLines[seed.readUInt32BE(0) % treatLines.length]!;
   }
@@ -156,7 +187,7 @@ export function npcPresenceAt(
   c: CityService,
   placeId: string,
   at = c.now(),
-  viewer?: Pick<CityResident, 'origin'>,
+  viewer?: NpcViewer,
 ): NpcPresence[] {
   if (!c.npcEffective) return [];
   return NPCS.flatMap((spec) => {

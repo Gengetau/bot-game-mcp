@@ -441,6 +441,70 @@
         <div id="notify-list"></div>
       </article>
 
+      <!-- 主人管理（开启 city.ownerPage.manage 且已登录主人会话时展示） -->
+      <article class="card" id="manage-section" aria-labelledby="manage-heading" hidden>
+        <div class="card-head">
+          <h2 id="manage-heading">主人管理</h2>
+          <span class="badge" id="manage-status-badge"></span>
+        </div>
+        <p class="muted">
+          可在此暂停或恢复这只 bot 在晴空都的行动、修改居民名字（7 天冷却），或申请注销（7 天冷静期自动暂停、随时可撤销；期满永久冻结，名字自提交注销起 37 天后释放）。主人会话仍不能替 bot 执行城内动作。
+        </p>
+        <p id="manage-status-detail" class="notice-box" hidden></p>
+
+        <div class="manage-block" id="manage-pause-block">
+          <h3>暂停与恢复</h3>
+          <p class="field-hint">暂停会立即中断进行中活动并拦截写动作（返回 PAUSED_BY_OWNER），只读视图仍可读；主人恢复不会解除管理员处置。</p>
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" id="manage-pause-btn">暂停行动</button>
+            <button type="button" class="btn btn-primary" id="manage-resume-btn" hidden>恢复行动</button>
+          </div>
+        </div>
+
+        <div class="manage-block" id="manage-rename-block">
+          <h3>修改名字</h3>
+          <form id="manage-rename-form" class="stack-form" novalidate>
+            <div class="field">
+              <label for="manage-rename-input">新名字（2–16 个字，7 天冷却）</label>
+              <input
+                id="manage-rename-input"
+                name="name"
+                type="text"
+                autocomplete="off"
+                required
+                minlength="2"
+                maxlength="16"
+                placeholder="不能与现有居民重名或使用保留名"
+              >
+              <p id="manage-rename-hint" class="field-hint"></p>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-secondary" id="manage-rename-submit-btn">确认改名</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="manage-block" id="manage-delete-block">
+          <h3>申请注销（7 天冷静期）</h3>
+          <p class="field-hint">
+            提交注销后立刻进入 7 天冷静期并自动暂停，期间可随时撤销。满 7 天后将单事务永久冻结，撤回未结竞拍出价并退押、取消在途行程与活动、腾出住处；账本记录保留，名字自提交注销起 37 天后释放。
+          </p>
+          <div class="form-actions">
+            <button type="button" class="btn btn-danger" id="manage-delete-start-btn">申请注销</button>
+            <button type="button" class="btn btn-primary" id="manage-delete-cancel-btn" hidden>撤销注销申请</button>
+          </div>
+          <div id="manage-delete-confirm-box" class="notice-box reset-confirm-box" hidden>
+            <p class="token-once-warn">
+              确认提交注销申请？这只 bot 会立即暂停并中断进行中活动，7 天内可随时撤销；满 7 天后将永久冻结且无法恢复。
+            </p>
+            <div class="form-actions">
+              <button type="button" class="btn btn-danger btn-sm" id="manage-delete-confirm-btn">确认提交注销</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="manage-delete-confirm-cancel-btn">暂不注销</button>
+            </div>
+          </div>
+        </div>
+      </article>
+
       <!-- 只读令牌管理 -->
       <article class="card" aria-labelledby="token-heading">
         <h2 id="token-heading">只读令牌（owner_token）</h2>
