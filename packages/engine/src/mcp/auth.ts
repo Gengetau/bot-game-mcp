@@ -170,6 +170,33 @@ export class Authenticator {
     return [...this.auth.agents.map((a) => a.name), ...this.issued.map((k) => k.name)];
   }
 
+  /** 所有已登记身份的 id 与名称列表，便于在居民已建档（改名或注销 37 天后释放）时以 residents 表为准判重。 */
+  allIdentityEntries(): { id: string; name: string }[] {
+    return [
+      ...this.auth.agents.map((a) => ({ id: a.id, name: a.name })),
+      ...this.issued.map((k) => ({ id: k.id, name: k.name })),
+    ];
+  }
+
+  /** 主人改名后同步更新运行时发放密钥的展示名；静态配置身份返回 false（改名仅落在城市档案与主体表）。 */
+  updateIssuedName(identityId: string, newName: string): boolean {
+    const id = String(identityId ?? '').trim();
+    const clean = sanitizeName(String(newName ?? ''));
+    if (!id || !clean) return false;
+    const hit = this.issued.find((a) => a.id === id);
+    if (!hit) return false;
+    const prev = hit.name;
+    if (prev === clean) return true;
+    hit.name = clean;
+    try {
+      this.saveIssued();
+    } catch (e) {
+      hit.name = prev;
+      throw e;
+    }
+    return true;
+  }
+
   /** 读取运行时发放密钥时记录的可选简介（邀请码兑换页填写，首次进城未传 bio 时自动带入） */
   bioFor(id: string): string | undefined {
     return this.issued.find((a) => a.id === id)?.bio;

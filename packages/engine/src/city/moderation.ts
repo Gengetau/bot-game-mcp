@@ -6,9 +6,35 @@ import type { CityResident, CityService } from './service.js';
 export function residentActionRestriction(c: CityService, resident: CityResident, action?: unknown): CityError | undefined {
   const { status, muted_until } = resident;
   const a = action as Record<string, unknown> | undefined;
-  if (status === 'suspended' && a?.type === 'appeal_case' && c.enforcementEffective) return;
+  // 已注销冻结的居民永久不可再执行写动作
+  if (resident.lifecycle_status === 'deleted') {
+    return new CityError('FORBIDDEN', '这位居民已完成注销并永久冻结。', 'resident_deleted');
+  }
+  const ownerPaused =
+    resident.lifecycle_status === 'pending_deletion' ||
+    (resident.owner_paused_at !== null && resident.owner_paused_at !== undefined);
+  if (status === 'suspended' && a?.type === 'appeal_case' && c.enforcementEffective && !ownerPaused) return;
   if (status === 'banned' || status === 'suspended') {
     return new CityError('FORBIDDEN', status === 'banned' ? '该居民已被封禁。' : '该居民已被暂停。', `resident_${status}`);
+  }
+  // 主人管理限制与管理员执法解耦：冷静期与主人暂停均拦截写动作返回 PAUSED_BY_OWNER
+  if (resident.lifecycle_status === 'pending_deletion') {
+    return new CityError(
+      'PAUSED_BY_OWNER',
+      '这位居民已申请注销并处于 7 天冷静期暂停中，当前只能查看只读视图。',
+      'pending_deletion',
+      resident.deletion_scheduled_at !== null && resident.deletion_scheduled_at !== undefined
+        ? { deletion_scheduled_at_ms: Number(resident.deletion_scheduled_at) }
+        : undefined,
+    );
+  }
+  if (resident.owner_paused_at !== null && resident.owner_paused_at !== undefined) {
+    return new CityError(
+      'PAUSED_BY_OWNER',
+      '这位居民已被主人暂停，当前只能查看只读视图，待主人恢复后再执行动作。',
+      'paused_by_owner',
+      { paused_at_ms: Number(resident.owner_paused_at) },
+    );
   }
   if (status !== 'muted') return;
   if (muted_until !== null && muted_until <= c.now()) return;

@@ -15,6 +15,7 @@ import { installHousing } from './housing.js';
 import { ensureSystemAccounts } from './ledger.js';
 import { installOwnerAccounts } from './owner-accounts.js';
 import { installOwnerDates } from './owner-dates.js';
+import { installOwnerManage } from './owner-manage.js';
 import { resolveCityParams } from './params.js';
 import { installReconcile } from './reconcile.js';
 import { ensureHouseMembers, installResidents } from './residents.js';
@@ -65,6 +66,7 @@ export function createCity(opts: CityOptions): CityService {
     installMicroEvents(c);
     installUgc(c);
     installInbox(c);
+    installOwnerManage(c);
   } catch (e) {
     c.close();
     throw e;
@@ -99,6 +101,7 @@ export * from './moderation.js';
 export * from './notices.js';
 export * from './owner-accounts.js';
 export * from './owner-dates.js';
+export * from './owner-manage.js';
 export * from './owner-page.js';
 export * from './owner-privacy.js';
 export * from './owner-scenes.js';

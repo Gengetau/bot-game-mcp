@@ -87,10 +87,11 @@ export interface CityOptions {
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
   wave1?: { skyportPier?: { enabled?: boolean } };
-  /** V2.4 主人页与 LC-O1 状态卡开关（来自配置 city.ownerPage；须同时达到 schema v14 才生效，默认关） */
+  /** V2.4 主人页、LC-O1 状态卡与 V2.4b 主人管理开关（来自配置 city.ownerPage；须同时达到对应 schema 版本才生效，默认关） */
   ownerPage?: {
     enabled?: boolean;
     statusCard?: boolean;
+    manage?: boolean;
     scenesDir?: string | null | undefined;
     scenesBaseUrl?: string | null | undefined;
   };
@@ -147,6 +148,13 @@ export interface CityResident {
   revision: number;
   created_at: number;
   last_seen_at: number;
+  owner_paused_at?: number | null;
+  renamed_at?: number | null;
+  lifecycle_status?: 'active' | 'pending_deletion' | 'deleted';
+  deletion_requested_at?: number | null;
+  deletion_scheduled_at?: number | null;
+  deleted_at?: number | null;
+  name_release_at?: number | null;
 }
 
 export interface CityJobRow {
@@ -169,6 +177,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   owner_date_check: 2,
   owner_date_settle: 2,
   owner_gift_deliver: 2,
+  deletion_finalize: 2,
   presence_expire: 3,
   locker_expire: 4,
   venue_table_tick: 4,
@@ -231,6 +240,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'salon_start',
   'salon_finish',
   'letter_deliver',
+  'deletion_finalize',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -269,9 +279,11 @@ export class CityService {
   readonly wave1SkyportPierEnabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageStatusCardEnabled: boolean;
+  readonly ownerPageManageEnabled: boolean;
   readonly ownerPageScenesDir: string | null;
   readonly ownerPageScenesBaseUrl: string | null;
   readonly ownerPageSchemaReady: boolean;
+  readonly ownerManageSchemaReady: boolean;
   readonly ownerAccountsEnabled: boolean;
   readonly ownerAccountsSchemaReady: boolean;
   readonly ownerAccountsConfig: CityOwnerAccountsConfig;
@@ -345,6 +357,11 @@ export class CityService {
   /** LC-O1 外部主人状态卡生效态：须同时开启 ownerPageEffective 与 city.ownerPage.statusCard 才生效。 */
   get ownerPageStatusCardEffective(): boolean {
     return this.ownerPageEffective && this.ownerPageStatusCardEnabled;
+  }
+
+  /** V2.4b 主人管理（暂停/恢复、改名、注销冷静期）生效态：须同时开启 ownerPageEffective、city.ownerPage.manage 且数据库达到 schema v32 才生效。 */
+  get ownerPageManageEffective(): boolean {
+    return this.ownerPageEffective && this.ownerPageManageEnabled && this.ownerManageSchemaReady;
   }
 
   /** 主人账号生效态：须同时开启 ownerPage、city.ownerAccounts.enabled 且数据库达到 schema v15 才生效。 */
@@ -422,6 +439,8 @@ export class CityService {
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
     /** 钱包回迁阻断检查钩子（供金融存贷/悬赏等模块登记未结清义务检查；返回非空即阻止回迁，绝不抹除余额、债权或托管） */
     checkWalletRollbackBlockers: [] as ((residentId: string, actorId: string) => { code: string; detail: string }[])[],
+    /** 居民完成注销冻结（deletion_finalize 事务提交后）触发，用于联动吊销运行时发放的 MCP 密钥并断连。 */
+    residentDeleted: [] as ((identityId: string, residentId: string, at: number) => void)[],
   };
   /** 测试用故障注入：返回 true 时这笔购买的店家入账「结果未知」（规格 F9） */
   failpoints: { purchaseUnknown?: (ctx: { residentId: string; sku: string }) => boolean } = {};
@@ -433,6 +452,7 @@ export class CityService {
   private pendingBumps = new Set<string>();
   private pendingPublic = false;
   private pendingOutbox = false;
+  private pendingPostCommit: (() => void)[] = [];
   private recoverFailed = false;
   private nextRecoverTry = 0;
 
@@ -471,6 +491,7 @@ export class CityService {
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
     this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
+    this.ownerPageManageEnabled = Boolean(opts.ownerPage?.manage ?? this.params.ownerPageManageEnabled);
     this.ownerPageScenesDir =
       typeof opts.ownerPage?.scenesDir === 'string' && opts.ownerPage.scenesDir.trim()
         ? opts.ownerPage.scenesDir.trim()
@@ -536,6 +557,11 @@ export class CityService {
     this.ownerPageSchemaReady =
       this.db.userVersion() >= 14 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('owner_sessions', 'owner_tokens', 'owner_action_log')") === 3;
+    this.ownerManageSchemaReady =
+      this.db.userVersion() >= 32 &&
+      this.db.all<{ name: string }>('PRAGMA table_info(residents)').filter(
+        (col) => col.name === 'owner_paused_at' || col.name === 'lifecycle_status' || col.name === 'name_release_at',
+      ).length === 3;
     this.ownerAccountsSchemaReady =
       this.db.userVersion() >= 15 &&
       this.db.scalar(
@@ -894,13 +920,28 @@ export class CityService {
     }
   }
 
+  /** 登记事务提交后执行的副作用（如注销冻结提交后再吊销运行时密钥并断连）；不在事务中时立即执行。 */
+  deferPostCommit(fn: () => void): void {
+    if (!this.db.inTx) {
+      try {
+        fn();
+      } catch (e) {
+        this.log(`[city] 提交后回调出错（已忽略）：${e instanceof Error ? e.message : String(e)}`);
+      }
+      return;
+    }
+    this.pendingPostCommit.push(fn);
+  }
+
   private flushBumps(): void {
     const ids = this.pendingBumps;
     const pub = this.pendingPublic;
     const outbox = this.pendingOutbox;
+    const postCommits = this.pendingPostCommit;
     this.pendingBumps = new Set();
     this.pendingPublic = false;
     this.pendingOutbox = false;
+    this.pendingPostCommit = [];
     const safeEmit = (name: string) => {
       for (const fn of this.emitter.listeners(name)) {
         try {
@@ -913,12 +954,20 @@ export class CityService {
     for (const id of ids) safeEmit(`r:${id}`);
     if (pub) safeEmit('public');
     if (outbox) safeEmit('outbox');
+    for (const fn of postCommits) {
+      try {
+        fn();
+      } catch (e) {
+        this.log(`[city] 提交后回调出错（已忽略）：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
   }
 
   private dropBumps(): void {
     this.pendingBumps = new Set();
     this.pendingPublic = false;
     this.pendingOutbox = false;
+    this.pendingPostCommit = [];
   }
 
   private waitOn(name: string, check: () => boolean, maxMs: number, signal?: AbortSignal): Promise<boolean> {

@@ -15,6 +15,7 @@ import type { Identity } from '../core/types.js';
 import type { Authenticator } from '../mcp/auth.js';
 import { CROCKFORD_BASE32, validateInviteBio, validateInviteBotName } from '../mcp/invites.js';
 import { CityError, cityBadRequest } from './errors.js';
+import { occupiedResidentAndIdentityNames } from './owner-manage.js';
 import {
   ownerNowView,
   resolveOwnerExternalTarget,
@@ -23,7 +24,7 @@ import {
   type OwnerKeyVerifier,
 } from './owner-page.js';
 import { isHouseIdentity } from './residents.js';
-import { OWNER_PROVIDER, type CityService, type OwnerReferralRewardContext } from './service.js';
+import type { CityService, OwnerReferralRewardContext } from './service.js';
 
 export const OWNER_ACCOUNT_SESSION_COOKIE = 'city_owner_account_session';
 export const REFERRAL_CODE_PREFIX = 'QR-';
@@ -1157,6 +1158,7 @@ export function getOwnerAccountOverview(
           local_time: String(nowView.local_time ?? ''),
           timezone: String(nowView.timezone ?? 'JST'),
           wallet: nowView.wallet ?? null,
+          ...(c.ownerPageManageEffective ? { management: nowView.management ?? null } : {}),
         };
       });
 
@@ -1194,6 +1196,7 @@ export function getOwnerAccountOverview(
     limits: {
       max_key_resets_per_hour: c.ownerAccountsConfig.maxKeyResetsPerHour,
     },
+    ...(c.ownerPageManageEffective ? { manage_enabled: true } : {}),
   };
 }
 
@@ -1277,11 +1280,7 @@ export function issueBotForOwnerAccount(
     ...(opts.inviteReservedNames ?? DEFAULT_INVITE_RESERVED_NAMES),
     ...c.house.flatMap((m) => [m.name, m.actorId]),
   ];
-  const residentRows = c.db.all<{ name: string }>(
-    'SELECT r.name FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
-    OWNER_PROVIDER,
-  );
-  const existingNames = [...auth.allIdentityNames(), ...residentRows.map((r) => String(r.name))];
+  const existingNames = occupiedResidentAndIdentityNames(c, auth, { now });
   const nameCheck = validateInviteBotName(input.name, { reservedNames, existingNames });
   if (!nameCheck.ok) {
     if (nameCheck.reason === 'name_taken') {
@@ -1380,6 +1379,9 @@ export function claimBotForOwnerAccount(
     throw new CityError('FORBIDDEN', '服务器配置文件里登记的身份不能通过账号认领。', 'config_bot_not_claimable');
   }
   const target = resolveOwnerExternalTarget(c, verified);
+  if (target.resident?.lifecycle_status === 'deleted') {
+    throw new CityError('CONFLICT', '这位居民已完成注销并永久冻结，无法认领。', 'resident_deleted');
+  }
 
   return c.commit(() => {
     c.assertRunning();
@@ -1459,6 +1461,12 @@ export function resetBotKeyForOwnerAccount(
     throw new CityError('FORBIDDEN', '该身份不支持通过主人账号重置密钥。', 'bot_reset_forbidden');
   }
 
+  const oldMeta = auth.getIssuedKeyMeta(identityId);
+  const target = resolveOwnerExternalTarget(c, { id: identityId, name: oldMeta?.name ?? identityId });
+  if (target.resident?.lifecycle_status === 'deleted') {
+    throw new CityError('CONFLICT', '这位居民已完成注销并永久冻结，无法重置密钥。', 'resident_deleted');
+  }
+
   const now = c.now();
   const rateSubject = `owner_key_reset:${identityId}`;
   const cutoff = now - HOUR_MS;
@@ -1478,8 +1486,6 @@ export function resetBotKeyForOwnerAccount(
     );
   }
 
-  const oldMeta = auth.getIssuedKeyMeta(identityId);
-  const target = resolveOwnerExternalTarget(c, { id: identityId, name: oldMeta?.name ?? identityId });
   const targetName = target.resident?.name ?? oldMeta?.name ?? target.identity.name;
   const effectiveScope: 'all' | 'city' = oldMeta?.scope ?? 'city';
 

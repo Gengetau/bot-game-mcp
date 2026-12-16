@@ -47,7 +47,7 @@ describe('city 配置', () => {
       wave1: { skyportPier: { enabled: false } },
       publicPortal: { enabled: false },
       transferGuard: { sameAccount: false },
-      ownerPage: { enabled: false, statusCard: false },
+      ownerPage: { enabled: false, statusCard: false, manage: false },
       law: { enabled: false, autoEnforce: false },
       house: [],
       params: {},
@@ -116,22 +116,33 @@ describe('city 配置', () => {
     ).toEqual({ enabled: false });
   });
 
-  it('主人页开关 city.ownerPage.enabled 与状态卡开关 statusCard 默认关，支持配置文件与环境变量覆盖', () => {
-    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false });
-    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true, statusCard: false });
+  it('主人页开关 city.ownerPage.enabled 与状态卡/管理开关默认关，支持配置文件与环境变量覆盖', () => {
+    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false, manage: false });
+    expect(load({ city: { ownerPage: { enabled: true } } }).city.ownerPage).toEqual({ enabled: true, statusCard: false, manage: false });
     expect(load({ city: { ownerPage: { enabled: true, statusCard: true } } }).city.ownerPage).toEqual({
       enabled: true,
       statusCard: true,
+      manage: false,
     });
-    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true, statusCard: false });
-    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '1' }).city.ownerPage).toEqual({
+    expect(load({ city: { ownerPage: { enabled: true, manage: true } } }).city.ownerPage).toEqual({
+      enabled: true,
+      statusCard: false,
+      manage: true,
+    });
+    expect(load({}, { BOTGAME_CITY_OWNER_PAGE: '1' }).city.ownerPage).toEqual({ enabled: true, statusCard: false, manage: false });
+    expect(
+      load({}, { BOTGAME_CITY_OWNER_PAGE: '1', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '1', BOTGAME_CITY_OWNER_PAGE_MANAGE: '1' }).city.ownerPage,
+    ).toEqual({
       enabled: true,
       statusCard: true,
+      manage: true,
     });
     expect(
-      load({ city: { ownerPage: { enabled: true, statusCard: true } } }, { BOTGAME_CITY_OWNER_PAGE: '0', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '0' })
-        .city.ownerPage,
-    ).toEqual({ enabled: false, statusCard: false });
+      load(
+        { city: { ownerPage: { enabled: true, statusCard: true, manage: true } } },
+        { BOTGAME_CITY_OWNER_PAGE: '0', BOTGAME_CITY_OWNER_PAGE_STATUS_CARD: '0', BOTGAME_CITY_OWNER_PAGE_MANAGE: '0' },
+      ).city.ownerPage,
+    ).toEqual({ enabled: false, statusCard: false, manage: false });
   });
 
   it('律法开关 city.law.enabled 与 autoEnforce 默认关，支持配置文件与环境变量覆盖', () => {
@@ -229,7 +240,7 @@ describe('city 配置', () => {
 
   it('对外门户开关 city.publicPortal、主人页开关 city.ownerPage 与市政公告开关 city.notices 默认关，支持配置与环境变量覆盖', () => {
     expect(load({}).city.publicPortal).toEqual({ enabled: false });
-    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false });
+    expect(load({}).city.ownerPage).toEqual({ enabled: false, statusCard: false, manage: false });
     expect(load({}).city.notices).toEqual({ enabled: false });
     expect(
       load({
