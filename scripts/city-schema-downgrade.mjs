@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 31：仅 v32 -> v31（V2.4b 主人管理生命周期列回退；存在 pending_deletion / deletion_finalize 待跑作业 / 主人暂停 / 已注销冻结居民时拒绝降级，删除索引与 7 个生命周期列并清理残留 deletion_finalize 作业，重升 v32 无损衔接）。
  *  - --to 30：仅 v31 -> v30（V2.4b 收件箱、寄信、熟人与社交设置回退；仅无待投递信件与待跑 letter_deliver 作业时允许，保留历史表与 law_cases，清理残留 letter_deliver 作业）。
  *  - --to 29：仅 v30 -> v29（生态 C2 公开沙龙与风物手账回退；仅无待开场/进行中沙龙且无在押押金时允许，保留历史表，清理残留 salon_start/salon_finish 作业）。
  *  - --to 28：仅 v29 -> v28（个人微事件回退；仅无待选彩蛋时允许，保留历史表，清理残留 micro_expire 作业）。
@@ -101,6 +102,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [31, 32],
   [30, 31],
   [29, 30],
   [28, 29],
@@ -223,7 +225,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -306,6 +308,82 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+const V32_RESIDENT_COLUMNS = [
+  'owner_paused_at',
+  'renamed_at',
+  'lifecycle_status',
+  'deletion_requested_at',
+  'deletion_scheduled_at',
+  'deleted_at',
+  'name_release_at',
+];
+
+/** v32 -> v31 回退门禁：存在注销冷静期（pending_deletion）、待跑 deletion_finalize 作业、主人暂停或已注销冻结居民时拒绝降级。 */
+function inspectV32ToV31Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 32) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const cols = new Set(db.prepare('PRAGMA table_info(residents)').all().map((c) => String(c.name)));
+  for (const col of V32_RESIDENT_COLUMNS) {
+    if (!cols.has(col)) throw new Error(`residents 缺少 v32 生命周期列 ${col}，拒绝降级。`);
+  }
+  const pendingDeletionCount = Number(
+    db.prepare("SELECT count(*) AS n FROM residents WHERE lifecycle_status = 'pending_deletion'").get()?.n ?? 0,
+  );
+  if (pendingDeletionCount > 0) {
+    throw new Error(
+      `存在 ${pendingDeletionCount} 位处于注销冷静期（pending_deletion）的居民，请先撤销或待注销流程结束后再降级。`,
+    );
+  }
+  const pendingDeletionJobs = Number(
+    db.prepare("SELECT count(*) AS n FROM scheduled_jobs WHERE kind = 'deletion_finalize' AND status = 'pending'").get()?.n ?? 0,
+  );
+  if (pendingDeletionJobs > 0) {
+    throw new Error(`存在 ${pendingDeletionJobs} 条待执行的 deletion_finalize 定时作业，拒绝降级。`);
+  }
+  const deletedCount = Number(
+    db.prepare("SELECT count(*) AS n FROM residents WHERE lifecycle_status = 'deleted'").get()?.n ?? 0,
+  );
+  if (deletedCount > 0) {
+    throw new Error(
+      `存在 ${deletedCount} 位已完成注销冻结（deleted）的居民，旧版 v31 无法维持冻结与名字保护期，拒绝降级。`,
+    );
+  }
+  const ownerPausedCount = Number(
+    db.prepare('SELECT count(*) AS n FROM residents WHERE owner_paused_at IS NOT NULL').get()?.n ?? 0,
+  );
+  if (ownerPausedCount > 0) {
+    throw new Error(
+      `存在 ${ownerPausedCount} 位处于主人暂停状态（owner_paused_at 非空）的居民，旧版 v31 无法执行暂停拦截，请先恢复后再降级。`,
+    );
+  }
+  const residentsTotal = Number(db.prepare('SELECT count(*) AS n FROM residents').get()?.n ?? 0);
+  const renamedResidentsCount = Number(
+    db.prepare('SELECT count(*) AS n FROM residents WHERE renamed_at IS NOT NULL').get()?.n ?? 0,
+  );
+  return {
+    residents_total: residentsTotal,
+    renamed_residents_count: renamedResidentsCount,
+    dropped_columns: [...V32_RESIDENT_COLUMNS],
+  };
+}
+
+function executeV32ToV31Downgrade(db) {
+  const gate = inspectV32ToV31Gates(db);
+  db.exec(`
+    DELETE FROM scheduled_jobs WHERE kind = 'deletion_finalize';
+    DROP INDEX IF EXISTS residents_lifecycle_pending;
+    ALTER TABLE residents DROP COLUMN name_release_at;
+    ALTER TABLE residents DROP COLUMN deleted_at;
+    ALTER TABLE residents DROP COLUMN deletion_scheduled_at;
+    ALTER TABLE residents DROP COLUMN deletion_requested_at;
+    ALTER TABLE residents DROP COLUMN lifecycle_status;
+    ALTER TABLE residents DROP COLUMN renamed_at;
+    ALTER TABLE residents DROP COLUMN owner_paused_at;
+    PRAGMA user_version = 31;
+  `);
+  return gate;
 }
 
 /** v31 -> v30 回退：存在待投递信件或待跑 letter_deliver 作业时拒绝降级；保留五张历史表与 law_cases 供无损重升，清理残留 letter_deliver 作业。 */
@@ -2210,8 +2288,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 30
-        ? inspectV31ToV30Gates(db)
+      args.to === 31
+        ? inspectV32ToV31Gates(db)
+        : args.to === 30
+          ? inspectV31ToV30Gates(db)
         : args.to === 29
           ? inspectV30ToV29Gates(db)
         : args.to === 28
@@ -2274,7 +2354,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 30) {
+      if (args.to === 31) {
+        extraOut = executeV32ToV31Downgrade(db);
+      } else if (args.to === 30) {
         extraOut = executeV31ToV30Downgrade(db);
       } else if (args.to === 29) {
         extraOut = executeV30ToV29Downgrade(db);

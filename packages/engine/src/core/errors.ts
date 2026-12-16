@@ -28,7 +28,8 @@ export type GameErrorCode =
   | 'ENTRY_VIA_HOME_ONLY'
   | 'STALE_DOMAIN_EPOCH'
   | 'VISIT_NOT_ACTIVE'
-  | 'VERSION_MISMATCH';
+  | 'VERSION_MISMATCH'
+  | 'PAUSED_BY_OWNER';
 
 export class GameError extends Error {
   readonly code: GameErrorCode;

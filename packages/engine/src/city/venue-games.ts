@@ -305,7 +305,7 @@ function runTableTick(c: CityService, tableId: string, at: number): void {
   scheduleTableTick(c, tableId, rec);
 }
 
-function leaveTableCore(c: CityService, residentId: string, reason: string, at: number): void {
+export function leaveTableCore(c: CityService, residentId: string, reason: string, at: number): void {
   const seat = activeSeatOfResident(c, residentId);
   if (!seat) return;
   const table = c.db.get<TableRow & Row>('SELECT * FROM venue_tables WHERE table_id = ?', seat.table_id);
@@ -722,7 +722,7 @@ export function ensureDailyAuctions(c: CityService, at: number): void {
   ensureDailyAuctionsAt(c, defaultVenuePlaceId('auction_house'), at);
 }
 
-function withdrawAuctionBids(c: CityService, residentId: string, reason: string, at: number): void {
+export function withdrawAuctionBids(c: CityService, residentId: string, reason: string, at: number): void {
   const bids = c.db.all<(BidRow & { item_name: string }) & Row>(
     `SELECT b.*, a.item_name
      FROM venue_auction_bids b

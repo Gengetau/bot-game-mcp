@@ -960,7 +960,7 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
   });
 
   it('schema v30 -> v29 栈顶降级门禁拦未结沙龙/在押押金，结清后无损降级并重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(31);
+    expect(CITY_SCHEMA_VERSION).toBe(32);
     const dir = makeTmpDir('ugc-v30-down');
     const dbPath = join(dir, 'city.db');
     try {
@@ -988,7 +988,9 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
       const salonId = (res.salon as any).salon_id as string;
       t.c.close();
 
-      // 先从 v31 栈顶降级至 v30，再验证有未结沙龙与押金时 --to 29 必须拒绝
+      // 先从 v32 栈顶降级至 v30，再验证有未结沙龙与押金时 --to 29 必须拒绝
+      const step31a = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '31'], { encoding: 'utf8' });
+      expect(step31a.status, step31a.stderr).toBe(0);
       const step30a = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '30'], { encoding: 'utf8' });
       expect(step30a.status, step30a.stderr).toBe(0);
       const blocked = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '29'], { encoding: 'utf8' });
@@ -1024,6 +1026,8 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
       expect(runReconcile(c2, 'test').ok).toBe(true);
       c2.close();
 
+      const step31b = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '31'], { encoding: 'utf8' });
+      expect(step31b.status, step31b.stderr).toBe(0);
       const step30b = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '30'], { encoding: 'utf8' });
       expect(step30b.status, step30b.stderr).toBe(0);
       const ok = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '29'], { encoding: 'utf8' });
@@ -1043,7 +1047,7 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
         ugc: { enabled: true },
       });
       c3.startSync();
-      expect(c3.db.userVersion()).toBe(31);
+      expect(c3.db.userVersion()).toBe(32);
       expect(salonsView(c3, { status: 'all' }).salons.find((s) => s.salon_id === salonId)?.status).toBe('no_show');
       expect(runReconcile(c3, 'test').ok).toBe(true);
       c3.close();
