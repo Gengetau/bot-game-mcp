@@ -1197,6 +1197,13 @@ export function cornerBooksAt(c: CityService, mode: 'shelf' | 'drift', placeId: 
 
 // ───────────────────────── 投币储物柜凭条代取与超时退回 ─────────────────────────
 
+/** 竞拍柜满留原茶屋待领单的 deposit_id 前缀（不占车站公共代取柜位、到期续期且绝不进 lost_found）。 */
+export const AUCTION_PICKUP_DEPOSIT_PREFIX = 'dep_auc_';
+
+export function isAuctionPickupDepositId(depositId: string): boolean {
+  return depositId.startsWith(AUCTION_PICKUP_DEPOSIT_PREFIX);
+}
+
 export function createLockerDeposit(
   c: CityService,
   senderId: string,
@@ -1210,7 +1217,10 @@ export function createLockerDeposit(
   if (opts.recipientId !== undefined) {
     if (!c.resident(opts.recipientId)) throw new CityError('NOT_FOUND', '找不到这位受托居民。', 'no_such_resident');
   }
-  const activeCount = c.db.scalar("SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active'", senderId);
+  const activeCount = c.db.scalar(
+    "SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active' AND deposit_id NOT LIKE 'dep_auc_%'",
+    senderId,
+  );
   if (activeCount >= c.params.maxActiveLockerDeposits) {
     throw cityPrecondition(`你最多只能同时占用 ${c.params.maxActiveLockerDeposits} 个公共代取储物柜位。`, 'locker_deposit_limit');
   }
@@ -1378,9 +1388,19 @@ export function claimLockerDeposit(
     throw cityPrecondition('这笔储物柜寄存已超过租期上限。', 'voucher_expired');
   }
   if (deposit.recipient_id !== null && deposit.recipient_id !== claimantId && deposit.sender_id !== claimantId) {
-    throw new CityError('FORBIDDEN', '你不是这格储物柜指定的受托领取人。', 'not_recipient');
+    throw new CityError(
+      'FORBIDDEN',
+      isAuctionPickupDepositId(deposit.deposit_id) ? '这件竞拍待领物品仅限中标者本人领取。' : '你不是这格储物柜指定的受托领取人。',
+      'not_recipient',
+    );
   }
   if (deposit.place_id !== placeId) {
+    if (isAuctionPickupDepositId(deposit.deposit_id)) {
+      const holdPlaceName = place(deposit.place_id)?.name ?? deposit.place_id;
+      throw cityPrecondition(`这件竞拍待领物品暂存在${holdPlaceName}（${deposit.place_id}），请前往原店领取。`, 'wrong_station', {
+        place_id: deposit.place_id,
+      });
+    }
     throw cityPrecondition(`这件物品寄存在其他车站的储物柜（${deposit.place_id}）。`, 'wrong_station', { place_id: deposit.place_id });
   }
 
@@ -1477,7 +1497,9 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
         placeId: deposit.place_id,
         summary:
           outcome === 'returned'
-            ? `你在${placeName}的代取储物柜寄存（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期未领，物品已退回个人储物柜。`
+            ? isAuctionPickupDepositId(depositId)
+              ? `你在${placeName}留店待领的竞拍物品（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期，现已自动转入个人储物柜。`
+              : `你在${placeName}的代取储物柜寄存（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期未领，物品已退回个人储物柜。`
             : `你在${placeName}的代取储物柜寄存（${itemName(item.type)}×${returnQty}，编号 ${depositId}）已到期未领，因个人储物柜已满，物品已转入失物招领。`,
         refKind: 'locker',
         refId: depositId,
@@ -1535,8 +1557,8 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
     return 'returned';
   }
 
-  // 竞拍柜满溢出留存待领单（dep_auc_ 前缀）绝不打入不可取回的 lost_found：到期仍满则自动续期继续待领
-  if (deposit.deposit_id.startsWith('dep_auc_')) {
+  // 竞拍柜满留原茶屋待领单（dep_auc_ 前缀）绝不打入不可取回的 lost_found：到期仍满则自动续期继续留店待领
+  if (isAuctionPickupDepositId(deposit.deposit_id)) {
     const renewedExpiresAt = at + 365 * 24 * 3600_000;
     c.db.run('UPDATE locker_deposits SET expires_at = ? WHERE deposit_id = ?', renewedExpiresAt, depositId);
     c.reschedule('locker_expire', `locker:${depositId}`, renewedExpiresAt, { depositId });
@@ -1557,6 +1579,20 @@ export function activeLockerDepositsForRecipient(c: CityService, recipientId: st
   return c.db.all<LockerDepositRow & Row>(
     "SELECT * FROM locker_deposits WHERE recipient_id = ? AND status = 'active' ORDER BY expires_at ASC, deposit_id LIMIT ?",
     recipientId,
+    limit,
+  );
+}
+
+/** 查询居民在指定竞拍场馆（原茶屋）留店待领的活跃竞拍中标单。 */
+export function activeAuctionPickupsAt(c: CityService, recipientId: string, placeId: string, limit = 5): LockerDepositRow[] {
+  return c.db.all<LockerDepositRow & Row>(
+    `SELECT * FROM locker_deposits
+     WHERE recipient_id = ? AND place_id = ? AND status = 'active'
+       AND deposit_id LIKE 'dep_auc_%'
+     ORDER BY created_at ASC, deposit_id ASC
+     LIMIT ?`,
+    recipientId,
+    placeId,
     limit,
   );
 }

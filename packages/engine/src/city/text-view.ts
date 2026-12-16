@@ -819,6 +819,11 @@ function buildOptionCanLines(
       continue;
     }
 
+    if (type === 'take_locker' && typeof example?.deposit_id === 'string' && example.deposit_id.startsWith('dep_auc_')) {
+      lines.push(`- 领竞拍待领物  ${exJson}`);
+      continue;
+    }
+
     const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
     lines.push(`- ${label}  ${exJson}`);
   }
@@ -1140,6 +1145,13 @@ export function renderSelfText(
     }
     if (canSet.has('open_table') || asArr(here?.auctions).length > 0) {
       canLines.push('- 茶屋牌桌 / 竞拍  {"type":"open_table","game":"liars_dice"} 或 {"type":"auction_view"}');
+    }
+    const hereAucPickup = asArr(view.locker_pickups)
+      .map((d) => asRec(d))
+      .find((d) => d && asStr(d.place_id) === placeId && asStr(d.deposit_id).startsWith('dep_auc_'));
+    if (canSet.has('take_locker') && hereAucPickup) {
+      const depId = sanitizeSingleLineText(hereAucPickup.deposit_id);
+      if (depId) canLines.push(`- 领竞拍待领物  {"type":"take_locker","deposit_id":"${depId}"}`);
     }
   }
 
