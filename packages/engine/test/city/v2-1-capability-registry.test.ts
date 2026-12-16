@@ -127,11 +127,7 @@ const ALL_PRECONDITION_REASONS = [
   'already_bid',
 ] as const;
 
-const RESERVED_V2_CAPABILITIES: readonly CapabilityKind[] = [
-  'workbench',
-  'commission_board',
-  'consignment',
-];
+const RESERVED_V2_CAPABILITIES: readonly CapabilityKind[] = [];
 
 // ───────────────────────── 新旧双实例对拍器 ─────────────────────────
 
@@ -435,8 +431,8 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 61 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all61 = [
+  it('ACTION_REGISTRY 精确注册全部 69 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all69 = [
       ...ALL_24_ACTIONS,
       'file_report',
       'appeal_case',
@@ -450,6 +446,14 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'set_social',
       'stop_activity',
       'work',
+      'craft',
+      'deliver_order',
+      'consign',
+      'take_shelf',
+      'offer',
+      'accept_offer',
+      'decline_offer',
+      'cancel_offer',
       'move_in',
       'move_home',
       'place_item',
@@ -467,12 +471,16 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'leave_treat', 'claim_treat', 'region_join',
       'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(61);
-    expect(ACTION_REGISTRY.size).toBe(61);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all61].sort());
+    expect(ACTION_DEFS).toHaveLength(69);
+    expect(ACTION_REGISTRY.size).toBe(69);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all69].sort());
     expect(getActionDef('work')!.needs).toBe('workplace');
+    expect(getActionDef('craft')!.needs).toBe('workbench');
+    expect(getActionDef('deliver_order')!.needs).toBe('commission_board');
+    expect(getActionDef('consign')!.needs).toBe('consignment');
+    expect(getActionDef('take_shelf')!.needs).toEqual(['consignment', 'book_corner']);
 
-    for (const type of all61) {
+    for (const type of all69) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
@@ -483,7 +491,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
 
     // 全局动作不设 needs
-    for (const globalType of ['auction_view', 'feedback', 'file_report', 'appeal_case', 'propose_civic', 'vote_civic', 'host_salon', 'join_salon', 'leave_salon', 'bind_booklet', 'set_social', 'micro_choose', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity', 'unpack_bundle', 'wear_outfit', 'bank_borrow', 'bank_repay', 'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel']) {
+    for (const globalType of ['auction_view', 'feedback', 'file_report', 'appeal_case', 'propose_civic', 'vote_civic', 'host_salon', 'join_salon', 'leave_salon', 'bind_booklet', 'set_social', 'micro_choose', 'update_profile', 'inspect_item', 'travel', 'say', 'consume', 'give', 'read_item', 'leave_table', 'go_home', 'do', 'stop_activity', 'offer', 'accept_offer', 'decline_offer', 'cancel_offer', 'unpack_bundle', 'wear_outfit', 'bank_borrow', 'bank_repay', 'escrow_post', 'escrow_claim', 'escrow_confirm', 'escrow_cancel']) {
       expect(getActionDef(globalType)!.needs).toBeUndefined();
     }
     // 能力门控动作精确声明 needs

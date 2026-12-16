@@ -56,11 +56,15 @@ import {
   publicCityView,
   publicPlace,
   queryAcquaintances,
+  queryCommissions,
+  queryConsignments,
   queryEnforcementNoticesOnly,
   queryHomes,
   queryInbox,
   queryJobs,
   queryOfficialNotices,
+  queryRecipes,
+  pendingTradeOffersFor,
   recentCityUpdates,
   renderCityGuide,
   renderLawsText,
@@ -1087,6 +1091,9 @@ function query(
       ...(c.ugcEffective ? ['salons'] : []),
       ...(c.inboxEffective ? ['inbox', 'acquaintances'] : []),
       ...(c.jobsEffective ? ['jobs'] : []),
+      ...(c.craftEffective ? ['recipes', 'commissions'] : []),
+      ...(c.consignmentEffective ? ['consignments'] : []),
+      ...(c.tradeEffective ? ['offers'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1179,6 +1186,38 @@ function query(
       }
       return queryJobs(c, who, c.now(), areaFilter);
     }
+    if (what === 'recipes' && c.craftEffective) {
+      const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'recipes', area: 'hiyorizaka' }, 'bad_area');
+      return queryRecipes(c, areaFilter);
+    }
+    if (what === 'commissions' && c.craftEffective) {
+      const placeFilter = parseOptionalString(rawArgs.place_id, 'place_id', 80, { what: 'commissions', place_id: 'ryokogai:ryokobou-gallery' }, 'bad_place_id');
+      let who: CityResident | undefined;
+      try {
+        const id = me();
+        if (!isHouseIdentity(c, id.id)) {
+          const principal = findPrincipal(c, id, { selfClaimed: !ctx.fixed });
+          if (principal) who = c.residentOfPrincipal(principal.principal_id);
+        }
+      } catch {
+        // 未登录或未进城时仍返回公开今日委托单
+      }
+      return queryCommissions(c, who, c.now(), placeFilter);
+    }
+    if (what === 'consignments' && c.consignmentEffective) {
+      const placeFilter = parseOptionalString(rawArgs.place_id, 'place_id', 80, { what: 'consignments', place_id: 'hiyorizaka:pottery-quarter' }, 'bad_place_id');
+      let who: CityResident | undefined;
+      try {
+        const id = me();
+        if (!isHouseIdentity(c, id.id)) {
+          const principal = findPrincipal(c, id, { selfClaimed: !ctx.fixed });
+          if (principal) who = c.residentOfPrincipal(principal.principal_id);
+        }
+      } catch {
+        // 公开查询可省略本人视角
+      }
+      return queryConsignments(c, who, placeFilter);
+    }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
       const docParams = effectiveDocParams(c);
@@ -1250,6 +1289,11 @@ function query(
       return { micro: microHistory(c, r.resident_id, limit ?? 10) };
     }
     if (what === 'stamps') return stampBookView(c, r.resident_id);
+    if (what === 'offers' && c.tradeEffective) {
+      return {
+        offers: pendingTradeOffersFor(c, r.resident_id, c.now()),
+      };
+    }
     if (what === 'inbox' && c.inboxEffective) {
       const itemId = parseOptionalString(rawArgs.item_id, 'item_id', 80, { what: 'inbox', item_id: 'inb_xxx' }, 'bad_item_id');
       const letterId = parseOptionalString(
@@ -1628,6 +1672,9 @@ export function registerCityTools(
     ...(deps.city.ugcEffective ? ['salons'] : []),
     ...(deps.city.inboxEffective ? ['inbox', 'acquaintances'] : []),
     ...(deps.city.jobsEffective ? ['jobs'] : []),
+    ...(deps.city.craftEffective ? ['recipes', 'commissions'] : []),
+    ...(deps.city.consignmentEffective ? ['consignments'] : []),
+    ...(deps.city.tradeEffective ? ['offers'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1666,6 +1713,15 @@ export function registerCityTools(
           : '') +
         (deps.city.jobsEffective
           ? 'jobs=查看全城打工岗位、报酬、招工时段、当前名额与个人小时/日剩余配额（可选 area 筛选，不用进城也能看）。'
+          : '') +
+        (deps.city.craftEffective
+          ? 'recipes=查看全城制作配方与工坊分布（可选 area 筛选）；commissions=查看今日各地委托板收购单与个人每日剩余单数（可选 place_id）。'
+          : '') +
+        (deps.city.consignmentEffective
+          ? 'consignments=查看各地寄售架在售物品与价格（可选 place_id、limit）。'
+          : '') +
+        (deps.city.tradeEffective
+          ? 'offers=查看本人当前待处理的当面交易报价。'
           : ''),
       inputSchema: {
         what: z

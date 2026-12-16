@@ -17,6 +17,7 @@ import { place, placeHasCapability, publicPlace } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { CityError, cityConflict, type CityErrorCode } from './errors.js';
 import { findJobDef } from './job-catalog.js';
+import { findRecipeDef } from './recipe-catalog.js';
 import { heldItems, takeItems, type ItemRow } from './ledger.js';
 import { assertResidentAction } from './moderation.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -347,6 +348,8 @@ function publicPlaceNameOf(placeId: string | null | undefined): string | null {
     includeHousing: true,
     includeHouseDoor: true,
     includeSkyportPier: true,
+    includePotteryQuarter: true,
+    includeRyokobouGallery: true,
     includeEastFlowerJazz: true,
   });
   if (pub) return pub.name;
@@ -1962,6 +1965,8 @@ export function deliverLetter(c: CityService, letterId: string, at: number = c.n
             includeHousing: true,
             includeHouseDoor: true,
             includeSkyportPier: true,
+            includePotteryQuarter: true,
+            includeRyokobouGallery: true,
             includeEastFlowerJazz: true,
           })
         : undefined;
@@ -2206,7 +2211,7 @@ export function buildWhileAway(
           );
     for (const row of actRows) {
       const parsed = parseJson<{ name?: string; text?: string; earned_yen?: number }>(row.result_json, {});
-      const def = findActivityDef(String(row.def_id)) ?? findJobDef(String(row.def_id));
+      const def = findActivityDef(String(row.def_id)) ?? findJobDef(String(row.def_id)) ?? findRecipeDef(String(row.def_id));
       const name = def?.name ?? (typeof parsed.name === 'string' && parsed.name ? parsed.name : String(row.def_id));
       const placeId = String(row.place_id);
       const earnedYen = typeof parsed.earned_yen === 'number' && parsed.earned_yen > 0 ? parsed.earned_yen : 0;

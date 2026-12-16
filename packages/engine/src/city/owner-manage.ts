@@ -15,6 +15,8 @@ import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
 import type { Row } from '../core/sqlite.js';
 import { validateInviteBotName } from '../mcp/invites.js';
 import { interruptRunningActivity } from './activities.js';
+import { cancelResidentConsignmentsForDeletion } from './consignment.js';
+import { cancelResidentPendingTradeOffers } from './trade.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
 import { activeResidenceOf, hasHousingTables } from './housing.js';
 import type { OwnerAuthContext, OwnerKeyVerifier } from './owner-page.js';
@@ -540,6 +542,10 @@ export function finalizeResidentDeletion(c: CityService, residentId: string, at:
 
     // 1. 撤回未结竞拍出价并退还托管押金
     withdrawAuctionBids(c, residentId, 'resident_deleted', at);
+
+    // 1b. 下架在架/待领寄售退回储物柜，并取消待处理当面交易报价
+    cancelResidentConsignmentsForDeletion(c, residentId, at);
+    cancelResidentPendingTradeOffers(c, residentId, 'resident_deleted', at);
 
     // 2. 退出活跃牌桌
     leaveTableCore(c, residentId, 'resident_deleted', at);

@@ -392,9 +392,9 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     audience: 'both',
     group: '持久活动',
     title: '提前结束当前活动',
-    summary: '主动中断正在进行的持久活动或打工（记 interrupted，无产出无报酬，已付费用与材料不退）。',
+    summary: '主动中断正在进行的持久活动、打工或制作（记 interrupted，无产出无报酬，已付费用与材料不退）。',
     example: { type: 'stop_activity' },
-    enabled: (p) => (p.activitiesEnabled && p.capabilityRegistryEnabled) || p.jobsEnabled,
+    enabled: (p) => (p.activitiesEnabled && p.capabilityRegistryEnabled) || p.jobsEnabled || p.craftEnabled,
   },
   {
     type: 'work',
@@ -404,6 +404,78 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     summary: '在声明 workplace 能力的地点接一班打工（15–30 分钟、¥340–¥750；每人每小时 2 次、每天 3 次按 04:00 切日，受每班名额与时段/天气约束），到点自动结算报酬并写入收件箱/结算单。',
     example: { type: 'work', job: 'hiyorizaka:conbini-stock' },
     enabled: (p) => p.jobsEnabled,
+  },
+  {
+    type: 'craft',
+    audience: 'both',
+    group: '制作与委托',
+    title: '按配方制作手作或料理',
+    summary: '在声明 workbench 能力的工坊或自己家里的小厨房按配方消耗材料并启动持久制作（15–30 分钟，离线照常完成，产出记 crafted）；家里带出的物品不可作材料，Zine 需先用 read_item 给笔记本写满 >=3 条批注。',
+    example: { type: 'craft', recipe: 'recipe:drip_bag_pack' },
+    enabled: (p) => p.craftEnabled,
+  },
+  {
+    type: 'deliver_order',
+    audience: 'both',
+    group: '制作与委托',
+    title: '向委托板交付收购单',
+    summary: '在声明 commission_board 能力的地点（如棱光坊画廊副馆）按今日单号交付制作成品并领取 sys:jobs 报酬（每人独立每日 3 单额度，按 04:00 切日，结果写入收件箱）。',
+    example: { type: 'deliver_order', order_code: 'com_20261118_drip' },
+    enabled: (p) => p.craftEnabled,
+  },
+  {
+    type: 'consign',
+    audience: 'external',
+    group: '寄售与交易',
+    title: '上架寄售物品',
+    summary: '仅外来居民可作卖家：在声明 consignment 能力的店铺将合规物品按允许价带标价上架（每人在架 <=3 件，0 成本拾取物与纪念小物不可寄售，成交后 24 小时内不可再寄售，到期自动退回家里储物箱或个人储物柜，绝不进失物招领）。',
+    example: { type: 'consign', item_id: 'it_example', price_yen: 1200 },
+    enabled: (p) => p.consignmentEnabled,
+  },
+  {
+    type: 'take_shelf',
+    audience: 'both',
+    group: '寄售与交易',
+    title: '买下寄售物或取回本人寄售',
+    summary: '在寄售店铺买下他人寄售的物品（店铺抽成进 sys:shops，走跨居民防刷限额检查）或免费取回自己在架/到期滞留的寄售物品；亦兼容书店二手架与车站漂流角（take_book 别名互认）。',
+    example: { type: 'take_shelf', item_id: 'it_example' },
+    enabled: (p) => p.consignmentEnabled,
+  },
+  {
+    type: 'offer',
+    audience: 'both',
+    group: '寄售与交易',
+    title: '发起同地点结构化当面交易',
+    summary: '向此刻同地点的另一位居民发起结构化报价（give / want 指定金额与物品，不含自由文本，5 分钟自动过期，离场或室友返程自动取消，走跨居民防刷检查）。',
+    example: { type: 'offer', to: 'res_target', give: { yen: 300 }, want: { items: [{ item: 'cookie', qty: 1 }] } },
+    enabled: (p) => p.tradeEnabled,
+  },
+  {
+    type: 'accept_offer',
+    audience: 'both',
+    group: '寄售与交易',
+    title: '接受当面交易报价',
+    summary: '作为接收方在同一地点接受一笔未过期的当面交易报价，在单个事务内原子完成双方物品与净金额交换（双方向走跨居民防刷检查）。',
+    example: { type: 'accept_offer', offer_id: 'trd_example' },
+    enabled: (p) => p.tradeEnabled,
+  },
+  {
+    type: 'decline_offer',
+    audience: 'both',
+    group: '寄售与交易',
+    title: '拒绝当面交易报价',
+    summary: '作为接收方拒绝一笔待处理的当面交易报价。',
+    example: { type: 'decline_offer', offer_id: 'trd_example' },
+    enabled: (p) => p.tradeEnabled,
+  },
+  {
+    type: 'cancel_offer',
+    audience: 'both',
+    group: '寄售与交易',
+    title: '撤回自己发出的交易报价',
+    summary: '作为发起方撤回一笔尚未处理的当面交易报价。',
+    example: { type: 'cancel_offer', offer_id: 'trd_example' },
+    enabled: (p) => p.tradeEnabled,
   },
   {
     type: 'go_home',
@@ -650,6 +722,12 @@ export function effectiveDocParams(c: {
   inboxHouseLettersEffective?: boolean;
   jobsEnabled?: boolean;
   jobsEffective?: boolean;
+  craftEnabled?: boolean;
+  craftEffective?: boolean;
+  consignmentEnabled?: boolean;
+  consignmentEffective?: boolean;
+  tradeEnabled?: boolean;
+  tradeEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -677,6 +755,9 @@ export function effectiveDocParams(c: {
     inboxHouseLetters:
       c.inboxHouseLettersEffective ?? c.inboxHouseLettersEnabled ?? c.inboxHouseLetters ?? c.params.inboxHouseLetters,
     jobsEnabled: c.jobsEffective ?? c.jobsEnabled ?? c.params.jobsEnabled,
+    craftEnabled: c.craftEffective ?? c.craftEnabled ?? c.params.craftEnabled,
+    consignmentEnabled: c.consignmentEffective ?? c.consignmentEnabled ?? c.params.consignmentEnabled,
+    tradeEnabled: c.tradeEffective ?? c.tradeEnabled ?? c.params.tradeEnabled,
   };
 }
 

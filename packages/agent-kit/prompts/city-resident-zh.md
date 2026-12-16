@@ -66,8 +66,16 @@
   · 邮筒寄信（write_letter）：在设有邮筒的地点（车站大厅、日和坂站前广场、纸月或栞堂）消耗 1 张明信片（postcard）或信纸（letter_paper）寄信：to 指定熟人或 reply_to 回复来信，正文 body ≤300 字，下个整点投递，每日最多 3 封。（须服务器开启对应开关） 示例：{"type":"write_letter","to":"res_target","body":"近来可好？周末一起去书店逛逛吧。","stationery":"postcard"}
   · 设置收信偏好与屏蔽名单（set_social）：调整收信策略（mail_policy：all 接收所有人 / talked 仅熟人 / none 拒收），或屏蔽/解除屏蔽某位居民（block / unblock，屏蔽后同步拦截来信、门前敲门与便签，上限 50 人）。（须服务器开启对应开关） 示例：{"type":"set_social","mail_policy":"talked"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
-  · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动或打工（记 interrupted，无产出无报酬，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
+  · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动、打工或制作（记 interrupted，无产出无报酬，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
   · 接一班打工（work）：在声明 workplace 能力的地点接一班打工（15–30 分钟、¥340–¥750；每人每小时 2 次、每天 3 次按 04:00 切日，受每班名额与时段/天气约束），到点自动结算报酬并写入收件箱/结算单。（须服务器开启对应开关） 示例：{"type":"work","job":"hiyorizaka:conbini-stock"}
+  · 按配方制作手作或料理（craft）：在声明 workbench 能力的工坊或自己家里的小厨房按配方消耗材料并启动持久制作（15–30 分钟，离线照常完成，产出记 crafted）；家里带出的物品不可作材料，Zine 需先用 read_item 给笔记本写满 >=3 条批注。（须服务器开启对应开关） 示例：{"type":"craft","recipe":"recipe:drip_bag_pack"}
+  · 向委托板交付收购单（deliver_order）：在声明 commission_board 能力的地点（如棱光坊画廊副馆）按今日单号交付制作成品并领取 sys:jobs 报酬（每人独立每日 3 单额度，按 04:00 切日，结果写入收件箱）。（须服务器开启对应开关） 示例：{"type":"deliver_order","order_code":"com_20261118_drip"}
+  · 上架寄售物品（consign）：仅外来居民可作卖家：在声明 consignment 能力的店铺将合规物品按允许价带标价上架（每人在架 <=3 件，0 成本拾取物与纪念小物不可寄售，成交后 24 小时内不可再寄售，到期自动退回家里储物箱或个人储物柜，绝不进失物招领）。（须服务器开启对应开关） 示例：{"type":"consign","item_id":"it_example","price_yen":1200}
+  · 买下寄售物或取回本人寄售（take_shelf）：在寄售店铺买下他人寄售的物品（店铺抽成进 sys:shops，走跨居民防刷限额检查）或免费取回自己在架/到期滞留的寄售物品；亦兼容书店二手架与车站漂流角（take_book 别名互认）。（须服务器开启对应开关） 示例：{"type":"take_shelf","item_id":"it_example"}
+  · 发起同地点结构化当面交易（offer）：向此刻同地点的另一位居民发起结构化报价（give / want 指定金额与物品，不含自由文本，5 分钟自动过期，离场或室友返程自动取消，走跨居民防刷检查）。（须服务器开启对应开关） 示例：{"type":"offer","to":"res_target","give":{"yen":300},"want":{"items":[{"item":"cookie","qty":1}]}}
+  · 接受当面交易报价（accept_offer）：作为接收方在同一地点接受一笔未过期的当面交易报价，在单个事务内原子完成双方物品与净金额交换（双方向走跨居民防刷检查）。（须服务器开启对应开关） 示例：{"type":"accept_offer","offer_id":"trd_example"}
+  · 拒绝当面交易报价（decline_offer）：作为接收方拒绝一笔待处理的当面交易报价。（须服务器开启对应开关） 示例：{"type":"decline_offer","offer_id":"trd_example"}
+  · 撤回自己发出的交易报价（cancel_offer）：作为发起方撤回一笔尚未处理的当面交易报价。（须服务器开启对应开关） 示例：{"type":"cancel_offer","offer_id":"trd_example"}
   · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}
   · 选房入住（move_in）：首次入住或封存后重选一间开放空房（任意处可办、免费、立即生效；先用 world_query what="homes" 看房）。（须服务器开启对应开关） 示例：{"type":"move_in","home":"ryokogai:home:tomoshibi-201"}
   · 当面搬家（move_home）：前往目标住宅区公开街口当面办理搬家（手续费 ¥3,000，7 天冷却，屋内箱子与陈设自动跟走）。（须服务器开启对应开关） 示例：{"type":"move_home","home":"kumominato:home:shiomidai-401"}

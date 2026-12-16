@@ -15,6 +15,7 @@ import type { CityService } from './service.js';
 export type CurrencyCategoryKey =
   | 'work'
   | 'deliver'
+  | 'consignment'
   | 'activity_fee'
   | 'shops'
   | 'transit'
@@ -36,6 +37,7 @@ interface CategoryMeta {
 export const CURRENCY_CATEGORIES: readonly CategoryMeta[] = [
   { key: 'work', label: '打工' },
   { key: 'deliver', label: '委托' },
+  { key: 'consignment', label: '寄售抽成' },
   { key: 'activity_fee', label: '活动收费' },
   { key: 'shops', label: '商店与餐食' },
   { key: 'transit', label: '交通与储物' },
@@ -112,6 +114,9 @@ export function classifyLedgerKind(kind: string): CurrencyCategoryKey {
     case 'commission_reward':
     case 'commission_escrow':
       return 'deliver';
+    case 'consign':
+    case 'consign_fee':
+      return 'consignment';
     case 'activity_fee':
       return 'activity_fee';
     case 'purchase':

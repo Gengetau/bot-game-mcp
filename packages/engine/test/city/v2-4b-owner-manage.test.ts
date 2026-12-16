@@ -236,7 +236,7 @@ function enterExternalBot(c: CityService, id: string, name: string, opts: { bio?
 
 describe('V2.4b 主人管理 1：开关门控（city.ownerPage.manage 默认关）', () => {
   it('配置、环境变量与参数默认关闭；关开关时全部管理端点返回 404 且既有视图不含管理字段', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(32);
+    expect(CITY_SCHEMA_VERSION).toBe(33);
     expect(configSchema.parse({}).city.ownerPage.manage).toBe(false);
     expect(loadConfig(undefined, {}).city.ownerPage.manage).toBe(false);
     expect(loadConfig(undefined, { BOTGAME_CITY_OWNER_PAGE_MANAGE: '1' }).city.ownerPage.manage).toBe(true);

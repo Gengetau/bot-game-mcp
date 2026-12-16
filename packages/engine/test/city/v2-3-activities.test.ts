@@ -119,17 +119,18 @@ function setAreaRain(t: CityTest, rain: boolean, at: number = t.clock.t): void {
 
 describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
   it('city.activities.enabled 默认为 false，且必须与 capabilityRegistry 同开才生效', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(32);
+    expect(CITY_SCHEMA_VERSION).toBe(33);
     expect(CITY_JOB_PRIORITY.activity_finish).toBe(1);
     expect(resolveCityParams({}).activitiesEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.activities.enabled).toBe(false);
 
-    // 仅开 activities 不开 capabilityRegistry → 不生效（显式关闭 jobs 避免受 env BOTGAME_CITY_JOBS=1 干扰 stop_activity）
+    // 仅开 activities 不开 capabilityRegistry → 不生效（显式关闭 jobs/craft 避免受 env 开关干扰 stop_activity）
     const tOnlyAct = makeCity({
       capabilityRegistry: { enabled: false },
       activities: { enabled: true },
       housing: { enabled: false },
       jobs: { enabled: false },
+      craft: { enabled: false },
     });
     expect(tOnlyAct.c.activitiesEnabled).toBe(true);
     expect(tOnlyAct.c.capabilityRegistryEnabled).toBe(false);

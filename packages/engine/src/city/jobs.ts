@@ -28,6 +28,7 @@ import {
 } from './catalog.js';
 import { CityError } from './errors.js';
 import { JOBS_CATALOG, findJobDef, jobsAtPlace, type JobDef } from './job-catalog.js';
+import { deliverIncomeSummaryOfVisit } from './craft.js';
 import { purseOf, wallet } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip } from './trips.js';
@@ -86,8 +87,8 @@ export interface SettlementIncomeItem {
 }
 
 export interface SettlementIncomeEntry {
-  kind: 'work';
-  cause_prefix: 'work:';
+  kind: 'work' | 'deliver';
+  cause_prefix: 'work:' | 'deliver:';
   what: string;
   yen: number;
   shifts: number;
@@ -361,7 +362,9 @@ export function preflightWork(
   if (
     !p ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
-    (p.wave1EastFlowerJazz && !c.jobsEffective)
+    (p.wave1EastFlowerJazz && !c.jobsEffective) ||
+    (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+    (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
   ) {
     return { code: 'PRECONDITION_FAILED', reason: 'job_not_available', say: '当前位置没有可做的打工岗位。' };
   }
@@ -616,68 +619,70 @@ export function queryJobs(
  *  - 无论室友是未迁移（bridge_personal，钱带回）还是已迁移（city_personal，钱留城里），只要本趟打过工就照样回报。
  */
 export function incomeSummaryOfVisit(c: CityService, visit: VisitRow): SettlementIncomeEntry[] {
-  if (!c.jobsEffective) return [];
-  const accountId = purseOf(visit.resident_id);
-  const rows = c.db.all<
-    {
-      cause_key: string;
-      label: string;
-      delta: number;
-      created_at: number;
-    } & Row
-  >(
-    `SELECT t.cause_key, t.label, e.delta, t.created_at
-     FROM ledger_transactions t
-     JOIN ledger_entries e ON e.transaction_id = t.transaction_id
-     WHERE t.visit_id = ?
-       AND t.kind = 'work'
-       AND e.account_id = ?
-       AND e.delta > 0
-     ORDER BY t.created_at ASC, t.transaction_id ASC`,
-    visit.visit_id,
-    accountId,
-  );
-  if (rows.length === 0) return [];
-
-  const entries: SettlementIncomeItem[] = [];
-  let totalYen = 0;
-  for (const r of rows) {
-    const causeKey = String(r.cause_key);
-    const yen = Number(r.delta);
-    totalYen += yen;
-    const activityId = causeKey.startsWith('work:') ? causeKey.slice('work:'.length) : causeKey;
-    const act = c.activitiesSchemaReady
-      ? c.db.get<{ def_id: string; place_id: string; finished_at: number | null; ends_at: number } & Row>(
-          'SELECT def_id, place_id, finished_at, ends_at FROM activities WHERE activity_id = ?',
-          activityId,
-        )
-      : undefined;
-    const defId = act ? String(act.def_id) : '';
-    const def = defId ? findJobDef(defId) : undefined;
-    const placeId = act ? String(act.place_id) : (def?.placeId ?? '');
-    const p = placeId ? place(placeId) : undefined;
-    entries.push({
-      cause_key: causeKey,
-      activity_id: activityId,
-      def_id: defId,
-      name: def?.name ?? String(r.label),
-      place_id: placeId,
-      place_name: p?.name ?? placeId,
-      yen,
-      finished_at_ms: act ? Number(act.finished_at ?? act.ends_at) : Number(r.created_at),
-    });
+  const out: SettlementIncomeEntry[] = [];
+  if (c.jobsEffective) {
+    const accountId = purseOf(visit.resident_id);
+    const rows = c.db.all<
+      {
+        cause_key: string;
+        label: string;
+        delta: number;
+        created_at: number;
+      } & Row
+    >(
+      `SELECT t.cause_key, t.label, e.delta, t.created_at
+       FROM ledger_transactions t
+       JOIN ledger_entries e ON e.transaction_id = t.transaction_id
+       WHERE t.visit_id = ?
+         AND t.kind = 'work'
+         AND e.account_id = ?
+         AND e.delta > 0
+       ORDER BY t.created_at ASC, t.transaction_id ASC`,
+      visit.visit_id,
+      accountId,
+    );
+    if (rows.length > 0) {
+      const entries: SettlementIncomeItem[] = [];
+      let totalYen = 0;
+      for (const r of rows) {
+        const causeKey = String(r.cause_key);
+        const yen = Number(r.delta);
+        totalYen += yen;
+        const activityId = causeKey.startsWith('work:') ? causeKey.slice('work:'.length) : causeKey;
+        const act = c.activitiesSchemaReady
+          ? c.db.get<{ def_id: string; place_id: string; finished_at: number | null; ends_at: number } & Row>(
+              'SELECT def_id, place_id, finished_at, ends_at FROM activities WHERE activity_id = ?',
+              activityId,
+            )
+          : undefined;
+        const defId = act ? String(act.def_id) : '';
+        const def = defId ? findJobDef(defId) : undefined;
+        const placeId = act ? String(act.place_id) : (def?.placeId ?? '');
+        const p = placeId ? place(placeId) : undefined;
+        entries.push({
+          cause_key: causeKey,
+          activity_id: activityId,
+          def_id: defId,
+          name: def?.name ?? String(r.label),
+          place_id: placeId,
+          place_name: p?.name ?? placeId,
+          yen,
+          finished_at_ms: act ? Number(act.finished_at ?? act.ends_at) : Number(r.created_at),
+        });
+      }
+      out.push({
+        kind: 'work',
+        cause_prefix: 'work:',
+        what: '打工',
+        yen: totalYen,
+        shifts: entries.length,
+        entries,
+      });
+    }
   }
-
-  return [
-    {
-      kind: 'work',
-      cause_prefix: 'work:',
-      what: '打工',
-      yen: totalYen,
-      shifts: entries.length,
-      entries,
-    },
-  ];
+  const deliverEntry = deliverIncomeSummaryOfVisit(c, visit);
+  if (deliverEntry) out.push(deliverEntry);
+  return out;
 }
 
 /** 对账核对：检查打工名额未超载、且每笔已完成打工均对应唯一一笔 work:<activity_id> 账本入账。 */
