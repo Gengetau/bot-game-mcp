@@ -19,8 +19,12 @@ import {
   SELF_TEXT_MAX_BYTES,
   SELF_VIEW_MAX_BYTES,
   addPlain,
+  citySessionAuth,
   computeCurrencyDayPanel,
   dailyCommissionsForDate,
+  devLoginCitySession,
+  enforceSelfViewBudget,
+  enterCity,
   findCapability,
   findPlaceAtmosphere,
   heldItems,
@@ -587,5 +591,227 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     expect(findCapability(place(RYOKOBOU_GALLERY), 'commission_board')).toBeDefined();
     expect(itemName('ceramic_tea_cup')).toBe('手作釉陶茶杯');
     expect(publicPlace(POTTERY_QUARTER, dirCity.c.publicPlaceFilter())).toBeDefined();
+  });
+
+  it('三项经济开关全开时，栞堂 selfView 保留 here.jobs、画廊副馆 selfView 保留 here.commissions，且严守 <= 4KB', () => {
+    const t = makeCraftCity({
+      at: jst('2026-12-16', 13, 0),
+      housing: { enabled: true, openDistricts: ['south-alley', 'terrace-south'], houseDoor: { enabled: true } },
+      wave1: { skyportPier: { enabled: true } },
+      inbox: { enabled: true, houseLetters: true },
+      treats: { enabled: true },
+      finance: { enabled: true },
+      ugc: { enabled: true },
+      notices: { enabled: true },
+      chronicle: { enabled: true },
+      buffs: true,
+      expansion: { catalogedWards: true },
+      transit: { multimodal: true },
+    });
+    (t.c as any).devLogin = true;
+
+    const humanSession = devLoginCitySession(t.c, '自测旅人甲');
+    const humanPrincipal = citySessionAuth(t.c, humanSession.sessionToken)!.principal;
+    const human = enterCity(t.c, humanPrincipal, { name: '自测旅人甲', entry: 'ryokogai:station' }).resident;
+    const ext = t.bot('外访旅人乙', { id: 'econ_ext_1', entry: 'ryokogai:station', stay: true });
+    const peer = t.bot('同场书客丙', { id: 'econ_peer_1', entry: 'ryokogai:station', stay: true });
+    const seller = t.bot('寄售摊主丁', { id: 'econ_seller_1', entry: 'ryokogai:station', stay: true });
+    const seller2 = t.bot('寄售摊主戊', { id: 'econ_seller_2', entry: 'ryokogai:station', stay: true });
+    const k = t.kernel('nia');
+    k.depart({ yen: 3000, to: 'ryokogai:station', returnIn: 4 * HOUR });
+    t.run(60 * MIN);
+    const houseResId = houseResidentOfActor(t.c, 'nia')!.resident_id;
+
+    // 1) 栞堂：放入同场书客、二手架旧书与随身物品，核验人类网页 / 外来 bot（含 prettyIndent=2）/ 室友 均带 here.jobs 与 here.recipes
+    peer.go('ryokogai:shiorido');
+    peer.act({ type: 'buy', sku: 'paperback' });
+    peer.act({ type: 'read_item', item: 'paperback', title: '冬日书单', note: '留给下一位读者' });
+    peer.act({ type: 'drift_book', item: 'paperback' });
+    t.c.commit(() => {
+      addPlain(t.c, human.resident_id, 'postcard', 2, null, 'acquired', 'test');
+      addPlain(t.c, ext.id, 'postcard', 2, null, 'acquired', 'test');
+    });
+
+    const moveTo = (resId: string, pid: string) => {
+      t.c.commit(() => {
+        t.c.db.run('UPDATE residents SET place_id = ?, trip_id = NULL, in_city = 1 WHERE resident_id = ?', pid, resId);
+      });
+    };
+    const assertView = (resId: string, pid: string, prettyIndent: number) => {
+      moveTo(resId, pid);
+      const sv = selfView(t.c, t.c.mustResident(resId), { maxBytes: SELF_VIEW_MAX_BYTES, prettyIndent }) as any;
+      const bytes = Buffer.byteLength(
+        prettyIndent > 0 ? JSON.stringify(sv, null, prettyIndent) : JSON.stringify(sv),
+        'utf8',
+      );
+      expect(bytes, `${pid} (res=${resId}, indent=${prettyIndent}) 超出 4KB`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+      expect(utf8Bytes(sv)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+      const txt = renderSelfText(sv, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
+      expect(Buffer.byteLength(txt, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
+      return sv;
+    };
+
+    for (const [resId, indent] of [
+      [human.resident_id, 0],
+      [ext.id, 0],
+      [ext.id, 2],
+      [houseResId, 0],
+    ] as const) {
+      const sv = assertView(resId, 'ryokogai:shiorido', indent);
+      expect(Array.isArray(sv.here?.jobs), `shiorido indent=${indent} 丢失 here.jobs`).toBe(true);
+      expect(sv.here.jobs.some((j: any) => j.id === 'ryokogai:shiorido-shelve')).toBe(true);
+      expect(Array.isArray(sv.here?.recipes), `shiorido indent=${indent} 丢失 here.recipes`).toBe(true);
+      expect(sv.here.recipes.some((r: any) => r.id === 'recipe:indie_zine')).toBe(true);
+    }
+
+    // 2) 棱光坊画廊副馆：空寄售架下人类 / 外来 bot（含 prettyIndent=2）/ 室友 均能看到今日委托板（含今日加价主推单）
+    const expectedFeatured = dailyCommissionsForDate('2026-12-16', RYOKOBOU_GALLERY)
+      .filter((o) => o.featured)
+      .map((o) => o.orderCode);
+    for (const [resId, indent] of [
+      [human.resident_id, 0],
+      [ext.id, 0],
+      [ext.id, 2],
+      [houseResId, 0],
+    ] as const) {
+      const sv = assertView(resId, RYOKOBOU_GALLERY, indent);
+      expect(Array.isArray(sv.here?.commissions), `gallery indent=${indent} 丢失 here.commissions`).toBe(true);
+      expect(sv.here.commissions.length).toBeGreaterThanOrEqual(expectedFeatured.length);
+      const codes = sv.here.commissions.map((o: any) => o.order_code);
+      for (const fc of expectedFeatured) {
+        expect(codes).toContain(fc);
+      }
+      for (const o of sv.here.commissions) {
+        expect(typeof o.order_code).toBe('string');
+        expect(typeof o.title).toBe('string');
+        expect(typeof o.item_type).toBe('string');
+        expect(typeof o.qty).toBe('number');
+        expect(typeof o.reward_yen).toBe('number');
+      }
+    }
+
+    // 3) 棱光坊画廊副馆上架 4 件寄售物 + 同场访客：here.commissions 与 here.consignments 同时可见且严守 <= 4KB
+    seller.go(RYOKOBOU_GALLERY);
+    seller2.go(RYOKOBOU_GALLERY);
+    t.c.commit(() => {
+      addPlain(t.c, seller.id, 'paperback', 3, null, 'acquired', 'test');
+      addPlain(t.c, seller2.id, 'ceramic_tea_cup', 2, null, 'acquired', 'test');
+    });
+    seller.act({ type: 'consign', item: 'paperback', price_yen: 720 });
+    seller.act({ type: 'consign', item: 'paperback', price_yen: 760 });
+    seller.act({ type: 'consign', item: 'paperback', price_yen: 800 });
+    seller2.act({ type: 'consign', item: 'ceramic_tea_cup', price_yen: 900 });
+
+    for (const [resId, indent] of [
+      [human.resident_id, 0],
+      [ext.id, 0],
+      [ext.id, 2],
+    ] as const) {
+      const sv = assertView(resId, RYOKOBOU_GALLERY, indent);
+      expect(Array.isArray(sv.here?.commissions) && sv.here.commissions.length > 0).toBe(true);
+      expect(Array.isArray(sv.here?.consignments) && sv.here.consignments.length > 0).toBe(true);
+      for (const g of sv.here.consignments) {
+        expect(g.untrusted).toBe(true);
+        expect(typeof g.consignment_id).toBe('string');
+        expect(typeof g.price_yen).toBe('number');
+      }
+    }
+
+    // 4) 日和陶艺工坊上架寄售物后同时保留 here.recipes 与 here.consignments；喫茶「灯」同时保留 here.jobs 与 here.recipes
+    seller2.go(POTTERY_QUARTER);
+    t.c.commit(() => addPlain(t.c, seller2.id, 'ceramic_vase', 2, null, 'acquired', 'test'));
+    seller2.act({ type: 'consign', item: 'ceramic_vase', price_yen: 1200 });
+    seller2.act({ type: 'consign', item: 'ceramic_vase', price_yen: 1300 });
+    const svPottery = assertView(human.resident_id, POTTERY_QUARTER, 0);
+    expect(svPottery.here.recipes.map((r: any) => r.id)).toEqual(['recipe:ceramic_tea_cup', 'recipe:ceramic_vase']);
+    expect(Array.isArray(svPottery.here.consignments) && svPottery.here.consignments.length > 0).toBe(true);
+    expect(svPottery.here.consignments.every((g: any) => g.untrusted === true)).toBe(true);
+
+    const svKissa = assertView(human.resident_id, 'ryokogai:kissa-tomoshibi', 0);
+    expect(svKissa.here.jobs.some((j: any) => j.id === 'ryokogai:kissa-prep')).toBe(true);
+    expect(svKissa.here.recipes.map((r: any) => r.id)).toEqual(['recipe:drip_bag_pack', 'recipe:hand_drip_coffee']);
+  });
+
+  it('enforceSelfViewBudget 先裁 exits/people/actions/familiarity 并压缩经济卡片，最后才删地点主卡片', () => {
+    const sample: Record<string, unknown> = {
+      world_id: 'city',
+      local_time: '13:00',
+      wallet: { yen: 3000, held_yen: 0, spendable_yen: 3000 },
+      can: ['say', 'travel', 'work', 'deliver_order', 'craft', 'take_shelf'],
+      cursor: 'r1.100',
+      here: {
+        place: { id: 'ryokogai:ryokobou-gallery', name: '棱光坊画廊副馆', area: 'ryokogai', type: 'gallery' },
+        familiarity: { visits: 6, first_visit_at_ms: 1797400000000 },
+        actions: ['say', 'travel', 'work', 'deliver_order', 'craft', 'take_shelf', 'offer'],
+        people: Array.from({ length: 6 }, (_, i) => ({
+          id: `res_p_${i}`,
+          name: `画廊访客${i}`,
+          bio: '喜欢在午后逛展并记录颜色搭配的居民。',
+          untrusted: true,
+        })),
+        exits: Array.from({ length: 12 }, (_, i) => ({
+          id: `ryokogai:place-${i}`,
+          name: `棱光街邻近地点${i}`,
+          area: 'ryokogai',
+          type: 'shop',
+          minutes: i + 2,
+          fare_yen: 0,
+          open: true,
+        })),
+        jobs: [
+          {
+            id: 'ryokogai:shiorido-shelve',
+            name: '新刊上架与荐书卡整理',
+            minutes: 25,
+            wage_yen: 580,
+            hours: '10:00–20:30',
+            max_slots: 2,
+            active_slots: 0,
+            available_now: true,
+          },
+        ],
+        recipes: [
+          { id: 'recipe:indie_zine', name: '编印独立观察小刊', minutes: 30, output_name: '独立观察小刊', output_qty: 2 },
+        ],
+        commissions: dailyCommissionsForDate('2026-12-16', RYOKOBOU_GALLERY).map((spec) => ({
+          order_code: spec.orderCode,
+          title: spec.title,
+          item_type: spec.itemType,
+          item_name: itemName(spec.itemType),
+          qty: spec.qty,
+          reward_yen: spec.rewardYen,
+          featured: spec.featured,
+          delivered_today: 0,
+          max_per_resident: spec.maxPerResident,
+        })),
+        consignments: Array.from({ length: 4 }, (_, i) => ({
+          consignment_id: `csg_${i}`,
+          item_id: `it_${i}`,
+          type: 'ceramic_tea_cup',
+          name: '手作釉陶茶杯',
+          price_yen: 800 + i * 50,
+          fee_pct: 10,
+          seller_name: `卖家${i}`,
+          status: 'active',
+          expires_at_ms: 1798000000000,
+          untrusted: true,
+        })),
+      },
+    };
+    const fullBytes = utf8Bytes(sample);
+    expect(fullBytes).toBeGreaterThan(SELF_VIEW_MAX_BYTES);
+
+    // 压到 2200 B：足以在裁掉 actions/exits/familiarity/people 并压缩/收紧列表后保住四类主卡片
+    const mid = enforceSelfViewBudget(structuredClone(sample), 2200, 0) as any;
+    expect(utf8Bytes(mid)).toBeLessThanOrEqual(2200);
+    expect(Array.isArray(mid.here.jobs) && mid.here.jobs.length).toBe(1);
+    expect(Array.isArray(mid.here.recipes) && mid.here.recipes.length).toBe(1);
+    expect(Array.isArray(mid.here.commissions) && mid.here.commissions.length).toBeGreaterThan(0);
+    expect(Array.isArray(mid.here.consignments) && mid.here.consignments.length).toBeGreaterThan(0);
+    expect(mid.here.consignments.every((g: any) => g.untrusted === true)).toBe(true);
+
+    // 极端预算 600 B：兜底仍严守字节上限
+    const tiny = enforceSelfViewBudget(structuredClone(sample), 600, 0);
+    expect(utf8Bytes(tiny)).toBeLessThanOrEqual(600);
   });
 });
