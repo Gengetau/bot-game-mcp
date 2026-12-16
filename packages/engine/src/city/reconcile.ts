@@ -23,7 +23,9 @@ import { checkInboxReconcile } from './inbox.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
+import { computeCurrencyDayPanel, type CurrencyDayPanel } from './currency-panel.js';
 import { checkHousingReconcile } from './housing.js';
+import { checkJobsReconcile } from './jobs.js';
 import { BRIDGE, VISIT_HOUSE_ACCOUNT_PREFIX, accountBalance, ledgerImbalance, purseOf, visitHouseAccountOf } from './ledger.js';
 import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './owner-dates.js';
 import type { CityService } from './service.js';
@@ -52,6 +54,8 @@ export interface ReconcileEvaluation {
   owner_dates: OwnerDatesReconcileSummary;
   wallet_migration: WalletMigrationReconcileSummary;
   house_allowance: HouseAllowanceReconcileSummary;
+  /** V2.5 每日货币面板「发行与回收」（纯聚合，不含居民个人明细） */
+  currency_panel: CurrencyDayPanel;
 }
 
 export interface ReconcileReport {
@@ -68,6 +72,8 @@ export interface ReconcileReport {
   wallet_migration?: WalletMigrationReconcileSummary;
   /** 室友零花钱发行账户对账汇总（实时跑出的报告包含该节，历史库行可缺省） */
   house_allowance?: HouseAllowanceReconcileSummary;
+  /** V2.5 每日货币面板「发行与回收」（由不可变账本按当日聚合生成，不改表结构） */
+  currency_panel?: CurrencyDayPanel;
 }
 
 /**
@@ -409,12 +415,14 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkUgcReconcile(c, err);
   checkInboxReconcile(c, err);
 
-  // V2.3 持久活动：核对进行中活动与 activity_finish 定时作业及居民位置一致性
+  // V2.3 持久活动与 V2.5 打工：核对进行中活动/岗位名额、activity_finish 定时作业、发薪分录及居民位置一致性
   checkActivitiesReconcile(c, err);
+  checkJobsReconcile(c, err);
 
   // 室友钱包迁移与零花钱发行账户对账
   const walletMigrationSummary = checkWalletMigrationReconcile(c, err);
   const houseAllowanceSummary = checkHouseAllowanceReconcile(c, err);
+  const currencyPanel = computeCurrencyDayPanel(c, c.today(now));
 
   const ok = !findings.some((f) => f.level === 'error');
   return {
@@ -425,6 +433,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
     owner_dates: ownerDatesCheck.summary,
     wallet_migration: walletMigrationSummary,
     house_allowance: houseAllowanceSummary,
+    currency_panel: currencyPanel,
   };
 }
 
@@ -457,6 +466,7 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
       owner_dates: evalRes.owner_dates,
       wallet_migration: evalRes.wallet_migration,
       house_allowance: evalRes.house_allowance,
+      currency_panel: evalRes.currency_panel,
     };
   });
 }
@@ -464,7 +474,17 @@ export function runReconcile(c: CityService, trigger: string): ReconcileReport {
 export function latestReconcile(c: CityService, limit = 5): ReconcileReport[] {
   return c.db
     .all<Row>('SELECT * FROM reconcile_reports ORDER BY report_id DESC LIMIT ?', limit)
-    .map((r) => ({ report_id: Number(r.report_id), ran_at_ms: Number(r.ran_at), trigger: String(r.trigger), ok: Number(r.ok) === 1, findings: parseJson<ReconcileFinding[]>(r.findings_json as string, []) }));
+    .map((r) => {
+      const ranAt = Number(r.ran_at);
+      return {
+        report_id: Number(r.report_id),
+        ran_at_ms: ranAt,
+        trigger: String(r.trigger),
+        ok: Number(r.ok) === 1,
+        findings: parseJson<ReconcileFinding[]>(r.findings_json as string, []),
+        currency_panel: computeCurrencyDayPanel(c, c.today(ranAt)),
+      };
+    });
 }
 
 function scheduleDaily(c: CityService, now: number): void {

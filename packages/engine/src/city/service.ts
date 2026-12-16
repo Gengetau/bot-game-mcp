@@ -118,6 +118,8 @@ export interface CityOptions {
   ugc?: { enabled?: boolean };
   /** V2.4b 收件箱、寄信、熟人与离线摘要开关（来自配置 city.inbox；须同时达到 schema v31 才生效，默认关） */
   inbox?: { enabled?: boolean; houseLetters?: boolean };
+  /** V2.5 打工与 Wave 1 花房与爵士黑胶行开关（来自配置 city.jobs；默认关） */
+  jobs?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -304,6 +306,7 @@ export class CityService {
   readonly inboxEnabled: boolean;
   readonly inboxHouseLettersEnabled: boolean;
   readonly inboxSchemaReady: boolean;
+  readonly jobsEnabled: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -387,6 +390,11 @@ export class CityService {
     return this.inboxEffective && this.inboxHouseLettersEnabled;
   }
 
+  /** V2.5 打工与 Wave 1 花房与爵士黑胶行生效态：须打开 city.jobs.enabled 且数据库具备 activities 表（v13+，本单不升 schema）。 */
+  get jobsEffective(): boolean {
+    return this.jobsEnabled && this.activitiesSchemaReady;
+  }
+
   /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
   get enforcementEffective(): boolean {
     return this.lawEffective && this.enforcementSchemaReady;
@@ -403,6 +411,7 @@ export class CityService {
       includeHousing: this.housingEffective,
       includeHouseDoor: this.houseDoorEffective,
       includeSkyportPier: this.wave1SkyportPierEffective,
+      includeEastFlowerJazz: this.jobsEffective,
     };
   }
 
@@ -506,6 +515,7 @@ export class CityService {
     this.ugcEnabled = Boolean(opts.ugc?.enabled ?? this.params.ugcEnabled);
     this.inboxEnabled = Boolean(opts.inbox?.enabled ?? this.params.inboxEnabled);
     this.inboxHouseLettersEnabled = Boolean(opts.inbox?.houseLetters ?? this.params.inboxHouseLetters);
+    this.jobsEnabled = Boolean(opts.jobs?.enabled ?? this.params.jobsEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);

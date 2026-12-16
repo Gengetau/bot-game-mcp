@@ -15,7 +15,7 @@
 import { chronicleFact } from './chronicle.js';
 import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
-import { localParts } from '../core/time.js';
+import { localParts, nextDate } from '../core/time.js';
 import {
   findActivityDef,
   matchesActivityCond,
@@ -36,7 +36,8 @@ import {
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
-import { SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
+import { findJobDef, pickJobResultText } from './job-catalog.js';
+import { JOBS, SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { noteBuffCompletion, noteSoakComplete, resetBuffCompletion, useBuffHint } from './buffs.js';
@@ -112,6 +113,7 @@ export interface ActivityNoticeView {
   text: string;
   yields?: ActivityYieldResult[];
   together_with?: string[];
+  earned_yen?: number;
 }
 
 export interface PlaceActivitySummary {
@@ -261,6 +263,11 @@ export function projectPlaceAtmosphere(c: CityService, p: Place, at: number): st
   });
 }
 
+/** 根据活动或打工岗位编号解析可读名称（同时兼容 do / salon / job）。 */
+export function activityOrJobName(defId: string): string {
+  return findActivityDef(defId)?.name ?? findJobDef(defId)?.name ?? defId;
+}
+
 /** 查询居民当前进行中的持久活动（兼容降级库：表不存在直接返回 undefined）。 */
 export function runningActivity(c: CityService, residentId: string): ActivityRow | undefined {
   if (!c.activitiesSchemaReady) return undefined;
@@ -270,28 +277,30 @@ export function runningActivity(c: CityService, residentId: string): ActivityRow
 
 /**
  * 专注态判定（AD-2）：
- *  - 仅在持久活动生效时成立；
- *  - 非小屋室友（外部/人类居民）正在进行活动，且当前没有挂 world_wait / SSE 实时监听，
+ *  - 持久活动或打工开关生效时成立；
+ *  - 非小屋室友（外部/人类居民）正在进行活动或打工，且当前没有挂 world_wait / SSE 实时监听，
  *    视为「专注某事中（未必立刻回话）」。
  */
 export function isFocusedActivityResident(c: CityService, r: CityResident): boolean {
-  if (!c.activitiesEffective) return false;
+  if (!c.activitiesEffective && !c.jobsEffective) return false;
   if (r.origin === 'house') return false;
   if (r.in_city !== 1 || r.trip_id !== null) return false;
   if (c.hasRealtimeWaiter(r.resident_id)) return false;
-  return runningActivity(c, r.resident_id) !== undefined;
+  const act = runningActivity(c, r.resident_id);
+  if (!act) return false;
+  return act.kind === 'job' ? c.jobsEffective : c.activitiesEffective;
 }
 
 /** 现场视图（here.people）里为专注态同行者附带的标签。 */
 export function projectFocusForScenePerson(c: CityService, r: CityResident, compact = false): FocusPersonOverlay | null {
-  if (!c.activitiesEffective || r.origin === 'house' || r.in_city !== 1 || r.trip_id !== null) return null;
+  if ((!c.activitiesEffective && !c.jobsEffective) || r.origin === 'house' || r.in_city !== 1 || r.trip_id !== null) return null;
   if (c.hasRealtimeWaiter(r.resident_id)) return null;
   const act = runningActivity(c, r.resident_id);
   if (!act) return null;
-  const def = findActivityDef(act.def_id);
+  if (act.kind === 'job' ? !c.jobsEffective : !c.activitiesEffective) return null;
   return {
     status: 'focused',
-    activity_name: def?.name ?? act.def_id,
+    activity_name: activityOrJobName(act.def_id),
     ...(compact ? {} : { focus_label: '专注某事中（未必立刻回话）' }),
   };
 }
@@ -344,27 +353,32 @@ export function buildActivityEvalContext(c: CityService, p: Place, evalAt: numbe
   };
 }
 
-/** 投影本人视图里的进行中活动状态（开关关闭时返回 null；仅开 UGC 时仍透出沙龙活动）。 */
+/** 投影本人视图里的进行中活动状态（开关关闭时返回 null；仅开 UGC 或打工时各自透出对应活动）。 */
 export function projectRunningActivityForSelf(c: CityService, residentId: string): RunningActivityView | null {
-  if (!c.activitiesEffective && !c.ugcEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
-  if (!c.activitiesEffective && !act.def_id.startsWith('salon:')) return null;
-  const def = findActivityDef(act.def_id);
+  if (act.kind === 'job') {
+    if (!c.jobsEffective) return null;
+  } else if (act.def_id.startsWith('salon:')) {
+    if (!c.activitiesEffective && !c.ugcEffective) return null;
+  } else if (!c.activitiesEffective) {
+    return null;
+  }
   return {
     activity_id: act.activity_id,
     def_id: act.def_id,
     kind: act.kind,
-    name: def?.name ?? act.def_id,
+    name: activityOrJobName(act.def_id),
     place_id: act.place_id,
     started_at_ms: act.started_at,
     ends_at_ms: act.ends_at,
   };
 }
 
-/** 投影本人视图里的最新已完成活动持久提示（V2.4 信箱上线前的持久视图提示）。 */
+/** 投影本人视图里的最新已完成活动/打工持久提示。 */
 export function latestPendingActivityNotice(c: CityService, residentId: string): ActivityNoticeView | null {
-  if (!c.activitiesEffective && !c.ugcEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective) return null;
   const row = c.db.get<Row>(
     `SELECT * FROM activities
      WHERE resident_id = ? AND status = 'completed' AND notice_pending = 1
@@ -374,20 +388,27 @@ export function latestPendingActivityNotice(c: CityService, residentId: string):
   );
   if (!row) return null;
   const act = parseActivityRow(row);
-  if (!c.activitiesEffective && !act.def_id.startsWith('salon:')) return null;
+  if (act.kind === 'job') {
+    if (!c.jobsEffective) return null;
+  } else if (act.def_id.startsWith('salon:')) {
+    if (!c.activitiesEffective && !c.ugcEffective) return null;
+  } else if (!c.activitiesEffective) {
+    return null;
+  }
   const res = parseJson<Partial<ActivityResultPayload>>(act.result_json ?? '{}', {});
-  const def = findActivityDef(act.def_id);
   const yields = Array.isArray(res.yields) ? res.yields : [];
   const togetherWith = Array.isArray(res.together_with) ? res.together_with : [];
+  const earnedYen = typeof res.earned_yen === 'number' && res.earned_yen > 0 ? res.earned_yen : 0;
   return {
     activity_id: act.activity_id,
     def_id: act.def_id,
-    name: typeof res.name === 'string' && res.name ? res.name : (def?.name ?? act.def_id),
+    name: typeof res.name === 'string' && res.name ? res.name : activityOrJobName(act.def_id),
     place_id: act.place_id,
     finished_at_ms: act.finished_at ?? act.ends_at,
     text: typeof res.text === 'string' ? res.text : '',
     ...(yields.length > 0 ? { yields } : {}),
     ...(togetherWith.length > 0 ? { together_with: togetherWith } : {}),
+    ...(earnedYen > 0 ? { earned_yen: earnedYen } : {}),
   };
 }
 
@@ -464,11 +485,11 @@ export function preflightPersistentDo(
   }
   const active = runningActivity(c, who.resident_id);
   if (active) {
-    const activeDef = findActivityDef(active.def_id);
+    const activeName = activityOrJobName(active.def_id);
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'busy',
-      say: `你正在「${activeDef?.name ?? active.def_id}」（预计 ${c.clock(active.ends_at)} 结束），同一时间只能做一件事。`,
+      say: `你正在「${activeName}」（预计 ${c.clock(active.ends_at)} 结束），同一时间只能做一件事。`,
       until_ms: active.ends_at,
       data: { activity_id: active.activity_id, def_id: active.def_id, ends_at_ms: active.ends_at },
     };
@@ -486,7 +507,7 @@ export function preflightPersistentDo(
 
   const p = place(who.place_id);
   if (!input) {
-    if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
+    if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective) || (p.wave1EastFlowerJazz && !c.jobsEffective)) {
       return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
     }
     // 私有住处仅住户本人可用
@@ -543,7 +564,7 @@ export function preflightPersistentDo(
   if (!dur.ok) return dur.issue;
   const minutes = dur.minutes;
 
-  if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
+  if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective) || (p.wave1EastFlowerJazz && !c.jobsEffective)) {
     return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
   }
   if (p.homeSpec) {
@@ -790,7 +811,7 @@ export function interruptRunningActivity(
   if (!c.activitiesSchemaReady) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
-  const def = findActivityDef(act.def_id);
+  const actName = activityOrJobName(act.def_id);
   const resJson = JSON.stringify({ interrupted: true, reason });
   c.db.run(
     "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ?, notice_pending = 0 WHERE activity_id = ? AND status = 'running'",
@@ -807,7 +828,7 @@ export function interruptRunningActivity(
       activity_id: act.activity_id,
       kind: act.kind,
       def_id: act.def_id,
-      name: def?.name ?? act.def_id,
+      name: actName,
       place: act.place_id,
       reason,
       interrupted_at_ms: at,
@@ -834,12 +855,11 @@ export function executeStopActivity(c: CityService, who: CityResident, at: numbe
   if (!stopped) {
     throw new CityError('PRECONDITION_FAILED', '你现在没有正在进行的活动。', 'no_running_activity');
   }
-  const def = findActivityDef(stopped.def_id);
   return {
     status: 'completed',
     activity_id: stopped.activity_id,
     def_id: stopped.def_id,
-    name: def?.name ?? stopped.def_id,
+    name: activityOrJobName(stopped.def_id),
     place: stopped.place_id,
     interrupted: true,
     reason: 'stopped',
@@ -849,9 +869,9 @@ export function executeStopActivity(c: CityService, who: CityResident, at: numbe
 /**
  * activity_finish 定时作业结算（单事务内执行，由 runDue() 包裹 commit）：
  *  - 停机重启补跑时严格按 activity.ends_at（而非 c.now()）计算时段与季节文案；
- *  - 钱走 ledger()（do 不发钱，为未来 job 预留），小物品走 addPlain；
+ *  - do 活动不发钱，小物品走 addPlain；V2.5 打工（kind='job'）由 sys:jobs 按原因键 work:<activity_id> 统一走 ledger() 发薪；
  *  - 同处同做且时间段有重叠的居民双方结果各多一句 together.text 并记一次「遇到过」；
- *  - 写 activity_finish 事件、在本人视图留一行持久提示（notice_pending = 1）；
+ *  - 写 activity_finish 事件、在本人视图留一行持久提示（notice_pending = 1），并写本人收件箱 activity_result；
  *  - 室友同步写 bridge_outbox（绑 visit_id，绝不泄露他人 resident_id）。
  */
 export function settleActivityFinish(c: CityService, activityId: string): void {
@@ -863,21 +883,51 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
 
   const who = c.resident(row.resident_id);
   const p = place(row.place_id);
-  const def = findActivityDef(row.def_id);
-  if (!who || !p || !def || (p.wave1SkyportPier && !c.wave1SkyportPierEffective)) {
+  const isJob = row.kind === 'job';
+  const jobDef = isJob ? findJobDef(row.def_id) : undefined;
+  const actDef = isJob ? undefined : findActivityDef(row.def_id);
+  const placeDisabled =
+    (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p?.wave1EastFlowerJazz && !c.jobsEffective);
+  if (!who || !p || (isJob ? !jobDef : !actDef) || placeDisabled) {
     c.db.run(
       "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ? WHERE activity_id = ?",
       row.ends_at,
-      JSON.stringify({ interrupted: true, reason: p?.wave1SkyportPier && !c.wave1SkyportPierEffective ? 'place_disabled' : 'missing_ref' }),
+      JSON.stringify({ interrupted: true, reason: placeDisabled ? 'place_disabled' : 'missing_ref' }),
       row.activity_id,
     );
     return;
   }
 
+  // 防御性校验：室友打工若在极罕见情况下访问已结束或属家用差事，不入账，直接按 interrupted 收口
+  const houseVisit = who.origin === 'house' && row.visit_id ? visitById(c, row.visit_id) : undefined;
+  if (isJob && who.origin === 'house') {
+    const fb = houseVisit ? visitFundingOf(c, houseVisit) : undefined;
+    if (
+      !houseVisit ||
+      (houseVisit.state !== 'active' && houseVisit.state !== 'returning') ||
+      fb?.funding_mode === 'bridge_house_errand' ||
+      fb?.payer === 'house'
+    ) {
+      c.db.run(
+        "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ? WHERE activity_id = ?",
+        row.ends_at,
+        JSON.stringify({ interrupted: true, reason: 'visit_closed' }),
+        row.activity_id,
+      );
+      return;
+    }
+  }
+
+  const defName = isJob ? jobDef!.name : actDef!.name;
+  const togetherText = isJob ? jobDef!.together?.text : actDef!.together?.text;
+
   // 停机补跑按原定结束时刻 ends_at 取时段/季节文案
   const evalAt = row.ends_at;
   const evalCtx = buildActivityEvalContext(c, p, evalAt);
-  let text = pickActivityResultText(def, evalCtx, c.rng);
+  let text = isJob
+    ? pickJobResultText(jobDef!, evalCtx, c.rng)
+    : pickActivityResultText(actDef!, evalCtx, c.rng);
 
   // 同处同做且时间有重叠（started_at < row.ends_at AND ends_at > row.started_at）
   const overlapRows = c.db.all<{ resident_id: string } & Row>(
@@ -901,23 +951,37 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     const peer = c.resident(String(orow.resident_id));
     if (peer) peers.push(peer);
   }
-  if (peers.length > 0 && def.together?.text) {
-    text = `${text} ${def.together.text}`;
+  if (peers.length > 0 && togetherText) {
+    text = `${text} ${togetherText}`;
   }
 
-  // 偶尔掉落无价小物品（addPlain）
+  // 偶尔掉落无价小物品（addPlain，仅非打工活动）
   const yields: ActivityYieldResult[] = [];
-  if (def.yields && def.yields.length > 0) {
-    for (const y of def.yields) {
+  if (!isJob && actDef!.yields && actDef!.yields.length > 0) {
+    for (const y of actDef!.yields) {
       if (c.rng.int(10_000) < Math.round(y.chance * 10_000)) {
-        const itemId = addPlain(c, who.resident_id, y.type, 1, row.visit_id, 'acquired', `activity:${def.id}`);
+        const itemId = addPlain(c, who.resident_id, y.type, 1, row.visit_id, 'acquired', `activity:${actDef!.id}`);
         yields.push({ item_id: itemId, type: y.type, name: itemName(y.type), qty: 1 });
       }
     }
   }
 
-  // do 活动不发钱（防刷）；未来 V2.5 打工（kind='job'）在此统一走 ledger()
-  const earnedYen = 0;
+  // V2.5 打工（kind='job'）统一由 sys:jobs 按原因键 work:<activity_id> 记复式账发薪
+  let earnedYen = 0;
+  if (isJob && jobDef!.wageYen > 0) {
+    earnedYen = jobDef!.wageYen;
+    ledger(
+      c,
+      `work:${row.activity_id}`,
+      'work',
+      jobDef!.name,
+      [
+        [JOBS, -earnedYen],
+        [purseOf(who.resident_id), earnedYen],
+      ],
+      row.visit_id,
+    );
+  }
 
   const parsedInput = parseJson<{ minutes?: number }>(row.input_json, {});
   const minutes =
@@ -927,7 +991,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
 
   const togetherNames = peers.map((peer) => peer.name);
   const resultPayload: ActivityResultPayload = {
-    name: def.name,
+    name: defName,
     minutes,
     text,
     yields,
@@ -954,8 +1018,12 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   noteBuffCompletion(c, who.resident_id, evalAt);
   noteMicroEvent(c, who.resident_id, `activity:${row.activity_id}`, 'activity');
 
-  // 记录当日次数（供 V2.5 与统计复用）
-  const bizDate = c.today(evalAt);
+  // 记录当日次数：打工按 04:00 业务日切日，其余活动按自然日
+  let bizDate = c.today(evalAt);
+  if (isJob) {
+    const lp = localParts(c.params.timezone, row.started_at);
+    bizDate = lp.hour < c.params.jobDayResetHour ? nextDate(lp.date, -1) : lp.date;
+  }
   c.db.run(
     `INSERT INTO activity_usage(resident_id, business_date, kind, def_id, count)
      VALUES (?,?,?,?,1)
@@ -973,7 +1041,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
       activity_id: row.activity_id,
       kind: row.kind,
       def_id: row.def_id,
-      name: def.name,
+      name: defName,
       place: row.place_id,
       place_name: p.name,
       minutes,
@@ -1007,30 +1075,33 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   if (who.origin !== 'house') {
     const yieldHint =
       yields.length > 0 ? `（获得 ${yields.map((y) => `${y.name}×${y.qty}`).join('、')}）` : '';
+    const wageHint = earnedYen > 0 ? `（+¥${earnedYen}）` : '';
+    const summary = isJob
+      ? `在${p.name}打完「${defName}」${wageHint}：${text}`
+      : `在${p.name}完成了「${defName}」${yieldHint}：${text}`;
     addInboxItem(c, {
       residentId: who.resident_id,
       kind: 'activity_result',
       placeId: row.place_id,
-      summary: `在${p.name}完成了「${def.name}」${yieldHint}：${text}`,
+      summary,
       refKind: 'activity',
       refId: row.activity_id,
-      bodyText: text,
+      bodyText: earnedYen > 0 ? `${text}（报酬 +¥${earnedYen}）` : text,
       untrusted: false,
       createdAt: evalAt,
     });
   }
 
-  if (who.origin === 'house' && row.visit_id) {
-    const visit = visitById(c, row.visit_id);
-    if (visit && (visit.state === 'active' || visit.state === 'returning')) {
+  if (who.origin === 'house' && row.visit_id && houseVisit) {
+    if (houseVisit.state === 'active' || houseVisit.state === 'returning') {
       for (const peer of peers) {
-        noteActivityEncounter(c, visit, peer, row.place_id, evalAt);
+        noteActivityEncounter(c, houseVisit, peer, row.place_id, evalAt);
       }
-      outboxActivityFinish(c, visit, evalAt, {
+      outboxActivityFinish(c, houseVisit, evalAt, {
         activity_id: row.activity_id,
         kind: row.kind,
         def_id: row.def_id,
-        name: def.name,
+        name: defName,
         place: row.place_id,
         place_name: p.name,
         minutes,

@@ -376,6 +376,18 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
     ],
     regularBlurb: '常来逛的「白砂糖房」，远远望见干净明亮的橱窗，就大概猜得到今日冷藏柜里有哪些限定口味。',
   },
+  {
+    placeId: 'ryokogai:east-flower-jazz',
+    scenes: [
+      { when: { rain: true }, text: '雨丝斜敲在东侧拱廊玻璃顶棚上，花房里暖湿清香，黑胶唱针声缓缓流淌。' },
+      { when: { timeOfDay: ['morning'] }, text: '晨光透进东向花房门廊，新换水的切花挂着细露，店里放着轻快钢琴爵士。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后拱廊光线柔和，木质唱片箱与绿植架错落排开，试听座旁安静惬意。' },
+      { when: { timeOfDay: ['evening'] }, text: '傍晚暖灯照亮玻璃花架，低缓萨克斯声从唱片区漫出来，一路飘到东侧拱廊。' },
+      { when: { timeOfDay: ['night'] }, text: '闭店后的花房留着一盏橱窗小灯，玻璃后还能看见整齐的唱片箱与绿叶影。' },
+      { text: '东侧拱廊里的玻璃花房兼黑胶唱片行，草木清香与温润爵士乐静静交织。' },
+    ],
+    regularBlurb: '逛熟了东侧拱廊的花房与爵士黑胶行，推门就能分辨今天换了哪桶切花、唱机上转着哪张老唱片。',
+  },
 
   // ───────────────────────── 云港（9 处基础公开地点） ─────────────────────────
   {

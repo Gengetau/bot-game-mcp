@@ -73,6 +73,7 @@ import { actionDocOf } from './action-docs.js';
 import {
   ACTIVITIES_ALLOWED_WHILE_BUSY,
   activitiesAtPlace,
+  activityOrJobName,
   executePersistentDo,
   executeStopActivity,
   isFocusedActivityResident,
@@ -81,6 +82,8 @@ import {
   runningActivity,
 } from './activities.js';
 import { findActivityDef } from './activity-catalog.js';
+import { findJobDef, jobsAtPlace } from './job-catalog.js';
+import { executeWork, preflightWork } from './jobs.js';
 import {
   BOOK_SHELF_BUYBACK_YEN,
   BOOK_SHELF_RESALE_YEN,
@@ -443,18 +446,18 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     return true;
   });
   if (house || c.activitiesEffective) allowed.push('do');
-  if (c.activitiesEffective) allowed.push('stop_activity');
+  if (c.jobsEffective) allowed.push('work');
+  if (c.activitiesEffective || c.jobsEffective) allowed.push('stop_activity');
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
 }
 
-/** 持久活动进行中守卫（AD-2）：仅放行说话、吃喝、看书、看物品与离场/结束活动/反馈，其余一律返回 busy。 */
+/** 持久活动/打工进行中守卫（AD-2）：仅放行说话、吃喝、看书、看物品与离场/结束活动/反馈，其余一律返回 busy。 */
 function checkBusyForAction(c: ReadCtx, who: CityResident, actionType: string): Blocker | null {
-  if (!c.city.activitiesEffective) return null;
+  if (!c.city.activitiesEffective && !c.city.jobsEffective) return null;
   if (ACTIVITIES_ALLOWED_WHILE_BUSY.has(actionType)) return null;
   const act = runningActivity(c.city, who.resident_id);
   if (!act) return null;
-  const def = findActivityDef(act.def_id);
-  const actName = def?.name ?? act.def_id;
+  const actName = activityOrJobName(act.def_id);
   return blocker(
     'busy',
     `你正在「${actName}」（预计 ${c.city.clock(act.ends_at)} 结束），现在只能说话、吃喝、看书、看物品，或出发离开/结束活动。`,
@@ -2916,13 +2919,13 @@ const doDef: ActionDef<BridgeDoInput> = {
   },
 };
 
-// 16b. stop_activity（V2.3 主动中断当前进行中的持久活动，无产出、费用不退）
+// 16b. stop_activity（V2.3/V2.5 主动中断当前进行中的持久活动或打工，无产出/无报酬、费用不退）
 const stopActivityDef: ActionDef<EmptyInput> = {
   type: 'stop_activity',
   audience: 'both',
-  enabled: (c) => c.activitiesEffective,
+  enabled: (c) => c.activitiesEffective || c.jobsEffective,
   doc: docFor('stop_activity', {
-    summary: '提前结束当前正在进行的持久活动（记 interrupted，无产出且已付费用不退）。',
+    summary: '提前结束当前正在进行的持久活动或打工（记 interrupted，无产出无报酬且已付费用不退）。',
     example: { type: 'stop_activity' },
   }),
   input: {
@@ -2943,6 +2946,44 @@ const stopActivityDef: ActionDef<EmptyInput> = {
   },
   execute(c, who) {
     return executeStopActivity(c.city, who, c.at);
+  },
+};
+
+// 16c. work（V2.5 打工：地点声明 workplace 能力，复用 V2.3 持久活动/定时结算/专注态框架）
+interface WorkInput {
+  job: string;
+}
+
+const workDef: ActionDef<WorkInput> = {
+  type: 'work',
+  needs: 'workplace',
+  audience: 'both',
+  enabled: (c) => c.jobsEffective,
+  doc: docFor('work', {
+    summary: '在有招工岗位（workplace）的地点接一班打工，到点自动结算报酬并写入收件箱/结算单。',
+    example: { type: 'work', job: 'hiyorizaka:conbini-stock' },
+  }),
+  input: {
+    parse(raw) {
+      return { job: trimmedStr(raw.job) };
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightWork(c.city, who, c.visit, c.at, input);
+    if (!issue) return [];
+    return [
+      blocker(issue.reason, issue.say, {
+        code: issue.code,
+        ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        ...(issue.data ? { data: issue.data } : {}),
+      }),
+    ];
+  },
+  candidates(_c, _who, p) {
+    return jobsAtPlace(p).map((def) => ({ job: def.id }));
+  },
+  execute(c, who, input) {
+    return executeWork(c.city, who, c.visit, c.at, input);
   },
 };
 
@@ -4079,6 +4120,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   setSocialDef,
   doDef,
   stopActivityDef,
+  workDef,
   goHomeDef,
   openTableDef,
   joinTableDef,
@@ -4270,6 +4312,8 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
       return typeof cand.sku === 'string' && cand.sku ? cand.sku : undefined;
     case 'do':
       return typeof cand.activity === 'string' && cand.activity ? cand.activity : undefined;
+    case 'work':
+      return typeof cand.job === 'string' && cand.job ? cand.job : undefined;
     case 'take_book':
     case 'drift_book':
     case 'consume':
@@ -4353,6 +4397,11 @@ function formatCandidateBlockerSay(
     const spec = findBridgeActivity(cand.activity);
     if (spec && !b.say.includes(spec.label)) {
       return `${spec.label}：${b.say}`;
+    }
+  } else if (type === 'work' && typeof cand.job === 'string') {
+    const def = findJobDef(cand.job);
+    if (def && !b.say.includes(def.name)) {
+      return `打工「${def.name}」：${b.say}`;
     }
   }
   return b.say;
@@ -4627,7 +4676,10 @@ export function evaluateViewCapabilities(
     ) {
       actionNames.push('do');
     }
-    if (c.activitiesEffective && runningActivity(c, who.resident_id)) {
+    if (c.jobsEffective && placeHasCapability(herePlace, 'workplace')) {
+      actionNames.push('work');
+    }
+    if ((c.activitiesEffective || c.jobsEffective) && runningActivity(c, who.resident_id)) {
       actionNames.push('stop_activity');
     }
     const doorCap = findCapability(herePlace, 'doorstep');
@@ -4711,7 +4763,10 @@ export function evaluateViewCapabilities(
           b.reason === 'place_closed_rain' ||
           b.reason === 'trace_quota_exceeded' ||
           b.reason === 'busy' ||
-          b.reason === 'activity_capacity_full'
+          b.reason === 'activity_capacity_full' ||
+          b.reason === 'job_daily_limit' ||
+          b.reason === 'job_hourly_limit' ||
+          b.reason === 'house_errand_work_forbidden'
             ? herePlace.id
             : targetOfCandidate(def.type, c0);
       } else {

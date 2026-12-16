@@ -66,7 +66,8 @@
   · 邮筒寄信（write_letter）：在设有邮筒的地点（车站大厅、日和坂站前广场、纸月或栞堂）消耗 1 张明信片（postcard）或信纸（letter_paper）寄信：to 指定熟人或 reply_to 回复来信，正文 body ≤300 字，下个整点投递，每日最多 3 封。（须服务器开启对应开关） 示例：{"type":"write_letter","to":"res_target","body":"近来可好？周末一起去书店逛逛吧。","stationery":"postcard"}
   · 设置收信偏好与屏蔽名单（set_social）：调整收信策略（mail_policy：all 接收所有人 / talked 仅熟人 / none 拒收），或屏蔽/解除屏蔽某位居民（block / unblock，屏蔽后同步拦截来信、门前敲门与便签，上限 50 人）。（须服务器开启对应开关） 示例：{"type":"set_social","mail_policy":"talked"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
-  · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
+  · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动或打工（记 interrupted，无产出无报酬，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
+  · 接一班打工（work）：在声明 workplace 能力的地点接一班打工（15–30 分钟、¥340–¥750；每人每小时 2 次、每天 3 次按 04:00 切日，受每班名额与时段/天气约束），到点自动结算报酬并写入收件箱/结算单。（须服务器开启对应开关） 示例：{"type":"work","job":"hiyorizaka:conbini-stock"}
   · 回自己家（go_home）：前往自己的私有住处（跨片区按正常模拟票价扣费；未选房或住处封存时先看房选房）。（须服务器开启对应开关） 示例：{"type":"go_home"}
   · 选房入住（move_in）：首次入住或封存后重选一间开放空房（任意处可办、免费、立即生效；先用 world_query what="homes" 看房）。（须服务器开启对应开关） 示例：{"type":"move_in","home":"ryokogai:home:tomoshibi-201"}
   · 当面搬家（move_home）：前往目标住宅区公开街口当面办理搬家（手续费 ¥3,000，7 天冷却，屋内箱子与陈设自动跟走）。（须服务器开启对应开关） 示例：{"type":"move_home","home":"kumominato:home:shiomidai-401"}

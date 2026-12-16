@@ -1351,4 +1351,61 @@ describe('反例：schema 不是什么都放过', () => {
     });
     expectInvalid('OwnerReservationDetail', { ...atTableDetailZero, total_yen: -1 });
   });
+
+  it('V2.5：ActionWork、Settlement.income_summary 与货币面板 schema 校验', () => {
+    expectValid('Action', { type: 'work', job: 'hiyorizaka:conbini-stock' });
+    expectInvalid('Action', { type: 'work' });
+    expectInvalid('Action', { type: 'work', job: '' });
+
+    expectValid('Settlement', {
+      settlement_id: 'set_v25_01',
+      visit_id: 'v_v25_01',
+      actor_id: 'nia',
+      cutoff_seq: 12,
+      carry_yen: 1000,
+      purse_final_yen: 1290,
+      funding_mode: 'bridge_legacy',
+      payer: 'self',
+      items: [],
+      consumed: [],
+      given: [],
+      pending: [],
+      spend_summary: [{ what: '饭团', yen: -160 }],
+      income_summary: [
+        {
+          kind: 'work',
+          cause_prefix: 'work:',
+          what: '打工',
+          yen: 450,
+          shifts: 1,
+          entries: [
+            {
+              cause_key: 'work:act_01',
+              activity_id: 'act_01',
+              def_id: 'hiyorizaka:conbini-stock',
+              name: '便利店补货与伞架整理',
+              place_id: 'hiyorizaka:ekimae-conbini',
+              place_name: '便利店「灯笼屋·日和坂站前」',
+              yen: 450,
+              finished_at_ms: 1795000000000,
+            },
+          ],
+        },
+      ],
+      settled_at_ms: 1795003600000,
+    });
+
+    expectValid('CurrencyDayPanel', {
+      date: '2026-11-18',
+      issued_yen: 450,
+      sunk_yen: 160,
+      net_yen: 290,
+      tx_count: 2,
+      categories: [
+        { key: 'work', label: '打工', issued_yen: 450, sunk_yen: 0, net_yen: 450, tx_count: 1 },
+        { key: 'shops', label: '商店与餐食', issued_yen: 0, sunk_yen: 160, net_yen: -160, tx_count: 1 },
+      ],
+      summary_text: '发行与回收：发行 +¥450 / 回收 -¥160 / 净 +¥290（打工 +¥450、商店与餐食 -¥160）',
+    });
+  });
 });
