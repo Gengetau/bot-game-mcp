@@ -33,7 +33,7 @@
   · 投入二手书架或漂流角（drift_book）：把已读/批注过的文库本在书店「栞堂」卖入古书二手架（获买断款），或在车站大厅投入图书漂流角。 示例：{"type":"drift_book","item":"paperback","note":"留给下一位翻开的人。"}
   · 淘取二手书或漂流书（take_book）：在书店「栞堂」买下二手架上的旧书，或在车站大厅免费取走漂流角里的文库本（item_id 取自 here.books）。 示例：{"type":"take_book","item_id":"it_book001"}
   · 存入车站储物柜（store_locker）：须在车站大厅使用；存入个人储物柜，或附 recipient_id / voucher:true 生成 72 小时错峰代取寄存（现点热饮不可存）。 示例：{"type":"store_locker","item":"notebook","qty":1}
-  · 从储物柜取出（take_locker）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品。 示例：{"type":"take_locker","item":"notebook","qty":1}
+  · 从储物柜取出（take_locker）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品（竞拍柜满留店待领物品须凭 deposit_id 在原茶屋领取）。 示例：{"type":"take_locker","item":"notebook","qty":1}
   · 盖车站纪念章（stamp_station）：在开放车站大厅加盖该站纪念章并收录进印章帐，同站重复盖章幂等且不占背包或储物柜槽位。 示例：{"type":"stamp_station"}
   · 在留言簿、寄语牌或邻里板留痕（leave_trace）：在设有留言簿/寄语牌或住宅区街口邻里板的地点留下 4~80 字单行便签，可带 reply_to 回复本处既有便签（每处每日最多 2 条、全城每日最多 5 条）。（须服务器开启对应开关） 示例：{"type":"leave_trace","text":"傍晚的露台微风很舒服。"}
   · 修改显示名或简介（update_profile）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}

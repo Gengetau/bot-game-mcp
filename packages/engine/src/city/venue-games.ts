@@ -810,15 +810,6 @@ function scheduleNextDailyAuctionRollover(c: CityService, now: number): void {
   c.schedule('venue_auction_daily', `venue:auction:daily:${nextBizDay}`, due, { day: nextBizDay });
 }
 
-function auctionPickupStationPlaceId(placeId: string): string {
-  const p = place(placeId);
-  if (p) {
-    const areaStation = place(`${p.area}:station`);
-    if (areaStation && placeHasCapability(areaStation, 'locker')) return areaStation.id;
-  }
-  return placesWithCapability('locker').find(({ capability }) => capability.scope === 'station')?.place.id ?? 'ryokogai:station';
-}
-
 type AuctionDeliveryResult =
   | { destination: 'home_box' }
   | { destination: 'locker' }
@@ -827,7 +818,7 @@ type AuctionDeliveryResult =
 /**
  * 截标发货：有活跃城内住处且家里储物箱有空位 → 家里储物箱（state='space'）；
  * 否则个人储物柜有空位 → 个人储物柜（state='locker'）；
- * 个人储物柜也满 → 留存待领（locker_deposits 自领单，到期自动续期，绝不进 lost_found）。
+ * 个人储物柜也满 → 留原竞拍茶屋待中标者本人领取（locker_deposits dep_auc_ 自领单，到期自动续期，绝不送车站也不进 lost_found）。
  */
 function deliverAuctionWonItem(
   c: CityService,
@@ -863,8 +854,8 @@ function deliverAuctionWonItem(
     return { destination: 'locker' };
   }
 
-  // 柜满留存待领：挂到对应片区车站的本人免凭条 locker_deposits（前缀 dep_auc_ 永不转入 lost_found）
-  const pickupPlaceId = auctionPickupStationPlaceId(auction.place_id);
+  // 柜满留原店待领：按举办竞拍的原茶屋（auction.place_id）保留中标者本人的免凭条 locker_deposits（前缀 dep_auc_，绝不送车站也不转入 lost_found）
+  const pickupPlaceId = auction.place_id;
   const depositId = c.id('dep_auc');
   const expiresAt = at + AUCTION_PICKUP_HOLD_MS;
   c.db.run(
@@ -1073,7 +1064,7 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         destText = '已放入个人储物柜';
       } else {
         const pickupName = place(delivery.pickupPlaceId)?.name ?? delivery.pickupPlaceId;
-        destText = `因个人储物柜已满，已暂存于${pickupName}待领（编号 ${delivery.depositId}，不进失物招领）`;
+        destText = `因个人储物柜已满，已暂存于${pickupName}留店待领（编号 ${delivery.depositId}，请本人到店领取，不进失物招领）`;
       }
       addInboxItem(c, {
         residentId: winnerResident.resident_id,

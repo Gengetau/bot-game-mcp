@@ -1548,7 +1548,7 @@
       ]
     },
     "ActionTakeLocker": {
-      "description": "在车站大厅或个人空间从本人城市储物柜取出物品到随身背包。item_id 或 item 二选一。",
+      "description": "在车站大厅或个人空间从本人城市储物柜取出物品到随身背包（item_id 或 item 二选一），或在车站凭 deposit_id / voucher 领取代取物品，或在原竞拍茶屋凭 deposit_id 领取柜满留店待领的竞拍中标物品。",
       "type": "object",
       "properties": {
         "type": {

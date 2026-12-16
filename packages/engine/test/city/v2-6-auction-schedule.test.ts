@@ -15,6 +15,7 @@ import {
   leaveCity,
   lockerItems,
   queryInbox,
+  renderSelfText,
   requestDeletionByOwner,
   runReconcile,
   storeToLocker,
@@ -179,98 +180,182 @@ describe('晴空都 V2.6·引擎 1/2（单 C6-A）：竞拍每日两场 + 去掉
     t.c.close();
   });
 
-  it('3. 无住处进个人储物柜；柜满时留存待领（不进 lost_found），到期仍满自动续期不转 lost_found，本人可到车站领取', () => {
-    const t = makeAuctionCity({
-      at: jst('2026-11-19', 10, 0),
-      params: { maxLockerEntries: 2, maxLockerQty: 10 },
-    });
-    const noHome = t.bot('无房旅人', { id: 'c6a-nohome', entry: 'ryokogai:station', stay: false });
-    const fullLocker = t.bot('满柜旅人', { id: 'c6a-full', entry: 'ryokogai:station', stay: false });
+  it('3. 无住处进个人储物柜；柜满时留原茶屋待领（不送车站、不进 lost_found），到期仍满续期，本人到茶屋可领、他人领不到（注册表开/关一致）', () => {
+    for (const capOn of [true, false]) {
+      const t = makeAuctionCity({
+        at: jst('2026-11-19', 10, 0),
+        capabilityRegistry: { enabled: capOn },
+        params: { maxLockerEntries: 2, maxLockerQty: 10, maxActiveLockerDeposits: 1 },
+      });
+      const noHome = t.bot('无房旅人', { id: `c6a-nohome-${capOn ? 'on' : 'off'}`, entry: 'ryokogai:station', stay: false });
+      const fullLocker = t.bot('满柜旅人', { id: `c6a-full-${capOn ? 'on' : 'off'}`, entry: 'ryokogai:station', stay: false });
+      const otherBot = t.bot('茶屋路人', { id: `c6a-other-${capOn ? 'on' : 'off'}`, entry: 'ryokogai:station', stay: false });
 
-    // 先把 fullLocker 的个人储物柜塞满 2 格
-    t.c.commit(() => {
-      addPlain(t.c, fullLocker.id, 'cookie', 1, null, 'acquired');
-      storeToLocker(t.c, fullLocker.id, { type: 'cookie' }, 1, null);
-      addPlain(t.c, fullLocker.id, 'notebook', 1, null, 'acquired');
-      storeToLocker(t.c, fullLocker.id, { type: 'notebook' }, 1, null);
-    });
-    expect(lockerItems(t.c, fullLocker.id)).toHaveLength(2);
+      // 先把 fullLocker 的个人储物柜塞满 2 格
+      t.c.commit(() => {
+        addPlain(t.c, fullLocker.id, 'cookie', 1, null, 'acquired');
+        storeToLocker(t.c, fullLocker.id, { type: 'cookie' }, 1, null);
+        addPlain(t.c, fullLocker.id, 'notebook', 1, null, 'acquired');
+        storeToLocker(t.c, fullLocker.id, { type: 'notebook' }, 1, null);
+        addPlain(t.c, fullLocker.id, 'onigiri', 1, null, 'acquired');
+      });
+      expect(lockerItems(t.c, fullLocker.id)).toHaveLength(2);
 
-    // 场次 A（午间）：无住处旅人中标 → 进个人储物柜
-    noHome.go(BOARDGAME_CHAYA_ID);
-    const noonSpec = dailyAuctionsFor('2026-11-19')[0]!;
-    noHome.act({ type: 'auction_bid', auction_id: noonSpec.auction_id, yen: noonSpec.reserve_yen + 50 });
-    leaveCity(t.c, noHome.id);
+      // 场次 A（午间）：无住处旅人中标 → 进个人储物柜
+      noHome.go(BOARDGAME_CHAYA_ID);
+      const noonSpec = dailyAuctionsFor('2026-11-19')[0]!;
+      noHome.act({ type: 'auction_bid', auction_id: noonSpec.auction_id, yen: noonSpec.reserve_yen + 50 });
+      leaveCity(t.c, noHome.id);
 
-    // 推进过 12:30 截标
-    t.run(3 * HOUR);
-    const noonItem = t.c.db.get<{ owner_id: string; state: string }>(
-      'SELECT owner_id, state FROM items WHERE item_id = ?',
-      noonSpec.item_id,
-    )!;
-    expect(noonItem).toEqual({ owner_id: noHome.id, state: 'locker' });
-    expect(lockerItems(t.c, noHome.id).some((i) => i.item_id === noonSpec.item_id)).toBe(true);
-    const noHomeMail = (queryInbox(t.c, noHome.id, {}) as any).items.find((m: any) => m.kind === 'auction_won');
-    expect(noHomeMail).toBeDefined();
-    expect(noHomeMail.summary).toContain('个人储物柜');
+      // 推进过 12:30 截标
+      t.run(3 * HOUR);
+      const noonItem = t.c.db.get<{ owner_id: string; state: string }>(
+        'SELECT owner_id, state FROM items WHERE item_id = ?',
+        noonSpec.item_id,
+      )!;
+      expect(noonItem).toEqual({ owner_id: noHome.id, state: 'locker' });
+      expect(lockerItems(t.c, noHome.id).some((i) => i.item_id === noonSpec.item_id)).toBe(true);
+      const noHomeMail = (queryInbox(t.c, noHome.id, {}) as any).items.find((m: any) => m.kind === 'auction_won');
+      expect(noHomeMail).toBeDefined();
+      expect(noHomeMail.summary).toContain('个人储物柜');
 
-    // 场次 B（晚间，此刻 13:05 JST 已开场）：满柜旅人重新进城去茶屋出价 → 中标后柜满待领，不进 lost_found
-    const pFull = t.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', fullLocker.principalId)!;
-    enterCity(t.c, pFull);
-    fullLocker.go(BOARDGAME_CHAYA_ID);
-    const eveSpec = dailyAuctionsFor('2026-11-19')[1]!;
-    fullLocker.act({ type: 'auction_bid', auction_id: eveSpec.auction_id, yen: eveSpec.reserve_yen + 80 });
-    leaveCity(t.c, fullLocker.id);
+      // 场次 B（晚间，此刻 13:05 JST 已开场）：满柜旅人重新进城去茶屋出价 → 中标后留原茶屋待领，不送车站、不进 lost_found
+      const pFull = t.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', fullLocker.principalId)!;
+      enterCity(t.c, pFull);
+      fullLocker.go(BOARDGAME_CHAYA_ID);
+      const eveSpec = dailyAuctionsFor('2026-11-19')[1]!;
+      fullLocker.act({ type: 'auction_bid', auction_id: eveSpec.auction_id, yen: eveSpec.reserve_yen + 80 });
+      leaveCity(t.c, fullLocker.id);
 
-    // 推进过 20:30 截标
-    t.run(8 * HOUR);
-    expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
-    expect(ledgerImbalance(t.c)).toBe(0);
-    expect(t.c.db.scalar("SELECT COUNT(*) FROM items WHERE state = 'lost_found'")).toBe(0);
+      // 推进过 20:30 截标
+      t.run(8 * HOUR);
+      expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
+      expect(ledgerImbalance(t.c)).toBe(0);
+      expect(t.c.db.scalar("SELECT COUNT(*) FROM items WHERE state = 'lost_found'")).toBe(0);
 
-    const dep = t.c.db.get<{
-      deposit_id: string;
-      sender_id: string;
-      recipient_id: string;
-      place_id: string;
-      status: string;
-      voucher_hash: string | null;
-      expires_at: number;
-    }>(
-      'SELECT deposit_id, sender_id, recipient_id, place_id, status, voucher_hash, expires_at FROM locker_deposits WHERE item_id = ?',
-      eveSpec.item_id,
-    )!;
-    expect(dep).toMatchObject({
-      sender_id: fullLocker.id,
-      recipient_id: fullLocker.id,
-      place_id: 'ryokogai:station',
-      status: 'active',
-      voucher_hash: null,
-    });
-    const fullMail = (queryInbox(t.c, fullLocker.id, {}) as any).items.find((m: any) => m.kind === 'auction_won');
-    expect(fullMail).toBeDefined();
-    expect(fullMail.summary).toContain('待领');
-    expect(runReconcile(t.c, 'c6a-locker-overflow').ok).toBe(true);
+      const dep = t.c.db.get<{
+        deposit_id: string;
+        sender_id: string;
+        recipient_id: string;
+        place_id: string;
+        status: string;
+        voucher_hash: string | null;
+        expires_at: number;
+      }>(
+        'SELECT deposit_id, sender_id, recipient_id, place_id, status, voucher_hash, expires_at FROM locker_deposits WHERE item_id = ?',
+        eveSpec.item_id,
+      )!;
+      expect(dep).toMatchObject({
+        sender_id: fullLocker.id,
+        recipient_id: fullLocker.id,
+        place_id: BOARDGAME_CHAYA_ID,
+        status: 'active',
+        voucher_hash: null,
+      });
+      expect(dep.deposit_id.startsWith('dep_auc_')).toBe(true);
+      const fullMail = (queryInbox(t.c, fullLocker.id, {}) as any).items.find((m: any) => m.kind === 'auction_won');
+      expect(fullMail).toBeDefined();
+      expect(fullMail.summary).toContain('桌游茶屋');
+      expect(fullMail.summary).toContain('待领');
+      expect(fullMail.summary).not.toContain('棱光街站');
+      const settledEv = t.c.db.get<{ projection: string }>(
+        "SELECT projection FROM resident_events WHERE resident_id = ? AND type = 'auction_settled' ORDER BY cursor DESC LIMIT 1",
+        fullLocker.id,
+      );
+      expect(JSON.parse(settledEv!.projection)).toMatchObject({
+        auction_id: eveSpec.auction_id,
+        delivered_to: 'pickup_hold',
+        deposit_id: dep.deposit_id,
+        pickup_place_id: BOARDGAME_CHAYA_ID,
+      });
+      expect(runReconcile(t.c, `c6a-locker-overflow-${capOn}`).ok).toBe(true);
 
-    // 模拟 365 天后到期检查且储物柜依然满格：自动续期，绝不进入 lost_found
-    const expOutcome = t.c.commit(() => expireLockerDeposit(t.c, dep.deposit_id, dep.expires_at + 1000));
-    expect(expOutcome).toBe('noop');
-    expect(t.c.db.scalar("SELECT COUNT(*) FROM items WHERE state = 'lost_found'")).toBe(0);
-    const depAfterExp = t.c.db.get<{ status: string; expires_at: number }>(
-      'SELECT status, expires_at FROM locker_deposits WHERE deposit_id = ?',
-      dep.deposit_id,
-    )!;
-    expect(depAfterExp.status).toBe('active');
-    expect(depAfterExp.expires_at).toBeGreaterThan(dep.expires_at);
+      // 模拟 365 天后到期检查且储物柜依然满格：自动续期并保持留在原茶屋，绝不进入 lost_found
+      const expOutcome = t.c.commit(() => expireLockerDeposit(t.c, dep.deposit_id, dep.expires_at + 1000));
+      expect(expOutcome).toBe('noop');
+      expect(t.c.db.scalar("SELECT COUNT(*) FROM items WHERE state = 'lost_found'")).toBe(0);
+      const depAfterExp = t.c.db.get<{ status: string; expires_at: number; place_id: string }>(
+        'SELECT status, expires_at, place_id FROM locker_deposits WHERE deposit_id = ?',
+        dep.deposit_id,
+      )!;
+      expect(depAfterExp.status).toBe('active');
+      expect(depAfterExp.place_id).toBe(BOARDGAME_CHAYA_ID);
+      expect(depAfterExp.expires_at).toBeGreaterThan(dep.expires_at);
 
-    // 满柜旅人回城到棱光街站凭 deposit_id 正常领走
-    enterCity(t.c, pFull);
-    fullLocker.go('ryokogai:station');
-    const claimed = fullLocker.act({ type: 'take_locker', deposit_id: dep.deposit_id }) as any;
-    expect(claimed.retrieved.item_id).toBe(eveSpec.item_id);
-    expect(t.c.db.get<{ state: string }>('SELECT state FROM items WHERE item_id = ?', eveSpec.item_id)!.state).toBe('held');
-    expect(runReconcile(t.c, 'c6a-locker-overflow-claimed').ok).toBe(true);
-    t.c.close();
+      // 他人到原茶屋领不到、看不到 take_locker 选项、也 inspect 不到
+      const pOther = t.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', otherBot.principalId)!;
+      enterCity(t.c, pOther);
+      otherBot.go(BOARDGAME_CHAYA_ID);
+      const otherView = otherBot.view() as any;
+      expect(otherView.locker_pickups).toBeUndefined();
+      expect(otherView.can).not.toContain('take_locker');
+      if (capOn) {
+        expect(otherView.options.some((o: any) => o.type === 'take_locker')).toBe(false);
+      }
+      rejects(() => otherBot.act({ type: 'take_locker', deposit_id: dep.deposit_id }), 'FORBIDDEN', 'not_recipient');
+      rejects(() => otherBot.act({ type: 'inspect_item', item_id: eveSpec.item_id }), 'NOT_FOUND', 'no_such_item');
+
+      // 满柜旅人回城：先到棱光街站验证领不到（wrong_station，指向原茶屋），且留店待领不占用车站公共代取柜位上限（maxActiveLockerDeposits=1）
+      enterCity(t.c, pFull);
+      fullLocker.go('ryokogai:station');
+      const wrongPlaceErr = rejects(
+        () => fullLocker.act({ type: 'take_locker', deposit_id: dep.deposit_id }),
+        'PRECONDITION_FAILED',
+        'wrong_station',
+      );
+      expect(wrongPlaceErr.data?.place_id).toBe(BOARDGAME_CHAYA_ID);
+      const stationDep = (fullLocker.act({ type: 'store_locker', item: 'onigiri', qty: 1, voucher: true }) as any).deposit;
+
+      // 到非车站、非竞拍馆的普通店铺也领不到（not_at_locker）
+      fullLocker.go('ryokogai:ekimae-conbini');
+      rejects(() => fullLocker.act({ type: 'take_locker', deposit_id: dep.deposit_id }), 'PRECONDITION_FAILED', 'not_at_locker');
+
+      // 到原茶屋：视图可见待领记录与 take_locker 选项；不能借机操作个人柜/存柜/车站代取单
+      fullLocker.go(BOARDGAME_CHAYA_ID);
+      const chayaView = fullLocker.view() as any;
+      expect(chayaView.locker_pickups).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ deposit_id: dep.deposit_id, item_id: eveSpec.item_id, place_id: BOARDGAME_CHAYA_ID }),
+        ]),
+      );
+      expect(chayaView.can).toContain('take_locker');
+      if (capOn) {
+        expect(chayaView.options).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'take_locker',
+              example: { type: 'take_locker', deposit_id: dep.deposit_id },
+            }),
+          ]),
+        );
+      }
+      expect(renderSelfText(chayaView)).toContain(dep.deposit_id);
+      rejects(() => fullLocker.act({ type: 'take_locker', item: 'cookie' }), 'PRECONDITION_FAILED', 'not_at_locker');
+      rejects(() => fullLocker.act({ type: 'store_locker', item: 'cookie' }), 'PRECONDITION_FAILED', 'not_at_locker');
+      rejects(() => fullLocker.act({ type: 'take_locker', deposit_id: stationDep.deposit_id }), 'PRECONDITION_FAILED', 'not_at_locker');
+      rejects(() => fullLocker.act({ type: 'take_locker', voucher: stationDep.voucher_code }), 'PRECONDITION_FAILED', 'not_at_locker');
+      rejects(() => fullLocker.act({ type: 'take_locker', deposit_id: 'dep_auc_missing' }), 'NOT_FOUND', 'no_such_deposit');
+
+      // 本人到原茶屋凭 deposit_id 成功领取；领取后不可重复领取且茶屋不再暴露 take_locker
+      const claimed = fullLocker.act({ type: 'take_locker', deposit_id: dep.deposit_id }) as any;
+      expect(claimed.retrieved.item_id).toBe(eveSpec.item_id);
+      expect(claimed.retrieved.deposit_id).toBe(dep.deposit_id);
+      expect(t.c.db.get<{ owner_id: string; state: string }>('SELECT owner_id, state FROM items WHERE item_id = ?', eveSpec.item_id)).toEqual({
+        owner_id: fullLocker.id,
+        state: 'held',
+      });
+      expect(
+        t.c.db.get<{ status: string; claimed_by: string }>('SELECT status, claimed_by FROM locker_deposits WHERE deposit_id = ?', dep.deposit_id),
+      ).toEqual({ status: 'claimed', claimed_by: fullLocker.id });
+      rejects(() => fullLocker.act({ type: 'take_locker', deposit_id: dep.deposit_id }), 'PRECONDITION_FAILED', 'already_claimed');
+      const viewAfterClaim = fullLocker.view() as any;
+      expect(viewAfterClaim.can).not.toContain('take_locker');
+      if (capOn) {
+        expect(viewAfterClaim.options.some((o: any) => o.type === 'take_locker')).toBe(false);
+      }
+      expect(runReconcile(t.c, `c6a-locker-overflow-claimed-${capOn}`).ok).toBe(true);
+      t.c.close();
+    }
   });
 
   it('4. 室友只能参拍截标不晚于 leave_by_ms 的场次：超出被 exceeds_leave_by 拒绝，贴边与以内正常成交结算且账平', () => {
