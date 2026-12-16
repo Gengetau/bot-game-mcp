@@ -75,12 +75,19 @@ import {
   HOUSE_ENTRANCE,
   ITEM_TYPES,
   TRANSIT_EDGES,
+  TRANSIT_LINES,
+  area,
+  deriveLoopOperationalState,
   goodsForPlace,
   homeward,
   isCarryHome,
   isStorable,
+  place,
   publicPlaces,
   station,
+  visibleAreas,
+  visibleStations,
+  visibleTransitEdges,
 } from './catalog.js';
 import { isInternalProxyIp, isLoopbackIp, normalizeIpText, resolveClientIp } from './client-ip.js';
 import { effectiveDocParams } from './action-docs.js';
@@ -573,6 +580,9 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
   const statusText: Record<string, string> = { ok: '实时', stale: '稍旧（沿用上一次）', fallback: '合成（没取到实时数据）' };
   const areas = (v.areas as any[])
     .map((a) => {
+      if (a.openness === 'cataloged') {
+        return `<section class="area-cataloged"><h2>${esc(a.name)} <small class="badge-cataloged">规划在建 · 暂未开放</small></h2><p>${esc(a.blurb)}</p></section>`;
+      }
       const w = a.weather;
       const weather = w
         ? `<p class="w">天气：${esc(w.text)}，${esc(w.temp_c)}°C${w.rain ? '，正在下雨' : ''}。<small>来源：${w.source === 'open-meteo' ? 'Open-Meteo' : w.source === 'qingkong' ? '晴空都气象台' : '合成天气'}，${esc(statusText[w.status] ?? w.status)}，${esc(clock(w.observed_at_ms))} 的数据</small></p>`
@@ -598,6 +608,7 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
         .join('')
     : '';
   const edges = (v.transit.edges as any[])
+    .filter((e) => e.openness !== 'cataloged')
     .map(
       (e) =>
         `<li>${esc(e.from)} ↔ ${esc(e.to)}（${esc(e.line)}）：约 ${esc(e.minutes)} 分钟，¥${esc(e.fare_yen)}${e.hours ? ` <small>首末班 ${esc(e.hours)}${e.open === false ? ' · 停运中' : ''}</small>` : ''}</li>`,
@@ -606,7 +617,7 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
   const sources = (v.sources as any[]).map((s) => `<li>${esc(s.title)}：${esc(s.note)}${s.license ? `<br><small>许可：${esc(s.license)}</small>` : ''}</li>`).join('');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 城市页面</title>
-<style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
+<style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}.area-cataloged{opacity:.62}.badge-cataloged{font-weight:400}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
 <body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${areas}
@@ -1054,17 +1065,70 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   });
   api.get(
     '/config',
-    apiSync(() => ({
-      world: { id: c.worldId, name: c.worldName, timezone: c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone },
-      weather_source: isQingkongMode(c) ? 'qingkong' : 'legacy_open_meteo',
-      catalog_version: CITY_CATALOG_VERSION,
-      text_version: CITY_TEXT_VERSION,
-      fare_rule_version: FARE_RULE_VERSION,
-      dev_login: c.devLogin,
-      entry_places: [...ENTRY_PLACES],
-      limits: { chat_max_chars: c.params.chatMaxChars, name_max_chars: 16, bio_max_chars: 80 },
-      heartbeat_ms: Math.max(10_000, Math.min(60_000, Math.floor(c.params.presenceLeaseMs / 3))),
-    })),
+    apiSync(() => {
+      const scope = c.catalogScope();
+      const areaList = visibleAreas(scope);
+      const stationList = visibleStations(scope);
+      const edgeList = visibleTransitEdges(scope);
+      const activeLineIds = new Set(edgeList.map((e) => e.lineId).filter(Boolean));
+      return {
+        world: { id: c.worldId, name: c.worldName, timezone: c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone },
+        weather_source: isQingkongMode(c) ? 'qingkong' : 'legacy_open_meteo',
+        catalog_version: CITY_CATALOG_VERSION,
+        text_version: CITY_TEXT_VERSION,
+        fare_rule_version: FARE_RULE_VERSION,
+        dev_login: c.devLogin,
+        entry_places: [...ENTRY_PLACES],
+        entry_stations: ENTRY_PLACES.map((pid) => {
+          const p = place(pid);
+          const a = p ? area(p.area) : undefined;
+          return {
+            place_id: pid,
+            name: p?.name ?? pid,
+            area: p?.area ?? '',
+            area_name: a?.name ?? '',
+            blurb: p?.blurb ?? '',
+          };
+        }),
+        areas: areaList.map((a) => ({
+          id: a.id,
+          name: a.name,
+          blurb: a.blurb,
+          openness: a.openness ?? 'livable',
+          ...(a.masterplanWardId ? { ward_id: a.masterplanWardId } : {}),
+          ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
+          ...(a.stationCode ? { station_code: a.stationCode } : {}),
+          ...(a.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
+        })),
+        stations: stationList.map((s) => {
+          const a = area(s.area);
+          return {
+            id: s.id,
+            place_id: s.placeId,
+            name: s.name,
+            area: s.area,
+            openness: s.openness ?? a?.openness ?? 'livable',
+            ...(s.code ? { code: s.code } : {}),
+            ...(s.isSubStation ? { is_sub_station: true, parent_station_id: s.parentStationId } : {}),
+            ...(a?.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
+          };
+        }),
+        lines: TRANSIT_LINES.filter((l) => c.expansionCatalogedWardsEnabled || activeLineIds.has(l.id)).map((l) => ({
+          id: l.id,
+          code: l.code,
+          name: l.name,
+          mode: l.mode,
+          color: l.color,
+          is_loop: deriveLoopOperationalState(l.id),
+        })),
+        flags: {
+          cataloged_wards: c.expansionCatalogedWardsEnabled,
+          multimodal_transit: c.transitMultimodalEnabled,
+        },
+        limits: { chat_max_chars: c.params.chatMaxChars, name_max_chars: 16, bio_max_chars: 80 },
+        heartbeat_ms: Math.max(10_000, Math.min(60_000, Math.floor(c.params.presenceLeaseMs / 3))),
+      };
+    }),
   );
   api.get(
     '/route',
@@ -2865,7 +2929,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         wallet_migration_version: 1,
         finance_house_enabled: c.financeHouseEnabled,
       },
-      mappings: mappingsForBridge(c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective),
+      mappings: mappingsForBridge(
+        c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective,
+        c.expansionCatalogedWardsEnabled,
+      ),
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
         type: i.type,

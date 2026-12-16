@@ -17,18 +17,24 @@ import {
   HOUSE_ENTRANCE,
   HOUSE_STATION,
   TRANSIT_DEFAULT_HOURS,
+  area,
   clockMinutes,
+  findCatalogedAreaTarget,
   goodsForPlace,
   homeward,
   isCarryHome,
+  isTransitLegMode,
   itemName,
   place,
   planRoute,
   publicPlace,
   transitEdgeBetween,
+  transitEdgeById,
+  type PlanRouteOptions,
+  type RoutePlan,
   type TransitHours,
 } from './catalog.js';
-import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
+import { CityError, areaNotOpenError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
 import { incomeSummaryOfVisit, type SettlementIncomeEntry } from './jobs.js';
 import {
   BRIDGE,
@@ -55,7 +61,7 @@ import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from
 import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { announceArrival, placeOpen, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
+import { announceArrival, placeOpen, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
 import {
   isHouseWalletFrozen,
   isHouseWalletMigrated,
@@ -188,7 +194,7 @@ function statusText(c: CityService, phase: string, data: Record<string, unknown>
   }
 }
 
-const areaName = (id: string): string => ({ hiyorizaka: '日和坂', ryokogai: '棱光街', kumominato: '云港' })[id] ?? id;
+const areaName = (id: string): string => area(id)?.name ?? id;
 
 /** 行程进度（出发、上车、到站、到达地点、离开地点）。内核用它更新投影。 */
 export function progress(c: CityService, visit: VisitRow, phase: 'departed' | 'left_place' | 'boarded' | 'arrived_station' | 'arrived_place' | 'stopped', at: number, data: Record<string, unknown>): void {
@@ -431,11 +437,13 @@ export function noteActivityEncounter(c: CityService, visit: VisitRow, other: Ci
 // ───────────────────────── 自动回程 ─────────────────────────
 
 /**
- * 计算参考时刻所在（或刚刚结束）的铁道运营窗口起止 UTC 毫秒时间戳。
- * 跨午夜运营窗（如 05:00–00:20）：
- *  - 05:00..23:59：当日 05:00 开启，次日 00:20 收班；
- *  - 00:00..00:19（跨午夜终电前）：前一日 05:00 开启，当日 00:20 收班；
- *  - 00:20..04:59（夜间停运期）：上一运营窗已于当日 00:20 收班（closeMs <= refMs）。
+ * 计算参考时刻所在（或刚刚结束）的跨区交通运营窗口起止 UTC 毫秒时间戳（半开区间 [firstMin, lastMin)）。
+ *  - 日内不跨午夜运营窗（firstMin < lastMin，如水巴 07:00–20:00、飞艇 08:00–21:00）：
+ *    严格按当日挂钟判定 firstMin <= m && m < lastMin，绝不回卷昨日；
+ *  - 跨午夜运营窗（firstMin >= lastMin，如铁道 05:00–00:20）：
+ *    - 05:00..23:59（m >= firstMin）：当日 05:00 开启，次日 00:20 收班；
+ *    - 00:00..00:19（m < lastMin）：前一日 05:00 开启，当日 00:20 收班；
+ *    - 00:20..04:59（停运期）：上一运营窗已于当日 00:20 收班（closeMs <= refMs）。
  */
 export function transitWindowAt(
   tz: string,
@@ -450,10 +458,10 @@ export function transitWindowAt(
   const fm = f % 60;
   const lh = Math.floor(l / 60);
   const lm = l % 60;
-  if (f <= l) {
+  if (f < l) {
     const openMs = localToUtc(tz, p.date, fh, fm);
     const closeMs = localToUtc(tz, p.date, lh, lm);
-    return { open: min >= f && min < l, openMs, closeMs };
+    return { open: f <= min && min < l, openMs, closeMs };
   }
   if (min >= f) {
     return {
@@ -477,8 +485,11 @@ export function transitWindowAt(
 }
 
 /**
- * 从某个地点回到目标住处（小屋门口或外来居民的私有住处），在当前运营日终电停运前安全踏上归途的最晚动身时刻。
- * 同片区纯步行返家（无需乘车）返回 null；含铁道乘车段时，确保每一段乘车都在末班截止前至少留出安全余量（不少于 1 分钟）。
+ * 从某个地点回到目标住处（小屋门口或外来居民的私有住处），在当前运营日末班停运前安全踏上归途的最晚动身时刻。
+ *  - 同片区纯步行返家（无需乘车）返回 null；
+ *  - 按边 ID（transitEdgeById）O(1) 精确查询每段服务窗，避免平行边（如 L1/L5、L4/L6）互相覆盖；
+ *  - 多式联运场景下按动态末班包络迭代试探：若默认最快路径走了 20:00 水巴或 21:00 飞艇，
+ *    自动越过早收班边缘改选仍开放的铁道（00:20），确保不被早收班线路误截断。
  */
 export function lastTrainSafeDepartToMs(
   c: CityService,
@@ -486,30 +497,71 @@ export function lastTrainSafeDepartToMs(
   targetPlaceId: string,
   refMs: number = c.now(),
   arrivalAtMs?: number,
+  routeOpts?: PlanRouteOptions,
 ): { departByMs: number; closeMs: number } | null {
   if (fromPlaceId === targetPlaceId) return null;
-  const r = planRoute(fromPlaceId, targetPlaceId);
-  if (!r) return null;
+  const baseOpts = planRouteOptionsFor(c, routeOpts);
+  const initialRoute = planRoute(fromPlaceId, targetPlaceId, baseOpts);
+  if (!initialRoute) return null;
   const marginMs = Math.max(60_000, c.params.returnMarginMs);
-  let offsetMin = 0;
-  let best: { departByMs: number; closeMs: number } | null = null;
-  for (const leg of r.legs) {
-    if (leg.mode === 'train') {
-      const hours = transitEdgeBetween(leg.from, leg.to)?.hours ?? TRANSIT_DEFAULT_HOURS;
-      const winAt = transitWindowAt(c.params.timezone, hours, refMs);
-      // 若出发时刻处于夜间停运窗（如 04:50 步行去车站衔接 05:00+ 首班车），按实际抵达时刻所在的新运营窗计算当晚终电
-      const win =
-        !winAt.open && arrivalAtMs !== undefined && arrivalAtMs > refMs
-          ? transitWindowAt(c.params.timezone, hours, arrivalAtMs)
-          : winAt;
-      const departByMs = win.closeMs - offsetMin * 60_000 - marginMs;
-      if (!best || departByMs < best.departByMs) {
-        best = { departByMs, closeMs: win.closeMs };
+  const tz = c.params.timezone;
+  const customEdgesById = baseOpts.edges ? new Map(baseOpts.edges.map((e) => [e.id, e])) : null;
+
+  const edgeHoursOf = (leg: RoutePlan['legs'][number]): TransitHours => {
+    const byId = leg.edgeId ? (customEdgesById?.get(leg.edgeId) ?? transitEdgeById(leg.edgeId)) : undefined;
+    const edge = byId ?? transitEdgeBetween(leg.from, leg.to);
+    return edge?.hours ?? TRANSIT_DEFAULT_HOURS;
+  };
+
+  const evaluateRouteCutoff = (route: RoutePlan): { departByMs: number; closeMs: number; effectiveRefMs: number } | null => {
+    let offsetMin = 0;
+    let tightest: { departByMs: number; closeMs: number; effectiveRefMs: number } | null = null;
+    for (const leg of route.legs) {
+      if (isTransitLegMode(leg.mode)) {
+        const hours = edgeHoursOf(leg);
+        const winAt = transitWindowAt(tz, hours, refMs);
+        // 若出发时刻处于夜间停运窗（如 04:50 步行去车站衔接 05:00+ 首班车），按实际抵达时刻所在的新运营窗计算当晚终电
+        const useArrival = !winAt.open && arrivalAtMs !== undefined && arrivalAtMs > refMs;
+        const win = useArrival ? transitWindowAt(tz, hours, arrivalAtMs) : winAt;
+        const departByMs = win.closeMs - offsetMin * 60_000 - marginMs;
+        const effRef = useArrival ? arrivalAtMs : refMs;
+        if (!tightest || departByMs < tightest.departByMs) {
+          tightest = { departByMs, closeMs: win.closeMs, effectiveRefMs: effRef };
+        }
       }
+      offsetMin += leg.minutes;
     }
-    offsetMin += leg.minutes;
+    return tightest;
+  };
+
+  let best = evaluateRouteCutoff(initialRoute);
+  if (!best) return null;
+
+  // 动态末班包络：在当前瓶颈边收班时刻（probeMs）重新筛边，若存在更晚收班的可达回程（如 20:00 水巴后仍有 00:20 铁道），则顺延锚定
+  const baseCanUse = baseOpts.canUseEdge;
+  const maxProbes = 8;
+  for (let step = 0; step < maxProbes; step++) {
+    const probeMs = Math.max(best.effectiveRefMs, best.closeMs);
+    const altRoute = planRoute(fromPlaceId, targetPlaceId, {
+      ...baseOpts,
+      canUseEdge: (edge) =>
+        (baseCanUse ? baseCanUse(edge) : true) && transitWindowAt(tz, edge.hours, probeMs).open,
+    });
+    if (!altRoute) break;
+    const altCutoff = evaluateRouteCutoff(altRoute);
+    if (!altCutoff) break;
+    // 只接受同运营日内更晚收班且更宽松的安全动身时刻，确保严格单调推进且绝不跨到次日
+    if (
+      altCutoff.closeMs <= best.closeMs ||
+      altCutoff.departByMs <= best.departByMs ||
+      altCutoff.closeMs - best.effectiveRefMs >= 24 * 3600_000
+    ) {
+      break;
+    }
+    best = altCutoff;
   }
-  return best;
+
+  return { departByMs: best.departByMs, closeMs: best.closeMs };
 }
 
 /**
@@ -1232,7 +1284,13 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       typeof plan.destination === 'string'
         ? publicPlace(plan.destination, c.publicPlaceFilter())
         : undefined;
-    if (!dest) throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
+    if (!dest) {
+      if (c.expansionCatalogedWardsEnabled && typeof plan.destination === 'string') {
+        const catArea = findCatalogedAreaTarget(plan.destination);
+        if (catArea) throw areaNotOpenError(catArea);
+      }
+      throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
+    }
     if (!isInt(plan.start_at_ms) || !isInt(plan.return_by_ms) || plan.return_by_ms <= plan.start_at_ms || plan.return_by_ms <= now) {
       throw cityBadRequest('plan.start_at_ms / plan.return_by_ms 要是 UTC 毫秒整数，return_by 要晚于出发时间和现在。');
     }

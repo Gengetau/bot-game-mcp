@@ -18,6 +18,39 @@ export type OpennessLevel = 'cataloged' | 'transitable' | 'livable';
 
 export type TransportKind = 'rail' | 'subway' | 'monorail' | 'bus' | 'ferry' | 'airport_link';
 
+/** 交通段运行方式（合同 C-03 §3.4 与主人 12-10 裁定：不用 waterbus，统一由 transportKind 归一）。 */
+export type TransitMode = 'train' | 'ferry' | 'airship';
+export type LegMode = 'walk' | TransitMode;
+
+/** 将内容包 transportKind 归一为合同 C-03 §3.4 的 TransitMode。 */
+export function transportKindToTransitMode(kind?: TransportKind): TransitMode {
+  if (kind === 'ferry') return 'ferry';
+  if (kind === 'airport_link') return 'airship';
+  return 'train';
+}
+
+/** 片区微气候元数据（合同 C-05，供 weather.ts 按目录读取而不再写死三片区）。 */
+export interface AreaClimateSpec {
+  /** 相对晴空都基准气温的偏置（°C），缺省 0 */
+  tempOffsetC: number;
+  /** 04:00–09:59 晨雾概率份额（如 0.11 / 0.07 / 0.18），缺省 0.07 */
+  morningFogShare?: number;
+  /** 风场特征：coastal 海湾、canal 运河、hill 山坡、inland 内陆 */
+  windProfile?: 'coastal' | 'canal' | 'hill' | 'inland';
+  /** 是否进入海风/运河风自然风速计算（C-05 COASTAL_BREEZE_AREAS / 运河风） */
+  coastalBreeze?: boolean;
+  /** 是否为一级暗夜观星保护区 */
+  darkSkyZone?: boolean;
+}
+
+/** 城市地图中心坐标（km，原点为棱光街 (0, 0)，东 +x、北 +y）。 */
+export interface MapCenterKm {
+  x: number;
+  y: number;
+  /** 09–12 远期片区尚无 3D 建模坐标时标 true，表示规划大致位置 */
+  approx?: boolean;
+}
+
 export interface WardSpec {
   /** 架空行政区 ID，格式 ^ward:[a-z0-9-]+$（R0 不设区，M4 开新片区时由主人定名） */
   id: string;
@@ -41,10 +74,22 @@ export interface DistrictSpec {
   ward?: string;
   /** 可选架空区 ID（格式 ^ward:[a-z0-9-]+$，R0 不设） */
   wardId?: string;
+  /** 总规划 12 区对照 ward_id（如 'shinonome_cbd'、'aoiumi_bayfront'） */
+  masterplanWardId?: string;
   openness: OpennessLevel;
   hubStationId: string;
   weatherPoint: { lat: number; lon: number };
   blurb: string;
+  /** 微气候元数据（C-05） */
+  climate?: AreaClimateSpec;
+  /** 2D 地图归一化中心坐标（km） */
+  mapCenterKm?: MapCenterKm;
+  /** 地图站标两字母短码（如 HY / RG / KM / SN） */
+  stationCode?: string;
+  /** 是否允许作为外部 bot 默认进城入口（仅 livable 片区生效） */
+  externalEntry?: boolean;
+  /** 多个外部入口站时的展示/默认排序权重（越小越靠前） */
+  entryOrder?: number;
 }
 
 export type PackTransitEdge = TransitEdge & {
@@ -55,6 +100,17 @@ export type PackTransitEdge = TransitEdge & {
 };
 
 /** 开放车站大厅的一枚确定性纪念站章（駅スタンプ）。 */
+export type StationStampEmblem =
+  | 'bridge'
+  | 'owl'
+  | 'terrace'
+  | 'books'
+  | 'stage'
+  | 'wings'
+  | 'firefly'
+  | 'ferris'
+  | 'lighthouse';
+
 export interface StationStampSpec {
   /** 全局唯一站章 ID，如 'stamp:ryokogai' */
   stampId: string;
@@ -68,8 +124,8 @@ export interface StationStampSpec {
   motif: string;
   /** 印泥色调（CSS 十六进制色，仅用于印章视觉呈现） */
   inkColor: string;
-  /** 几何徽记代号（供网页端绘制确定性 SVG 印面纹样） */
-  emblem: 'bridge' | 'owl' | 'terrace' | 'books' | 'stage';
+  /** 几何徽记代号（供网页端绘制确定性 SVG 印面纹样，对齐 C-04 与裁定②） */
+  emblem: StationStampEmblem;
 }
 
 export type NpcRole = 'bookseller' | 'barista' | 'chaya_host' | 'station_staff';

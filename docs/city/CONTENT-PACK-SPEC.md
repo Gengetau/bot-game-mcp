@@ -31,7 +31,7 @@
 
 | 开放状态 | 界面展示标签 | 晴空都总览 / 目录可见 | 电车换乘经过 | `travel` 驻留与街区生活 | 典型代表 |
 |---|---|---|---|---|---|
-| `cataloged` | **已收录** | 可见（大区归属、站名、线路归属、数据来源） | 不可作为换乘段 | **拒绝**（规划态原因码：`422 PRECONDITION_FAILED / area_not_open`，**当前代码尚未实现该原因码**，现行开放的三片区均为 `livable`） | 远郊及岛屿未开放骨架站 |
+| `cataloged` | **规划在建 · 暂未开放** | 仅在 `city.expansion.catalogedWards` 打开时于公开地图/目录灰显（片区名、站名、规划线路、简介；不进 `connect.txt`、文档、提示词、`exits`、`options`、站章帐、住房列表） | 不可作为换乘段 | **拒绝**（`422 PRECONDITION_FAILED / area_not_open`：「这片区还在建，暂时去不了」+ 中文修法；关开关时按未知地点返回 `404 no_such_place`） | Wave 2 已登记的 9 个规划片区骨架（东云新都心、墨染町、萤泽、碧海、月见岬、星冈、镜花、白川、天穹，均 `places: []`） |
 | `transitable` | **可经过** | 可见 | **允许**作为多段行程的途经站或换乘站，可停靠站内大厅 | 仅车站大厅可达，无街区内部店铺/活动 | 跨线联络换乘枢纽节点 |
 | `livable` | **可生活** | 可见（含天气、营业、在场人数、街区事件） | **允许** | **完整开放**（商店、餐饮、工坊、公园、委托、活动与共建） | 当前开放三片区：**日和坂、棱光街、云港**（共 18 处公开地点；后续内容包经主人定名后挂载） |
 
@@ -42,8 +42,9 @@
 ### 3.1 行程分段与换乘计费模型（现行实现与后续规划）
 
 - **分段模型（`Leg`）**：
-  - `mode`：现行为 `'walk' | 'train'`；后续规划扩充 `transport_kind: 'rail' | 'subway' | 'monorail' | 'bus' | 'ferry' | 'airport_link'` 与站内换乘步行段 `'transfer_walk'`。
-  - 每段行程固定记录 `depart_at_ms`、`arrive_at_ms`、`minutes`、`fare_yen`、`line`、`rule_version`、`source: 'simulated'`（`TransitEdge` 已预留 `operator`、`transportKind`、`distanceKm` 字段）。
+  - `mode`：Wave 2 起已扩展为 `'walk' | 'train' | 'ferry' | 'airship'`（统一归并为三种跨区公共交通制式，不使用 `waterbus`），配套 `transport_kind: 'rail' | 'subway' | 'monorail' | 'bus' | 'ferry' | 'airport_link'`、`edge_id`（仅非铁道或平行边对按需透出，保持三区既定结构不变）、`transitEdgeById` O(1) 平行边查表与 `planRoute` 的 `canUseEdge` 动态子图裁剪。
+  - 每段行程固定记录 `depart_at_ms`、`arrive_at_ms`、`minutes`、`fare_yen`、`line`、`rule_version`、`source: 'simulated'`（`TransitEdge` 已携带 `operator`、`lineId`、`transportKind`、`distanceKm`、`serviceWindow`、`weatherExposed`、`openness` 字段）。
+  - **ID 冻结例外**：现网 5 个双冒号站台 ID（`st:hiyorizaka:hokkan`、`st:ryokogai:hokkan`、`st:ryokogai:seikan`、`st:kumominato:hokkan`、`st:kumominato:seikan`）与 3 条既有边 ID（`te:hiyorizaka-ryokogai`、`te:hiyorizaka-kumominato`、`te:ryokogai-kumominato`）永久冻结并列入 `validateCatalog` 豁免名单；全部新增站台、车站、片区与交通边严格遵循单冒号正则 `^(pack|ward|dist|st|te):[a-z0-9-]+$`，新增跨区边按端点片区 ASCII 字典序命名。
 - **计费规则（现行实现 vs 后续规划）**：
   - **现行实现（`catalog.ts` `planRoute`）**：每条 `TransitEdge` 写死本段模拟票价 `fareYen`，跨段行程总车费直接按经过的各条边票价相加（`legs.reduce((n, l) => n + l.fareYen, 0)`），不设 IC 差价与换乘通算折扣。
   - **后续规划（并非当前实现）**：`TransitEdge` 预留 `operator: string`（如 `'toto-rail'`、`'toto-metro'`）与 `distanceKm?: number`（营业里程，精确到 0.1 km），未来如需引入同运营商按累计里程通算、跨运营商换乘切分计费段，可在不改扣费键的前提下切换计费实现。

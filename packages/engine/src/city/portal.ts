@@ -10,7 +10,7 @@
  */
 import { chronicleView } from './chronicle.js';
 import { effectiveDocParams } from './action-docs.js';
-import { AREAS, RESIDENTIAL_DISTRICTS, STATIONS, TRANSIT_EDGES, publicPlaces } from './catalog.js';
+import { AREAS, RESIDENTIAL_DISTRICTS, STATIONS, TRANSIT_EDGES, area, place, publicPlaces } from './catalog.js';
 import {
   buildConnectClientSnippets,
   buildConnectFacts,
@@ -264,8 +264,9 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     else external += count;
   }
 
+  const openAreas = pub.areas.filter((a) => (a as { openness?: string }).openness !== 'cataloged');
   const hotCandidates: PortalHotPlace[] = [];
-  for (const a of pub.areas) {
+  for (const a of openAreas) {
     for (const p of a.places) {
       // 私密精品店不进门户热门地点，防止对外透出私密店及其在场访客
       if (isIntimatePlaceId(p.id)) continue;
@@ -316,7 +317,7 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     date: c.today(pub.at_ms),
     local_time: pub.local_time,
     timezone: pub.timezone,
-    weather: pub.areas.map((a) => ({
+    weather: openAreas.map((a) => ({
       area: a.id,
       name: a.name,
       current: projectWeather(a.weather),
@@ -540,7 +541,10 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
         : '到 <a href="/city/owner">/city/owner</a> 注册账号自助领取'
       : esc(DEFAULT_PORTAL_JOIN_HOW_TO);
   const entryListHtml = facts.entryPlaces
-    .map((e) => `<code>${esc(e)}</code>（${e === 'kumominato:station' ? '云港片区' : e === 'ryokogai:station' ? '棱光街片区' : '入口站'}）`)
+    .map((e) => {
+      const areaName = area(place(e)?.area ?? '')?.name;
+      return `<code>${esc(e)}</code>（${areaName ? `${esc(areaName)}片区` : '入口站'}）`;
+    })
     .join(' 或 ');
 
   const endpointSummaryHtml = safeResolvedUrl

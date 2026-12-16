@@ -94,6 +94,7 @@ import {
   bridgeActivitiesAtPlace,
   findBridgeActivity,
   findCapability,
+  findCatalogedAreaTarget,
   findGoodAtPlace,
   goodsForPlace,
   homePlace,
@@ -109,11 +110,12 @@ import {
   publicPlace,
   publicPlaces,
   residentialDistrictByHub,
+  selectBoundedExits,
   stationStampAtPlace,
   type CapabilityKind,
   type Place,
 } from './catalog.js';
-import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
+import { CityError, areaNotOpenError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
 import {
   preflightAppealCase,
@@ -206,6 +208,7 @@ import {
   nextPlaceOpenMs,
   nextRainClearMs,
   placeOpen,
+  planRouteFor,
   preflightStartTrip,
   runningTrip,
   spendable,
@@ -1111,6 +1114,22 @@ const travelDef: ActionDef<TravelInput> = {
     if (input?.to === undefined) return [];
     const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
     if (!resolved) {
+      if (c.city.expansionCatalogedWardsEnabled) {
+        const catArea = findCatalogedAreaTarget(input.to);
+        if (catArea) {
+          return [
+            blocker('area_not_open', `${catArea.name}这片区还在建，暂时去不了。`, {
+              code: 'PRECONDITION_FAILED',
+              data: {
+                area: catArea.id,
+                area_name: catArea.name,
+                openness: 'cataloged',
+                fix: '这片区还在建，暂时去不了；请先查看当前视图 here.exits 或已开放片区的公开地点。',
+              },
+            }),
+          ];
+        }
+      }
       return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
     }
     if ('ambiguous' in resolved) {
@@ -1149,21 +1168,24 @@ const travelDef: ActionDef<TravelInput> = {
     return [];
   },
   candidates(c, _who, p) {
-    // 与 sceneView 出口口径一致：同片区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（最多 24 处）
-    return publicPlaces(c.city.publicPlaceFilter())
+    // 与 sceneView 出口口径一致：同片区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（共用 selectBoundedExits 保跨区主站）
+    const sorted = publicPlaces(c.city.publicPlaceFilter())
       .filter((x) => isExitVisible(p, x))
       .map((x) => {
-        const route = planRoute(p.id, x.id);
-        return route ? { id: x.id, sameArea: x.area === p.area, minutes: route.minutes } : null;
+        const route = planRouteFor(c.city, p.id, x.id);
+        return route ? { id: x.id, area: x.area, type: x.type, sameArea: x.area === p.area, minutes: route.minutes } : null;
       })
-      .filter((x): x is { id: string; sameArea: boolean; minutes: number } => Boolean(x))
-      .sort((a, b) => Number(!a.sameArea) - Number(!b.sameArea) || a.minutes - b.minutes)
-      .slice(0, 24)
-      .map((x) => ({ to: x.id }));
+      .filter((x): x is { id: string; area: string; type: Place['type']; sameArea: boolean; minutes: number } => Boolean(x))
+      .sort((a, b) => Number(!a.sameArea) - Number(!b.sameArea) || a.minutes - b.minutes);
+    return selectBoundedExits(sorted, 24, p.area).map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
     const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
     if (!resolved || 'ambiguous' in resolved) {
+      if (!resolved && c.city.expansionCatalogedWardsEnabled) {
+        const catArea = findCatalogedAreaTarget(input.to);
+        if (catArea) throw areaNotOpenError(catArea);
+      }
       throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
     }
     const dest = resolved.place;

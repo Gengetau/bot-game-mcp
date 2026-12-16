@@ -62,6 +62,15 @@
   box-sizing: border-box;
 }
 
+/* 防止组件上的 display: flex / grid 覆盖原生 hidden 属性（保留 hidden="until-found" 站内搜索折叠） */
+[hidden] {
+  display: none !important;
+}
+[hidden="until-found"] {
+  display: block !important;
+  content-visibility: hidden;
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
@@ -450,14 +459,37 @@ textarea:user-invalid {
     --lcd-border: #475569;
   }
 }
-.lcd-board[data-line="hokkan"] {
-  --lcd-line: #16a34a;
+.lcd-board[data-line="hokkan"],
+.lcd-board[data-line="l2"] {
+  --lcd-line: #1d4ed8;
 }
-.lcd-board[data-line="seikan"] {
-  --lcd-line: #65a30d;
+.lcd-board[data-line="seikan"],
+.lcd-board[data-line="l1"] {
+  --lcd-line: #15803d;
+}
+.lcd-board[data-line="l3"] {
+  --lcd-line: #0284c7;
+}
+.lcd-board[data-line="l4"] {
+  --lcd-line: #7c3aed;
+}
+.lcd-board[data-line="l5"],
+.lcd-board[data-line="ferry"] {
+  --lcd-line: #0d9488;
+}
+.lcd-board[data-line="l6"] {
+  --lcd-line: #2e6e52;
+}
+.lcd-board[data-line="a1"],
+.lcd-board[data-line="a2"],
+.lcd-board[data-line="airship"] {
+  --lcd-line: #ea580c;
 }
 .lcd-board[data-line="walk"] {
   --lcd-line: #f59e0b;
+}
+.lcd-board[data-line="default"] {
+  --lcd-line: #64748b;
 }
 
 .lcd-line-bar {
@@ -871,9 +903,10 @@ textarea:user-invalid {
   border-radius: 0.5rem;
   padding: 0.5rem;
 }
-.rail-hokkan {
-  stroke: #16a34a;
-  stroke-width: 5;
+.rail-hokkan,
+.rail-l2 {
+  stroke: #1d4ed8;
+  stroke-width: 4.5;
   fill: none;
 }
 .rail-direct {
@@ -882,22 +915,144 @@ textarea:user-invalid {
   stroke-dasharray: 8 5;
   fill: none;
 }
-.rail-seikan {
-  stroke: #65a30d;
-  stroke-width: 5;
+.rail-seikan,
+.rail-l1 {
+  stroke: #15803d;
+  stroke-width: 4.5;
   fill: none;
+}
+.rail-l3 {
+  stroke: #0284c7;
+  stroke-width: 4;
+  fill: none;
+}
+.rail-l4 {
+  stroke: #7c3aed;
+  stroke-width: 4;
+  fill: none;
+}
+.rail-l5,
+.rail-ferry {
+  stroke: #0d9488;
+  stroke-width: 3.5;
+  stroke-dasharray: 6 4;
+  fill: none;
+}
+.rail-l6 {
+  stroke: #2e6e52;
+  stroke-width: 3.5;
+  fill: none;
+}
+.rail-a1 {
+  stroke: #d97706;
+  stroke-width: 3.5;
+  stroke-dasharray: 3 4;
+  fill: none;
+}
+.rail-a2,
+.rail-airship {
+  stroke: #ea580c;
+  stroke-width: 3.5;
+  stroke-dasharray: 4 4;
+  fill: none;
+}
+.rail-s1 {
+  stroke: #64748b;
+  stroke-width: 3;
+  stroke-dasharray: 3 3;
+  fill: none;
+}
+.rail-edge-cataloged {
+  opacity: 0.34;
+  stroke-dasharray: 5 5;
 }
 .rail-edge-dim {
   opacity: 0.42;
 }
 .rail-edge-active {
-  stroke-width: 7;
+  stroke-width: 6.5;
   opacity: 1;
 }
 .station-node {
   fill: var(--surface);
   stroke: var(--fg);
   stroke-width: 3;
+}
+.station-node-cataloged {
+  fill: var(--surface-subtle);
+  stroke: var(--control-border);
+  stroke-width: 2;
+  stroke-dasharray: 3 3;
+  opacity: 0.72;
+}
+.station-group-interactive {
+  cursor: pointer;
+}
+.station-title-cataloged {
+  fill: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  margin-block-start: 0.625rem;
+  font-size: 0.78rem;
+  color: var(--fg-muted);
+}
+.map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.map-legend-swatch {
+  display: inline-block;
+  inline-size: 1rem;
+  block-size: 0.25rem;
+  border-radius: 999px;
+}
+.map-legend-swatch-l1 {
+  background: #15803d;
+}
+.map-legend-swatch-l2 {
+  background: #1d4ed8;
+}
+.map-legend-swatch-l3 {
+  background: #0284c7;
+}
+.map-legend-swatch-l4 {
+  background: #7c3aed;
+}
+.map-legend-swatch-l5 {
+  background: #0d9488;
+}
+.map-legend-swatch-l6 {
+  background: #2e6e52;
+}
+.map-legend-swatch-a1 {
+  background: #d97706;
+}
+.map-legend-swatch-a2 {
+  background: #ea580c;
+}
+.map-legend-swatch-s1 {
+  background: #64748b;
+}
+.map-ward-detail {
+  margin-block-start: 0.625rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.5rem;
+  border: 1px dashed var(--control-border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.area-card-cataloged {
+  opacity: 0.82;
+  border-style: dashed;
+  background: var(--surface-subtle);
 }
 .station-node-active {
   stroke: var(--accent);
@@ -1007,14 +1162,42 @@ textarea:user-invalid {
   block-size: 3rem;
   flex-shrink: 0;
 }
+/* 站章印泥色表（合同 C-04 §4.3，纯 CSS class 符合 CSP style-src 'self'） */
 .stamp-ink-hiyorizaka {
+  --stamp-ink: #b91c1c;
   color: #b91c1c;
 }
 .stamp-ink-ryokogai {
+  --stamp-ink: #15803d;
   color: #15803d;
 }
 .stamp-ink-kumominato {
+  --stamp-ink: #4338ca;
   color: #4338ca;
+}
+.stamp-ink-shinonome {
+  --stamp-ink: #2b7ce6;
+  color: #2b7ce6;
+}
+.stamp-ink-sumizomecho {
+  --stamp-ink: #1e3a5f;
+  color: #1e3a5f;
+}
+.stamp-ink-hotaruzawa {
+  --stamp-ink: #2e6e52;
+  color: #2e6e52;
+}
+.stamp-ink-aoiumi {
+  --stamp-ink: #1a86e8;
+  color: #1a86e8;
+}
+.stamp-ink-tsukimi {
+  --stamp-ink: #8a6518;
+  color: #8a6518;
+}
+.stamp-ink-kagurazaka {
+  --stamp-ink: #7c3aed;
+  color: #7c3aed;
 }
 .stamp-ink-empty {
   color: var(--fg-muted);

@@ -2,14 +2,22 @@
  * 晴空都城市世界的可调参数。数值都放在这里，主人可以在配置的 city.params 里覆盖。
  */
 import { z } from 'zod';
+import { ENTRY_PLACES } from './catalog.js';
+
+const DEFAULT_ENTRY_PLACE = ENTRY_PLACES[0] ?? 'kumominato:station';
 
 export const cityParamsSchema = z.object({
   /** 世界时区。营业时间、「每天一次」的去重、天气事件都按它算 */
   timezone: z.string().default('Asia/Tokyo'),
   /** 外部 bot 首次进城发的虚拟日元（主人 2026-11-17 定，Q2） */
   firstEntryGrantYen: z.number().int().min(0).default(200_000),
-  /** 外部 bot 进城的入口地点 */
-  entryPlace: z.enum(['kumominato:station', 'ryokogai:station']).default('kumominato:station'),
+  /** 外部 bot 进城的入口地点（由目录 livable 片区入城站动态派生） */
+  entryPlace: z
+    .string()
+    .refine((v) => ENTRY_PLACES.includes(v), {
+      message: `entryPlace 必须是已开放的入城车站（${ENTRY_PLACES.join(' / ')}）`,
+    })
+    .default(DEFAULT_ENTRY_PLACE),
   /** 同时在城的外部 bot 上限 */
   maxPresentExternal: z.number().int().min(1).default(30),
   /** 外部 bot 的在场租约：这么久没有任何调用就算离开（行程照常跑完） */
@@ -211,6 +219,10 @@ export const cityParamsSchema = z.object({
   jobDailyLimit: z.number().int().min(1).max(20).default(3),
   /** 打工日上限重置钟点（世界时区 0..23，默认 4 表示 JST 04:00 切日） */
   jobDayResetHour: z.number().int().min(0).max(23).default(4),
+  /** Wave 2（AD-6）片区骨架扩展开关（供测试/参数覆盖；生产配置以 city.expansion.catalogedWards 为准，默认关） */
+  expansionCatalogedWards: z.boolean().default(false),
+  /** Wave 2（AD-6）多式联运寻路开关（供测试/参数覆盖；生产配置以 city.transit.multimodal 为准，默认关） */
+  transitMultimodal: z.boolean().default(false),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

@@ -112,7 +112,7 @@ function setRain(c: ReturnType<typeof createCity>, at: number, raining: boolean)
 
 describe('V2.0c 1：目录外卖配置、6 样菜与 mappings v6', () => {
   it('两家店带 delivery 字段，6 样菜 carry_home=false，不污染堂食 goods，validateCatalog 通过', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.8');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(validateCatalog()).toEqual([]);
 
     const ramen = place(RAMEN_SHOP)!;
@@ -166,7 +166,7 @@ describe('V2.0c 1：目录外卖配置、6 样菜与 mappings v6', () => {
       expect(isCarryHome(id)).toBe(false);
     }
 
-    expect(MAPPINGS.version).toBe(8);
+    expect(MAPPINGS.version).toBe(9);
     for (const id of dishIds) {
       expect(kernelItemOf(id)).toEqual({ kind: 'dish', item: id });
       expect(engineTypeOf({ kind: 'dish', item: id })).toBeNull();
