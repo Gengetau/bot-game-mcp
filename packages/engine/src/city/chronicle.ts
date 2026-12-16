@@ -166,7 +166,7 @@ export function chronicleView(c: CityService, kindRaw: unknown = 'daily', dateRa
   if (dateRaw !== undefined &&
       (typeof dateRaw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ||
        !Number.isFinite(midnight(dateRaw)) || dateAt(midnight(dateRaw)) !== dateRaw)) {
-    throw cityBadRequest('date 须为有效的 JST 日期 YYYY-MM-DD。', 'bad_chronicle_date');
+    throw cityBadRequest('date 须为有效的晴空都时间（UTC+9）日期 YYYY-MM-DD。', 'bad_chronicle_date');
   }
   const issue = getIssue(c, kindRaw, dateRaw as string | undefined);
   if (!issue) return { issue: null };

@@ -311,7 +311,7 @@ export function submitFeedback(c: CityService, who: FeedbackSubmitter, input: Fe
 
 function iso(c: CityService, at: number | null): string | null {
   if (at === null || at === undefined) return null;
-  return `${c.today(at)} ${new Intl.DateTimeFormat('en-GB', { timeZone: c.params.timezone, hour: '2-digit', minute: '2-digit', hour12: false }).format(at)}`;
+  return c.isoTime(at);
 }
 
 function feedbackView(c: CityService, row: Row, full: boolean): Record<string, unknown> {

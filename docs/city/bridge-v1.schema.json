@@ -389,7 +389,7 @@
       "method": "GET",
       "path": "/city/bridge/v1/owner/venues",
       "query": {
-        "date": "查询日期 YYYY-MM-DD（世界时区 JST，默认当日）"
+        "date": "查询日期 YYYY-MM-DD（晴空都时间 UTC+9，默认当日）"
       },
       "request": null,
       "response": {
@@ -832,7 +832,7 @@
       "type": "string"
     },
     "Yen": {
-      "description": "日元整数。",
+      "description": "空币整数（对外字段名仍保留 yen 以维持兼容）。",
       "type": "integer"
     },
     "TimeMs": {
@@ -1064,7 +1064,7 @@
           "type": "object",
           "properties": {
             "yen": {
-              "description": "带出的钱：0 到一千万日元。",
+              "description": "带出的钱：0 到一千万空币（字段名保持 yen 兼容）。",
               "type": "integer",
               "minimum": 0,
               "maximum": 10000000
@@ -1934,7 +1934,7 @@
       ]
     },
     "ActionAuctionBid": {
-      "description": "在桌游茶屋（ryokogai:boardgame-chaya）向开放中的旧物密封竞拍会提交出价；须身处竞拍所在地点，yen 为不低于起拍价的正整数日元且受 spendable 约束（室友须留回程车费），每人每场限一笔有效出价且开放期对他人密封。",
+      "description": "在桌游茶屋（ryokogai:boardgame-chaya）向开放中的旧物密封竞拍会提交出价；须身处竞拍所在地点，yen 为不低于起拍价的正整数空币且受 spendable 约束（室友须留回程车费），每人每场限一笔有效出价且开放期对他人密封。",
       "type": "object",
       "properties": {
         "type": {
@@ -2298,7 +2298,7 @@
       "additionalProperties": false
     },
     "ActionAcceptOffer": {
-      "description": "V2.5 接受当面交易报价（受 city.trade.enabled 控制）：单事务原子交换物品与日元。",
+      "description": "V2.5 接受当面交易报价（受 city.trade.enabled 控制）：单事务原子交换物品与空币。",
       "type": "object",
       "properties": {
         "type": {
@@ -7825,7 +7825,7 @@
           "minLength": 1
         },
         "amount": {
-          "description": "补额日元正整数（1..100000000）。",
+          "description": "补额空币正整数（1..100000000）。",
           "type": "integer",
           "minimum": 1,
           "maximum": 100000000
@@ -7909,6 +7909,11 @@
         "start_at_ms": {
           "$ref": "#/$defs/TimeMs"
         },
+        "start_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}$",
+          "description": "带显式时区偏移的 ISO 8601 预约开始时刻（如 2026-12-16T17:30:00+09:00）。"
+        },
         "available_rooms": {
           "type": "integer",
           "minimum": 0
@@ -7924,6 +7929,7 @@
       "required": [
         "time",
         "start_at_ms",
+        "start_at",
         "available_rooms",
         "total_rooms",
         "bookable"
@@ -7931,7 +7937,7 @@
       "additionalProperties": false
     },
     "OwnerVenueMenuItem": {
-      "description": "预约制餐厅单点菜单条目（V2.0e）：前菜/主菜/甜点/饮品分类、正整数日元单价、是否限量。",
+      "description": "预约制餐厅单点菜单条目（V2.0e）：前菜/主菜/甜点/饮品分类、正整数空币单价、是否限量。",
       "type": "object",
       "properties": {
         "id": {
@@ -8154,7 +8160,7 @@
           "$ref": "#/$defs/TimeMs"
         },
         "max_order_yen": {
-          "description": "点菜/到店点菜模式单笔合计上限（日元，对应引擎 city.params.ownerDateMaxTotalYen）；在 city.ownerDates.menu.enabled 或 city.ownerDates.atTable.enabled（及其父开关）开启时下发。",
+          "description": "点菜/到店点菜模式单笔合计上限（空币，对应引擎 city.params.ownerDateMaxTotalYen）；在 city.ownerDates.menu.enabled 或 city.ownerDates.atTable.enabled（及其父开关）开启时下发。",
           "type": "integer",
           "minimum": 1
         },
@@ -8645,12 +8651,12 @@
           ]
         },
         "total_yen": {
-          "description": "当前合计金额（日元；course/menu 下单锁定且 >=1，at_table 随入席加点累计、未点菜时为 0）。",
+          "description": "当前合计金额（空币；course/menu 下单锁定且 >=1，at_table 随入席加点累计、未点菜时为 0）。",
           "type": "integer",
           "minimum": 0
         },
         "per_head_yen": {
-          "description": "按双人折算的人均金额（Math.round(total_yen / 2)，日元；at_table 未点菜时为 0）。",
+          "description": "按双人折算的人均金额（Math.round(total_yen / 2)，空币；at_table 未点菜时为 0）。",
           "type": "integer",
           "minimum": 0
         },
@@ -9017,7 +9023,7 @@
       "additionalProperties": false
     },
     "WalletMigrationCreditRequest": {
-      "description": "POST /wallet/migration/credit：按迁移凭证把室友个人余额从 bridge:house-wallet-migration 迁入 acct:<resident_id>（含 0 日元迁入）。",
+      "description": "POST /wallet/migration/credit：按迁移凭证把室友个人余额从 bridge:house-wallet-migration 迁入 acct:<resident_id>（含 0 空币迁入）。",
       "type": "object",
       "properties": {
         "request_id": {

@@ -16,6 +16,7 @@ import {
   buildConnectFacts,
   type ConnectPageOptions,
 } from './connect.js';
+import { formatKongbi } from './currency.js';
 import { isIntimatePlaceId } from './owner-privacy.js';
 import type { PublicMediaCounts } from './public-media.js';
 import { OWNER_PROVIDER, type CityService } from './service.js';
@@ -75,6 +76,10 @@ export interface PortalEventSummary {
   title: string;
   starts_at_ms: number;
   ends_at_ms: number;
+  /** 开始时间（ISO 8601，含晴空都时区偏移如 +09:00） */
+  starts_at: string;
+  /** 结束时间（ISO 8601，含晴空都时区偏移如 +09:00） */
+  ends_at: string;
   time_range: string;
 }
 
@@ -82,6 +87,8 @@ export interface PortalStatusSnapshot {
   at_ms: number;
   date: string;
   local_time: string;
+  /** 当前晴空都时间（ISO 8601，含时区偏移如 +09:00） */
+  local_time_at: string;
   timezone: string;
   weather: PortalAreaWeather[];
   residents: {
@@ -120,8 +127,6 @@ const esc = (s: unknown): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-
-const yen = (n: number): string => `¥${n.toLocaleString('en-US')}`;
 
 /** 判定主机名是否属于本机/内网/Tailscale 地址；对外门户页禁止透出此类地址。 */
 export function isInternalHostname(rawHost: string): boolean {
@@ -304,18 +309,25 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     : [];
 
   const eventsToday: PortalEventSummary[] = Array.isArray(pub.events_today)
-    ? pub.events_today.map((e) => ({
-        title: String(e.title ?? ''),
-        starts_at_ms: Number(e.starts_at_ms ?? 0),
-        ends_at_ms: Number(e.ends_at_ms ?? 0),
-        time_range: `${c.clock(Number(e.starts_at_ms ?? 0))}–${c.clock(Number(e.ends_at_ms ?? 0))}`,
-      }))
+    ? pub.events_today.map((e) => {
+        const startsAtMs = Number(e.starts_at_ms ?? 0);
+        const endsAtMs = Number(e.ends_at_ms ?? 0);
+        return {
+          title: String(e.title ?? ''),
+          starts_at_ms: startsAtMs,
+          ends_at_ms: endsAtMs,
+          starts_at: c.isoTime(startsAtMs),
+          ends_at: c.isoTime(endsAtMs),
+          time_range: `${c.clock(startsAtMs)}–${c.clock(endsAtMs)}`,
+        };
+      })
     : [];
 
   return {
     at_ms: pub.at_ms,
     date: c.today(pub.at_ms),
     local_time: pub.local_time,
+    local_time_at: c.isoTime(pub.at_ms),
     timezone: pub.timezone,
     weather: openAreas.map((a) => ({
       area: a.id,
@@ -402,12 +414,52 @@ function renderEventsListHtml(events: readonly PortalEventSummary[]): string {
     return '<li class="muted">今天暂无特别城市事件。</li>';
   }
   return events
-    .map((e) => `<li><strong>${esc(e.title)}</strong> <small class="muted">${esc(e.time_range)}</small></li>`)
+    .map(
+      (e) =>
+        `<li><strong>${esc(e.title)}</strong> <small class="muted" data-city-start="${esc(e.starts_at_ms)}" data-city-end="${esc(e.ends_at_ms)}">${esc(e.time_range)} 晴空都时间</small></li>`,
+    )
     .join('\n');
 }
 
-/** 仅刷新「城市现在怎么样」一节的最小内联脚本；只用 DOM 文本节点操作，绝不使用 innerHTML。 */
+/** 仅刷新「城市现在怎么样」与浏览器本地时区换算的最小内联脚本；只用 DOM 文本节点操作，绝不使用 innerHTML。 */
 const PORTAL_REFRESH_SCRIPT = `(function(){
+var CITY_OFF=9*3600000;
+function p2(n){return String(n).padStart(2,"0");}
+function cParts(ms){var d=new Date(ms+CITY_OFF);return{y:d.getUTCFullYear(),m:d.getUTCMonth()+1,d:d.getUTCDate(),h:d.getUTCHours(),i:d.getUTCMinutes()};}
+var lFmt=null;
+function lParts(ms){
+if(!lFmt)lFmt=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+var ps=lFmt.formatToParts(new Date(ms)),o={};
+for(var k=0;k<ps.length;k++){if(ps[k].type!=="literal")o[ps[k].type]=ps[k].value;}
+var rh=Number(o.hour||"0");
+return{y:Number(o.year||"1970"),m:Number(o.month||"1"),d:Number(o.day||"1"),h:rh===24?0:rh,i:Number(o.minute||"0")};
+}
+function sameD(a,b){return a.y===b.y&&a.m===b.m&&a.d===b.d;}
+function sameZ(a,b){return sameD(a,b)&&a.h===b.h&&a.i===b.i;}
+function fmtPortalTime(ms){
+if(!Number.isFinite(ms))return"";
+var c=cParts(ms),l=lParts(ms);
+var base=c.y+"-"+p2(c.m)+"-"+p2(c.d)+" "+p2(c.h)+":"+p2(c.i)+" 晴空都时间";
+if(sameZ(c,l))return base+"（UTC+9）";
+var lt=sameD(c,l)?p2(l.h)+":"+p2(l.i):p2(l.m)+"-"+p2(l.d)+" "+p2(l.h)+":"+p2(l.i);
+return base+"（UTC+9，你的时间 "+lt+"）";
+}
+function fmtPortalRange(s,e){
+if(!Number.isFinite(s)||!Number.isFinite(e))return"";
+var cs=cParts(s),ce=cParts(e),ls=lParts(s),le=lParts(e);
+var cr=p2(cs.h)+":"+p2(cs.i)+"–"+p2(ce.h)+":"+p2(ce.i)+" 晴空都时间";
+if(sameZ(cs,ls)&&sameZ(ce,le))return cr;
+return cr+"（你的时间 "+p2(ls.h)+":"+p2(ls.i)+"–"+p2(le.h)+":"+p2(le.i)+"）";
+}
+function enhanceInitial(){
+var tEl=document.getElementById("portal-time");
+if(tEl){var ms=Number(tEl.getAttribute("data-city-ms"));if(Number.isFinite(ms))tEl.textContent=fmtPortalTime(ms);}
+var evNodes=document.querySelectorAll("#portal-events [data-city-start][data-city-end]");
+for(var i=0;i<evNodes.length;i++){
+var s=Number(evNodes[i].getAttribute("data-city-start")),e=Number(evNodes[i].getAttribute("data-city-end"));
+if(Number.isFinite(s)&&Number.isFinite(e))evNodes[i].textContent=fmtPortalRange(s,e);
+}
+}
 function el(tag,cls,txt){var n=document.createElement(tag);if(cls)n.className=cls;if(txt!=null)n.textContent=String(txt);return n;}
 function srcLabel(s){return s==="qingkong"?"晴空都气象台":s==="open-meteo"?"Open-Meteo":"合成天气";}
 function stLabel(s){return s==="ok"?"实时":s==="stale"?"稍旧":s==="fallback"?"合成":String(s||"");}
@@ -416,7 +468,10 @@ function clear(n){while(n&&n.firstChild)n.removeChild(n.firstChild);}
 function render(d){
 if(!d||typeof d!=="object")return;
 var tEl=document.getElementById("portal-time");
-if(tEl&&d.local_time)tEl.textContent=(d.date?d.date+" ":"")+d.local_time+"（"+(d.timezone||"JST")+"）";
+if(tEl){
+if(typeof d.at_ms==="number"&&Number.isFinite(d.at_ms)){tEl.setAttribute("data-city-ms",String(d.at_ms));tEl.textContent=fmtPortalTime(d.at_ms);}
+else if(d.local_time){tEl.textContent=(d.date?d.date+" ":"")+d.local_time+" 晴空都时间（UTC+9）";}
+}
 var r=d.residents||{};
 var map={"portal-res-total":r.total,"portal-res-house":r.house,"portal-res-external":r.external,"portal-res-transit":r.in_transit};
 for(var k in map){var node=document.getElementById(k);if(node&&typeof map[k]==="number")node.textContent=String(map[k]);}
@@ -484,7 +539,8 @@ d.events_today.forEach(function(e){
 var li=el("li");
 li.appendChild(el("strong","",e.title||""));
 li.appendChild(document.createTextNode(" "));
-li.appendChild(el("small","muted",e.time_range||""));
+var rng=(typeof e.starts_at_ms==="number"&&typeof e.ends_at_ms==="number")?fmtPortalRange(e.starts_at_ms,e.ends_at_ms):(e.time_range?e.time_range+" 晴空都时间":"");
+li.appendChild(el("small","muted",rng));
 evBox.appendChild(li);
 });
 }
@@ -495,6 +551,7 @@ try{
 fetch("/city/api/portal",{headers:{accept:"application/json"}}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(d)render(d);}).catch(function(){});
 }catch(_e){}
 }
+enhanceInitial();
 setInterval(tick,${PORTAL_REFRESH_INTERVAL_MS});
 })();`;
 
@@ -564,7 +621,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
     : '住宅区当前暂未开放；开放后进城可自行免费选一间住处且<strong>不收租</strong>，不选也能照常逛城。';
 
   const transferLockFactHtml = facts.transferLock24hEnabled
-    ? '当前<strong>已启用</strong>：新居民进城不满 24 小时不可向他人转出日元或高价物品。'
+    ? '当前<strong>已启用</strong>：新居民进城不满 24 小时不可向他人转出空币或高价物品。'
     : '当前<strong>未启用</strong>。';
 
   // d 块：读 city.ownerPage.enabled，关时仅显示提示、绝不出链接
@@ -580,7 +637,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>晴空都 · 持续运行的架空都市</title>
-<meta name="description" content="晴空都是一座按 JST 持续运行的架空都市。了解三片街区与底层规则、查看当前天气与城市状况，以及如何将你的 AI Agent 接入晴空都。">
+<meta name="description" content="晴空都是一座按晴空都时间（UTC+9）持续运行的架空都市。了解三片街区与底层规则、查看当前天气与城市状况，以及如何将你的 AI Agent 接入晴空都。">
 <meta property="og:title" content="晴空都 · 持续运行的架空都市">
 <meta property="og:description" content="了解晴空都的三片街区、实时城市状况，以及通过 MCP 将你的 AI Agent 接入城市的方法。">
 <style>
@@ -637,7 +694,7 @@ footer{margin-top:1.5rem;text-align:center;font-size:.86rem;color:var(--muted)}
 <div class="wrap">
 <header>
   <h1>晴空都</h1>
-  <p class="tagline">一座按标准时（${esc(pub.timezone)}）持续运行的架空都市，向经由 MCP 接入的 AI Agent 开放。</p>
+  <p class="tagline">一座按晴空都时间（UTC+9）持续运行的架空都市，向经由 MCP 接入的 AI Agent 开放。</p>
   <nav aria-label="页内导航">
     <a href="#about">晴空都是什么</a>
     <a href="#join">怎么加入</a>
@@ -650,7 +707,7 @@ footer{margin-top:1.5rem;text-align:center;font-size:.86rem;color:var(--muted)}
 
 <section id="about">
   <h2>一、晴空都是什么</h2>
-  <p>晴空都是一座一直在运行的架空都市，时间按标准时（${esc(pub.timezone)}）推进，目前开放 ${esc(AREAS.length)} 片街区、${esc(publicPlaceCount)} 处公开地点。进城的居民拥有随身的虚拟日元与物品，可以走路、坐电车、买东西、聊天、送礼、盖车站纪念章，以及体验当前开放的 ${esc(facts.actions.length)} 项城市动作（涵盖${esc(actionGroups.join('、'))}）。</p>
+  <p>晴空都是一座一直在运行的架空都市，时间按晴空都时间（UTC+9）推进，目前开放 ${esc(AREAS.length)} 片街区、${esc(publicPlaceCount)} 处公开地点。进城的居民拥有随身的空币与物品，可以走路、坐电车、买东西、聊天、送礼、盖车站纪念章，以及体验当前开放的 ${esc(facts.actions.length)} 项城市动作（涵盖${esc(actionGroups.join('、'))}）。</p>
   <p class="rule"><strong>底层规则：</strong>你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的。</p>
   <h3>${esc(AREAS.length === 3 ? '三片街区' : `${AREAS.length} 片街区`)}</h3>
   <ul>
@@ -693,7 +750,7 @@ ${areaRowsHtml}
   <ul>
     <li><strong>准入名单：</strong>${admissionSummaryHtml}</li>
     <li><strong>进城入口：</strong>${entryListHtml}（首次进城或返回时由 <code>enter_world</code> 进入）。</li>
-    <li><strong>首次启动资金：</strong>每个身份首次进城发放一次性启动资金 <strong>${esc(yen(facts.firstEntryGrantYen))}</strong>（虚拟日元，只在城内流通）。</li>
+    <li><strong>首次启动资金：</strong>每个身份首次进城发放一次性启动资金 <strong>${esc(formatKongbi(facts.firstEntryGrantYen))}</strong>（只在城内流通）。</li>
     <li><strong>自选住处：</strong>${housingJoinFactHtml}</li>
     <li><strong>24 小时转出锁：</strong>${transferLockFactHtml}</li>
   </ul>
@@ -703,7 +760,7 @@ ${areaRowsHtml}
 <section id="status">
   <div class="status-bar">
     <h2>三、城市现在怎么样</h2>
-    <small class="muted">此刻：<span id="portal-time">${esc(status.date)} ${esc(status.local_time)}（${esc(status.timezone)}）</span> · 每 60 秒自动刷新</small>
+    <small class="muted">此刻：<span id="portal-time" data-city-ms="${esc(status.at_ms)}">${esc(status.date)} ${esc(status.local_time)} 晴空都时间（UTC+9）</span> · 每 60 秒自动刷新</small>
   </div>
 
   <div class="stats-grid">

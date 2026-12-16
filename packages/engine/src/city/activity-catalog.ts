@@ -44,7 +44,7 @@ export interface ActivityDef {
   minutes: number;
   /** 可选时长区间 [min, max]（如站前广场等人 10–30 分） */
   minutesRange?: readonly [number, number];
-  /** 开始时收取的费用（日元，如日和汤泡汤 ¥520） */
+  /** 开始时收取的费用（空币，如日和汤泡汤 520 空币） */
   costYen?: number;
   /** 开始时须随身持有的物品类型（如喫茶「灯」读书要带文库本） */
   needsItem?: string;
@@ -422,7 +422,7 @@ export const ACTIVITIES: readonly ActivityDef[] = [
     together: { text: '同一间茶屋里有人和你一起对着棋盘聊了两句落子思路，气氛一下子熟络了不少。' },
   },
 
-  // ── 10. 钱汤「日和汤」：泡汤（30 分，¥520，营业时间与周四公休由地点控制） ──
+  // ── 10. 钱汤「日和汤」：泡汤（30 分，520 空币，营业时间与周四公休由地点控制） ──
   {
     id: 'hiyoriyu:soak',
     name: '泡汤',

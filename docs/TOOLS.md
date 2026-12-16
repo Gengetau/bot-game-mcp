@@ -364,7 +364,7 @@ public=公开的城市数据（不用进城也能看）；residents=此刻在公
 | `offset` | any |  | acquaintances：分页起始偏移量（从 0 开始） |
 | `place_id` | any |  | bounties：可选按地点编号筛选悬赏；salons：可选按地点编号筛选沙龙 |
 | `category` | any |  | salons：可选按沙龙主题筛选（reading / boardgame / walk / tea / craft_swap） |
-| `date` | any |  | chronicle：JST 日期 YYYY-MM-DD，省略取最新一期 |
+| `date` | any |  | chronicle：晴空都时间（UTC+9）日期 YYYY-MM-DD，省略取最新一期 |
 | `kind` | any |  | chronicle：daily 或 weekly，默认 daily；civic：可选提案类别筛选（etiquette / culture_vote / civic_grant / venue_tweak） |
 | `status` | any |  | bounties：可选悬赏状态筛选（open / claimed / delivered / all，默认 open）；civic：可选状态筛选（all / open / closed，默认 all）；salons：可选沙龙状态筛选（active / scheduled / running / completed / no_show / cancelled / all，默认 active） |
 | `section` | any |  | guide：可选指南章节编号；laws：可选 tier0 / tier1 / tier2 分节查看全文 |

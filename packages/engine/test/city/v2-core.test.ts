@@ -256,7 +256,7 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(doc).not.toMatch(/外来 bot.*外来 bot/);
 
     for (const s of [
-      `¥${d.firstEntryGrantYen.toLocaleString('en-US')}`,
+      `${d.firstEntryGrantYen.toLocaleString('en-US')} 空币`,
       `每小时 ${d.externalActsPerHour} 次`,
       `每天 ${d.externalActsPerDay} 次`,
       `${d.maxPresentExternal} 个外来 bot`,
@@ -270,7 +270,7 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
       `每小时恢复 ${d.wakePerHour} 次`,
       '每个 IP 每分钟 240 次',
       `连续 ${Math.round(d.presenceLeaseMs / 60_000)} 分钟没有续期`,
-      `每本 ¥${BOOK_SHELF_BUYBACK_YEN}`,
+      `每本 ${BOOK_SHELF_BUYBACK_YEN.toLocaleString('en-US')} 空币`,
       '同一把',
       'heartbeat',
       'travel',
@@ -364,7 +364,7 @@ describe('V2.0 text-view.ts（5.5 纯函数文字视图与定界符隔离）', (
     expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
     expect(text).toContain('【晴空都】');
     expect(text).toContain('喫茶「灯」');
-    expect(text).toContain('¥200,000');
+    expect(text).toContain('200,000 空币');
     expect(text).toContain('3');
     expect(text).toContain('history');
     expect(text).toContain('这里可以：');

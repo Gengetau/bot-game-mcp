@@ -15,6 +15,7 @@
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { seasonFromMonth, type ActivityDef, type ActivitySeason } from './activity-catalog.js';
 import type { Good, Place } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import type { JobDef } from './job-catalog.js';
 import { dailyAuctionsFor, type DailyAuctionSpec } from './venue-games.js';
 
@@ -406,7 +407,7 @@ function auctionSpecToCalendarInstance(spec: DailyAuctionSpec): ExpandedCalendar
     businessDate: spec.day,
     placeId: spec.place_id,
     title: `旧物密封竞拍·${spec.label}：${spec.item_name}`,
-    summary: `${closeLabel} 截标，拍品「${spec.item_name}」（起拍 ¥${spec.reserve_yen}，${modeLabel}），投完即可离开。`,
+    summary: `${closeLabel} 截标，拍品「${spec.item_name}」（起拍 ${formatKongbi(spec.reserve_yen)}，${modeLabel}），投完即可离开。`,
     startsAt: spec.opens_at_ms,
     endsAt: spec.closes_at_ms,
     effects: {
@@ -418,7 +419,7 @@ function auctionSpecToCalendarInstance(spec: DailyAuctionSpec): ExpandedCalendar
         reserve_yen: spec.reserve_yen,
         price_mode: spec.price_mode,
       },
-      note: `${spec.label}拍品：${spec.item_name}（起拍 ¥${spec.reserve_yen}，${closeLabel} 截标）。`,
+      note: `${spec.label}拍品：${spec.item_name}（起拍 ${formatKongbi(spec.reserve_yen)}，${closeLabel} 截标）。`,
     },
     source: 'catalog',
   };

@@ -938,7 +938,14 @@ describe('反例：schema 不是什么都放过', () => {
             { id: 'mizune_a', name: '水音·旬彩怀石', price_yen: 9000, total_two_yen: 18000, duration_minutes: 120 },
           ],
           slots: [
-            { time: '18:00', start_at_ms: 1_796_374_800_000, available_rooms: 6, total_rooms: 6, bookable: true },
+            {
+              time: '18:00',
+              start_at_ms: 1_796_374_800_000,
+              start_at: '2026-12-04T18:00:00+09:00',
+              available_rooms: 6,
+              total_rooms: 6,
+              bookable: true,
+            },
           ],
         },
       ],
@@ -950,6 +957,7 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('OwnerVenue', { ...venuesRes.venues[0], private_rooms: 0 });
     expectInvalid('OwnerVenueCourse', { ...venuesRes.venues[0]!.courses[0], duration_minutes: 0 });
     expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], time: '18:0' });
+    expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], start_at: '2026-12-04T18:00:00' });
     expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], available_rooms: -1 });
     expectInvalid('OwnerVenueSlot', { ...venuesRes.venues[0]!.slots[0], total_rooms: 0 });
 
@@ -1170,7 +1178,7 @@ describe('反例：schema 不是什么都放过', () => {
       item_name: '手绘明信片',
       qty: 1,
       reward_yen: 540,
-      summary: '在棱光坊画廊副馆交付委托「展厅手绘明信片补货」（+¥540）：送交 手绘明信片×1，报酬已入钱包。',
+      summary: '在棱光坊画廊副馆交付委托「展厅手绘明信片补货」（+540 空币）：送交 手绘明信片×1，报酬已入钱包。',
       delivered_at_ms: 1765864800000,
       untrusted: false,
     };
@@ -1466,7 +1474,7 @@ describe('反例：schema 不是什么都放过', () => {
         { key: 'work', label: '打工', issued_yen: 450, sunk_yen: 0, net_yen: 450, tx_count: 1 },
         { key: 'shops', label: '商店与餐食', issued_yen: 0, sunk_yen: 160, net_yen: -160, tx_count: 1 },
       ],
-      summary_text: '发行与回收：发行 +¥450 / 回收 -¥160 / 净 +¥290（打工 +¥450、商店与餐食 -¥160）',
+      summary_text: '发行与回收：发行 +450 空币 / 回收 -160 空币 / 净 +290 空币（打工 +450 空币、商店与餐食 -160 空币）',
     });
   });
 });

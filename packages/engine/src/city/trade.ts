@@ -11,6 +11,7 @@
 import { parseJson, type Row } from '../core/sqlite.js';
 import { runningActivity } from './activities.js';
 import { itemName, itemType, place } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import {
@@ -162,7 +163,7 @@ function parseTradeSide(
         issue: {
           code: 'BAD_REQUEST',
           reason: 'bad_amount',
-          say: `${label}.yen 必须是 0 到 ${MAX_TRADE_YEN} 的整数日元。`,
+          say: `${label}.yen 必须是 0 到 ${MAX_TRADE_YEN} 的整数空币。`,
         },
       };
     }
@@ -519,14 +520,14 @@ export function preflightOffer(
         return {
           code: 'PRECONDITION_FAILED',
           reason: 'return_fare_reserved',
-          say: `出这笔钱就回不了家：报价要付 ¥${give.yen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+          say: `出这笔钱就回不了家：报价要付 ${formatKongbi(give.yen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
           data: { price_yen: give.yen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen },
         };
       }
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'insufficient_funds',
-        say: `可用余额不足：报价要付 ¥${give.yen}，你能花的只有 ¥${can.yen}。`,
+        say: `可用余额不足：报价要付 ${formatKongbi(give.yen)}，你能花的只有 ${formatKongbi(can.yen)}。`,
         data: { price_yen: give.yen, spendable_yen: can.yen },
       };
     }
@@ -754,7 +755,7 @@ export function preflightAcceptOffer(
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'insufficient_funds',
-        say: `发起方可用余额不足以支付 ¥${offer.give_yen}，无法成交。`,
+        say: `发起方可用余额不足以支付 ${formatKongbi(offer.give_yen)}，无法成交。`,
       };
     }
   }
@@ -765,14 +766,14 @@ export function preflightAcceptOffer(
         return {
           code: 'PRECONDITION_FAILED',
           reason: 'return_fare_reserved',
-          say: `付这笔钱就回不了家：需要支付 ¥${offer.want_yen}，你得留 ¥${rCan.returnReserveYen} 的回程车费。`,
+          say: `付这笔钱就回不了家：需要支付 ${formatKongbi(offer.want_yen)}，你得留 ${formatKongbi(rCan.returnReserveYen)} 的回程车费。`,
           data: { price_yen: offer.want_yen, return_reserve_yen: rCan.returnReserveYen, spendable_yen: rCan.yen },
         };
       }
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'insufficient_funds',
-        say: `可用余额不足：需要支付 ¥${offer.want_yen}，你能花的只有 ¥${rCan.yen}。`,
+        say: `可用余额不足：需要支付 ${formatKongbi(offer.want_yen)}，你能花的只有 ${formatKongbi(rCan.yen)}。`,
         data: { price_yen: offer.want_yen, spendable_yen: rCan.yen },
       };
     }

@@ -99,7 +99,7 @@ export async function runCheck(
         const residentName = entered.me?.name ?? name ?? '?';
         const residentId = entered.resident_id ?? entered.me?.id ?? '?';
         io.log(
-          `✅ enter_world：${residentName}(${residentId})${entered.created ? `，首次入城（启动金 ¥${entered.granted_yen ?? 0}）` : '，已进城'}`,
+          `✅ enter_world：${residentName}(${residentId})${entered.created ? `，首次入城（启动金 ${Number(entered.granted_yen ?? 0).toLocaleString('en-US')} 空币）` : '，已进城'}`,
         );
 
         const view = await client.call<Record<string, any>>('world_view', { format: 'json' });
@@ -122,7 +122,7 @@ export async function runCheck(
           io.log(`✅ world_view（只读）：当前不在城里${lastPlace}，未新建居民、未改动状态`);
         } else {
           const placeLabel = view.here?.place?.name ?? view.location?.place ?? (view.location?.in_transit ? '在路上' : '未知');
-          const yen = typeof view.wallet?.yen === 'number' ? `，钱包 ¥${view.wallet.yen}` : '';
+          const yen = typeof view.wallet?.yen === 'number' ? `，钱包 ${view.wallet.yen.toLocaleString('en-US')} 空币` : '';
           io.log(`✅ world_view（只读）：居民 ${view.me?.name ?? '?'} 当前在城（${placeLabel}${yen}）`);
         }
 
@@ -133,7 +133,7 @@ export async function runCheck(
           to: 'ryokogai:kissa-tomoshibi',
         });
         io.log(
-          `✅ world_query(route)：ryokogai:station → ryokogai:kissa-tomoshibi（约 ${route.minutes ?? '?'} 分钟，票价 ¥${route.fare_yen ?? 0}）`,
+          `✅ world_query(route)：ryokogai:station → ryokogai:kissa-tomoshibi（约 ${route.minutes ?? '?'} 分钟，票价 ${Number(route.fare_yen ?? 0).toLocaleString('en-US')} 空币）`,
         );
         io.log('晴空都只读自检通过（未调用 enter_world / leave_world，无副作用）。如需演练进出城，请加 --enter。');
       }

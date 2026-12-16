@@ -5,7 +5,7 @@
  * 设计红线：
  *  - enforcement_log 严格只增（数据库触发器禁止 UPDATE/DELETE），永不被 prune 清理；
  *  - public_summary 仅由服务端枚举模板确定性拼装，绝不插入违规原文、玩家文本、居民名或管理员内部备注；
- *  - T2 罚金走复式记账 ledger() 入 sys:civic_fund，余额不罚到 ¥2,000 以下（且不动用 held 资金），
+ *  - T2 罚金走复式记账 ledger() 入 sys:civic_fund，余额不罚到 2,000 空币以下（且不动用 held 资金），
  *    小屋室友（origin === 'house'）绝不罚钱；
  *  - L1 自动处置由开关 city.law.autoEnforce 门控，默认关闭；室友与外部居民同等适用但不罚钱；
  *  - 申诉（appeal_case）限被处分本人于处分后 7 天内提交，每个处分至多一次，理由 ≤200 字且过注入检查；
@@ -14,6 +14,7 @@
 import type { Param, Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { publicPlace } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
 import { refreshSealCheckSchedule } from './housing.js';
 import { LAWS, type LawArticleId } from './laws.js';
@@ -280,7 +281,7 @@ export function buildPublicEnforcementSummary(params: {
 
   if (params.action === 'restore') {
     if (params.isAppealRestore) {
-      const refundPart = params.refundedYen && params.refundedYen > 0 ? `并退回罚金 ¥${params.refundedYen}` : '';
+      const refundPart = params.refundedYen && params.refundedYen > 0 ? `并退回罚金 ${formatKongbi(params.refundedYen)}` : '';
       return `申诉通过：已撤销针对 ${art} 的处分${refundPart}。`;
     }
     if (params.targetKind) {
@@ -305,9 +306,9 @@ export function buildPublicEnforcementSummary(params: {
       return `因违反 ${art}，已对一名居民发出系统提醒并记 1 分违规计数。`;
     case 'fine':
       if ((params.amountYen ?? 0) > 0) {
-        return `因违反 ${art}，已处以轻罚金 ¥${params.amountYen}（汇入市政公益基金）。`;
+        return `因违反 ${art}，已处以轻罚金 ${formatKongbi(params.amountYen ?? 0)}（汇入市政公益基金）。`;
       }
-      return `因违反 ${art}，已记录轻度违规处分（触发保底或豁免，实扣 ¥0）。`;
+      return `因违反 ${art}，已记录轻度违规处分（触发保底或豁免，实扣 0 空币）。`;
     case 'mute':
       return `因违反 ${art}，已处以 ${formatDurationZh(params.minutes)}临时禁言。`;
     case 'suspend':
@@ -530,7 +531,7 @@ function parseArticle(raw: unknown): LawArticleId {
 
 function parseFineAmount(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < T2_MIN_FINE_YEN || raw > T2_MAX_FINE_YEN) {
-    throw cityBadRequest(`T2 罚金 amount_yen 须为 ${T2_MIN_FINE_YEN} 到 ${T2_MAX_FINE_YEN} 的整数日元。`, 'bad_fine_amount');
+    throw cityBadRequest(`T2 罚金 amount_yen 须为 ${T2_MIN_FINE_YEN} 到 ${T2_MAX_FINE_YEN} 的整数空币。`, 'bad_fine_amount');
   }
   return raw;
 }
@@ -704,7 +705,7 @@ export function enforceResident(
     } else if (tier === 'T2') {
       action = 'fine';
       if (r.origin === 'house') {
-        // 室友随身钱包经由桥接净额回结且按规则免除货币罚金，记 ¥0 处分不触动账本
+        // 室友随身钱包经由桥接净额回结且按规则免除货币罚金，记 0 空币处分不触动账本
         actualAmountYen = 0;
         fineExemptReason = 'house_resident';
       } else {

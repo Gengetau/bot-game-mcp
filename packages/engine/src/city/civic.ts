@@ -16,6 +16,7 @@
 import { parseJson, type Row } from '../core/sqlite.js';
 import { findActivityDef } from './activity-catalog.js';
 import { area as areaById, bookCornerMode, findCapability, publicPlace, publicPlaces } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityConflict, type CityErrorCode } from './errors.js';
 import type { CommunityLawItem } from './laws.js';
 import { CIVIC_FUND, SHOPS, accountBalance, ledger } from './ledger.js';
@@ -77,7 +78,7 @@ export const VENUE_TWEAK_SPECS: Readonly<Record<VenueTweakParam, VenueTweakSpec>
   quiet_hours_start: Object.freeze({
     param: 'quiet_hours_start',
     label: '住宅区夜间静音起始整点',
-    unit: '时（JST）',
+    unit: '时（晴空都时间 UTC+9）',
     defaultValue: 23,
     min: 22,
     max: 24,
@@ -85,7 +86,7 @@ export const VENUE_TWEAK_SPECS: Readonly<Record<VenueTweakParam, VenueTweakSpec>
   quiet_hours_end: Object.freeze({
     param: 'quiet_hours_end',
     label: '住宅区夜间静音结束整点',
-    unit: '时（JST）',
+    unit: '时（晴空都时间 UTC+9）',
     defaultValue: 8,
     min: 7,
     max: 9,
@@ -93,7 +94,7 @@ export const VENUE_TWEAK_SPECS: Readonly<Record<VenueTweakParam, VenueTweakSpec>
   venue_quiet_hours_start: Object.freeze({
     param: 'venue_quiet_hours_start',
     label: '公共场所晚间轻声提醒起始整点',
-    unit: '时（JST）',
+    unit: '时（晴空都时间 UTC+9）',
     defaultValue: 22,
     min: 21,
     max: 23,
@@ -632,7 +633,7 @@ function validateAndNormalizeProposal(
         issue: {
           code: 'BAD_REQUEST',
           reason: 'bad_civic_grant_amount',
-          say: `公益拨款金额 amount_yen 须为 1–${MAX_CIVIC_GRANT_YEN.toLocaleString('en-US')} 的整数日元。`,
+          say: `公益拨款金额 amount_yen 须为 1–${MAX_CIVIC_GRANT_YEN.toLocaleString('en-US')} 的整数空币。`,
         },
       };
     }
@@ -1121,7 +1122,7 @@ function executePassedProposal(c: CityService, proposalId: string, at: number): 
     if (fundBalance < amount) {
       c.db.run(
         "UPDATE civic_proposals SET status = 'failed', resolution_note = ? WHERE id = ? AND status = 'passed'",
-        `公益基金余额不足（当前 ¥${fundBalance.toLocaleString('en-US')}，需 ¥${amount.toLocaleString('en-US')}）`,
+        `公益基金余额不足（当前 ${formatKongbi(fundBalance)}，需 ${formatKongbi(amount)}）`,
         proposalId,
       );
       c.emitPublic(
@@ -1221,7 +1222,7 @@ function summarizeLawItem(row: CivicProposalRow): string {
   }
   if (row.kind === 'civic_grant' && typeof p.amount_yen === 'number') {
     const target = typeof p.target_label === 'string' && p.target_label ? p.target_label : String(p.target_id ?? '');
-    return `公益拨款 ¥${p.amount_yen.toLocaleString('en-US')}（${target}）`;
+    return `公益拨款 ${formatKongbi(p.amount_yen)}（${target}）`;
   }
   if (row.kind === 'venue_tweak' && typeof p.param === 'string' && typeof p.applied_value === 'number') {
     const spec = VENUE_TWEAK_SPECS[p.param as VenueTweakParam];

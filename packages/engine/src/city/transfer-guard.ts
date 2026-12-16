@@ -14,6 +14,7 @@ import type { Row } from '../core/sqlite.js';
 import { businessDate, localToUtc, nextDate } from '../core/time.js';
 import { APPAREL_CATALOG, apparelBySku, type ApparelCatalogEntry } from './apparel-catalog.js';
 import { catalogOriginalPriceYen } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError } from './errors.js';
 import { heldItems, trustedAssetIdOf, type ItemRow } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
@@ -25,9 +26,9 @@ export interface CrossResidentTransferCheckInput {
   from: CityResident;
   /** 目标接收居民（如储物柜匿名凭条寄存时尚未知接收方，可传 null） */
   to: CityResident | null;
-  /** 本次流转折算的原价日元金额（含物品原价 × 数量 + 现金日元） */
+  /** 本次流转折算的原价空币金额（含物品原价 × 数量 + 现金空币） */
   valueYen: number;
-  /** 本次流转包含的现金日元（> 0 时在新居民 24 小时锁期内无论金额大小均禁转出） */
+  /** 本次流转包含的现金空币（> 0 时在新居民 24 小时锁期内无论金额大小均禁转出） */
   cashYen?: number;
   /** 领取指定储物柜代取单时排除该笔 active deposit，避免与自身重复计入今日额度 */
   excludeDepositId?: string;
@@ -35,7 +36,7 @@ export interface CrossResidentTransferCheckInput {
   excludeBountyId?: number;
   /** 双向交换（寄售成交、当面交易）同账号另一方向的附加折算额，防止单次双向交换拆分绕过同账号上限 */
   extraSameAccountYen?: number;
-  /** 寄售成交与当面交易始终执行日转出 ¥20,000 / 日收 ¥30,000 防刷上限（不依赖邀请码开关） */
+  /** 寄售成交与当面交易始终执行日转出 20,000 空币 / 日收 30,000 空币防刷上限（不依赖邀请码开关） */
   enforceDailyLimits?: boolean;
   at: number;
 }
@@ -57,7 +58,7 @@ export interface TransferGuardIssue {
   data: Record<string, unknown>;
 }
 
-const yenFmt = (n: number): string => `¥${n.toLocaleString('en-US')}`;
+const yenFmt = formatKongbi;
 
 /** 将剩余等待毫秒数格式化为清晰中文（写进 reason/say/fix）。 */
 export function formatWaitDurationZh(ms: number): string {
@@ -81,7 +82,7 @@ function jstDayBounds(tz: string, at: number): { dayStartMs: number; dayEndMs: n
 }
 
 /**
- * 计算单件物品的原价（整数日元，折扣前原价）：
+ * 计算单件物品的原价（整数空币，折扣前原价）：
  *  - 服饰礼盒（apparel_bundle）：按服务端可信 origin_json 里的 asset_id / sku 查服饰目录定价；
  *  - 拍卖物品（如 antique_curio 或孤本）：查 venue_auctions 的成交价 / 起拍价与目录原价取较高值；
  *  - 其余商店物品：查 catalogOriginalPriceYen(type)；活动小产出等无价物品返回 0。
@@ -617,7 +618,7 @@ export function checkCrossResidentTransfer(
   const minItemYen = c.params.newResidentLockMinItemYen;
   const unlockAt = input.from.created_at + lockMs;
 
-  // ① 新居民 24 小时锁：不满 24 小时禁止转出现金与原价 >= ¥1,000 的物品；低于 ¥1,000 的小东西照常可送
+  // ① 新居民 24 小时锁：不满 24 小时禁止转出现金与原价 >= 1,000 空币的物品；低于 1,000 空币的小东西照常可送
   if (c.params.transferLock24hEnabled && at < unlockAt && (cashYen > 0 || valueYen >= minItemYen)) {
     const remainingMs = unlockAt - at;
     const waitText = formatWaitDurationZh(remainingMs);
@@ -644,7 +645,7 @@ export function checkCrossResidentTransfer(
   const { dayEndMs } = jstDayBounds(c.params.timezone, at);
   const waitResetText = formatWaitDurationZh(dayEndMs - at);
 
-  // LC-S4 ①：同一主人账号（owner_account_bots）名下 bot 之间每日（JST）总额上限（默认 ¥5,000，独立由 city.transferGuard.sameAccount 控制）
+  // LC-S4 ①：同一主人账号（owner_account_bots）名下 bot 之间每日（JST）总额上限（默认 5,000 空币，独立由 city.transferGuard.sameAccount 控制）
   if (c.transferGuardSameAccountEffective && input.to && input.to.origin === 'external') {
     const fromAccountId = ownerAccountIdOfResident(c, input.from.resident_id);
     if (fromAccountId) {
@@ -660,7 +661,7 @@ export function checkCrossResidentTransfer(
             reason: 'same_account_transfer_daily_limit',
             say: `同一主人账号名下 bot 之间今日流转已达上限（今日已用 ${yenFmt(usedSameAcctYen)} / 上限 ${yenFmt(maxSameAcctYen)}，本次折算 ${yenFmt(sameAcctRequested)}）。`,
             until_ms: dayEndMs,
-            fix: `同账号名下 bot 今日还可互转 ${yenFmt(remainingYen)}，明天 00:00 JST（还需等待 ${waitResetText}）重置额度。`,
+            fix: `同账号名下 bot 今日还可互转 ${yenFmt(remainingYen)}，明天 00:00 晴空都时间（UTC+9，还需等待 ${waitResetText}）重置额度。`,
             data: {
               until_ms: dayEndMs,
               retry_at_ms: dayEndMs,
@@ -677,7 +678,7 @@ export function checkCrossResidentTransfer(
 
   if (!input.enforceDailyLimits && !c.invitesEnabled && !c.ownerAccountsEffective) return null;
 
-  // ②-a 外来居民每日（JST）对人转出折算上限（默认 ¥20,000）
+  // ②-a 外来居民每日（JST）对人转出折算上限（默认 20,000 空币）
   const maxOutYen = c.params.externalTransferOutDailyYen;
   const usedOutYen = dailyExternalOutgoingYen(c, input.from.resident_id, at, input.excludeDepositId, input.excludeBountyId);
   if (usedOutYen + valueYen > maxOutYen) {
@@ -687,7 +688,7 @@ export function checkCrossResidentTransfer(
       reason: 'transfer_out_daily_limit',
       say: `今日对其他居民转出已达上限（今日已转出 ${yenFmt(usedOutYen)} / 上限 ${yenFmt(maxOutYen)}，本次折算 ${yenFmt(valueYen)}）。`,
       until_ms: dayEndMs,
-      fix: `今日还可转出 ${yenFmt(remainingYen)}，明天 00:00 JST（还需等待 ${waitResetText}）重置额度。`,
+      fix: `今日还可转出 ${yenFmt(remainingYen)}，明天 00:00 晴空都时间（UTC+9，还需等待 ${waitResetText}）重置额度。`,
       data: {
         until_ms: dayEndMs,
         retry_at_ms: dayEndMs,
@@ -699,7 +700,7 @@ export function checkCrossResidentTransfer(
     };
   }
 
-  // ②-b 每位居民每日（JST）从其他外来居民累计接收折算上限（默认 ¥30,000；室友不受影响）
+  // ②-b 每位居民每日（JST）从其他外来居民累计接收折算上限（默认 30,000 空币；室友不受影响）
   if (input.to && input.to.origin !== 'house') {
     const maxInYen = c.params.externalTransferInDailyYen;
     const usedInYen = dailyExternalIncomingYen(c, input.to.resident_id, at, input.excludeDepositId, input.excludeBountyId);
@@ -710,7 +711,7 @@ export function checkCrossResidentTransfer(
         reason: 'transfer_in_daily_limit',
         say: `对方今日从外来居民接收物品的额度不足（上限 ${yenFmt(maxInYen)}/天，本次折算 ${yenFmt(valueYen)}）。`,
         until_ms: dayEndMs,
-        fix: `对方今日从外来居民还可接收 ${yenFmt(remainingYen)}，明天 00:00 JST（还需等待 ${waitResetText}）重置额度。`,
+        fix: `对方今日从外来居民还可接收 ${yenFmt(remainingYen)}，明天 00:00 晴空都时间（UTC+9，还需等待 ${waitResetText}）重置额度。`,
         data: {
           until_ms: dayEndMs,
           retry_at_ms: dayEndMs,

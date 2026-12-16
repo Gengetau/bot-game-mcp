@@ -1268,7 +1268,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     const member = memberOf(c, body.actor_id);
     assertResidentAction(c, c.mustResident(member.resident_id));
     const carry = (body.carry ?? {}) as { yen?: unknown; items?: unknown };
-    if (!isInt(carry.yen) || carry.yen < 0 || carry.yen > 10_000_000) throw cityBadRequest('carry.yen 要是 0 到一千万之间的整数日元。');
+    if (!isInt(carry.yen) || carry.yen < 0 || carry.yen > 10_000_000) throw cityBadRequest('carry.yen 要是 0 到一千万之间的整数空币。');
     const rawItems = carry.items ?? [];
     if (!Array.isArray(rawItems) || rawItems.length > 20) throw cityBadRequest('carry.items 要是一个列表，最多 20 项。');
     const items: CarryItem[] = [];
