@@ -185,13 +185,13 @@ export function activeResidenceOf(c: CityService, residentId: string): (Residenc
   return row as ResidenceRow & { home_id: string };
 }
 
-/** 统计这位居民住处储物箱中（含封存冻结中）的物品行数；显式排除茶屋竞拍与陈设位引用行（严格互斥盘点）。 */
+/** 统计这位居民住处储物箱中（含封存冻结中）的物品行数；显式排除未成交茶屋竞拍与陈设位引用行（严格互斥盘点）。 */
 export function countHomeBoxItems(c: CityService, residentId: string): number {
   if (!hasHousingTables(c)) return 0;
   return c.db.scalar(
     `SELECT COUNT(*) FROM items i
      WHERE i.owner_id = ? AND i.state = 'space' AND i.quantity > 0
-       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')
        AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = i.item_id)`,
     residentId,
   );
@@ -1035,7 +1035,7 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
             i.state AS item_state,
             i.quantity AS item_qty,
             i.origin_ref AS item_origin_ref,
-            EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = d.item_id) AS in_auction
+            EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = d.item_id AND a.status <> 'settled') AS in_auction
      FROM home_displays d
      LEFT JOIN residences r ON r.resident_id = d.resident_id
      LEFT JOIN items i ON i.item_id = d.item_id`,
@@ -1077,7 +1077,7 @@ export function checkHousingReconcile(c: CityService, err: (kind: string, detail
      LEFT JOIN residents res ON res.resident_id = i.owner_id
      LEFT JOIN residences r ON r.resident_id = i.owner_id
      WHERE i.state = 'space' AND i.quantity > 0
-       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')
        AND (r.resident_id IS NULL OR res.origin = 'house' OR i.origin_ref IS NOT NULL)`,
   );
   for (const it of orphanSpaceItems) {
