@@ -77,6 +77,19 @@ export {};
  *   untrusted?: boolean;
  * }} NotifyItem
  * @typedef {{
+ *   lifecycle_status: 'active' | 'pending_deletion' | 'deleted';
+ *   paused: boolean;
+ *   owner_paused_at_ms: number | null;
+ *   renamed_at_ms: number | null;
+ *   rename_cooldown_until_ms: number | null;
+ *   can_rename: boolean;
+ *   deletion_requested_at_ms: number | null;
+ *   deletion_scheduled_at_ms: number | null;
+ *   deleted_at_ms: number | null;
+ *   name_release_at_ms: number | null;
+ *   admin_status: string;
+ * }} OwnerManagementState
+ * @typedef {{
  *   identity_id: string;
  *   name: string;
  *   source: 'issued' | 'claimed';
@@ -86,6 +99,7 @@ export {};
  *   in_city: boolean;
  *   in_transit: boolean;
  *   status_line: string;
+ *   management?: OwnerManagementState | null;
  * }} AccountBotSummary
  * @typedef {{
  *   kind: string;
@@ -100,6 +114,7 @@ export {};
  *   authMode: 'none' | 'key' | 'account';
  *   selectedBotId: string | null;
  *   confirmingResetBotId: string | null;
+ *   confirmingDelete: boolean;
  *   hasAccountUi: boolean;
  *   quotaFull: boolean;
  * }} */
@@ -108,6 +123,7 @@ const state = {
   authMode: 'none',
   selectedBotId: null,
   confirmingResetBotId: null,
+  confirmingDelete: false,
   hasAccountUi: false,
   quotaFull: false,
 };
@@ -617,11 +633,128 @@ function renderDashboard(view, isAccountBot = false) {
     }
   }
 
+  // 主人管理卡片（开启 city.ownerPage.manage 且响应带 manage_enabled 时展示）
+  renderManagementSection(view);
+
   // 只读令牌状态与接口示例
   renderTokenMeta(view.token || { has_token: false, created_at_ms: null });
   const origin = window.location.origin;
   byId('api-example-now').textContent = `curl -H "Authorization: Bearer <owner_token>" "${origin}/city/api/owner/now"`;
   byId('api-example-notify').textContent = `curl -H "Authorization: Bearer <owner_token>" "${origin}/city/api/owner/notify?cursor="`;
+}
+
+/** @param {Record<string, any>} view */
+function renderManagementSection(view) {
+  const sec = maybeById('manage-section');
+  if (!sec) return;
+  if (!view || !view.manage_enabled) {
+    sec.hidden = true;
+    state.confirmingDelete = false;
+    return;
+  }
+  sec.hidden = false;
+
+  const badge = byId('manage-status-badge');
+  const detail = byId('manage-status-detail');
+  const pauseBlock = byId('manage-pause-block');
+  const renameBlock = byId('manage-rename-block');
+  const deleteBlock = byId('manage-delete-block');
+  const pauseBtn = /** @type {HTMLButtonElement} */ (byId('manage-pause-btn'));
+  const resumeBtn = /** @type {HTMLButtonElement} */ (byId('manage-resume-btn'));
+  const renameInput = /** @type {HTMLInputElement} */ (byId('manage-rename-input'));
+  const renameHint = byId('manage-rename-hint');
+  const renameBtn = /** @type {HTMLButtonElement} */ (byId('manage-rename-submit-btn'));
+  const delStartBtn = /** @type {HTMLButtonElement} */ (byId('manage-delete-start-btn'));
+  const delCancelBtn = /** @type {HTMLButtonElement} */ (byId('manage-delete-cancel-btn'));
+  const delConfirmBox = byId('manage-delete-confirm-box');
+
+  const mgmt = /** @type {OwnerManagementState | null} */ (view.management || null);
+  if (!view.entered || !mgmt) {
+    badge.className = 'badge badge-muted';
+    badge.textContent = '尚未入城';
+    detail.textContent = '这只 bot 尚未进入晴空都，进城建档后即可在这里暂停、改名或申请注销。';
+    detail.hidden = false;
+    pauseBlock.hidden = true;
+    renameBlock.hidden = true;
+    deleteBlock.hidden = true;
+    delConfirmBox.hidden = true;
+    state.confirmingDelete = false;
+    return;
+  }
+
+  const adminNote =
+    mgmt.admin_status && mgmt.admin_status !== 'active'
+      ? `（注：当前存在管理员处置状态 ${mgmt.admin_status}，主人恢复不会解除管理员处置。）`
+      : '';
+
+  if (mgmt.lifecycle_status === 'deleted') {
+    badge.className = 'badge badge-err';
+    badge.textContent = '已注销（已冻结）';
+    detail.textContent =
+      `已于 ${fmtTime(mgmt.deleted_at_ms)} 永久冻结；原名字预计于 ${fmtTime(mgmt.name_release_at_ms)} 后释放。${adminNote}`;
+    detail.hidden = false;
+    pauseBlock.hidden = true;
+    renameBlock.hidden = true;
+    deleteBlock.hidden = true;
+    delConfirmBox.hidden = true;
+    state.confirmingDelete = false;
+    return;
+  }
+
+  if (mgmt.lifecycle_status === 'pending_deletion') {
+    badge.className = 'badge badge-err';
+    badge.textContent = '注销冷静期 · 已暂停';
+    detail.textContent =
+      `已于 ${fmtTime(mgmt.deletion_requested_at_ms)} 提交注销申请，当前处于 7 天冷静期暂停中，预计 ${fmtTime(mgmt.deletion_scheduled_at_ms)} 自动冻结；期满前随时可撤销。${adminNote}`;
+    detail.hidden = false;
+    pauseBlock.hidden = true;
+    renameBlock.hidden = true;
+    deleteBlock.hidden = false;
+    delStartBtn.hidden = true;
+    delCancelBtn.hidden = false;
+    delConfirmBox.hidden = true;
+    state.confirmingDelete = false;
+    return;
+  }
+
+  pauseBlock.hidden = false;
+  renameBlock.hidden = false;
+  deleteBlock.hidden = false;
+  delStartBtn.hidden = false;
+  delCancelBtn.hidden = true;
+  delConfirmBox.hidden = !state.confirmingDelete;
+
+  if (mgmt.paused) {
+    badge.className = 'badge badge-err';
+    badge.textContent = '已暂停';
+    detail.textContent = `已于 ${fmtTime(mgmt.owner_paused_at_ms)} 由主人暂停，居民写动作将返回 PAUSED_BY_OWNER。${adminNote}`;
+    detail.hidden = false;
+    pauseBtn.hidden = true;
+    resumeBtn.hidden = false;
+  } else {
+    badge.className = 'badge badge-ok';
+    badge.textContent = '运行中';
+    if (adminNote) {
+      detail.textContent = adminNote;
+      detail.hidden = false;
+    } else {
+      detail.hidden = true;
+    }
+    pauseBtn.hidden = false;
+    resumeBtn.hidden = true;
+  }
+
+  if (mgmt.rename_cooldown_until_ms) {
+    renameInput.disabled = true;
+    renameBtn.disabled = true;
+    renameHint.textContent = `改名冷却中，可于 ${fmtTime(mgmt.rename_cooldown_until_ms)} 后再次修改名字。`;
+  } else {
+    renameInput.disabled = false;
+    renameBtn.disabled = false;
+    renameHint.textContent = mgmt.renamed_at_ms
+      ? `上次改名时间：${fmtTime(mgmt.renamed_at_ms)}（每次改名后需等待 7 天）。`
+      : '每次改名后有 7 天冷却期；不能使用保留名或与现有居民重名。';
+  }
 }
 
 /** @param {{ has_token: boolean; created_at_ms: number | null }} meta */
@@ -712,6 +845,7 @@ function showLoginView() {
   state.authMode = 'none';
   state.selectedBotId = null;
   state.confirmingResetBotId = null;
+  state.confirmingDelete = false;
   state.notifyCursor = null;
   state.quotaFull = false;
   byId('login-section').hidden = false;
@@ -725,6 +859,8 @@ function showLoginView() {
   byId('token-once-value').textContent = '';
   const reportSec = maybeById('report-section');
   if (reportSec) reportSec.hidden = true;
+  const manageSec = maybeById('manage-section');
+  if (manageSec) manageSec.hidden = true;
   const inboxSec = maybeById('inbox-section');
   if (inboxSec) {
     inboxSec.classList.add('hidden');
@@ -833,6 +969,15 @@ function renderAccountOverview(data) {
       const presenceCls = !bot.entered ? 'badge badge-muted' : bot.in_city || bot.in_transit ? 'badge badge-ok' : 'badge badge-muted';
       const presenceText = !bot.entered ? '尚未入城' : bot.in_transit ? '在途中' : bot.in_city ? '在城' : '不在城';
       titleGroup.appendChild(makeEl('span', presenceCls, presenceText));
+      if (bot.management) {
+        if (bot.management.lifecycle_status === 'deleted') {
+          titleGroup.appendChild(makeEl('span', 'badge badge-err', '已注销'));
+        } else if (bot.management.lifecycle_status === 'pending_deletion') {
+          titleGroup.appendChild(makeEl('span', 'badge badge-err', '注销冷静期'));
+        } else if (bot.management.paused) {
+          titleGroup.appendChild(makeEl('span', 'badge badge-err', '已暂停'));
+        }
+      }
       if (!bot.key_active) {
         titleGroup.appendChild(makeEl('span', 'badge badge-err', '密钥已失效'));
       }
@@ -848,6 +993,7 @@ function renderAccountOverview(data) {
       viewBtn.addEventListener('click', async () => {
         state.selectedBotId = bot.identity_id;
         state.notifyCursor = null;
+        state.confirmingDelete = false;
         showStatus(`正在加载 ${bot.name} 的只读视图…`);
         await loadDashboard();
         showStatus('');
@@ -855,8 +1001,31 @@ function renderAccountOverview(data) {
       });
       actions.appendChild(viewBtn);
 
+      if (data.manage_enabled && bot.entered) {
+        const manageBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-secondary btn-sm', '管理'));
+        manageBtn.type = 'button';
+        manageBtn.addEventListener('click', async () => {
+          state.selectedBotId = bot.identity_id;
+          state.notifyCursor = null;
+          state.confirmingDelete = false;
+          showStatus(`正在打开 ${bot.name} 的管理面板…`);
+          await loadDashboard();
+          showStatus('');
+          const manageEl = maybeById('manage-section');
+          if (manageEl && !manageEl.hidden) {
+            manageEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            byId('dashboard-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        });
+        actions.appendChild(manageBtn);
+      }
+
       const resetBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-danger btn-sm', '重置密钥'));
       resetBtn.type = 'button';
+      if (bot.management && bot.management.lifecycle_status === 'deleted') {
+        resetBtn.disabled = true;
+      }
       resetBtn.addEventListener('click', () => {
         state.confirmingResetBotId = state.confirmingResetBotId === bot.identity_id ? null : bot.identity_id;
         renderAccountOverview(data);
@@ -1252,6 +1421,7 @@ async function init() {
   if (state.hasAccountUi) {
     bindAccountUiHandlers();
   }
+  bindManageUiHandlers();
 
   const loginForm = /** @type {HTMLFormElement} */ (byId('login-form'));
   const keyInput = /** @type {HTMLInputElement} */ (byId('key-input'));
@@ -1416,6 +1586,93 @@ async function init() {
   } else {
     showLoginView();
   }
+}
+
+function bindManageUiHandlers() {
+  const manageSec = maybeById('manage-section');
+  if (!manageSec) return;
+
+  /**
+   * @param {string} suffix
+   * @param {Record<string, unknown>} payload
+   * @param {string} okMsg
+   * @param {HTMLButtonElement} [btn]
+   */
+  async function runManagePost(suffix, payload, okMsg, btn) {
+    showError('');
+    showStatus('');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson(`${currentBotApiBase()}/manage/${suffix}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          showLoginView();
+          return false;
+        }
+        showError(String(res.data.message || '管理操作失败。'));
+        return false;
+      }
+      state.confirmingDelete = false;
+      if (state.authMode === 'account') {
+        await loadAccountOverview();
+      }
+      await loadDashboard();
+      showStatus(okMsg);
+      return true;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  const pauseBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-pause-btn'));
+  pauseBtn?.addEventListener('click', () => {
+    void runManagePost('pause', {}, '已暂停这只 bot 在晴空都的行动。', pauseBtn);
+  });
+
+  const resumeBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-resume-btn'));
+  resumeBtn?.addEventListener('click', () => {
+    void runManagePost('resume', {}, '已恢复这只 bot 在晴空都的行动。', resumeBtn);
+  });
+
+  const renameForm = /** @type {HTMLFormElement | null} */ (maybeById('manage-rename-form'));
+  const renameBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-rename-submit-btn'));
+  renameForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const input = /** @type {HTMLInputElement} */ (byId('manage-rename-input'));
+    const name = input.value.trim();
+    if (!name) {
+      showError('请输入新的居民名字（2–16 个字）。');
+      return;
+    }
+    const ok = await runManagePost('rename', { name }, `已改名为「${name}」。`, renameBtn || undefined);
+    if (ok) input.value = '';
+  });
+
+  const delStartBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-delete-start-btn'));
+  const delConfirmBox = maybeById('manage-delete-confirm-box');
+  delStartBtn?.addEventListener('click', () => {
+    state.confirmingDelete = !state.confirmingDelete;
+    if (delConfirmBox) delConfirmBox.hidden = !state.confirmingDelete;
+  });
+
+  const delConfirmCancelBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-delete-confirm-cancel-btn'));
+  delConfirmCancelBtn?.addEventListener('click', () => {
+    state.confirmingDelete = false;
+    if (delConfirmBox) delConfirmBox.hidden = true;
+  });
+
+  const delConfirmBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-delete-confirm-btn'));
+  delConfirmBtn?.addEventListener('click', () => {
+    void runManagePost('delete', {}, '已提交注销申请，进入 7 天冷静期暂停（期间可随时撤销）。', delConfirmBtn);
+  });
+
+  const delCancelBtn = /** @type {HTMLButtonElement | null} */ (maybeById('manage-delete-cancel-btn'));
+  delCancelBtn?.addEventListener('click', () => {
+    void runManagePost('delete/cancel', {}, '已撤销注销申请，居民已恢复正常状态。', delCancelBtn);
+  });
 }
 
 void init();

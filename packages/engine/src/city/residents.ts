@@ -92,6 +92,22 @@ function isOwnerBridgePrincipalId(c: CityService, principalId: string): boolean 
 
 function nameTaken(c: CityService, name: string, exceptId?: string): boolean {
   const key = skeleton(name);
+  const now = c.now();
+  if (c.ownerManageSchemaReady) {
+    return c.db
+      .all<Row>(
+        'SELECT r.resident_id, r.name, r.lifecycle_status, r.name_release_at FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
+        OWNER_PROVIDER,
+      )
+      .some((row) => {
+        if (row.resident_id === exceptId) return false;
+        // 注销满 37 天释放期后原名字不再占位
+        if (row.lifecycle_status === 'deleted' && row.name_release_at !== null && Number(row.name_release_at) <= now) {
+          return false;
+        }
+        return skeleton(String(row.name)) === key;
+      });
+  }
   return c.db
     .all<Row>(
       'SELECT r.resident_id, r.name FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
@@ -253,7 +269,7 @@ export function issueCityTicket(
 
 function createWebSession(c: CityService, principal: CityPrincipal, now: number) {
   const existing = c.residentOfPrincipal(principal.principal_id);
-  if (existing?.status === 'banned') assertResidentAction(c, existing);
+  if (existing?.status === 'banned' || existing?.lifecycle_status === 'deleted') assertResidentAction(c, existing);
   const sessionToken = randomBytes(24).toString('base64url');
   const tokenHash = sha256(sessionToken);
   const csrfToken = randomBytes(24).toString('base64url');
@@ -523,10 +539,20 @@ export function enterCity(
   });
 }
 
-/** 续在场租约（等待、读视图、做动作都算「还在」）。不在场就什么都不做。 */
+/** 续在场租约（等待、读视图、做动作都算「还在」）。不在场或被暂停/注销时什么都不做。 */
 export function touchPresence(c: CityService, residentId: string): void {
   const r = c.resident(residentId);
-  if (!r || r.status === 'suspended' || r.status === 'banned' || r.origin === 'house' || !r.in_city || isOwnerBridgePrincipalId(c, r.principal_id)) return;
+  if (
+    !r ||
+    r.status === 'suspended' ||
+    r.status === 'banned' ||
+    r.lifecycle_status === 'pending_deletion' ||
+    r.lifecycle_status === 'deleted' ||
+    (r.owner_paused_at !== null && r.owner_paused_at !== undefined) ||
+    r.origin === 'house' ||
+    !r.in_city ||
+    isOwnerBridgePrincipalId(c, r.principal_id)
+  ) return;
   const now = c.now();
   // 租约还剩一大半就不写库：等待循环里每次都写没有意义
   if (r.present_until - now > c.params.presenceLeaseMs * 0.6) return;

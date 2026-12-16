@@ -111,6 +111,9 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     if (config.city.ownerAccounts.enabled && config.city.ownerPage.enabled) {
       log('晴空都主人账号（/city/owner 注册/登录与自助领取/重置 bot 密钥）已启用');
     }
+    if (config.city.ownerPage.manage && config.city.ownerPage.enabled) {
+      log('晴空都主人管理（暂停/恢复、改名、注销 7 天冷静期）已启用');
+    }
     void city.start().then(
       () => log(`晴空都城市世界已就绪：${config.city.dbFile}（室友 ${config.city.house.length} 位）`),
       (e) => log(`[city] 启动恢复失败：${e instanceof Error ? e.stack : String(e)}`),
@@ -127,9 +130,10 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
     log,
   );
   manager.isKeyedAgent = (id) => auth.hasKeyFor(id);
-  // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌
+  // 密钥作废或轮换时联动撤销对应身份的主人会话与只读令牌；居民注销冻结提交后联动作废运行时密钥并断连
   if (city) {
     auth.onKeyInvalidated((identityId) => revokeOwnerCredentialsForIdentity(city, identityId));
+    city.hooks.residentDeleted.push((identityId) => auth.revokeResidentKey(identityId));
   }
   const timer = setInterval(() => {
     try {
