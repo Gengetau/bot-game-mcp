@@ -6,6 +6,7 @@
  * 「不存在」和「无权访问」统一成 NOT_FOUND：不公开的节点（小屋门口）不能被拿来枚举。
  */
 import { actionDocOf } from './action-docs.js';
+import { ENTRY_PLACES } from './catalog.js';
 
 export type CityErrorCode =
   | 'BAD_REQUEST'
@@ -68,6 +69,8 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '你正在路上，等到达目的地后再执行地点动作，可调用 world_wait 等待到站。', example: { wait_seconds: 30 } };
     case 'no_such_place':
       return { fix: '请查看当前视图 here.exits 或 world_query(what="public") 里的公开地点编号或准确店名后再出发。', example: docExample('travel') };
+    case 'area_not_open':
+      return { fix: '这片区还在建，暂时去不了；请先查看当前视图 here.exits 或已开放片区的公开地点。', example: docExample('travel') };
     case 'ambiguous_place':
       return { fix: '匹配到多个公开地点，请改用候选列表里具体的地点编号重试。', example: docExample('travel') };
     case 'already_here':
@@ -129,8 +132,13 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '这个显示名已被占用，请换一个 1~16 字的新名字重试。', example: { world_id: 'city', name: '晴空旅人' } };
     case 'bad_client_id':
       return { fix: 'client_id 需为 4~80 位字母、数字、下划线或 . -，也可以直接省略由服务端稳定派生。', example: { world_id: 'city' } };
-    case 'bad_entry':
-      return { fix: 'entry 只能是 kumominato:station 或 ryokogai:station，也可以省略使用默认入口。', example: { world_id: 'city', entry: 'kumominato:station' } };
+    case 'bad_entry': {
+      const defaultEntry = ENTRY_PLACES[0] ?? 'kumominato:station';
+      return {
+        fix: `entry 只能是 ${ENTRY_PLACES.join(' 或 ')}，也可以省略使用默认入口。`,
+        example: { world_id: 'city', entry: defaultEntry },
+      };
+    }
     case 'bad_quantity':
       return { fix: 'qty 必须是允许范围内的正整数，不传时默认 1。', example: docExample('buy') };
     case 'unknown_action':
@@ -652,4 +660,12 @@ export const cityConflict = (message: string, reason?: string, data?: Record<str
 export const cityControlLost = (epoch: number) =>
   new CityError('CONTROL_LOST', '这位居民当前由另一个客户端控制，如需接管请先调用 claim_control。', 'control_lost', {
     control: { epoch, mine: false },
+  });
+/** 针对 openness === 'cataloged' 的在建片区发起前往、寻路、入住或进城时的统一 422 拒写错误。 */
+export const areaNotOpenError = (a: { id: string; name: string }) =>
+  cityPrecondition(`${a.name}这片区还在建，暂时去不了。`, 'area_not_open', {
+    area: a.id,
+    area_name: a.name,
+    openness: 'cataloged',
+    fix: '这片区还在建，暂时去不了；请先查看当前视图 here.exits 或已开放片区的公开地点。',
   });

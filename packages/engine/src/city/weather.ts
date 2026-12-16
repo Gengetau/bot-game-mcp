@@ -15,7 +15,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc } from '../core/time.js';
-import { AREAS, PLACES, area as areaOf, place, type Area, type AreaId } from './catalog.js';
+import {
+  AREAS,
+  PLACES,
+  area as areaOf,
+  place,
+  station,
+  type Area,
+  type AreaId,
+  type TransitEdge,
+} from './catalog.js';
 import { cityBadRequest, cityConflict } from './errors.js';
 import type { CityService } from './service.js';
 import { contextPlace } from './trips.js';
@@ -195,11 +204,29 @@ const PRESET_SPECS: Record<WeatherPreset, PresetSpec> = {
   snow: { code: 71, precip_mm: 1.0, rain: false, breeze_level: 'calm' },
 };
 
-const AREA_TEMP_OFFSET: Record<AreaId, number> = {
-  hiyorizaka: -0.5,
-  ryokogai: 0.3,
-  kumominato: -0.2,
-};
+/** WMO 天气代码判空工具：显式使用 `wmoCode != null`，避免假值吞掉 WMO 0（晴空）。 */
+export function isValidWmoCode(wmoCode: unknown): wmoCode is number {
+  return wmoCode != null && typeof wmoCode === 'number' && Number.isFinite(wmoCode);
+}
+
+/** 按片区元数据读取微气候温度偏置（°C），缺省 0（AD-6 / C-05）。 */
+export function areaTempOffset(areaId: AreaId): number {
+  return areaOf(areaId)?.climate?.tempOffsetC ?? 0;
+}
+
+/** 判断一条跨区交通边在当前天气下是否因 weatherExposed 停航（合同 C-03 §3.4：双端从严，任一端降雨或强风即屏蔽）。 */
+export function isTransitWeatherSuspended(c: CityService, edge: TransitEdge): boolean {
+  if (!edge.weatherExposed) return false;
+  const sa = station(edge.a);
+  const sb = station(edge.b);
+  for (const areaId of [sa?.area, sb?.area]) {
+    if (!areaId) continue;
+    const snap = weatherOf(c, areaId);
+    if (!snap) continue;
+    if (snap.rain || snap.breeze_level === 'gusty') return true;
+  }
+  return false;
+}
 
 type RawSlotKind = 'clear0' | 'clear1' | 'clear2' | 'overcast' | 'fog' | 'shower' | 'steady_light' | 'steady_mod';
 
@@ -229,7 +256,7 @@ function rawSlotProposal(seed: string, dateStr: string, slot: number, areaId: Ar
   const u = hashUnit(`${seed}:${areaId}:${dateStr}:slot:${slot}:kind`);
   const morning = slot >= 2 && slot <= 4;
   const afternoon = slot >= 6 && slot <= 8;
-  const fogShare = morning ? (areaId === 'hiyorizaka' ? 0.11 : 0.07) : 0;
+  const fogShare = morning ? (areaOf(areaId)?.climate?.morningFogShare ?? 0.07) : 0;
   const showerShare = afternoon ? 0.15 : 0.06;
   const steadyShare = 0.05;
   // ~68% clear, ~18% cloud/fog (45 restricted to 04:00-09:59), ~9% avg shower, ~5% avg steady rain
@@ -324,7 +351,7 @@ function resolveDaySlots(seed: string, dateStr: string, areaId: AreaId): SlotPro
 }
 
 function naturalBreezeForSlot(seed: string, dateStr: string, slot: number, areaId: AreaId, kind: RawSlotKind): WeatherBreezeLevel | undefined {
-  if (areaId !== 'kumominato') return undefined;
+  if (!areaOf(areaId)?.climate?.coastalBreeze) return undefined;
   const u = hashUnit(`${seed}:${areaId}:${dateStr}:slot:${slot}:breeze`);
   if (kind === 'steady_mod' || u >= 0.88) return 'gusty';
   if (u >= 0.55) return 'breezy';
@@ -342,7 +369,7 @@ function slotKindAtHour(
   const month = Number(dateStr.slice(5, 7));
   const base = MONTH_TEMP[month - 1] ?? 15;
   const dayPerturb = (hashUnit(`${seed}:day_temp:${dateStr}`) * 2 - 1) * 2.0;
-  const areaOff = AREA_TEMP_OFFSET[areaId] ?? 0;
+  const areaOff = areaTempOffset(areaId);
   const amp = proposal.wet ? 1.6 : proposal.kind === 'overcast' || proposal.kind === 'fog' ? 2.8 : 4.2;
   const swing = Math.cos(((hour - 14) / 24) * 2 * Math.PI) * amp;
   const temp_c = Math.round((base + dayPerturb + areaOff + swing) * 10) / 10;
@@ -421,7 +448,8 @@ function synthetic(c: CityService, a: AreaId, at: number): Omit<WeatherReading, 
   const day = Number(p.date.slice(8, 10));
   const base = MONTH_TEMP[month - 1] ?? 15;
   const swing = Math.cos(((p.hour - 14) / 24) * 2 * Math.PI) * 3.5;
-  const code = [1, 2, 3, 2][(day + AREAS.findIndex((x) => x.id === a)) % 4]!;
+  const areaIdx = Math.max(0, AREAS.findIndex((x) => x.id === a));
+  const code = [1, 2, 3, 2][(day + areaIdx) % 4]!;
   return { observed_at_ms: at, code, temp_c: Math.round((base + swing) * 10) / 10, precip_mm: 0, hourly: [] };
 }
 
@@ -1005,10 +1033,11 @@ function requireRequestId(raw: unknown): string {
 function parseAreaTarget(raw: unknown): AreaId[] {
   if (raw === 'all') return AREAS.map((a) => a.id);
   if (typeof raw === 'string') {
-    const found = areaOf(raw);
+    const found = AREAS.find((a) => a.id === raw);
     if (found) return [found.id];
   }
-  throw cityBadRequest('area 必须是 all、hiyorizaka、ryokogai 或 kumominato。', 'bad_area');
+  const openIds = AREAS.map((a) => a.id).join('、');
+  throw cityBadRequest(`area 必须是 all 或已开放片区（${openIds}）。`, 'bad_area');
 }
 
 function canonicalJson(v: unknown): string {

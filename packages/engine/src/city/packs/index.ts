@@ -2,22 +2,28 @@
  * 标准街区内容包注册表与插件校验器（CONTENT-PACK-SPEC.md §4）。
  */
 import type { CityContentPack } from './types.js';
+import { CATALOGED_WARD_PACKS, CORE_CATALOGED_SUB_STATIONS, TRANSIT_LINES, type TransitLineSpec } from './cataloged-wards.js';
 
 export * from './types.js';
+export { CATALOGED_WARD_PACKS, CORE_CATALOGED_SUB_STATIONS, TRANSIT_LINES, type TransitLineSpec };
 
-/** 当前挂载的标准街区内容包列表（R0 暂不挂载额外街区包，待 M4 定名后启用）。 */
+/** 当前已开放（transitable / livable）挂载的标准街区内容包列表（Wave 2 新增 9 片区处于 cataloged 骨架态，见 CATALOGED_WARD_PACKS）。 */
 export const MOUNTED_CONTENT_PACKS: readonly CityContentPack[] = [];
 
-const WARD_ID_RE = /^ward:[a-z0-9-]+$/;
-const DIST_ID_RE = /^dist:[a-z0-9-]+$/;
-const STATION_ID_RE = /^st:[a-z0-9-]+$/;
-const EDGE_ID_RE = /^te:[a-z0-9-]+$/;
+/** 全城已登记的扩展内容包（含已开放包与 cataloged 骨架包，统一受 validateContentPack 与目录自检约束）。 */
+export const ALL_CONTENT_PACKS: readonly CityContentPack[] = [...MOUNTED_CONTENT_PACKS, ...CATALOGED_WARD_PACKS];
+
+export const PACK_ID_RE = /^pack:[a-z0-9-]+$/;
+export const WARD_ID_RE = /^ward:[a-z0-9-]+$/;
+export const DIST_ID_RE = /^dist:[a-z0-9-]+$/;
+export const STATION_ID_RE = /^st:[a-z0-9-]+$/;
+export const EDGE_ID_RE = /^te:[a-z0-9-]+$/;
 
 /** 校验单个标准街区内容包的架空地理 ID、原型隔离字段与模拟数值规范。 */
 export function validateContentPack(pack: CityContentPack): string[] {
   const problems: string[] = [];
   if (pack.specVersion !== 1) problems.push(`内容包 ${pack.packId} specVersion 必须为 1`);
-  if (!/^pack:[a-z0-9-]+$/.test(pack.packId)) problems.push(`内容包 ID 格式不合法：${pack.packId}`);
+  if (!PACK_ID_RE.test(pack.packId)) problems.push(`内容包 ID 格式不合法：${pack.packId}`);
   if (pack.ward !== undefined) {
     if (!WARD_ID_RE.test(pack.ward.id)) problems.push(`内容包 ${pack.packId} 架空区 ID 不符合 ^ward:[a-z0-9-]+$：${pack.ward.id}`);
     if (pack.district.wardId !== undefined && pack.district.wardId !== pack.ward.id) {
@@ -35,8 +41,16 @@ export function validateContentPack(pack: CityContentPack): string[] {
     problems.push(`内容包 ${pack.packId} 缺少有效的内部 prototype.weatherPoint 坐标`);
   }
   if (!DIST_ID_RE.test(pack.district.id)) problems.push(`内容包 ${pack.packId} 街区 ID 不符合 ^dist:[a-z0-9-]+$：${pack.district.id}`);
+  if (pack.district.openness === 'cataloged' && pack.places.length > 0) {
+    problems.push(`规划中内容包 ${pack.packId}（openness=cataloged）不得包含可停留的地点节点`);
+  }
   for (const s of pack.stations) {
     if (!STATION_ID_RE.test(s.id)) problems.push(`内容包 ${pack.packId} 车站 ID 格式不合法：${s.id}`);
+    for (const stop of s.stops) {
+      if (!STATION_ID_RE.test(stop.id)) {
+        problems.push(`内容包 ${pack.packId} 站台 ID 违反单冒号规范 ^st:[a-z0-9-]+$：${stop.id}`);
+      }
+    }
   }
   for (const e of pack.transitEdges) {
     if (!EDGE_ID_RE.test(e.id)) problems.push(`内容包 ${pack.packId} 交通边 ID 格式不合法：${e.id}`);

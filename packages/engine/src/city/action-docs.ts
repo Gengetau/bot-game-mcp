@@ -5,11 +5,11 @@
  * docs/CITY-BOTS.md、agent-kit 提示词与动作类型清单，全部从这里的动作定义与生效参数生成；
  * 当前参数下未开启的功能（如 tracesEnabled=false 时的留痕）不在对外工具描述与指南中出现。
  */
-import { BOOK_SHELF_BUYBACK_YEN } from './catalog.js';
+import { BOOK_SHELF_BUYBACK_YEN, ENTRY_PLACES } from './catalog.js';
 import { LAWS } from './laws.js';
 import { transferRulesText, type CityParams } from './params.js';
 
-const EXTERNAL_ENTRY_PLACES = ['kumominato:station', 'ryokogai:station'] as const;
+export const EXTERNAL_ENTRY_PLACES: readonly string[] = ENTRY_PLACES;
 
 export interface CityActionDoc {
   type: string;
