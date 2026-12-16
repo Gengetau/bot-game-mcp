@@ -26,17 +26,17 @@ function validateDef(def: string, value: unknown): boolean {
 }
 
 describe('M0 桥接协议与 life1 词表对齐守门', () => {
-  it('锁定 mappings_version = 8，拒绝旧版本或未知版本', () => {
-    expect(schema['x-mappings-version']).toBe(8);
-    expect(mappingsJson.version).toBe(8);
-    expect(MAPPINGS.version).toBe(8);
+  it('锁定 mappings_version = 9，拒绝旧版本或未知版本', () => {
+    expect(schema['x-mappings-version']).toBe(9);
+    expect(mappingsJson.version).toBe(9);
+    expect(MAPPINGS.version).toBe(9);
     expect(validateDef('MappingsTable', mappingsJson)).toBe(true);
     expect(validateDef('MappingsTable', { ...mappingsJson, version: 1 })).toBe(false);
 
     const basePrepare = {
       request_id: 'visit:v1:prepare',
       protocol: 'city-bridge/1',
-      mappings_version: 8,
+      mappings_version: 9,
       visit_id: 'v-nia-m0',
       actor_id: 'nia',
       carry: {
@@ -64,7 +64,8 @@ describe('M0 桥接协议与 life1 词表对齐守门', () => {
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 5 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 6 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 7 })).toBe(false);
-    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 9 })).toBe(false);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 8 })).toBe(false);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 10 })).toBe(false);
   });
 
   it('四个城市身体效果名与 life1 约定严格一致（snack / drink_coffee / drink_tea / walk_15m）', () => {
@@ -193,11 +194,24 @@ describe('M0 桥接协议与 life1 词表对齐守门', () => {
     expect(validateDef('OutboxRecord', refundOutbox)).toBe(true);
   });
 
-  it('AreaId 严格锁定 R0 三片区并拒绝旧现实地名与未知地区，ErrorCode 包含 CONTROL_LOST', () => {
-    for (const area of ['hiyorizaka', 'ryokogai', 'kumominato']) {
+  it('AreaId 按 AD-6 开放为小写 slug 正则，接受全部 12 片区并拒绝非法格式，ErrorCode 包含 CONTROL_LOST', () => {
+    for (const area of [
+      'hiyorizaka',
+      'ryokogai',
+      'kumominato',
+      'shinonome',
+      'sumizomecho',
+      'hotaruzawa',
+      'aoiumi',
+      'tsukimi',
+      'hoshioka',
+      'kagurazaka',
+      'shirakawa',
+      'tenku',
+    ]) {
       expect(validateDef('AreaId', area)).toBe(true);
     }
-    for (const bad of ['akabane', 'ikebukuro', 'shinjuku', 'jinbocho', 'shimokitazawa', 'asakusa', 'osaka']) {
+    for (const bad of ['', 'Hiyorizaka', 'shinonome_cbd', 'st:shinonome', 'bad space', '日和坂']) {
       expect(validateDef('AreaId', bad)).toBe(false);
     }
     expect(

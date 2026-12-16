@@ -1026,7 +1026,7 @@ describe('V2.0f 4：HTTP 桥接全链路、重启恢复补结算与动态切关'
           request_id: 'http-at-prep-01',
           protocol: 'city-bridge/1',
           vocab_version: 'vocab-test',
-          mappings_version: 8,
+          mappings_version: 9,
           visit_id: 'v-http-at-01',
           actor_id: 'nia',
           owner_date_id: 'http-od-at-01',

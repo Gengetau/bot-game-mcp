@@ -5,7 +5,7 @@
   "description": "小屋内核与晴空都城市引擎之间的桥接接口（服务器到服务器，前缀 /city/bridge/v1，Bearer 密钥）。本文件描述引擎当前实现的请求、回执、outbox 记录、结算清单和失败码。通用约定：1）request_id 必须匹配 ^[\\w.:-]{8,160}$，重试用同一个；2）payload_hash 可选，是「请求体去掉 request_id 和 payload_hash 之后」的规范化 JSON（键按字典序、无空白）的 SHA-256 十六进制，对不上返回 400 BAD_REQUEST / payload_hash_mismatch；3）桥接回执永久保存：同一个 request_id + 同样的内容返回原回执并带 replayed: true，同一个 request_id + 不同内容返回 409 CONFLICT / request_conflict；4）执行失败不留回执，修正后可以用同一个 request_id 再试；5）所有时间是 UTC 毫秒整数；6）outbox 按 seq 递增，内核按 record_id 去重。",
   "type": "object",
   "x-protocol": "city-bridge/1",
-  "x-mappings-version": 8,
+  "x-mappings-version": 9,
   "x-endpoints": [
     {
       "method": "GET",
@@ -845,13 +845,11 @@
       "minLength": 1
     },
     "AreaId": {
-      "description": "晴空都开放街区编号（R0 开放日和坂/棱光街/云港三片区；后续内容包按架空标准 ID 扩展）。",
+      "description": "晴空都片区短 slug 编号（AD-6 开放化：严格单段小写字母/数字/连字符，零下划线、零冒号，如 hiyorizaka / ryokogai / kumominato / shinonome / sumizomecho 等）。",
       "type": "string",
-      "enum": [
-        "hiyorizaka",
-        "ryokogai",
-        "kumominato"
-      ]
+      "pattern": "^[a-z0-9-]+$",
+      "minLength": 1,
+      "maxLength": 32
     },
     "KernelEffectName": {
       "description": "与小屋内核 world-kernel/life1 严格对齐的四种城市身体效果名（mappings_version = 2）：snack / drink_coffee / drink_tea 映射 ACTIONS['eat'].effects.once（hunger -60 * qty）；walk_15m 映射 ACTIVITIES['stroll'].effects.rate * 15 * blocks（energy -0.75 * blocks，blocks = minutes // 15）。",
@@ -1040,9 +1038,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（当前锁定为 8），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（当前锁定为 9），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "const": 8
+          "const": 9
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -2388,7 +2386,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "const": 8
+          "const": 9
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -2636,7 +2634,9 @@
           "type": "string",
           "enum": [
             "walk",
-            "train"
+            "train",
+            "ferry",
+            "airship"
           ]
         },
         "from": {
@@ -2646,6 +2646,9 @@
           "$ref": "#/$defs/PlaceId"
         },
         "line": {
+          "type": "string"
+        },
+        "edge_id": {
           "type": "string"
         },
         "minutes": {
@@ -5221,12 +5224,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品、效果与预约餐厅菜单映射表（当前锁定 version = 8），和 docs/city/mappings.json 同内容；city.ownerDates.menu.enabled 关闭时 GET /catalog 省略 restaurant_menus。",
+      "description": "物品、效果、预约餐厅菜单与 12 片区/站/边映射表（当前锁定 version = 9），和 docs/city/mappings.json 同内容；对应开关关闭时 GET /catalog 省略可选扩展键。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "const": 8
+          "const": 9
         },
         "items": {
           "type": "array",
@@ -5302,6 +5305,148 @@
             "items": {
               "$ref": "#/$defs/OwnerVenueMenuItem"
             }
+          }
+        },
+        "wards": {
+          "description": "Wave 2（v9 / AD-6）：12 片区 ward_id ↔ area_slug 对照表；仅在 city.expansion.catalogedWards 开启时随 GET /catalog 下发。",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "area_slug": {
+                "$ref": "#/$defs/AreaId"
+              },
+              "ward_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "openness": {
+                "type": "string",
+                "enum": [
+                  "cataloged",
+                  "transitable",
+                  "livable"
+                ]
+              },
+              "hub_station_id": {
+                "type": "string",
+                "pattern": "^st:[a-z0-9-]+$"
+              }
+            },
+            "required": [
+              "area_slug",
+              "ward_id",
+              "name",
+              "openness",
+              "hub_station_id"
+            ]
+          }
+        },
+        "stations": {
+          "description": "Wave 2（v9 / AD-6）：全城主站与折叠支站对照表；仅在 city.expansion.catalogedWards 开启时随 GET /catalog 下发。",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "station_id": {
+                "type": "string",
+                "pattern": "^st:[a-z0-9-]+$"
+              },
+              "masterplan_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "area_slug": {
+                "$ref": "#/$defs/AreaId"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "openness": {
+                "type": "string",
+                "enum": [
+                  "cataloged",
+                  "transitable",
+                  "livable"
+                ]
+              },
+              "is_sub_station": {
+                "type": "boolean"
+              },
+              "parent_station_id": {
+                "type": "string",
+                "pattern": "^st:[a-z0-9-]+$"
+              }
+            },
+            "required": [
+              "station_id",
+              "masterplan_id",
+              "area_slug",
+              "name",
+              "openness",
+              "is_sub_station"
+            ]
+          }
+        },
+        "transit_edges": {
+          "description": "Wave 2（v9 / AD-6）：全城交通边对照表；仅在 city.expansion.catalogedWards 开启时随 GET /catalog 下发。",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "edge_id": {
+                "type": "string",
+                "pattern": "^te:[a-z0-9-]+$"
+              },
+              "line_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "train",
+                  "ferry",
+                  "airship"
+                ]
+              },
+              "from_station_id": {
+                "type": "string",
+                "pattern": "^st:[a-z0-9-]+$"
+              },
+              "to_station_id": {
+                "type": "string",
+                "pattern": "^st:[a-z0-9-]+$"
+              },
+              "openness": {
+                "type": "string",
+                "enum": [
+                  "cataloged",
+                  "transitable",
+                  "livable"
+                ]
+              },
+              "weather_exposed": {
+                "type": "boolean"
+              },
+              "emergency_only": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "edge_id",
+              "line_id",
+              "mode",
+              "from_station_id",
+              "to_station_id",
+              "openness",
+              "weather_exposed"
+            ]
           }
         }
       },

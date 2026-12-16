@@ -21,6 +21,7 @@ import {
   CITY_WORLD_ID,
   CITY_WORLD_NAME,
   validateCatalog,
+  type CatalogScopeOpts,
   type CatalogTimeContext,
   type PublicPlaceFilterOpts,
   type ResidentialDistrictId,
@@ -121,6 +122,10 @@ export interface CityOptions {
   inbox?: { enabled?: boolean; houseLetters?: boolean };
   /** V2.5 打工与 Wave 1 花房与爵士黑胶行开关（来自配置 city.jobs；默认关） */
   jobs?: { enabled?: boolean };
+  /** Wave 2（AD-6）片区骨架扩展开关（来自配置 city.expansion；未设时回退 params.expansionCatalogedWards，默认关） */
+  expansion?: { catalogedWards?: boolean };
+  /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
+  transit?: { multimodal?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -319,6 +324,8 @@ export class CityService {
   readonly inboxHouseLettersEnabled: boolean;
   readonly inboxSchemaReady: boolean;
   readonly jobsEnabled: boolean;
+  readonly expansionCatalogedWardsEnabled: boolean;
+  readonly transitMultimodalEnabled: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -420,6 +427,13 @@ export class CityService {
   /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v25 才生效。 */
   get autoEnforceEffective(): boolean {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
+  }
+
+  /** 当前实例生效的目录范围参数（控制地图与公开目录是否展示 cataloged 规划片区）。 */
+  catalogScope(): CatalogScopeOpts {
+    return {
+      includeCataloged: this.expansionCatalogedWardsEnabled,
+    };
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
@@ -537,6 +551,10 @@ export class CityService {
     this.inboxEnabled = Boolean(opts.inbox?.enabled ?? this.params.inboxEnabled);
     this.inboxHouseLettersEnabled = Boolean(opts.inbox?.houseLetters ?? this.params.inboxHouseLetters);
     this.jobsEnabled = Boolean(opts.jobs?.enabled ?? this.params.jobsEnabled);
+    this.expansionCatalogedWardsEnabled = Boolean(
+      opts.expansion?.catalogedWards ?? this.params.expansionCatalogedWards,
+    );
+    this.transitMultimodalEnabled = Boolean(opts.transit?.multimodal ?? this.params.transitMultimodal);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
