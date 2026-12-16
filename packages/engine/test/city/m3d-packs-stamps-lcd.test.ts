@@ -66,7 +66,7 @@ const SYNTHETIC_FICTIONAL_PACK: CityContentPack = {
       name: '月森站',
       area: 'kumominato',
       placeId: 'kumominato:tsukimori-station',
-      stops: [{ id: 'st:tsukimori:seibu', line: '西庭支线', operator: '晴空都铁道' }],
+      stops: [{ id: 'st:tsukimori-seibu', line: '西庭支线', operator: '晴空都铁道' }],
     },
   ],
   transitEdges: [
@@ -203,7 +203,8 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
     t.c.commit(() => applyWeather(t.c, rainyReadings, t.clock.t));
 
     const pub = publicCityView(t.c) as any;
-    expect(pub.areas).toHaveLength(3);
+    expect(pub.areas.filter((a: any) => a.openness !== 'cataloged')).toHaveLength(3);
+    expect(pub.areas).toHaveLength(t.c.expansionCatalogedWardsEnabled ? 12 : 3);
     const stArea = pub.areas.find((a: any) => a.id === 'kumominato');
     const hwArea = pub.areas.find((a: any) => a.id === 'hiyorizaka');
     expect(stArea.places.find((p: any) => p.id === 'kumominato:southern-terrace').open).toBe(true);
@@ -780,9 +781,10 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
     expect(jsCode).not.toMatch(/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/);
     expect(jsCode).not.toMatch(/\.style\b/);
     expect(jsCode).not.toMatch(/setAttribute\s*\(\s*['"`]style['"`]/);
-    for (const stId of ['st:hiyorizaka', 'st:ryokogai', 'st:kumominato']) {
-      expect(jsCode).toContain(stId);
-    }
+    // AD-6 去硬编码：app.js 不再写死三站常量，动态消费 /city/api/config 与 /city/api/public
+    expect(jsCode).not.toContain('RAIL_STATIONS');
+    expect(jsCode).toContain('/config');
+    expect(jsCode).toContain('/public');
     for (const legacySt of ['st:akabane', 'st:ikebukuro', 'st:shinjuku', 'st:jinbocho', 'st:shimokitazawa']) {
       expect(jsCode).not.toContain(legacySt);
     }

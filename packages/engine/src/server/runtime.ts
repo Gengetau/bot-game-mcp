@@ -100,6 +100,8 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
         craft: config.city.craft,
         consignment: config.city.consignment,
         trade: config.city.trade,
+        expansion: config.city.expansion,
+        transit: config.city.transit,
         house: config.city.house.map((m) => ({ actorId: m.actorId, name: m.name, ...(m.bio ? { bio: m.bio } : {}), qqIds: m.qqIds })),
         log,
         ...(config.seed ? { rng: new SeededRng(`${config.seed}:city`) } : {}),

@@ -12,9 +12,9 @@ import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { place, publicPlace } from './catalog.js';
+import { ENTRY_PLACES, findCatalogedAreaTarget, place, publicPlace } from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
-import { CityError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
+import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
@@ -398,7 +398,7 @@ export interface EnterInput {
   claim?: boolean;
 }
 
-export const ENTRY_PLACES = ['kumominato:station', 'ryokogai:station'] as const;
+export { ENTRY_PLACES };
 
 /** 外部 bot 或真人玩家进城（或回到城里）。幂等：已经在场只续租约；默认不暗抢活跃控制权。 */
 export function enterCity(
@@ -501,7 +501,13 @@ export function enterCity(
     }
     if (!placeId && !r.trip_id) {
       const entry = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
-      if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');
+      if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) {
+        if (c.expansionCatalogedWardsEnabled) {
+          const catArea = findCatalogedAreaTarget(entry);
+          if (catArea) throw areaNotOpenError(catArea);
+        }
+        throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');
+      }
       placeId = entry;
     }
     // AD-2：五处续租一律取 Math.max(present_until, now + presenceLeaseMs)，不截短进行中活动续出的长租约

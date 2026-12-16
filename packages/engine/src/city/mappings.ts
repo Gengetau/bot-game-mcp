@@ -1,10 +1,19 @@
 /**
- * 物品、效果与预约餐厅菜单映射表（规格 3.5.1，依赖点 D1；v8 新增 restaurant_menus 随 mappings 下发给内核）。
+ * 物品、效果、预约餐厅菜单与 12 片区/站点/交通边映射表（规格 3.5.1，依赖点 D1；v8 新增 restaurant_menus，v9 新增 AD-6 12 片区/站/边映射）。
  *
  * 权威文本是仓库里的 docs/city/mappings.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
  * 所以这里放一份逐字相同的常量，test/city/mappings.test.ts 保证两边一致。改映射时两处一起改，并且 version 加一。
  */
-import { reservationPlaces, type ReservationMenuCategory } from './catalog.js';
+import {
+  ALL_AREAS,
+  ALL_STATIONS,
+  ALL_TRANSIT_EDGES,
+  reservationPlaces,
+  transitModeOf,
+  type OpennessLevel,
+  type ReservationMenuCategory,
+  type TransitMode,
+} from './catalog.js';
 
 export interface ItemMapping {
   /** 内核侧的资源种类 */
@@ -36,12 +45,50 @@ export interface RestaurantMenuItemMapping {
   limited: boolean;
 }
 
+/** v9（AD-6）：总规划 12 片区 ward_id ↔ 服务端短 area_slug 对照条目。 */
+export interface WardMapping {
+  area_slug: string;
+  ward_id: string;
+  name: string;
+  openness: OpennessLevel;
+  hub_station_id: string;
+}
+
+/** v9（AD-6）：总规划站点真源 ID（ST_*）↔ 服务端单冒号站点 ID（st:*）对照条目。 */
+export interface StationMapping {
+  station_id: string;
+  masterplan_id: string;
+  area_slug: string;
+  name: string;
+  openness: OpennessLevel;
+  is_sub_station: boolean;
+  parent_station_id?: string;
+}
+
+/** v9（AD-6）：全城 8 线多式联运交通边对照条目。 */
+export interface TransitEdgeMapping {
+  edge_id: string;
+  line_id: string;
+  mode: TransitMode;
+  from_station_id: string;
+  to_station_id: string;
+  openness: OpennessLevel;
+  weather_exposed: boolean;
+  emergency_only?: boolean;
+}
+
 export interface Mappings {
   version: number;
   items: ItemMapping[];
   effects: EffectMapping[];
   /** V2.0e（v8）：按预约餐厅 place_id 索引的单点菜单目录；city.ownerDates.menu.enabled 关闭时桥接 GET /catalog 不下发此键。 */
   restaurant_menus?: Record<string, RestaurantMenuItemMapping[]>;
+  /** Wave 2（v9 / AD-6）：12 片区 ward_id ↔ area_slug 映射；city.expansion.catalogedWards 关闭时桥接 GET /catalog 不下发此键。 */
+  wards?: WardMapping[];
+  /** Wave 2（v9 / AD-6）：全城主站与折叠支站映射；city.expansion.catalogedWards 关闭时桥接 GET /catalog 不下发此键。 */
+  stations?: StationMapping[];
+  /** Wave 2（v9 / AD-6）：全城交通边映射（含冻结 3 边与 §3.3 规划边）；city.expansion.catalogedWards 关闭时桥接 GET /catalog 不下发此键。 */
+  transit_edges?: TransitEdgeMapping[];
 }
 
 function buildRestaurantMenus(): Record<string, RestaurantMenuItemMapping[]> {
@@ -58,8 +105,43 @@ function buildRestaurantMenus(): Record<string, RestaurantMenuItemMapping[]> {
   return out;
 }
 
+function buildWardMappings(): WardMapping[] {
+  return ALL_AREAS.map((a) => ({
+    area_slug: a.id,
+    ward_id: a.masterplanWardId ?? a.id,
+    name: a.name,
+    openness: a.openness ?? 'livable',
+    hub_station_id: a.hubStationId ?? `st:${a.id}`,
+  }));
+}
+
+function buildStationMappings(): StationMapping[] {
+  return ALL_STATIONS.map((s) => ({
+    station_id: s.id,
+    masterplan_id: s.masterplanStationId ?? s.id,
+    area_slug: s.area,
+    name: s.name,
+    openness: s.openness ?? 'livable',
+    is_sub_station: Boolean(s.isSubStation),
+    ...(s.parentStationId ? { parent_station_id: s.parentStationId } : {}),
+  }));
+}
+
+function buildTransitEdgeMappings(): TransitEdgeMapping[] {
+  return ALL_TRANSIT_EDGES.map((e) => ({
+    edge_id: e.id,
+    line_id: e.lineId ?? e.line,
+    mode: transitModeOf(e),
+    from_station_id: e.a,
+    to_station_id: e.b,
+    openness: e.openness ?? 'livable',
+    weather_exposed: Boolean(e.weatherExposed),
+    ...(e.emergencyOnly ? { emergency_only: true } : {}),
+  }));
+}
+
 export const MAPPINGS: Mappings = {
-  version: 8,
+  version: 9,
   items: [
     // 双向：内核词表里有同名或同义的资源
     { kernel: { kind: 'food', item: 'cookie' }, engine_type: 'cookie', stack: true, edible: true },
@@ -148,19 +230,33 @@ export const MAPPINGS: Mappings = {
     { engine_kind: 'ate', engine_type: 'gift_whole_cake', kernel_effect: 'snack' },
   ],
   restaurant_menus: buildRestaurantMenus(),
+  wards: buildWardMappings(),
+  stations: buildStationMappings(),
+  transit_edges: buildTransitEdgeMappings(),
 };
 
 /**
  * 构造桥接 GET /catalog 下发的 mappings 对象：
- * 当 city.ownerDates.menu.enabled（及其父开关）开启时附带 restaurant_menus；
- * 关闭时省略 restaurant_menus，保证关开关时目录里不下发 menu。
+ *  - 当 city.ownerDates.menu.enabled（或 atTable）开启时附带 restaurant_menus；
+ *  - 当 city.expansion.catalogedWards 开启时附带 wards / stations / transit_edges；
+ *  - 对应开关关闭时省略相关键，保证关开关时目录零额外暴露。
  */
-export function mappingsForBridge(includeRestaurantMenus: boolean): Mappings {
-  if (includeRestaurantMenus) return MAPPINGS;
+export function mappingsForBridge(
+  includeRestaurantMenus: boolean,
+  includeExpansionMappings = false,
+): Mappings {
   return {
     version: MAPPINGS.version,
     items: MAPPINGS.items,
     effects: MAPPINGS.effects,
+    ...(includeRestaurantMenus && MAPPINGS.restaurant_menus ? { restaurant_menus: MAPPINGS.restaurant_menus } : {}),
+    ...(includeExpansionMappings
+      ? {
+          ...(MAPPINGS.wards ? { wards: MAPPINGS.wards } : {}),
+          ...(MAPPINGS.stations ? { stations: MAPPINGS.stations } : {}),
+          ...(MAPPINGS.transit_edges ? { transit_edges: MAPPINGS.transit_edges } : {}),
+        }
+      : {}),
   };
 }
 

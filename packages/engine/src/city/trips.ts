@@ -22,16 +22,21 @@ import {
   TRANSIT_DEFAULT_HOURS,
   area,
   clockMinutes,
+  hasParallelTransitEdges,
   homeward,
+  isTransitLegMode,
   openAt,
   place,
   planRoute,
   station,
   transitEdgeBetween,
+  transitEdgeById,
   transitEdgeOpenAt,
   type AreaId,
+  type LegMode,
   type LegPlan,
   type Place,
+  type PlanRouteOptions,
   type RoutePlan,
   type TransitHours,
 } from './catalog.js';
@@ -60,16 +65,39 @@ import {
   type VisitRow,
 } from './visits.js';
 import { visitFundingOf } from './wallet-migration.js';
-import { isRainCode, isRaining, weatherOf } from './weather.js';
+import { isRainCode, isRaining, isTransitWeatherSuspended, weatherOf } from './weather.js';
 
 const MISSED_LAST_TRAIN_NOTE = '错过终电（铁道夜间停运），已按夜间无列车兜底归家，未搭乘停运列车、未扣回程车费。';
 
+/** 按当前城市实例的功能开关与气象态构建动态子图寻路选项（AD-6 / 合同 C-03 §3.4）。 */
+export function planRouteOptionsFor(c: CityService, extra?: PlanRouteOptions): PlanRouteOptions {
+  const extraCanUse = extra?.canUseEdge;
+  return {
+    ...extra,
+    allowMultimodal: extra?.allowMultimodal ?? c.transitMultimodalEnabled,
+    allowCataloged: extra?.allowCataloged ?? false,
+    canUseEdge: (edge) => !isTransitWeatherSuspended(c, edge) && (extraCanUse ? extraCanUse(edge) : true),
+  };
+}
+
+/** 按当前城市开关与天气子图规划路线。 */
+export function planRouteFor(
+  c: CityService,
+  fromId: string,
+  toId: string,
+  extra?: PlanRouteOptions,
+): RoutePlan | null {
+  return planRoute(fromId, toId, planRouteOptionsFor(c, extra));
+}
+
 export interface Leg {
   n: number;
-  mode: 'walk' | 'train';
+  mode: LegMode;
   from: string;
   to: string;
   line?: string;
+  /** 平行边或非铁路交通段精确边 ID（供 transitEdgeById O(1) 校验） */
+  edge_id?: string;
   minutes: number;
   fare_yen: number;
   depart_at_ms: number;
@@ -109,10 +137,12 @@ export function describeTransitLegForFlyleaf(trip: TripRow): string {
   const legs = legsOf(trip);
   const cur = legs[trip.leg_index] ?? legs[0];
   if (!cur) return '途中';
-  if (cur.mode === 'train') {
+  if (isTransitLegMode(cur.mode)) {
     const fromName = place(cur.from)?.name ?? cur.from;
     const toName = place(cur.to)?.name ?? cur.to;
-    const line = cur.line ?? transitEdgeBetween(cur.from, cur.to)?.line ?? '电车';
+    const edge = cur.edge_id ? transitEdgeById(cur.edge_id) : transitEdgeBetween(cur.from, cur.to);
+    const defaultLabel = cur.mode === 'ferry' ? '水上巴士' : cur.mode === 'airship' ? '飞艇' : '电车';
+    const line = cur.line ?? edge?.line ?? defaultLabel;
     return `${line}（${fromName}→${toName}）`;
   }
   const fp = place(cur.from);
@@ -194,7 +224,7 @@ export interface TripView {
   rule_version: string;
 }
 
-/** 检查一条路线在 departAtMs 出发时，其所有铁道乘车段上车时刻是否均处于模拟运营时间窗内。 */
+/** 检查一条路线在 departAtMs 出发时，其所有跨区乘车段上车时刻是否均处于模拟运营时间窗内（优先按 edgeId O(1) 查边）。 */
 export function routeTransitCheck(
   c: CityService,
   route: RoutePlan,
@@ -202,8 +232,8 @@ export function routeTransitCheck(
 ): { ok: true } | { ok: false; leg: LegPlan; boardAtMs: number; hours: TransitHours; line: string | null } {
   let curMs = departAtMs;
   for (const leg of route.legs) {
-    if (leg.mode === 'train') {
-      const check = transitEdgeOpenAt(leg.from, leg.to, c.minuteOfDay(curMs));
+    if (isTransitLegMode(leg.mode)) {
+      const check = transitEdgeOpenAt(leg.from, leg.to, c.minuteOfDay(curMs), leg.edgeId);
       if (!check.open) {
         return {
           ok: false,
@@ -220,7 +250,7 @@ export function routeTransitCheck(
 }
 
 /**
- * 校验一段尚未持久化上车的铁道乘车段此刻是否仍可实际登车：
+ * 校验一段尚未持久化上车的跨区乘车段此刻是否仍可实际登车：
  *  1. 计划上车时刻本身须在模拟运营窗内（plannedWin.open）；
  *  2. 实际处理时刻（effectiveNow = max(depart_at_ms, c.now())）须在运营窗内；
  *  3. 实际处理时刻不得跨过该计划班次所属运营日的终电收班线（effectiveNow < plannedWin.closeMs），
@@ -228,21 +258,22 @@ export function routeTransitCheck(
  */
 function canBoardTrainLegNow(
   c: CityService,
-  leg: { from: string; to: string; depart_at_ms: number },
+  leg: { from: string; to: string; depart_at_ms: number; edge_id?: string },
   actualNow: number = c.now(),
 ): boolean {
-  const hours = transitEdgeBetween(leg.from, leg.to)?.hours ?? TRANSIT_DEFAULT_HOURS;
+  const edge = (leg.edge_id ? transitEdgeById(leg.edge_id) : undefined) ?? transitEdgeBetween(leg.from, leg.to);
+  const hours = edge?.hours ?? TRANSIT_DEFAULT_HOURS;
   const plannedWin = transitWindowAt(c.params.timezone, hours, leg.depart_at_ms);
   if (!plannedWin.open) return false;
   const effectiveNow = Math.max(leg.depart_at_ms, actualNow);
-  if (!transitEdgeOpenAt(leg.from, leg.to, c.minuteOfDay(effectiveNow)).open) return false;
+  if (!transitEdgeOpenAt(leg.from, leg.to, c.minuteOfDay(effectiveNow), leg.edge_id).open) return false;
   if (effectiveNow >= plannedWin.closeMs) return false;
   return true;
 }
 
 /**
  * 判断一条回程路线在有效动身时刻 effectiveAt 是否已错过终电（或当前处于停运期）：
- * 纯步行回程恒返回 false；含铁道段时，若当前在停运窗、或相较原排程时刻 scheduledAt 已跨过当晚终电收班线，返回 true。
+ * 纯步行回程恒返回 false；含跨区乘车段时，若当前在停运窗、或相较原排程时刻 scheduledAt 已跨过当晚终电收班线，返回 true。
  */
 export function routeReturnMissedLastTrain(
   c: CityService,
@@ -250,13 +281,14 @@ export function routeReturnMissedLastTrain(
   effectiveAt: number,
   scheduledAt?: number,
 ): boolean {
-  if (!route.legs.some((l) => l.mode === 'train')) return false;
+  if (!route.legs.some((l) => isTransitLegMode(l.mode))) return false;
   if (!routeTransitCheck(c, route, effectiveAt).ok) return true;
   if (scheduledAt !== undefined && scheduledAt < effectiveAt) {
     let curSched = scheduledAt;
     for (const leg of route.legs) {
-      if (leg.mode === 'train') {
-        const hours = transitEdgeBetween(leg.from, leg.to)?.hours ?? TRANSIT_DEFAULT_HOURS;
+      if (isTransitLegMode(leg.mode)) {
+        const edge = (leg.edgeId ? transitEdgeById(leg.edgeId) : undefined) ?? transitEdgeBetween(leg.from, leg.to);
+        const hours = edge?.hours ?? TRANSIT_DEFAULT_HOURS;
         const win = transitWindowAt(c.params.timezone, hours, curSched);
         if (!win.open || effectiveAt >= win.closeMs) return true;
       }
@@ -285,7 +317,7 @@ function carAmbiance(minuteOfDay: number, count: number): string {
 function sameCarSlice(c: CityService, t: TripRow, legs: Leg[], at: number): { count: number; ambiance: string } | null {
   if (t.status !== 'running') return null;
   const cur = legs[t.leg_index];
-  if (!cur || cur.mode !== 'train' || at < cur.depart_at_ms || at >= cur.arrive_at_ms) return null;
+  if (!cur || !isTransitLegMode(cur.mode) || at < cur.depart_at_ms || at >= cur.arrive_at_ms) return null;
   const rows = c.db.all<{ resident_id: string; leg_index: number; legs_json: string } & Row>(
     `SELECT t.resident_id AS resident_id, t.leg_index AS leg_index, t.legs_json AS legs_json
      FROM trips t
@@ -296,7 +328,7 @@ function sameCarSlice(c: CityService, t: TripRow, legs: Leg[], at: number): { co
   const peers = new Set<string>();
   for (const row of rows) {
     const ol = parseJson<Leg[]>(row.legs_json, [])[row.leg_index];
-    if (!ol || ol.mode !== 'train') continue;
+    if (!ol || !isTransitLegMode(ol.mode)) continue;
     if ((ol.line ?? '') !== (cur.line ?? '') || ol.from !== cur.from || ol.to !== cur.to) continue;
     if (at < ol.depart_at_ms || at >= ol.arrive_at_ms) continue;
     if (ol.depart_at_ms < cur.arrive_at_ms && ol.arrive_at_ms > cur.depart_at_ms) {
@@ -413,7 +445,7 @@ export function preflightStartTrip(
       say: purpose === 'go_home' ? '你已经在自己家里了。' : '你已经在这里了。',
     };
   }
-  const route = planRoute(fromId, toId);
+  const route = planRouteFor(c, fromId, toId);
   const dest = place(toId);
   if (!route || !dest || isDisabledDestination(c, dest)) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
   const transitCheck = routeTransitCheck(c, route, at);
@@ -461,8 +493,13 @@ export function preflightStartTrip(
     if (visit) {
       const guard = lastTrainSafeDepartMs(c, toId, at, eta);
       if (guard && eta > guard.departByMs) {
-        const returnTrain = planRoute(toId, HOUSE_ENTRANCE)?.legs.find((l) => l.mode === 'train');
-        const hours = returnTrain ? (transitEdgeBetween(returnTrain.from, returnTrain.to)?.hours ?? TRANSIT_DEFAULT_HOURS) : TRANSIT_DEFAULT_HOURS;
+        const returnTrain = planRouteFor(c, toId, HOUSE_ENTRANCE)?.legs.find((l) => isTransitLegMode(l.mode));
+        const returnEdge = returnTrain?.edgeId
+          ? transitEdgeById(returnTrain.edgeId)
+          : returnTrain
+            ? transitEdgeBetween(returnTrain.from, returnTrain.to)
+            : undefined;
+        const hours = returnEdge?.hours ?? TRANSIT_DEFAULT_HOURS;
         const until = nextTransitOpenMs(c, hours, at);
         return {
           code: 'PRECONDITION_FAILED',
@@ -525,7 +562,7 @@ export function startTrip(
   if (fromId === toId) {
     throw cityPrecondition(purpose === 'go_home' ? '你已经在自己家里了。' : '你已经在这里了。', 'already_here');
   }
-  const route = planRoute(fromId, toId);
+  const route = planRouteFor(c, fromId, toId);
   const dest = place(toId);
   if (!route || !dest || isDisabledDestination(c, dest)) throw new CityError('NOT_FOUND', '没有这个地方，或者现在去不了。');
   const transitCheck = routeTransitCheck(c, route, at);
@@ -596,7 +633,21 @@ export function startTrip(
   const legs: Leg[] = route.legs.map((l, n) => {
     const depart = t;
     t += l.minutes * 60_000;
-    return { n, mode: l.mode, from: l.from, to: l.to, ...(l.line ? { line: l.line } : {}), minutes: l.minutes, fare_yen: l.fareYen, depart_at_ms: depart, arrive_at_ms: t, rule_version: FARE_RULE_VERSION, source: 'simulated' as const };
+    const includeEdgeId = Boolean(l.edgeId && (l.mode !== 'train' || hasParallelTransitEdges(l.from, l.to)));
+    return {
+      n,
+      mode: l.mode,
+      from: l.from,
+      to: l.to,
+      ...(l.line ? { line: l.line } : {}),
+      ...(includeEdgeId ? { edge_id: l.edgeId } : {}),
+      minutes: l.minutes,
+      fare_yen: l.fareYen,
+      depart_at_ms: depart,
+      arrive_at_ms: t,
+      rule_version: FARE_RULE_VERSION,
+      source: 'simulated' as const,
+    };
   });
   const tripId = c.id('trip');
   c.db.run(
@@ -641,7 +692,8 @@ export function startTrip(
 function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: VisitRow | null): void {
   const leg = legs[n]!;
   const r = c.mustResident(trip.resident_id);
-  if (leg.mode === 'train' && !canBoardTrainLegNow(c, leg, c.now())) {
+  const isTransit = isTransitLegMode(leg.mode);
+  if (isTransit && !canBoardTrainLegNow(c, leg, c.now())) {
     const actualAt = Math.max(leg.depart_at_ms, c.now());
     if (trip.purpose === 'return' || (visit && visit.state === 'returning')) {
       const stoppedRes = finishTrip(c, trip, 'stopped', actualAt, leg.from, 'missed_last_train');
@@ -658,7 +710,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
     stopTrip(c, trip, leg.from, actualAt, 'transit_closed_night', visit);
     return;
   }
-  if (leg.mode === 'train' && leg.fare_yen > 0) {
+  if (isTransit && leg.fare_yen > 0) {
     const fundingAccount = activeFundingAccount(c, r, visit);
     const w = walletOfAccount(c, fundingAccount);
     let pay = leg.fare_yen;
@@ -673,8 +725,9 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
       stopTrip(c, trip, leg.from, leg.depart_at_ms, 'insufficient_fare', visit);
       return;
     }
-    const posted = pay > 0 && ledger(c, `trip:${trip.trip_id}:leg:${n}`, 'fare', '电车', [[fundingAccount, -pay], [TRANSIT, pay]], visit?.visit_id ?? null);
-    if (visit && posted) outboxPurchase(c, visit, leg.depart_at_ms, { what: '电车', yen: -pay, detail: { line: leg.line ?? null, from: leg.from, to: leg.to, rule_version: leg.rule_version, source: 'simulated' } });
+    const modeLabel = leg.mode === 'ferry' ? '水上巴士' : leg.mode === 'airship' ? '飞艇' : '电车';
+    const posted = pay > 0 && ledger(c, `trip:${trip.trip_id}:leg:${n}`, 'fare', modeLabel, [[fundingAccount, -pay], [TRANSIT, pay]], visit?.visit_id ?? null);
+    if (visit && posted) outboxPurchase(c, visit, leg.depart_at_ms, { what: modeLabel, yen: -pay, detail: { line: leg.line ?? null, from: leg.from, to: leg.to, rule_version: leg.rule_version, source: 'simulated' } });
     if (visit) progress(c, visit, 'boarded', leg.depart_at_ms, { line: leg.line ?? null, from: leg.from, to: leg.to, eta_ms: leg.arrive_at_ms, fare_yen: pay });
   }
   c.db.run('UPDATE trips SET leg_index = ? WHERE trip_id = ?', n, trip.trip_id);
@@ -967,7 +1020,7 @@ export function startReturnTrip(c: CityService, r: CityResident, visit: VisitRow
     settle(c, visit, effectiveAt);
     return;
   }
-  const route = planRoute(fromId, HOUSE_ENTRANCE);
+  const route = planRouteFor(c, fromId, HOUSE_ENTRANCE);
   if (route && routeReturnMissedLastTrain(c, route, effectiveAt, scheduledAt)) {
     completeMissedLastTrainReturn(c, r, visit, fromId, effectiveAt, {
       emitLeftFromPlace: true,

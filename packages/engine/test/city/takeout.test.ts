@@ -166,7 +166,7 @@ describe('V2.0c 1：目录外卖配置、6 样菜与 mappings v6', () => {
       expect(isCarryHome(id)).toBe(false);
     }
 
-    expect(MAPPINGS.version).toBe(8);
+    expect(MAPPINGS.version).toBe(9);
     for (const id of dishIds) {
       expect(kernelItemOf(id)).toEqual({ kind: 'dish', item: id });
       expect(engineTypeOf({ kind: 'dish', item: id })).toBeNull();

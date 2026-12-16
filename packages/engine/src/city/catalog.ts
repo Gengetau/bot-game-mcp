@@ -4,13 +4,29 @@ import { validateJobsCatalog } from './job-catalog.js';
 import { validatePlaceAtmospheres } from './place-atmosphere.js';
 import { CRAFTED_ITEM_REF_PRICES, HOME_KITCHEN_RECIPE_IDS, validateRecipesCatalog } from './recipe-catalog.js';
 import {
+  ALL_CONTENT_PACKS,
+  CATALOGED_WARD_PACKS,
+  CORE_CATALOGED_SUB_STATIONS,
+  DIST_ID_RE,
+  EDGE_ID_RE,
   MOUNTED_CONTENT_PACKS,
+  PACK_ID_RE,
+  STATION_ID_RE,
+  TRANSIT_LINES,
+  WARD_ID_RE,
+  transportKindToTransitMode,
   validateContentPack,
+  type AreaClimateSpec,
   type CityContentPack,
   type DistrictSpec,
+  type LegMode,
+  type MapCenterKm,
   type OpennessLevel,
   type PackPrototypeSpec,
+  type StationStampEmblem,
   type StationStampSpec,
+  type TransitLineSpec,
+  type TransitMode,
   type TransportKind,
   type WardSpec,
 } from './packs/index.js';
@@ -53,8 +69,29 @@ export const RYOKOBOU_GALLERY = 'ryokogai:ryokobou-gallery';
 /** Wave 1 第四块扩展地点：棱光街东侧花房与爵士黑胶行（随 V2.5 打工开关 city.jobs.enabled 启用，默认关）。 */
 export const EAST_FLOWER_JAZZ = 'ryokogai:east-flower-jazz';
 
-export type { CityContentPack, DistrictSpec, OpennessLevel, PackPrototypeSpec, StationStampSpec, TransportKind, WardSpec };
-export { MOUNTED_CONTENT_PACKS };
+export type {
+  AreaClimateSpec,
+  CityContentPack,
+  DistrictSpec,
+  LegMode,
+  MapCenterKm,
+  OpennessLevel,
+  PackPrototypeSpec,
+  StationStampEmblem,
+  StationStampSpec,
+  TransitLineSpec,
+  TransitMode,
+  TransportKind,
+  WardSpec,
+};
+export {
+  ALL_CONTENT_PACKS,
+  CATALOGED_WARD_PACKS,
+  CORE_CATALOGED_SUB_STATIONS,
+  MOUNTED_CONTENT_PACKS,
+  TRANSIT_LINES,
+  transportKindToTransitMode,
+};
 
 export interface SourceReference {
   id: string;
@@ -133,7 +170,21 @@ export const SOURCES: readonly SourceReference[] = mergeUniqueBy(
   (s) => s.id,
 );
 
-export type AreaId = 'hiyorizaka' | 'ryokogai' | 'kumominato';
+/** 含 cataloged 骨架包来源在内的完整来源清单（供 validateCatalog 与开开关后的公开目录复用）。 */
+export const ALL_SOURCES: readonly SourceReference[] = mergeUniqueBy(
+  [...BASE_SOURCES, ...ALL_CONTENT_PACKS.flatMap((p) => p.sources)],
+  (s) => s.id,
+);
+
+/** 片区短 slug 格式规范（AD-6 / C-03：仅允许小写字母、数字与连字符，零下划线、零冒号）。 */
+export const AREA_ID_RE = /^[a-z0-9-]+$/;
+
+/** AD-6 目录开放化：片区 ID 由目录动态派生，不再写死为三片区字面量联合。 */
+export type AreaId = string;
+
+export function isValidAreaId(id: string): boolean {
+  return AREA_ID_RE.test(id);
+}
 
 export interface Area {
   id: AreaId;
@@ -145,14 +196,51 @@ export interface Area {
   /** 四层地理标准字段（CONTENT-PACK-SPEC） */
   districtId?: string;
   wardId?: string;
+  /** 总规划 12 区对照 ward_id（如 shinonome_cbd、aoiumi_bayfront） */
+  masterplanWardId?: string;
   openness?: OpennessLevel;
   hubStationId?: string;
+  /** 微气候元数据（C-05，供 weather.ts 按目录读取） */
+  climate?: AreaClimateSpec;
+  /** 2D 地图归一化中心坐标（km，原点棱光街 (0, 0)） */
+  mapCenterKm?: MapCenterKm;
+  /** 站标短码（如 HY / RG / KM / SN） */
+  stationCode?: string;
+  /** 是否允许作为外部 bot 默认进城入口（仅 livable 片区生效） */
+  externalEntry?: boolean;
+  /** 外部入口排序权重（越小越靠前） */
+  entryOrder?: number;
 }
 
 export const WARDS: readonly WardSpec[] = mergeUniqueBy(
   MOUNTED_CONTENT_PACKS.flatMap((p) => (p.ward ? [p.ward] : [])),
   (w) => w.id,
 );
+
+export const ALL_WARDS: readonly WardSpec[] = mergeUniqueBy(
+  ALL_CONTENT_PACKS.flatMap((p) => (p.ward ? [p.ward] : [])),
+  (w) => w.id,
+);
+
+function packToArea(p: CityContentPack): Area {
+  return {
+    id: p.district.areaId,
+    name: p.district.name,
+    ...(p.district.ward ? { ward: p.district.ward } : {}),
+    blurb: p.district.blurb,
+    weatherPoint: p.district.weatherPoint,
+    districtId: p.district.id,
+    ...(p.district.wardId ? { wardId: p.district.wardId } : {}),
+    ...(p.district.masterplanWardId ? { masterplanWardId: p.district.masterplanWardId } : {}),
+    openness: p.district.openness,
+    hubStationId: p.district.hubStationId,
+    ...(p.district.climate ? { climate: p.district.climate } : {}),
+    ...(p.district.mapCenterKm ? { mapCenterKm: p.district.mapCenterKm } : {}),
+    ...(p.district.stationCode ? { stationCode: p.district.stationCode } : {}),
+    ...(p.district.externalEntry !== undefined ? { externalEntry: p.district.externalEntry } : {}),
+    ...(p.district.entryOrder !== undefined ? { entryOrder: p.district.entryOrder } : {}),
+  };
+}
 
 const BASE_AREAS: readonly Area[] = [
   {
@@ -161,8 +249,13 @@ const BASE_AREAS: readonly Area[] = [
     blurb: '靠北的坡道住宅区：坡两边是住家、小店和澡堂，站前热闹，往北走到浮光川就开阔了。',
     weatherPoint: { lat: 35.7776, lon: 139.7209 },
     districtId: 'dist:hiyorizaka',
+    masterplanWardId: 'hiyorizaka',
     openness: 'livable',
     hubStationId: 'st:hiyorizaka',
+    climate: { tempOffsetC: -0.5, morningFogShare: 0.11, windProfile: 'hill' },
+    mapCenterKm: { x: -0.4, y: 2.6 },
+    stationCode: 'HY',
+    externalEntry: false,
   },
   {
     id: 'ryokogai',
@@ -170,8 +263,14 @@ const BASE_AREAS: readonly Area[] = [
     blurb: '商场外墙会随天色变色，逛街的人最多；大车站、书店和喫茶店，巷子里还有一小片草坪。',
     weatherPoint: { lat: 35.7295, lon: 139.7109 },
     districtId: 'dist:ryokogai',
+    masterplanWardId: 'ryokogai',
     openness: 'livable',
     hubStationId: 'st:ryokogai',
+    climate: { tempOffsetC: 0.3, morningFogShare: 0.07, windProfile: 'inland' },
+    mapCenterKm: { x: 0, y: 0 },
+    stationCode: 'RG',
+    externalEntry: true,
+    entryOrder: 2,
   },
   {
     id: 'kumominato',
@@ -179,40 +278,57 @@ const BASE_AREAS: readonly Area[] = [
     blurb: '城市的空中港口，高楼顶上停着飞艇，入夜最热闹；全晴空都人最多的车站，南口出去是一条能吹到风的露台步道。',
     weatherPoint: { lat: 35.6896, lon: 139.7006 },
     districtId: 'dist:kumominato',
+    masterplanWardId: 'kumominato',
     openness: 'livable',
     hubStationId: 'st:kumominato',
+    climate: { tempOffsetC: -0.2, morningFogShare: 0.07, windProfile: 'coastal', coastalBreeze: true },
+    mapCenterKm: { x: 0, y: -2.6 },
+    stationCode: 'KM',
+    externalEntry: true,
+    entryOrder: 1,
   },
 ];
 
-export const AREAS: readonly Area[] = [
-  ...BASE_AREAS,
-  ...MOUNTED_CONTENT_PACKS.map((p) => ({
-    id: p.district.areaId,
-    name: p.district.name,
-    ...(p.district.ward ? { ward: p.district.ward } : {}),
-    blurb: p.district.blurb,
-    weatherPoint: p.district.weatherPoint,
-    districtId: p.district.id,
-    ...(p.district.wardId ? { wardId: p.district.wardId } : {}),
-    openness: p.district.openness,
-    hubStationId: p.district.hubStationId,
-  })),
-];
+/** 当前开放片区列表（默认三区，确保开关关闭态逐字节不变）。 */
+export const AREAS: readonly Area[] = [...BASE_AREAS, ...MOUNTED_CONTENT_PACKS.map(packToArea)];
+
+/** 全城 12 片区总目录（含 9 个 openness='cataloged' 规划骨架区）。 */
+export const ALL_AREAS: readonly Area[] = [...BASE_AREAS, ...ALL_CONTENT_PACKS.map(packToArea)];
 
 export interface StationStop {
   id: string;
   line: string;
   operator: string;
+  lineId?: string;
 }
 
 export interface StationComplex {
   id: string;
   name: string;
   area: AreaId;
-  /** 车站本身也是一个地点（站内大厅） */
+  /** 车站本身对应的地点 ID（开放车站必在 PLACES 中存在；cataloged 车站为规划地点 ID，不放进 PLACES） */
   placeId: string;
   stops: StationStop[];
+  /** 站点开放等级（缺省继承所属片区） */
+  openness?: OpennessLevel;
+  /** 契约 §3.1 折叠支站（exits +0，不单独占跨区主站出口槽） */
+  isSubStation?: boolean;
+  /** 支站归属的唯一跨区主站 ID */
+  parentStationId?: string;
+  /** 站标短码（如 HY / RG / KM / SN） */
+  code?: string;
+  /** 总规划 3D 站点真源 ID（如 ST_HIY_STA / ST_SHN_CBD） */
+  masterplanStationId?: string;
 }
+
+/** 现网永久冻结的 5 个双冒号站台 ID（主人 12-10 裁定①：门禁测试仅豁免这五个，其余新 ID 严守单冒号正则）。 */
+export const FROZEN_DOUBLE_COLON_STOP_IDS: ReadonlySet<string> = new Set([
+  'st:hiyorizaka:hokkan',
+  'st:ryokogai:hokkan',
+  'st:ryokogai:seikan',
+  'st:kumominato:hokkan',
+  'st:kumominato:seikan',
+]);
 
 const BASE_STATIONS: readonly StationComplex[] = [
   {
@@ -220,8 +336,11 @@ const BASE_STATIONS: readonly StationComplex[] = [
     name: '日和坂站',
     area: 'hiyorizaka',
     placeId: 'hiyorizaka:station',
+    openness: 'livable',
+    code: 'HY',
+    masterplanStationId: 'ST_HIY_STA',
     stops: [
-      { id: 'st:hiyorizaka:hokkan', line: '北环快线', operator: '晴空都铁道' },
+      { id: 'st:hiyorizaka:hokkan', line: '北环快线', operator: '晴空都铁道', lineId: 'L2_north_express' },
     ],
   },
   {
@@ -229,9 +348,12 @@ const BASE_STATIONS: readonly StationComplex[] = [
     name: '棱光街站',
     area: 'ryokogai',
     placeId: 'ryokogai:station',
+    openness: 'livable',
+    code: 'RG',
+    masterplanStationId: 'ST_RYK_CEN',
     stops: [
-      { id: 'st:ryokogai:hokkan', line: '北环快线', operator: '晴空都铁道' },
-      { id: 'st:ryokogai:seikan', line: '晴环线', operator: '晴空都铁道' },
+      { id: 'st:ryokogai:hokkan', line: '北环快线', operator: '晴空都铁道', lineId: 'L2_north_express' },
+      { id: 'st:ryokogai:seikan', line: '晴环线', operator: '晴空都铁道', lineId: 'L1_seikan_loop' },
     ],
   },
   {
@@ -239,16 +361,27 @@ const BASE_STATIONS: readonly StationComplex[] = [
     name: '云港站',
     area: 'kumominato',
     placeId: 'kumominato:station',
+    openness: 'livable',
+    code: 'KM',
+    masterplanStationId: 'ST_KMN_TRM',
     stops: [
-      { id: 'st:kumominato:hokkan', line: '北环快线', operator: '晴空都铁道' },
-      { id: 'st:kumominato:seikan', line: '晴环线', operator: '晴空都铁道' },
+      { id: 'st:kumominato:hokkan', line: '北环快线', operator: '晴空都铁道', lineId: 'L2_north_express' },
+      { id: 'st:kumominato:seikan', line: '晴环线', operator: '晴空都铁道', lineId: 'L1_seikan_loop' },
     ],
   },
 ];
 
+/** 当前开放车站列表（默认三主站）。 */
 export const STATIONS: readonly StationComplex[] = [
   ...BASE_STATIONS,
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.stations),
+];
+
+/** 全城 20 站总目录（3 开放主站 + 3 核心规划支站 + 9 规划主站 + 5 规划支站）。 */
+export const ALL_STATIONS: readonly StationComplex[] = [
+  ...BASE_STATIONS,
+  ...CORE_CATALOGED_SUB_STATIONS,
+  ...ALL_CONTENT_PACKS.flatMap((p) => p.stations),
 ];
 
 /** 两站之间的一段车（无向）。minutes 含候车；fareYen 是这一段的票价。 */
@@ -259,6 +392,12 @@ export interface TransitHours {
   last: string;
 }
 
+/** 合同 C-03 §3.4 服务窗（JST 距当日 00:00 分钟数，半开 [firstMin, lastMin)）。 */
+export interface TransitServiceWindow {
+  firstMin: number;
+  lastMin: number;
+}
+
 export const TRANSIT_DEFAULT_HOURS: TransitHours = { first: '05:00', last: '00:20' };
 
 export interface TransitEdge {
@@ -266,25 +405,158 @@ export interface TransitEdge {
   a: string;
   b: string;
   line: string;
+  /** 干线规范编号（如 L1_seikan_loop / L2_north_express / L4_shisei_metro / L5_fukogawa_ferry / A1_skyport_ring） */
+  lineId?: string;
+  /** 外环合龙后归属主线编号（仅现网冻结边兼容标注） */
+  canonicalLineId?: string;
+  /** 合同 C-03 §3.4 归一制式（由 transportKind 映射，不用 waterbus） */
+  mode?: TransitMode;
   minutes: number;
   fareYen: number;
   hours: TransitHours;
+  /** 合同 C-03 §3.4 数值服务窗 */
+  serviceWindow?: TransitServiceWindow;
+  /** 恶劣天气（强风/降雨）下是否停航 */
+  weatherExposed?: boolean;
+  /** 折叠支站/码头停靠锚点（exits +0） */
+  berthStationId?: string;
+  /** 仅干线故障激活的应急微驳边，常态寻路不参与 */
+  emergencyOnly?: boolean;
+  /** 边开放态（cataloged 边仅入图展示，不参与寻路） */
+  openness?: OpennessLevel;
   sources: string[];
   operator?: string;
   transportKind?: TransportKind;
   distanceKm?: number;
 }
 
+/** 合同 C-03 §3.4 标准边视图数据结构。 */
+export interface TransitEdgeContract {
+  id: string;
+  lineId: string;
+  mode: LegMode;
+  fromStationId: string;
+  toStationId: string;
+  distanceKm: number;
+  travelMinutes: number;
+  fareYen: number;
+  serviceWindow: TransitServiceWindow;
+  weatherExposed: boolean;
+  berthStationId?: string;
+  emergencyOnly?: boolean;
+}
+
+/** 现网永久冻结的三条铁道边 ID（绝不改名、绝不删边，ID 字典序校验测试列为例外）。 */
+export const FROZEN_TRANSIT_EDGE_IDS: ReadonlySet<string> = new Set([
+  'te:hiyorizaka-ryokogai',
+  'te:hiyorizaka-kumominato',
+  'te:ryokogai-kumominato',
+]);
+
+/** 契约 §3.3 同区主支站接驳边（非跨区边，跨区字典序校验列为例外）。 */
+export const SUB_STATION_TRANSIT_EDGE_IDS: ReadonlySet<string> = new Set([
+  'te:l1-shinonome-north-shinonome',
+  'te:shuttle-shinonome-north-cbd',
+]);
+
 const BASE_TRANSIT_EDGES: readonly TransitEdge[] = [
-  { id: 'te:hiyorizaka-ryokogai', a: 'st:hiyorizaka', b: 'st:ryokogai', line: '北环快线', operator: 'toto-rail', transportKind: 'rail', distanceKm: 5.5, minutes: 13, fareYen: 200, hours: TRANSIT_DEFAULT_HOURS, sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'] },
-  { id: 'te:hiyorizaka-kumominato', a: 'st:hiyorizaka', b: 'st:kumominato', line: '北环快线', operator: 'toto-rail', transportKind: 'rail', distanceKm: 10.3, minutes: 19, fareYen: 260, hours: TRANSIT_DEFAULT_HOURS, sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'] },
-  { id: 'te:ryokogai-kumominato', a: 'st:ryokogai', b: 'st:kumominato', line: '晴环线', operator: 'toto-rail', transportKind: 'rail', distanceKm: 4.8, minutes: 10, fareYen: 200, hours: TRANSIT_DEFAULT_HOURS, sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'] },
+  {
+    id: 'te:hiyorizaka-ryokogai',
+    a: 'st:hiyorizaka',
+    b: 'st:ryokogai',
+    line: '北环快线',
+    lineId: 'L2_north_express',
+    mode: 'train',
+    operator: 'toto-rail',
+    transportKind: 'rail',
+    distanceKm: 5.5,
+    minutes: 13,
+    fareYen: 200,
+    hours: TRANSIT_DEFAULT_HOURS,
+    serviceWindow: { firstMin: 300, lastMin: 20 },
+    weatherExposed: false,
+    openness: 'livable',
+    sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'],
+  },
+  {
+    id: 'te:hiyorizaka-kumominato',
+    a: 'st:hiyorizaka',
+    b: 'st:kumominato',
+    line: '北环快线',
+    lineId: 'L2_north_express',
+    mode: 'train',
+    operator: 'toto-rail',
+    transportKind: 'rail',
+    distanceKm: 10.3,
+    minutes: 19,
+    fareYen: 260,
+    hours: TRANSIT_DEFAULT_HOURS,
+    serviceWindow: { firstMin: 300, lastMin: 20 },
+    weatherExposed: false,
+    openness: 'livable',
+    sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'],
+  },
+  {
+    id: 'te:ryokogai-kumominato',
+    a: 'st:ryokogai',
+    b: 'st:kumominato',
+    line: '晴环线',
+    lineId: 'L1_seikan_loop',
+    canonicalLineId: 'L2_north_express',
+    mode: 'train',
+    operator: 'toto-rail',
+    transportKind: 'rail',
+    distanceKm: 4.8,
+    minutes: 10,
+    fareYen: 200,
+    hours: TRANSIT_DEFAULT_HOURS,
+    serviceWindow: { firstMin: 300, lastMin: 20 },
+    weatherExposed: false,
+    openness: 'livable',
+    sources: ['prototype-network', 'sim-fares', 'sim-times', 'sim-hours'],
+  },
 ];
 
+/** 当前已开放交通边列表（默认 3 条冻结边）。 */
 export const TRANSIT_EDGES: readonly TransitEdge[] = [
   ...BASE_TRANSIT_EDGES,
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.transitEdges),
 ];
+
+/** 全城 37 条交通边总目录（3 条冻结边 + 34 条契约 §3.3 规划边）。 */
+export const ALL_TRANSIT_EDGES: readonly TransitEdge[] = [
+  ...BASE_TRANSIT_EDGES,
+  ...ALL_CONTENT_PACKS.flatMap((p) => p.transitEdges),
+];
+
+/** 归一化获取一条边的合同 C-03 §3.4 交通制式（train / ferry / airship）。 */
+export function transitModeOf(edge: TransitEdge): TransitMode {
+  return edge.mode ?? transportKindToTransitMode(edge.transportKind);
+}
+
+/** 判断行程段是否属于跨区公共交通段（铁道 / 水巴渡轮 / 飞艇）。 */
+export function isTransitLegMode(mode: string): mode is TransitMode {
+  return mode === 'train' || mode === 'ferry' || mode === 'airship';
+}
+
+/** 投影为合同 C-03 §3.4 TransitEdgeContract 对象。 */
+export function toTransitEdgeContract(e: TransitEdge): TransitEdgeContract {
+  const sw = e.serviceWindow ?? { firstMin: clockMinutes(e.hours.first), lastMin: clockMinutes(e.hours.last) };
+  return {
+    id: e.id,
+    lineId: e.lineId ?? e.line,
+    mode: transitModeOf(e),
+    fromStationId: e.a,
+    toStationId: e.b,
+    distanceKm: e.distanceKm ?? 0,
+    travelMinutes: e.minutes,
+    fareYen: e.fareYen,
+    serviceWindow: sw,
+    weatherExposed: Boolean(e.weatherExposed),
+    ...(e.berthStationId ? { berthStationId: e.berthStationId } : {}),
+    ...(e.emergencyOnly ? { emergencyOnly: true } : {}),
+  };
+}
 
 export interface Neighborhood {
   id: string;
@@ -539,8 +811,8 @@ export type PlaceType =
   | 'entrance'
   | 'residence';
 
-/** 四片住宅区标识（V2.2）：南巷、露台南、坂上、河畔。 */
-export type ResidentialDistrictId = 'south-alley' | 'terrace-south' | 'sakaue' | 'kawabe';
+/** AD-6 目录开放化：住宅区标识由目录派生，不再写死四片区字面量联合。 */
+export type ResidentialDistrictId = string;
 
 export type HomeTier = 'low' | 'high';
 
@@ -2220,6 +2492,12 @@ export const STATION_STAMPS: readonly StationStampSpec[] = [
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.stamps ?? []),
 ];
 
+/** 全城已登记站章（含 cataloged 规划片区 C-04 / 裁定② 站章，供地图/配置与目录自检使用；collectible 仍只认 STATION_STAMPS）。 */
+export const ALL_STATION_STAMPS: readonly StationStampSpec[] = [
+  ...BASE_STAMPS,
+  ...ALL_CONTENT_PACKS.flatMap((p) => p.stamps ?? []),
+];
+
 /** 不经过车站的步行近路（无向）。小屋和四片住宅区街口去周边日常地点直接经街口步行，不用绕回站前。 */
 export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[] = [
   { a: HOUSE_ENTRANCE, b: 'hiyorizaka:fukogawa-riverbank', minutes: 9 },
@@ -2354,9 +2632,13 @@ export function bridgeActivitiesAtPlace(placeId: string): readonly BridgeActivit
 }
 
 const PLACE_BY_ID = new Map(PLACES.map((p) => [p.id, p]));
-const STATION_BY_ID = new Map(STATIONS.map((s) => [s.id, s]));
-const AREA_BY_ID = new Map(AREAS.map((a) => [a.id, a]));
-const STAMP_BY_STATION = new Map(STATION_STAMPS.map((s) => [s.stationId, s]));
+const STATION_BY_ID = new Map(ALL_STATIONS.map((s) => [s.id, s]));
+const AREA_BY_ID = new Map(ALL_AREAS.map((a) => [a.id, a]));
+const AREA_BY_MASTERPLAN_ID = new Map(
+  ALL_AREAS.filter((a) => Boolean(a.masterplanWardId)).map((a) => [a.masterplanWardId!, a]),
+);
+const TRANSIT_EDGE_BY_ID = new Map(ALL_TRANSIT_EDGES.map((e) => [e.id, e]));
+const STAMP_BY_STATION = new Map(ALL_STATION_STAMPS.map((s) => [s.stationId, s]));
 const STAMP_BY_PLACE = new Map(STATION_STAMPS.map((s) => [s.placeId, s]));
 const RESIDENTIAL_DISTRICT_BY_ID = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.id, d]));
 const RESIDENTIAL_DISTRICT_BY_HUB = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.hubPlaceId, d]));
@@ -2364,11 +2646,55 @@ const HOME_PLACE_BY_ID = new Map(HOME_PLACES.map((p) => [p.id, p]));
 
 export const place = (id: string): Place | undefined => PLACE_BY_ID.get(id);
 export const station = (id: string): StationComplex | undefined => STATION_BY_ID.get(id);
-export const area = (id: string): Area | undefined => AREA_BY_ID.get(id as AreaId);
+export const area = (id: string): Area | undefined => AREA_BY_ID.get(id);
+export const areaByMasterplanId = (wardId: string): Area | undefined => AREA_BY_MASTERPLAN_ID.get(wardId) ?? AREA_BY_ID.get(wardId);
+export const isKnownAreaId = (id: string): boolean => AREA_BY_ID.has(id);
+export const isCatalogedArea = (id: string): boolean => AREA_BY_ID.get(id)?.openness === 'cataloged';
+export const isKnownResidentialDistrictId = (id: string): boolean => RESIDENTIAL_DISTRICT_BY_ID.has(id);
+
+/**
+ * 识别用户输入（片区 slug、ward_id、ward:/dist:/st: 编号、规划地点前缀 <area>:*、站名或片区中文名）
+ * 是否指向一个 openness === 'cataloged' 的在建规划片区。仅在未命中开放地点后调用，绝不遮蔽开放地点。
+ */
+export function findCatalogedAreaTarget(raw: string): Area | undefined {
+  const q = raw.trim();
+  if (!q) return undefined;
+  const ql = q.toLowerCase();
+  const st = STATION_BY_ID.get(ql);
+  if (st) {
+    const a = AREA_BY_ID.get(st.area);
+    if (a?.openness === 'cataloged') return a;
+  }
+  for (const s of ALL_STATIONS) {
+    const a = AREA_BY_ID.get(s.area);
+    if (a?.openness !== 'cataloged') continue;
+    if (s.placeId.toLowerCase() === ql || s.name === q) return a;
+  }
+  for (const a of ALL_AREAS) {
+    if (a.openness !== 'cataloged') continue;
+    if (
+      a.id === ql ||
+      a.masterplanWardId === ql ||
+      a.wardId === ql ||
+      a.districtId === ql ||
+      ql.startsWith(`${a.id}:`) ||
+      a.name === q
+    ) {
+      return a;
+    }
+  }
+  if ([...q].length >= 2) {
+    const prefixHits = ALL_AREAS.filter((a) => a.openness === 'cataloged' && a.name.startsWith(q));
+    if (prefixHits.length === 1) return prefixHits[0];
+  }
+  return undefined;
+}
+/** 按边 ID O(1) 精确查找交通边（合同 C-03 §3.4：杜绝平行边仅凭站对查边互相覆盖）。 */
+export const transitEdgeById = (edgeId: string): TransitEdge | undefined => TRANSIT_EDGE_BY_ID.get(edgeId);
 export const stationStamp = (stationId: string): StationStampSpec | undefined => STAMP_BY_STATION.get(stationId);
 export const stationStampAtPlace = (placeId: string): StationStampSpec | undefined => STAMP_BY_PLACE.get(placeId);
 export const residentialDistrict = (id: string): ResidentialDistrictSpec | undefined =>
-  RESIDENTIAL_DISTRICT_BY_ID.get(id as ResidentialDistrictId);
+  RESIDENTIAL_DISTRICT_BY_ID.get(id);
 export const residentialDistrictByHub = (hubPlaceId: string): ResidentialDistrictSpec | undefined =>
   RESIDENTIAL_DISTRICT_BY_HUB.get(hubPlaceId);
 export const homePlace = (id: string): Place | undefined => HOME_PLACE_BY_ID.get(id);
@@ -2379,6 +2705,107 @@ export const isWave1SkyportPier = (p: Place | undefined): boolean => Boolean(p?.
 export const isWave1PotteryQuarter = (p: Place | undefined): boolean => Boolean(p?.wave1PotteryQuarter);
 export const isWave1RyokobouGallery = (p: Place | undefined): boolean => Boolean(p?.wave1RyokobouGallery);
 export const isWave1EastFlowerJazz = (p: Place | undefined): boolean => Boolean(p?.wave1EastFlowerJazz);
+
+/** 按开关状态决定地图与公开目录是否暴露 cataloged 规划片区/站点/边。 */
+export interface CatalogScopeOpts {
+  includeCataloged?: boolean;
+}
+
+export const visibleAreas = (opts?: CatalogScopeOpts): readonly Area[] =>
+  opts?.includeCataloged ? ALL_AREAS : AREAS;
+
+export const visibleStations = (opts?: CatalogScopeOpts): readonly StationComplex[] =>
+  opts?.includeCataloged ? ALL_STATIONS : STATIONS;
+
+export const visibleTransitEdges = (opts?: CatalogScopeOpts): readonly TransitEdge[] =>
+  opts?.includeCataloged ? ALL_TRANSIT_EDGES : TRANSIT_EDGES;
+
+export const visibleStamps = (opts?: CatalogScopeOpts): readonly StationStampSpec[] =>
+  opts?.includeCataloged ? ALL_STATION_STAMPS : STATION_STAMPS;
+
+/**
+ * 判断环线（L1 晴环线 / A1 环城飞艇）当前是否处于闭环运营态（合同 C-03 §3.4 / 路线 §3.5-B）：
+ * 仅当沿环全部片区均已脱离 cataloged（即均为 transitable 或 livable）时返回 true。
+ */
+export function deriveLoopOperationalState(lineId: string, areas: readonly Area[] = ALL_AREAS): boolean {
+  const spec = TRANSIT_LINES.find((l) => l.id === lineId);
+  if (!spec || !spec.loopCandidate || !spec.loopAreas || spec.loopAreas.length === 0) return false;
+  const byId = new Map(areas.map((a) => [a.id, a]));
+  return spec.loopAreas.every((aid) => {
+    const a = byId.get(aid);
+    return a !== undefined && a.openness !== 'cataloged';
+  });
+}
+
+/**
+ * 从目录里 openness === 'livable' 且标记为外部进城口的片区派生入城车站地点列表（AD-6）。
+ * 当前三区配置下结果锁定为 ['kumominato:station', 'ryokogai:station']。
+ */
+export function deriveExternalEntryPlaces(
+  areas: readonly Area[] = AREAS,
+  stations: readonly StationComplex[] = STATIONS,
+): readonly string[] {
+  const stById = new Map(stations.map((s) => [s.id, s]));
+  return [...areas]
+    .filter((a) => a.openness === 'livable' && a.externalEntry === true && Boolean(a.hubStationId))
+    .sort((a, b) => (a.entryOrder ?? 999) - (b.entryOrder ?? 999) || a.id.localeCompare(b.id))
+    .map((a) => stById.get(a.hubStationId!)?.placeId)
+    .filter((pid): pid is string => typeof pid === 'string' && PLACE_BY_ID.has(pid));
+}
+
+/** 外部 bot 可选进城入口车站列表（由 livable 片区目录动态派生）。 */
+export const ENTRY_PLACES: readonly string[] = deriveExternalEntryPlaces();
+
+/** 候选出口裁剪输入契约（同时兼容 views.ts 出口对象与 action-registry.ts 候选对象）。 */
+export interface BoundedExitCandidate {
+  id: string;
+  area?: AreaId;
+  sameArea?: boolean;
+  type?: PlaceType | string;
+}
+
+const MAIN_STATION_PLACE_IDS: ReadonlySet<string> = new Set(
+  ALL_STATIONS.filter((s) => !s.isSubStation).map((s) => s.placeId),
+);
+
+/**
+ * 将候选出口截断至上限 cap（默认 24）：
+ *  - 当数量不超过 cap 时原样返回，保证现有三片区顺序逐字节不变；
+ *  - 超出上限时优先 100% 保留全部跨片区主站（type === 'station' 或登记在 ALL_STATIONS 的跨区主站，且非当前片区），
+ *    剩余槽位再按原排序顺序填满同片区地点，并按原相对顺序输出，根治 7/8/12 区截丢跨区车站。
+ */
+export function selectBoundedExits<T extends BoundedExitCandidate>(
+  allExits: readonly T[],
+  cap = 24,
+  currentArea?: AreaId,
+): T[] {
+  const limit = Math.max(0, Math.floor(cap));
+  if (limit === 0) return [];
+  if (allExits.length <= limit) return [...allExits];
+  const isCrossAreaHub = (item: T): boolean => {
+    const isOtherArea =
+      item.sameArea !== undefined
+        ? !item.sameArea
+        : currentArea !== undefined && item.area !== undefined
+          ? item.area !== currentArea
+          : false;
+    if (!isOtherArea) return false;
+    if (MAIN_STATION_PLACE_IDS.has(item.id)) return true;
+    const itemType = item.type ?? PLACE_BY_ID.get(item.id)?.type;
+    return itemType === 'station';
+  };
+  const crossAreaHubs: T[] = [];
+  const rest: T[] = [];
+  for (const item of allExits) {
+    if (isCrossAreaHub(item)) crossAreaHubs.push(item);
+    else rest.push(item);
+  }
+  const keep = new Set<T>([
+    ...crossAreaHubs.slice(0, limit),
+    ...rest.slice(0, Math.max(0, limit - crossAreaHubs.length)),
+  ]);
+  return allExits.filter((item) => keep.has(item));
+}
 
 /** 公开地点与能力枚举的开关过滤选项（未传对应项时默认关闭，确保关开关时现状逐字节不变）。 */
 export interface PublicPlaceFilterOpts {
@@ -2513,11 +2940,15 @@ export function findGiftGood(itemType: string): { place: Place; good: Good } | u
 // ───────────────────────── 行程规划（纯函数） ─────────────────────────
 
 export interface LegPlan {
-  mode: 'walk' | 'train';
+  mode: LegMode;
   /** 这一段从哪个地点到哪个地点（车站用它的地点 ID） */
   from: string;
   to: string;
   line?: string;
+  /** 精确交通边 ID（合同 C-03 §3.4：供末班窗与运营窗按边 ID O(1) 校验，避免平行边冲突） */
+  edgeId?: string;
+  lineId?: string;
+  transportKind?: TransportKind;
   minutes: number;
   fareYen: number;
 }
@@ -2530,9 +2961,57 @@ export interface RoutePlan {
   fareYen: number;
 }
 
-/** 两站之间最省时间的换乘（Dijkstra；第一期三站两两直达，结果就是一段）。到不了返回 null。 */
-function trainPath(fromStation: string, toStation: string): TransitEdge[] | null {
+/** 寻路动态子图裁剪选项（合同 C-03 §3.4 / AD-6）。 */
+export interface PlanRouteOptions {
+  /** 自定义边可用性谓词（例如剔除恶劣天气停航的 weatherExposed 边或已收班的晚间边） */
+  canUseEdge?: (edge: TransitEdge) => boolean;
+  /** 是否允许非铁路制式（ferry / airship）参与寻路；默认 false（关开关时仅铁路参与） */
+  allowMultimodal?: boolean;
+  /** 是否允许 cataloged 规划边参与寻路；默认 false（生产永不为 true，仅离线图论检查可用） */
+  allowCataloged?: boolean;
+  /** 是否允许 emergencyOnly 应急微驳边参与寻路；默认 false */
+  allowEmergency?: boolean;
+  /** 可选边集覆盖（默认使用 ALL_TRANSIT_EDGES，经子图规则过滤） */
+  edges?: readonly TransitEdge[];
+}
+
+/** 判断一条交通边在当前子图选项下是否允许参与寻路。 */
+export function isTransitEdgeUsable(edge: TransitEdge, opts?: PlanRouteOptions): boolean {
+  if (!opts?.allowEmergency && edge.emergencyOnly) return false;
+  if (!opts?.allowCataloged) {
+    if (edge.openness === 'cataloged') return false;
+    const sa = STATION_BY_ID.get(edge.a);
+    const sb = STATION_BY_ID.get(edge.b);
+    if (!sa || !sb) return false;
+    if (sa.openness === 'cataloged' || sb.openness === 'cataloged') return false;
+    if (AREA_BY_ID.get(sa.area)?.openness === 'cataloged' || AREA_BY_ID.get(sb.area)?.openness === 'cataloged') {
+      return false;
+    }
+  }
+  if (!opts?.allowMultimodal && transitModeOf(edge) !== 'train') return false;
+  if (opts?.canUseEdge && !opts.canUseEdge(edge)) return false;
+  return true;
+}
+
+/** 判断两站之间是否存在多条并行的开放/可用交通边（用于决定是否持久化 edge_id 区分平行边）。 */
+export function hasParallelTransitEdges(fromPlaceOrStation: string, toPlaceOrStation: string): boolean {
+  const sa = STATION_BY_ID.get(fromPlaceOrStation)?.id ?? PLACE_BY_ID.get(fromPlaceOrStation)?.station;
+  const sb = STATION_BY_ID.get(toPlaceOrStation)?.id ?? PLACE_BY_ID.get(toPlaceOrStation)?.station;
+  if (!sa || !sb || sa === sb) return false;
+  let count = 0;
+  for (const e of TRANSIT_EDGES) {
+    if ((e.a === sa && e.b === sb) || (e.a === sb && e.b === sa)) {
+      count++;
+      if (count > 1) return true;
+    }
+  }
+  return false;
+}
+
+/** 两站之间最省时间的换乘（Dijkstra；动态按 canUseEdge 子图过滤）。到不了返回 null。 */
+function trainPath(fromStation: string, toStation: string, opts?: PlanRouteOptions): TransitEdge[] | null {
   if (fromStation === toStation) return [];
+  const edgePool = opts?.edges ?? ALL_TRANSIT_EDGES;
   const dist = new Map<string, number>([[fromStation, 0]]);
   const prev = new Map<string, { edge: TransitEdge; from: string }>();
   const done = new Set<string>();
@@ -2542,11 +3021,14 @@ function trainPath(fromStation: string, toStation: string): TransitEdge[] | null
     if (cur === null) return null;
     if (cur === toStation) break;
     done.add(cur);
-    for (const e of TRANSIT_EDGES) {
+    for (const e of edgePool) {
+      if (!isTransitEdgeUsable(e, opts)) continue;
       const next = e.a === cur ? e.b : e.b === cur ? e.a : null;
       if (next === null || done.has(next)) continue;
       const d = dist.get(cur)! + e.minutes;
-      if (d < (dist.get(next) ?? Infinity)) {
+      const bestDist = dist.get(next) ?? Infinity;
+      const prevEdge = prev.get(next)?.edge;
+      if (d < bestDist || (d === bestDist && prevEdge && e.fareYen < prevEdge.fareYen)) {
         dist.set(next, d);
         prev.set(next, { edge: e, from: cur });
       }
@@ -2582,10 +3064,16 @@ function buildRoutePlan(from: string, to: string, legs: LegPlan[]): RoutePlan {
   };
 }
 
-function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<string>): RoutePlan | null {
+function planRouteInternal(
+  fromId: string,
+  toId: string,
+  visited: ReadonlySet<string>,
+  opts?: PlanRouteOptions,
+): RoutePlan | null {
   const from = PLACE_BY_ID.get(fromId);
   const to = PLACE_BY_ID.get(toId);
   if (!from || !to || fromId === toId) return null;
+  if (!opts?.allowCataloged && (isCatalogedArea(from.area) || isCatalogedArea(to.area))) return null;
   const legs: LegPlan[] = [];
   // 1) 私有住处与所属 residentialHub 之间上下楼固定步行 1–2 分钟
   if (from.homeSpec && from.homeSpec.hubPlaceId === toId) {
@@ -2603,7 +3091,7 @@ function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<st
       legs.push({ mode: 'walk', from: fromId, to: groundFromId, minutes: from.homeSpec.stairsMinutes, fareYen: 0 });
     }
     if (groundFromId !== groundToId) {
-      const groundRoute = planRouteInternal(groundFromId, groundToId, visited);
+      const groundRoute = planRouteInternal(groundFromId, groundToId, visited, opts);
       if (!groundRoute) return null;
       legs.push(...groundRoute.legs);
     }
@@ -2625,7 +3113,7 @@ function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<st
         if (nextVisited.has(anchorId)) continue;
         const edge = findWalkShortcut(fromId, anchorId);
         if (!edge) continue;
-        const rest = planRouteInternal(anchorId, toId, nextVisited);
+        const rest = planRouteInternal(anchorId, toId, nextVisited, opts);
         if (!rest) continue;
         const cand = buildRoutePlan(fromId, toId, [
           { mode: 'walk', from: fromId, to: anchorId, minutes: edge.minutes, fareYen: 0 },
@@ -2642,7 +3130,7 @@ function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<st
       if (nextVisited.has(anchorId)) continue;
       const edge = findWalkShortcut(anchorId, toId);
       if (!edge) continue;
-      const prefix = planRouteInternal(fromId, anchorId, nextVisited);
+      const prefix = planRouteInternal(fromId, anchorId, nextVisited, opts);
       if (!prefix) continue;
       const cand = buildRoutePlan(fromId, toId, [
         ...prefix.legs,
@@ -2661,15 +3149,29 @@ function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<st
     } else if (from.station === to.station) {
       legs.push({ mode: 'walk', from: fromId, to: toId, minutes: Math.max(1, from.walkMinutes + to.walkMinutes), fareYen: 0 });
     } else {
-      const sa = STATION_BY_ID.get(from.station)!;
-      const sb = STATION_BY_ID.get(to.station)!;
-      const edges = trainPath(sa.id, sb.id);
+      const sa = STATION_BY_ID.get(from.station);
+      const sb = STATION_BY_ID.get(to.station);
+      if (!sa || !sb) return null;
+      const edges = trainPath(sa.id, sb.id, opts);
       if (!edges) return null;
       if (from.walkMinutes > 0) legs.push({ mode: 'walk', from: fromId, to: sa.placeId, minutes: from.walkMinutes, fareYen: 0 });
       let at = sa.id;
       for (const e of edges) {
         const next = e.a === at ? e.b : e.a;
-        legs.push({ mode: 'train', from: STATION_BY_ID.get(at)!.placeId, to: STATION_BY_ID.get(next)!.placeId, line: e.line, minutes: e.minutes, fareYen: e.fareYen });
+        const fromSt = STATION_BY_ID.get(at);
+        const toSt = STATION_BY_ID.get(next);
+        if (!fromSt || !toSt) return null;
+        legs.push({
+          mode: transitModeOf(e),
+          from: fromSt.placeId,
+          to: toSt.placeId,
+          line: e.line,
+          edgeId: e.id,
+          ...(e.lineId ? { lineId: e.lineId } : {}),
+          ...(e.transportKind ? { transportKind: e.transportKind } : {}),
+          minutes: e.minutes,
+          fareYen: e.fareYen,
+        });
         at = next;
       }
       if (to.walkMinutes > 0) legs.push({ mode: 'walk', from: sb.placeId, to: toId, minutes: to.walkMinutes, fareYen: 0 });
@@ -2679,19 +3181,20 @@ function planRouteInternal(fromId: string, toId: string, visited: ReadonlySet<st
 }
 
 /**
- * 从一个地点到另一个地点怎么走：步行到车站 → 乘车 → 步行到目的地。同一个车站周边的两个地点直接步行；
+ * 从一个地点到另一个地点怎么走：步行到车站 → 乘车（铁道/水巴/飞艇）→ 步行到目的地。同一个车站周边的两个地点直接步行；
  * 私有住处绑定所属 residentialHub，上下楼固定 1–2 分钟，同片区往返身边地点经街口寻路（不绕车站翻倍）；
  * 声明了 attachedTo 的支路地点按实际挂接点拼接多腿，禁止普通同站兜底生成绕过挂接点的直达单腿。
+ * 支持通过 opts.canUseEdge / allowMultimodal 做动态子图裁剪；cataloged 片区与边默认永不参与寻路。
  * 这里不判断营业、容量、公开与否（那是调用方的事），只算路。到不了或地点不存在返回 null。
  */
-export function planRoute(fromId: string, toId: string): RoutePlan | null {
-  return planRouteInternal(fromId, toId, new Set());
+export function planRoute(fromId: string, toId: string, opts?: PlanRouteOptions): RoutePlan | null {
+  return planRouteInternal(fromId, toId, new Set(), opts);
 }
 
 /** 从某个地点回小屋门口要多少车费（回程预留额）和多久。已经在门口是 0。 */
-export function homeward(fromId: string): { fareYen: number; minutes: number } {
+export function homeward(fromId: string, opts?: PlanRouteOptions): { fareYen: number; minutes: number } {
   if (fromId === HOUSE_ENTRANCE) return { fareYen: 0, minutes: 0 };
-  const r = planRoute(fromId, HOUSE_ENTRANCE);
+  const r = planRoute(fromId, HOUSE_ENTRANCE, opts);
   return r ? { fareYen: r.fareYen, minutes: r.minutes } : { fareYen: 0, minutes: 0 };
 }
 
@@ -2743,14 +3246,14 @@ export function formatPlaceHours(p: Place): string {
   return base;
 }
 
-/** 铁道运营时间窗判断：first <= last 为日内区间 [first, last)，first > last 为跨午夜区间 [first, 24:00) ∪ [00:00, last)。 */
+/** 交通运营时间窗判断：first < last 为日内区间 [first, last)，first >= last 为跨午夜区间 [first, 24:00) ∪ [00:00, last)。 */
 export function transitHoursOpenAt(hours: TransitHours, minuteOfDay: number): boolean {
   const f = clockMinutes(hours.first);
   const l = clockMinutes(hours.last);
-  return f <= l ? minuteOfDay >= f && minuteOfDay < l : minuteOfDay >= f || minuteOfDay < l;
+  return f < l ? minuteOfDay >= f && minuteOfDay < l : minuteOfDay >= f || minuteOfDay < l;
 }
 
-/** 按两端的车站编号或车站地点编号查找直连铁道边。 */
+/** 按两端的车站编号或车站地点编号查找直连开放交通边（平行边场景请优先使用 O(1) 的 transitEdgeById）。 */
 export function transitEdgeBetween(fromPlaceOrStation: string, toPlaceOrStation: string): TransitEdge | undefined {
   const sa = STATION_BY_ID.get(fromPlaceOrStation)?.id ?? PLACE_BY_ID.get(fromPlaceOrStation)?.station;
   const sb = STATION_BY_ID.get(toPlaceOrStation)?.id ?? PLACE_BY_ID.get(toPlaceOrStation)?.station;
@@ -2758,13 +3261,14 @@ export function transitEdgeBetween(fromPlaceOrStation: string, toPlaceOrStation:
   return TRANSIT_EDGES.find((e) => (e.a === sa && e.b === sb) || (e.a === sb && e.b === sa));
 }
 
-/** 判断一段铁道在某个本地分钟是否处于运营时间窗内。 */
+/** 判断一段交通在某个本地分钟是否处于运营时间窗内（优先按 edgeId O(1) 精确查找，缺省按起止站回退）。 */
 export function transitEdgeOpenAt(
   fromPlaceOrStation: string,
   toPlaceOrStation: string,
   minuteOfDay: number,
+  edgeId?: string,
 ): { open: boolean; edge?: TransitEdge; hours: TransitHours } {
-  const edge = transitEdgeBetween(fromPlaceOrStation, toPlaceOrStation);
+  const edge = (edgeId ? transitEdgeById(edgeId) : undefined) ?? transitEdgeBetween(fromPlaceOrStation, toPlaceOrStation);
   const hours = edge?.hours ?? TRANSIT_DEFAULT_HOURS;
   return { open: transitHoursOpenAt(hours, minuteOfDay), ...(edge ? { edge } : {}), hours };
 }
@@ -2779,7 +3283,7 @@ function validClock(hhmm: string): boolean {
 /** 目录自检：启动时跑一次，写错了直接拒绝启动（比运行中走到坏数据再报错好查）。返回问题列表。 */
 export function validateCatalog(): string[] {
   const problems: string[] = [];
-  for (const pack of MOUNTED_CONTENT_PACKS) {
+  for (const pack of ALL_CONTENT_PACKS) {
     problems.push(...validateContentPack(pack));
   }
   const dup = (ids: string[], what: string) => {
@@ -2789,48 +3293,93 @@ export function validateCatalog(): string[] {
       seen.add(id);
     }
   };
-  dup(AREAS.map((a) => a.id), '片区');
-  dup(AREAS.map((a) => a.districtId ?? a.id), '四层街区');
-  dup(MOUNTED_CONTENT_PACKS.map((p) => p.packId), '内容包');
-  dup(STATIONS.map((s) => s.id), '车站');
+  dup(ALL_AREAS.map((a) => a.id), '片区');
+  dup(ALL_AREAS.map((a) => a.districtId ?? a.id), '四层街区');
+  dup(ALL_CONTENT_PACKS.map((p) => p.packId), '内容包');
+  dup(ALL_STATIONS.map((s) => s.id), '车站');
   dup(PLACES.map((p) => p.id), '地点');
-  dup(TRANSIT_EDGES.map((e) => e.id), '线路段');
+  dup(ALL_TRANSIT_EDGES.map((e) => e.id), '线路段');
   dup(ITEM_TYPES.map((i) => i.type), '物品类型');
-  dup(STATION_STAMPS.map((s) => s.stampId), '车站印章');
-  dup(STATION_STAMPS.map((s) => s.stationId), '车站印章所属车站');
-  dup(STATION_STAMPS.map((s) => s.placeId), '车站印章所属地点');
-  const sourceIds = new Set(SOURCES.map((s) => s.id));
-  const wardIds = new Set(WARDS.map((w) => w.id));
-  for (const w of WARDS) {
+  dup(ALL_STATION_STAMPS.map((s) => s.stampId), '车站印章');
+  dup(ALL_STATION_STAMPS.map((s) => s.stationId), '车站印章所属车站');
+  dup(ALL_STATION_STAMPS.map((s) => s.placeId), '车站印章所属地点');
+  const sourceIds = new Set(ALL_SOURCES.map((s) => s.id));
+  const wardIds = new Set(ALL_WARDS.map((w) => w.id));
+  for (const w of ALL_WARDS) {
+    if (!WARD_ID_RE.test(w.id)) problems.push(`架空区 ID 不符合单冒号规范：${w.id}`);
     if (!sourceIds.has(w.source)) problems.push(`架空区 ${w.id} 的来源 ${w.source} 不存在`);
   }
-  for (const a of AREAS) {
+  for (const p of ALL_CONTENT_PACKS) {
+    if (!PACK_ID_RE.test(p.packId)) problems.push(`内容包 ID 不符合单冒号规范：${p.packId}`);
+  }
+  for (const a of ALL_AREAS) {
+    if (!isValidAreaId(a.id)) problems.push(`片区 ${a.id} 不符合 ^[a-z0-9-]+$`);
+    if (a.districtId && !DIST_ID_RE.test(a.districtId)) problems.push(`片区 ${a.id} 的四层街区 ID 不合法：${a.districtId}`);
     if (a.wardId && !wardIds.has(a.wardId)) problems.push(`片区 ${a.id} 的架空区 ${a.wardId} 不存在`);
     if (a.hubStationId && !STATION_BY_ID.has(a.hubStationId)) problems.push(`片区 ${a.id} 的主车站 ${a.hubStationId} 不存在`);
   }
-  for (const s of STATIONS) {
+  for (const s of ALL_STATIONS) {
+    if (!STATION_ID_RE.test(s.id)) problems.push(`车站 ID 不符合单冒号规范：${s.id}`);
+    for (const stop of s.stops) {
+      if (!FROZEN_DOUBLE_COLON_STOP_IDS.has(stop.id) && !STATION_ID_RE.test(stop.id)) {
+        problems.push(`车站 ${s.id} 的站台 ID 违反单冒号规范：${stop.id}`);
+      }
+    }
     if (!AREA_BY_ID.has(s.area)) problems.push(`车站 ${s.id} 的片区不存在`);
-    const p = PLACE_BY_ID.get(s.placeId);
-    if (!p || p.type !== 'station' || p.station !== s.id || p.walkMinutes !== 0) problems.push(`车站 ${s.id} 的地点 ${s.placeId} 不对`);
+    if (s.isSubStation && (!s.parentStationId || !STATION_BY_ID.has(s.parentStationId))) {
+      problems.push(`支站 ${s.id} 缺少合法的 parentStationId：${String(s.parentStationId)}`);
+    }
     const a = AREA_BY_ID.get(s.area);
-    if (a?.openness !== 'cataloged' && !STAMP_BY_STATION.has(s.id)) {
-      problems.push(`开放车站 ${s.id} 缺少唯一站章配置`);
+    const isCatalogedStation = s.openness === 'cataloged' || a?.openness === 'cataloged';
+    const p = PLACE_BY_ID.get(s.placeId);
+    if (!isCatalogedStation && !s.isSubStation) {
+      if (!p || p.type !== 'station' || p.station !== s.id || p.walkMinutes !== 0) {
+        problems.push(`车站 ${s.id} 的地点 ${s.placeId} 不对`);
+      }
+      if (!STAMP_BY_STATION.has(s.id)) {
+        problems.push(`开放车站 ${s.id} 缺少唯一站章配置`);
+      }
+    } else if (a?.openness === 'cataloged' && p) {
+      problems.push(`规划中片区 ${s.area} 的车站 ${s.id} 不得注册可停留地点 ${s.placeId}`);
     }
   }
-  for (const st of STATION_STAMPS) {
+  for (const st of ALL_STATION_STAMPS) {
     const s = STATION_BY_ID.get(st.stationId);
     if (!s || s.placeId !== st.placeId) problems.push(`站章 ${st.stampId} 绑定的车站/地点不匹配`);
   }
-  for (const e of TRANSIT_EDGES) {
-    if (!STATION_BY_ID.has(e.a) || !STATION_BY_ID.has(e.b)) problems.push(`线路段 ${e.id} 的车站不存在`);
-    if (!Number.isInteger(e.fareYen) || e.fareYen < 0 || !Number.isInteger(e.minutes) || e.minutes <= 0) problems.push(`线路段 ${e.id} 的耗时或票价不对`);
+  for (const e of ALL_TRANSIT_EDGES) {
+    if (!EDGE_ID_RE.test(e.id)) problems.push(`线路段 ID 不符合单冒号规范：${e.id}`);
+    const sa = STATION_BY_ID.get(e.a);
+    const sb = STATION_BY_ID.get(e.b);
+    if (!sa || !sb) problems.push(`线路段 ${e.id} 的车站不存在`);
+    if (e.berthStationId && !STATION_BY_ID.has(e.berthStationId)) {
+      problems.push(`线路段 ${e.id} 的停靠支站 ${e.berthStationId} 不存在`);
+    }
+    if (!Number.isInteger(e.fareYen) || e.fareYen < 0 || !Number.isInteger(e.minutes) || e.minutes <= 0) {
+      problems.push(`线路段 ${e.id} 的耗时或票价不对`);
+    }
     if (!e.hours || !validClock(e.hours.first) || !validClock(e.hours.last) || e.hours.first === e.hours.last) {
       problems.push(`线路段 ${e.id} 的首末班时间格式不对`);
+    } else if (e.serviceWindow) {
+      if (
+        e.serviceWindow.firstMin !== clockMinutes(e.hours.first) ||
+        e.serviceWindow.lastMin !== clockMinutes(e.hours.last)
+      ) {
+        problems.push(`线路段 ${e.id} 的 serviceWindow 与 hours 不一致`);
+      }
+    }
+    if (sa && sb && !FROZEN_TRANSIT_EDGE_IDS.has(e.id) && !SUB_STATION_TRANSIT_EDGE_IDS.has(e.id)) {
+      const [slugA, slugB] = sa.area < sb.area ? [sa.area, sb.area] : [sb.area, sa.area];
+      if (!e.id.endsWith(`-${slugA}-${slugB}`)) {
+        problems.push(`新增跨区边 ${e.id} 未遵循字典升序命名律 te:<line>-${slugA}-${slugB}`);
+      }
     }
     for (const s of e.sources) if (!sourceIds.has(s)) problems.push(`线路段 ${e.id} 的来源 ${s} 不存在`);
   }
   for (const p of PLACES) {
-    if (!AREA_BY_ID.has(p.area)) problems.push(`地点 ${p.id} 的片区不存在`);
+    const pa = AREA_BY_ID.get(p.area);
+    if (!pa) problems.push(`地点 ${p.id} 的片区不存在`);
+    if (pa?.openness === 'cataloged') problems.push(`地点 ${p.id} 不得归属规划中（cataloged）片区 ${p.area}`);
     if (!NEIGHBORHOODS.some((n) => n.id === p.neighborhood && n.area === p.area)) problems.push(`地点 ${p.id} 的街区不存在`);
     if (!STATION_BY_ID.has(p.station)) problems.push(`地点 ${p.id} 的车站不存在`);
     if (!sourceIds.has(p.source)) problems.push(`地点 ${p.id} 的来源不存在`);
@@ -3179,6 +3728,15 @@ export function validateCatalog(): string[] {
       if (!rHub || rHub.minutes !== u.stairsMinutes || rHub.fareYen !== 0) {
         problems.push(`住处 ${u.id} 到所属街口 ${d.hubPlaceId} 的步行路线不对`);
       }
+    }
+  }
+  if (ENTRY_PLACES.length === 0) {
+    problems.push('目录必须至少派生一个 livable 入城口（ENTRY_PLACES 为空）');
+  }
+  for (const ep of ENTRY_PLACES) {
+    const p = PLACE_BY_ID.get(ep);
+    if (!p || p.type !== 'station' || AREA_BY_ID.get(p.area)?.openness !== 'livable') {
+      problems.push(`外部入城口 ${ep} 必须是 livable 片区的车站`);
     }
   }
   return problems;
