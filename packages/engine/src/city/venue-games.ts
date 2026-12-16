@@ -10,17 +10,57 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { isMementoType, place, placeHasCapability, placesWithCapability } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
-import { AUCTION_ESCROW, SHOPS, ledger, purseOf, wallet } from './ledger.js';
+import { activeResidenceOf } from './housing.js';
+import { homeBoxItems } from './housing-door.js';
+import { addInboxItem } from './inbox.js';
+import { AUCTION_ESCROW, SHOPS, accountBalance, ledger, lockerItems, purseOf, wallet } from './ledger.js';
 import { noteMicroEvent } from './micro-events.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { spendable } from './trips.js';
-import { openVisitOf, type VisitRow } from './visits.js';
+import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
 import { visitFundingOf } from './wallet-migration.js';
 
 export const BOARDGAME_CHAYA_ID = 'ryokogai:boardgame-chaya';
 export const AUCTION_HOUSE_RESIDENT = 'res:auction_house';
-export const AUCTION_SLOT_MINUTES = 15;
+/** 旧物密封竞拍切日钟点（世界时区 04:00 切日，与打工日重置和每日对账一致）。 */
+export const AUCTION_DAY_RESET_HOUR = 4;
+
+export interface DailyAuctionSlotSpec {
+  readonly key: 'noon' | 'evening';
+  readonly label: string;
+  readonly openHour: number;
+  readonly openMinute: number;
+  readonly closeHour: number;
+  readonly closeMinute: number;
+}
+
+/** 每日固定两场旧物密封竞拍时刻（按 04:00 切日）：午间场 04:00–12:30 截标，晚间场 12:30–20:30 截标。 */
+export const DAILY_AUCTION_SLOTS: readonly DailyAuctionSlotSpec[] = [
+  { key: 'noon', label: '午间场', openHour: 4, openMinute: 0, closeHour: 12, closeMinute: 30 },
+  { key: 'evening', label: '晚间场', openHour: 12, openMinute: 30, closeHour: 20, closeMinute: 30 },
+] as const;
+
+/** 给日历与排期共用的单场每日竞拍确定性描述（纯数据，不写库）。 */
+export interface DailyAuctionSpec {
+  readonly day: string;
+  readonly slot: 'noon' | 'evening';
+  readonly label: string;
+  readonly place_id: string;
+  readonly auction_id: string;
+  readonly item_id: string;
+  readonly item_type: string;
+  readonly item_name: string;
+  readonly edition: string;
+  readonly provenance: string;
+  readonly reserve_yen: number;
+  readonly price_mode: 'first' | 'second';
+  readonly opens_at_ms: number;
+  readonly closes_at_ms: number;
+}
+
+/** 柜满溢出待领单的初始保质期（365 天；到期仍满会自动续期，绝不转入 lost_found）。 */
+const AUCTION_PICKUP_HOLD_MS = 365 * 24 * 3600_000;
 export const VENUE_GAME_TYPES = new Set(['liars_dice', 'color_chain']);
 export const VENUE_ACTIONS = [
   'open_table',
@@ -550,10 +590,10 @@ export function ensureAuctionHouse(c: CityService): void {
     "INSERT OR IGNORE INTO principals(principal_id, provider, subject, kind, display_name, created_at) VALUES ('prin:auction_house','system','auction_house','agent','旧物竞拍行',?)",
     now,
   );
+  // 仅作为未成交拍品在 items 表的外键占位主体，不参与城市在场/活跃居民统计，故 in_city=0 且 last_seen_at=0。
   c.db.run(
-    "INSERT OR IGNORE INTO residents(resident_id, principal_id, name, bio, origin, in_city, created_at, last_seen_at) VALUES (?,'prin:auction_house','旧物竞拍行','','external',0,?,?)",
+    "INSERT OR IGNORE INTO residents(resident_id, principal_id, name, bio, origin, in_city, created_at, last_seen_at) VALUES (?,'prin:auction_house','旧物竞拍行','','external',0,?,0)",
     AUCTION_HOUSE_RESIDENT,
-    now,
     now,
   );
 }
@@ -594,6 +634,7 @@ export function createVenueAuction(c: CityService, input: CreateAuctionInput, at
       now,
       now,
     );
+    const opensAt = input.opensAt ?? now;
     c.db.run(
       "INSERT INTO venue_auctions(auction_id, place_id, item_id, item_name, item_type, reserve_yen, price_mode, status, opens_at, closes_at, created_at) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
       auctionId,
@@ -603,26 +644,29 @@ export function createVenueAuction(c: CityService, input: CreateAuctionInput, at
       input.itemType,
       input.reserveYen,
       input.priceMode ?? 'first',
-      input.opensAt ?? now,
+      opensAt,
       input.closesAt,
       now,
     );
     c.reschedule('venue_auction_settle', `venue:auction:${auctionId}:settle`, input.closesAt, { auctionId });
-    const present = c.presentAt(placeId).map((x) => x.resident_id);
-    if (present.length > 0) {
-      c.emitTo(
-        present,
-        'auction_opened',
-        {
-          auction_id: auctionId,
-          place_id: placeId,
-          item_id: itemId,
-          item_name: input.itemName,
-          reserve_yen: input.reserveYen,
-          closes_at_ms: input.closesAt,
-        },
-        now,
-      );
+    // 仅在场次已进入可出价窗口时广播开场事件；04:00 预生成的晚间场待 12:30 切换时再通知在店旁观者
+    if (opensAt <= now && input.closesAt > now) {
+      const present = c.presentAt(placeId).map((x) => x.resident_id);
+      if (present.length > 0) {
+        c.emitTo(
+          present,
+          'auction_opened',
+          {
+            auction_id: auctionId,
+            place_id: placeId,
+            item_id: itemId,
+            item_name: input.itemName,
+            reserve_yen: input.reserveYen,
+            closes_at_ms: input.closesAt,
+          },
+          now,
+        );
+      }
     }
     return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)!;
   });
@@ -633,42 +677,56 @@ export function defaultVenuePlaceId(kind: 'game_tables' | 'auction_house'): stri
   return placesWithCapability(kind)[0]?.place.id ?? BOARDGAME_CHAYA_ID;
 }
 
-/** 纯只读预览当前时段应存在的每日固定竞拍场次（供能力注册表 preflight 使用，绝不写库）。 */
-export function previewDailyAuctionAt(c: CityService, placeId: string, at: number): AuctionRow | undefined {
-  const openCount = c.db.scalar(
-    "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?",
-    placeId,
-    at,
-  );
-  if (openCount > 0) return undefined;
-  const lp = localParts(c.params.timezone, at);
-  const day = lp.date;
-  const slotIdx = Math.floor((lp.hour * 60 + lp.minute) / AUCTION_SLOT_MINUTES);
-  const startMin = slotIdx * AUCTION_SLOT_MINUTES;
-  const endMin = (slotIdx + 1) * AUCTION_SLOT_MINUTES;
-  const opensAt = localToUtc(c.params.timezone, day, Math.floor(startMin / 60), startMin % 60);
-  const closesAt =
-    endMin < 1440
-      ? localToUtc(c.params.timezone, day, Math.floor(endMin / 60), endMin % 60)
-      : localToUtc(c.params.timezone, nextDate(day), 0, 0);
-  if (closesAt <= at) return undefined;
-  const dayHash = [...day].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  const tpl = DAILY_AUCTION_POOL[(dayHash + slotIdx) % DAILY_AUCTION_POOL.length]!;
-  const slotTag = String(slotIdx).padStart(2, '0');
-  const auctionId = `auc:${day}:s${slotTag}:${tpl.key}`;
-  const existing = c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', auctionId);
-  if (existing) return undefined;
+/** 计算竞拍业务日（世界时区 04:00 切日：00:00–03:59 归前一天，04:00 起归当天）。 */
+export function auctionBusinessDate(timezone: string, at: number): string {
+  const lp = localParts(timezone, at);
+  return lp.hour < AUCTION_DAY_RESET_HOUR ? nextDate(lp.date, -1) : lp.date;
+}
+
+/**
+ * 纯函数：按业务日确定性生成当天两场（午间、晚间）旧物密封竞拍规格（供排期与城市日历共用，绝不写库）。
+ * 同日两场保证从 DAILY_AUCTION_POOL 选出不同拍品，auction_id / item_id 严格可推算。
+ */
+export function dailyAuctionsFor(
+  day: string,
+  opts?: { timezone?: string; placeId?: string },
+): DailyAuctionSpec[] {
+  const timezone = opts?.timezone ?? 'Asia/Tokyo';
+  const placeId = opts?.placeId ?? defaultVenuePlaceId('auction_house');
+  const dayHash = [...day].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 0);
+  return DAILY_AUCTION_SLOTS.map((slot, slotIdx) => {
+    const tpl = DAILY_AUCTION_POOL[(dayHash + slotIdx) % DAILY_AUCTION_POOL.length]!;
+    return {
+      day,
+      slot: slot.key,
+      label: slot.label,
+      place_id: placeId,
+      auction_id: `auc:${day}:${slot.key}:${tpl.key}`,
+      item_id: `curio:${day}:${slot.key}:${tpl.key}`,
+      item_type: tpl.itemType,
+      item_name: tpl.itemName,
+      edition: tpl.edition,
+      provenance: tpl.provenance,
+      reserve_yen: tpl.reserveYen,
+      price_mode: tpl.priceMode,
+      opens_at_ms: localToUtc(timezone, day, slot.openHour, slot.openMinute),
+      closes_at_ms: localToUtc(timezone, day, slot.closeHour, slot.closeMinute),
+    };
+  });
+}
+
+function specToPreviewRow(spec: DailyAuctionSpec, at: number): AuctionRow {
   return {
-    auction_id: auctionId,
-    place_id: placeId,
-    item_id: `curio:${day}:s${slotTag}:${tpl.key}`,
-    item_name: tpl.itemName,
-    item_type: tpl.itemType,
-    reserve_yen: tpl.reserveYen,
-    price_mode: tpl.priceMode,
+    auction_id: spec.auction_id,
+    place_id: spec.place_id,
+    item_id: spec.item_id,
+    item_name: spec.item_name,
+    item_type: spec.item_type,
+    reserve_yen: spec.reserve_yen,
+    price_mode: spec.price_mode,
     status: 'open',
-    opens_at: opensAt,
-    closes_at: closesAt,
+    opens_at: spec.opens_at_ms,
+    closes_at: spec.closes_at_ms,
     settled_at: null,
     winner_id: null,
     winning_price: null,
@@ -677,49 +735,193 @@ export function previewDailyAuctionAt(c: CityService, placeId: string, at: numbe
   };
 }
 
-export function ensureDailyAuctionsAt(c: CityService, placeId: string, at: number): void {
+/** 纯只读预览当天尚未截标且尚未入库的每日固定竞拍场次列表（供能力注册表 preflight 使用，绝不写库）。 */
+export function previewDailyAuctionsAt(c: CityService, placeId: string, at: number): AuctionRow[] {
+  const day = auctionBusinessDate(c.params.timezone, at);
+  const specs = dailyAuctionsFor(day, { timezone: c.params.timezone, placeId });
+  const out: AuctionRow[] = [];
+  for (const spec of specs) {
+    if (spec.closes_at_ms <= at) continue;
+    if (c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', spec.auction_id)) continue;
+    out.push(specToPreviewRow(spec, at));
+  }
+  return out;
+}
+
+/** 纯只读预览当前时刻正在开放可出价、但尚未入库的每日固定竞拍场次（供能力注册表 preflight 使用，绝不写库）。 */
+export function previewDailyAuctionAt(c: CityService, placeId: string, at: number): AuctionRow | undefined {
+  const openCount = c.db.scalar(
+    "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND opens_at <= ? AND closes_at > ?",
+    placeId,
+    at,
+    at,
+  );
+  if (openCount > 0) return undefined;
+  return previewDailyAuctionsAt(c, placeId, at).find((row) => row.opens_at <= at && row.closes_at > at);
+}
+
+/** 确保当天尚未截标的每日两场固定竞拍均已落盘（幂等，不要求茶屋有人在场）。返回本次新创建的 auction_id 集合。 */
+export function ensureDailyAuctionsAt(c: CityService, placeId: string, at: number): Set<string> {
+  const created = new Set<string>();
+  const day = auctionBusinessDate(c.params.timezone, at);
+  const specs = dailyAuctionsFor(day, { timezone: c.params.timezone, placeId });
+  const pending = specs.filter((spec) => spec.closes_at_ms > at);
+  if (pending.length === 0) return created;
+
   c.commit(() => {
+    const missing = pending.filter(
+      (spec) => !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', spec.auction_id),
+    );
+    if (missing.length === 0) return;
     ensureAuctionHouse(c);
-    const openCount = c.db.scalar("SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?", placeId, at);
-    if (openCount > 0) return;
-    const lp = localParts(c.params.timezone, at);
-    const day = lp.date;
-    const slotIdx = Math.floor((lp.hour * 60 + lp.minute) / AUCTION_SLOT_MINUTES);
-    const startMin = slotIdx * AUCTION_SLOT_MINUTES;
-    const endMin = (slotIdx + 1) * AUCTION_SLOT_MINUTES;
-    const opensAt = localToUtc(c.params.timezone, day, Math.floor(startMin / 60), startMin % 60);
-    const closesAt =
-      endMin < 1440
-        ? localToUtc(c.params.timezone, day, Math.floor(endMin / 60), endMin % 60)
-        : localToUtc(c.params.timezone, nextDate(day), 0, 0);
-    if (closesAt <= at) return;
-    const dayHash = [...day].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-    const tpl = DAILY_AUCTION_POOL[(dayHash + slotIdx) % DAILY_AUCTION_POOL.length]!;
-    const slotTag = String(slotIdx).padStart(2, '0');
-    const auctionId = `auc:${day}:s${slotTag}:${tpl.key}`;
-    const existing = c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', auctionId);
-    if (existing) return;
-    createVenueAuction(
-      c,
+    for (const spec of missing) {
+      createVenueAuction(
+        c,
+        {
+          auctionId: spec.auction_id,
+          placeId,
+          itemId: spec.item_id,
+          itemType: spec.item_type,
+          itemName: spec.item_name,
+          reserveYen: spec.reserve_yen,
+          priceMode: spec.price_mode,
+          opensAt: spec.opens_at_ms,
+          closesAt: spec.closes_at_ms,
+          meta: { edition: spec.edition, provenance: spec.provenance, day: spec.day, slot: spec.slot },
+        },
+        at,
+      );
+      created.add(spec.auction_id);
+    }
+  });
+  return created;
+}
+
+export function ensureDailyAuctions(c: CityService, at: number): Set<string> {
+  return ensureDailyAuctionsAt(c, defaultVenuePlaceId('auction_house'), at);
+}
+
+/** 安排下一个世界时区 04:00 的每日竞拍生成作业（无人到场时也会在切日自动生成当天两场）。 */
+function scheduleNextDailyAuctionRollover(c: CityService, now: number): void {
+  const tz = c.params.timezone;
+  const bizDay = auctionBusinessDate(tz, now);
+  const nextBizDay = nextDate(bizDay, 1);
+  const due = localToUtc(tz, nextBizDay, AUCTION_DAY_RESET_HOUR, 0);
+  c.schedule('venue_auction_daily', `venue:auction:daily:${nextBizDay}`, due, { day: nextBizDay });
+}
+
+function auctionPickupStationPlaceId(placeId: string): string {
+  const p = place(placeId);
+  if (p) {
+    const areaStation = place(`${p.area}:station`);
+    if (areaStation && placeHasCapability(areaStation, 'locker')) return areaStation.id;
+  }
+  return placesWithCapability('locker').find(({ capability }) => capability.scope === 'station')?.place.id ?? 'ryokogai:station';
+}
+
+type AuctionDeliveryResult =
+  | { destination: 'home_box' }
+  | { destination: 'locker' }
+  | { destination: 'pickup_hold'; depositId: string; pickupPlaceId: string };
+
+/**
+ * 截标发货：有活跃城内住处且家里储物箱有空位 → 家里储物箱（state='space'）；
+ * 否则个人储物柜有空位 → 个人储物柜（state='locker'）；
+ * 个人储物柜也满 → 留存待领（locker_deposits 自领单，到期自动续期，绝不进 lost_found）。
+ */
+function deliverAuctionWonItem(
+  c: CityService,
+  auction: AuctionRow,
+  winnerResident: CityResident,
+  winnerVisitId: string | null,
+  at: number,
+): AuctionDeliveryResult {
+  if (c.housingEffective && winnerResident.origin !== 'house' && activeResidenceOf(c, winnerResident.resident_id)) {
+    const box = homeBoxItems(c, winnerResident.resident_id);
+    const boxQty = box.reduce((n, i) => n + i.quantity, 0);
+    if (box.length + 1 <= c.params.maxHomeBoxEntries && boxQty + 1 <= c.params.maxHomeBoxQty) {
+      c.db.run(
+        "UPDATE items SET owner_id = ?, state = 'space', visit_id = NULL, updated_at = ? WHERE item_id = ?",
+        winnerResident.resident_id,
+        at,
+        auction.item_id,
+      );
+      return { destination: 'home_box' };
+    }
+  }
+
+  const locker = lockerItems(c, winnerResident.resident_id);
+  const lockerQty = locker.reduce((n, i) => n + i.quantity, 0);
+  if (locker.length + 1 <= c.params.maxLockerEntries && lockerQty + 1 <= c.params.maxLockerQty) {
+    c.db.run(
+      "UPDATE items SET owner_id = ?, state = 'locker', visit_id = ?, updated_at = ? WHERE item_id = ?",
+      winnerResident.resident_id,
+      winnerVisitId,
+      at,
+      auction.item_id,
+    );
+    return { destination: 'locker' };
+  }
+
+  // 柜满留存待领：挂到对应片区车站的本人免凭条 locker_deposits（前缀 dep_auc_ 永不转入 lost_found）
+  const pickupPlaceId = auctionPickupStationPlaceId(auction.place_id);
+  const depositId = c.id('dep_auc');
+  const expiresAt = at + AUCTION_PICKUP_HOLD_MS;
+  c.db.run(
+    "UPDATE items SET owner_id = ?, state = 'locker', visit_id = ?, updated_at = ? WHERE item_id = ?",
+    winnerResident.resident_id,
+    winnerVisitId,
+    at,
+    auction.item_id,
+  );
+  c.db.run(
+    "INSERT INTO locker_deposits(deposit_id, item_id, sender_id, recipient_id, voucher_hash, place_id, type, quantity, status, created_at, expires_at, resolved_at, claimed_by) VALUES (?,?,?,?,NULL,?,?,1,'active',?,?,NULL,NULL)",
+    depositId,
+    auction.item_id,
+    winnerResident.resident_id,
+    winnerResident.resident_id,
+    pickupPlaceId,
+    auction.item_type,
+    at,
+    expiresAt,
+  );
+  c.schedule('locker_expire', `locker:${depositId}`, expiresAt, { depositId });
+  return { destination: 'pickup_hold', depositId, pickupPlaceId };
+}
+
+/** 截标后若同一场馆恰好有预生成的下一场在此时进入可出价窗（如午间 12:30 切晚间场），通知在店旁观者刷新。 */
+function notifyTransitionedOpenAuctions(
+  c: CityService,
+  placeId: string,
+  closedAt: number,
+  at: number,
+  alreadyEmittedIds: ReadonlySet<string>,
+): void {
+  const present = c.presentAt(placeId).map((x) => x.resident_id);
+  if (present.length === 0) return;
+  const newlyActive = c.db.all<AuctionRow & Row>(
+    "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND opens_at = ? AND opens_at <= ? AND closes_at > ? ORDER BY closes_at ASC",
+    placeId,
+    closedAt,
+    at,
+    at,
+  );
+  for (const row of newlyActive) {
+    if (alreadyEmittedIds.has(row.auction_id)) continue;
+    c.emitTo(
+      present,
+      'auction_opened',
       {
-        auctionId,
-        placeId,
-        itemId: `curio:${day}:s${slotTag}:${tpl.key}`,
-        itemType: tpl.itemType,
-        itemName: tpl.itemName,
-        reserveYen: tpl.reserveYen,
-        priceMode: tpl.priceMode,
-        opensAt,
-        closesAt,
-        meta: { edition: tpl.edition, provenance: tpl.provenance },
+        auction_id: row.auction_id,
+        place_id: row.place_id,
+        item_id: row.item_id,
+        item_name: row.item_name,
+        reserve_yen: row.reserve_yen,
+        closes_at_ms: row.closes_at,
       },
       at,
     );
-  });
-}
-
-export function ensureDailyAuctions(c: CityService, at: number): void {
-  ensureDailyAuctionsAt(c, defaultVenuePlaceId('auction_house'), at);
+  }
 }
 
 export function withdrawAuctionBids(c: CityService, residentId: string, reason: string, at: number): void {
@@ -787,8 +989,9 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
           at,
         );
       }
-      if (placeHasCapability(place(auction.place_id), 'auction_house') && c.headcount(auction.place_id) > 0) {
-        ensureDailyAuctionsAt(c, auction.place_id, at);
+      if (placeHasCapability(place(auction.place_id), 'auction_house')) {
+        const createdIds = ensureDailyAuctionsAt(c, auction.place_id, at);
+        notifyTransitionedOpenAuctions(c, auction.place_id, auction.closes_at, at, createdIds);
       }
       return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)!;
     }
@@ -825,14 +1028,9 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
     c.db.run("UPDATE venue_auction_bids SET status = 'won', held_yen = 0, updated_at = ? WHERE auction_id = ? AND resident_id = ?", at, auctionId, winner.resident_id);
 
     const winnerResident = c.mustResident(winner.resident_id);
-    const winnerVisitId = winnerResident.origin === 'house' ? (openVisitOf(c, winner.resident_id)?.visit_id ?? winner.visit_id) : null;
-    c.db.run(
-      "UPDATE items SET owner_id = ?, state = 'held', visit_id = ?, updated_at = ? WHERE item_id = ?",
-      winner.resident_id,
-      winnerVisitId,
-      at,
-      auction.item_id,
-    );
+    const activeHouseVisit = winnerResident.origin === 'house' ? openVisitOf(c, winner.resident_id) : undefined;
+    const winnerVisitId = activeHouseVisit ? activeHouseVisit.visit_id : null;
+    const delivery = deliverAuctionWonItem(c, auction, winnerResident, winnerVisitId, at);
     c.db.run(
       "INSERT INTO item_events(visit_id, resident_id, item_id, type, origin_ref, quantity, fate, counterparty, at) VALUES (?,?,?,?,?,1,'acquired',?,?)",
       winnerVisitId,
@@ -866,6 +1064,29 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
       tieBroken,
       auctionId,
     );
+    if (winnerResident.origin !== 'house') {
+      const venueName = place(auction.place_id)?.name ?? auction.place_id;
+      let destText: string;
+      if (delivery.destination === 'home_box') {
+        destText = '已放入家里储物箱';
+      } else if (delivery.destination === 'locker') {
+        destText = '已放入个人储物柜';
+      } else {
+        const pickupName = place(delivery.pickupPlaceId)?.name ?? delivery.pickupPlaceId;
+        destText = `因个人储物柜已满，已暂存于${pickupName}待领（编号 ${delivery.depositId}，不进失物招领）`;
+      }
+      addInboxItem(c, {
+        residentId: winnerResident.resident_id,
+        kind: 'auction_won',
+        placeId: auction.place_id,
+        summary: `在${venueName}以 ¥${price} 拍得「${auction.item_name}」，${destText}。`,
+        refKind: 'auction',
+        refId: auctionId,
+        bodyText: `你在${venueName}的旧物密封竞拍中以 ¥${price} 拍得「${auction.item_name}」（${auction.item_id}），${destText}。`,
+        untrusted: false,
+        createdAt: at,
+      });
+    }
     noteMicroEvent(c, winner.resident_id, `auction:${auctionId}`, 'auction');
     const bidderIds = activeBids.map((b) => b.resident_id);
     const bidderSet = new Set(bidderIds);
@@ -880,6 +1101,10 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         winner: card(winnerResident),
         winning_price: price,
         tie_broken: tieBroken === 1,
+        delivered_to: delivery.destination,
+        ...(delivery.destination === 'pickup_hold'
+          ? { deposit_id: delivery.depositId, pickup_place_id: delivery.pickupPlaceId }
+          : {}),
       },
       at,
     );
@@ -901,11 +1126,36 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         at,
       );
     }
-    if (placeHasCapability(place(auction.place_id), 'auction_house') && c.headcount(auction.place_id) > 0) {
-      ensureDailyAuctionsAt(c, auction.place_id, at);
+    if (placeHasCapability(place(auction.place_id), 'auction_house')) {
+      const createdIds = ensureDailyAuctionsAt(c, auction.place_id, at);
+      notifyTransitionedOpenAuctions(c, auction.place_id, auction.closes_at, at, createdIds);
     }
     return c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)!;
   });
+}
+
+/** 校验室友本次访问是否赶得上该场竞拍截标（closes_at <= leave_by_ms）；超出则抛出 exceeds_leave_by。 */
+export function assertHouseAuctionWithinLeaveBy(
+  c: CityService,
+  visit: VisitRow | null,
+  auction: AuctionRow,
+  at: number,
+): void {
+  if (!visit) return;
+  const sched = effectiveVisitReturnSchedule(c, visit, auction.place_id, at);
+  if (auction.closes_at > sched.dueMs) {
+    throw cityPrecondition(
+      `来不及等这场竞拍截标：${c.clock(auction.closes_at)} 才截标，但最晚 ${c.clock(sched.dueMs)} 就得动身回家。`,
+      'exceeds_leave_by',
+      {
+        auction_id: auction.auction_id,
+        closes_at_ms: auction.closes_at,
+        leave_by_ms: sched.dueMs,
+        return_by_ms: visit.return_by_ms,
+        schedule_reason: sched.reason,
+      },
+    );
+  }
 }
 
 function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown>, at: number, visit: VisitRow | null): Record<string, unknown> {
@@ -920,8 +1170,9 @@ function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown
   } else {
     assertAtVenue(r, BOARDGAME_CHAYA_ID);
     const openList = c.db.all<AuctionRow & Row>(
-      "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC",
+      "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND opens_at <= ? AND closes_at > ? ORDER BY closes_at ASC",
       BOARDGAME_CHAYA_ID,
+      at,
       at,
     );
     if (openList.length === 1) auction = openList[0];
@@ -932,6 +1183,7 @@ function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown
   if (auction.status !== 'open' || at < auction.opens_at || at >= auction.closes_at) {
     throw cityPrecondition('这场旧物竞拍会已截标或尚未开场。', 'auction_closed');
   }
+  assertHouseAuctionWithinLeaveBy(c, visit, auction, at);
   const bidYen = a.yen;
   if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {
     throw cityBadRequest(`出价必须是不少于起拍价 ¥${auction.reserve_yen} 的正整数日元。`, 'invalid_bid');
@@ -992,7 +1244,7 @@ function doAuctionView(c: CityService, r: CityResident, a: Record<string, unknow
   const rows = auctionId
     ? c.db.all<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)
     : c.db.all<AuctionRow & Row>(
-        'SELECT * FROM venue_auctions WHERE place_id = ? ORDER BY created_at DESC LIMIT 5',
+        'SELECT * FROM venue_auctions WHERE place_id = ? ORDER BY created_at DESC, closes_at ASC LIMIT 5',
         r.place_id ?? BOARDGAME_CHAYA_ID,
       );
   return {
@@ -1015,6 +1267,7 @@ function doAuctionView(c: CityService, r: CityResident, a: Record<string, unknow
         reserve_yen: row.reserve_yen,
         price_mode: row.price_mode,
         status: row.status,
+        opens_at_ms: row.opens_at,
         closes_at_ms: row.closes_at,
         bid_count: bidCount,
         ...(mine ? { my_bid: { yen: mine.bid_yen, status: mine.status } } : {}),
@@ -1070,8 +1323,9 @@ export function getVenueAuction(c: CityService, auctionId: string): AuctionRow |
 
 export function listOpenVenueAuctionsAt(c: CityService, placeId: string, at: number): AuctionRow[] {
   return c.db.all<AuctionRow & Row>(
-    "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC",
+    "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND opens_at <= ? AND closes_at > ? ORDER BY closes_at ASC",
     placeId,
+    at,
     at,
   );
 }
@@ -1301,6 +1555,10 @@ export function executeAuctionBidAt(
   ensureDailyAuctionsAt(c, placeId, at);
   const auction = c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId);
   if (!auction) throw new CityError('NOT_FOUND', '没有这场旧物竞拍会。', 'no_such_auction');
+  if (auction.status !== 'open' || at < auction.opens_at || at >= auction.closes_at) {
+    throw cityPrecondition('这场旧物竞拍会已截标或尚未开场。', 'auction_closed');
+  }
+  assertHouseAuctionWithinLeaveBy(c, visit, auction, at);
   ledger(
     c,
     `auction:bid:${auction.auction_id}:${r.resident_id}:${at}`,
@@ -1339,7 +1597,7 @@ export function executeAuctionViewAt(c: CityService, r: CityResident, auctionId:
   const rows = auctionId
     ? c.db.all<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId)
     : c.db.all<AuctionRow & Row>(
-        'SELECT * FROM venue_auctions WHERE place_id = ? ORDER BY created_at DESC LIMIT 5',
+        'SELECT * FROM venue_auctions WHERE place_id = ? ORDER BY created_at DESC, closes_at ASC LIMIT 5',
         r.place_id ?? defaultPlace,
       );
   return {
@@ -1366,6 +1624,7 @@ export function executeAuctionViewAt(c: CityService, r: CityResident, auctionId:
         reserve_yen: row.reserve_yen,
         price_mode: row.price_mode,
         status: row.status,
+        opens_at_ms: row.opens_at,
         closes_at_ms: row.closes_at,
         bid_count: bidCount,
         ...(mine ? { my_bid: { yen: mine.bid_yen, status: mine.status } } : {}),
@@ -1428,8 +1687,9 @@ export function venueSceneProjection(c: CityService, placeId: string, viewer: Ci
   const auctions = hasAuctions
     ? c.db
         .all<AuctionRow & Row>(
-          "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ? ORDER BY closes_at ASC LIMIT 2",
+          "SELECT * FROM venue_auctions WHERE place_id = ? AND status = 'open' AND opens_at <= ? AND closes_at > ? ORDER BY closes_at ASC LIMIT 2",
           placeId,
+          at,
           at,
         )
         .map((row) => {
@@ -1490,26 +1750,53 @@ export function venueSelfProjection(c: CityService, r: CityResident, at: number)
   return {};
 }
 
+/** 挂入 reconcile.ts 的竞拍托管账户与出价状态一致性核对。 */
+export function checkVenueAuctionReconcile(
+  c: CityService,
+  err: (code: string, detail: Record<string, unknown>) => void,
+): void {
+  const hasTables =
+    c.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('venue_auctions', 'venue_auction_bids')") === 2;
+  if (!hasTables) return;
+  const escrowBal = accountBalance(c, AUCTION_ESCROW);
+  const activeHeld = c.db.scalar("SELECT COALESCE(SUM(held_yen), 0) FROM venue_auction_bids WHERE status = 'active'");
+  if (escrowBal !== activeHeld) {
+    err('auction_escrow_mismatch', { escrow_balance: escrowBal, active_bids_held_yen: activeHeld });
+  }
+  const strayActiveBids = c.db.scalar(
+    `SELECT COUNT(*) FROM venue_auction_bids b
+     JOIN venue_auctions a ON a.auction_id = b.auction_id
+     WHERE b.status = 'active' AND a.status <> 'open'`,
+  );
+  if (strayActiveBids > 0) {
+    err('auction_active_bid_on_closed', { count: strayActiveBids });
+  }
+}
+
 export function installVenueGames(c: CityService): void {
+  // 启动恢复时只安排下一次 04:00 切日生成作业（不提前写拍行居民与拍品行，兼容干净库断言）
+  c.hooks.recover.push((now) => {
+    scheduleNextDailyAuctionRollover(c, now);
+  });
   c.hooks.arrivePlace.push((_residentId, placeId, at) => {
     if (placeHasCapability(place(placeId), 'auction_house')) ensureDailyAuctionsAt(c, placeId, at);
   });
+  // 不要求有人在场：心跳检查当天两场未截标拍品是否均已生成，缺失即幂等补齐
   c.hooks.tick.push((now) => {
+    const day = auctionBusinessDate(c.params.timezone, now);
     for (const { place: p } of placesWithCapability('auction_house')) {
-      if (c.headcount(p.id) === 0) continue;
-      const hasOpen = c.db.scalar(
-        "SELECT COUNT(*) FROM venue_auctions WHERE place_id = ? AND status = 'open' AND closes_at > ?",
-        p.id,
-        now,
+      const specs = dailyAuctionsFor(day, { timezone: c.params.timezone, placeId: p.id });
+      const needsCreate = specs.some(
+        (s) => s.closes_at_ms > now && !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE auction_id = ?', s.auction_id),
       );
-      if (hasOpen === 0) {
+      if (needsCreate) {
         c.commit(() => ensureDailyAuctionsAt(c, p.id, now));
       }
     }
   });
+  // V2.6 C6-A：移除离场/离线自动撤标钩子，仅保留牌桌退座；删除居民时仍由 owner-manage.ts 调用 withdrawAuctionBids
   c.hooks.departPlace.push((residentId, _placeId, reason, at) => {
     leaveTableCore(c, residentId, reason, at);
-    withdrawAuctionBids(c, residentId, reason, at);
   });
   c.jobHandlers.set('venue_table_practice', (payload, _job, now) => {
     offerPractice(c, String(payload.tableId), now);
@@ -1519,5 +1806,11 @@ export function installVenueGames(c: CityService): void {
   });
   c.jobHandlers.set('venue_auction_settle', (payload, _job, now) => {
     settleVenueAuction(c, String(payload.auctionId), now);
+  });
+  c.jobHandlers.set('venue_auction_daily', (_payload, _job, now) => {
+    for (const { place: p } of placesWithCapability('auction_house')) {
+      ensureDailyAuctionsAt(c, p.id, now);
+    }
+    scheduleNextDailyAuctionRollover(c, now);
   });
 }

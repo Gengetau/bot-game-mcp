@@ -320,7 +320,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'activity_capacity_full':
       return { fix: '这家店当前专注活动人数已达上限，请稍后再试，或保持 world_wait 实时在线参与。' };
     case 'exceeds_leave_by':
-      return { fix: '这项活动在返程动身时刻前做不完，请换一个更短的活动或直接准备回家。', example: { type: 'go_home' } };
+      return { fix: '这项活动、班次或竞拍在返程动身时刻前无法结束，请换更早结束的项目或直接准备回家。', example: { type: 'go_home' } };
     case 'activity_condition_not_met':
       return { fix: '当前时段或天气不满足这项活动的进行条件，请查看视图里的 options 换一项活动。' };
     case 'no_running_activity':

@@ -27,7 +27,7 @@ import { DatabaseSync } from 'node:sqlite';
 const EXPECTED_FROM = 5;
 const EXPECTED_TO = 4;
 const VENUE_TABLES = ['venue_auction_bids', 'venue_auctions', 'venue_table_seats', 'venue_tables'];
-const VENUE_JOB_KINDS = ['venue_table_tick', 'venue_auction_settle'];
+const VENUE_JOB_KINDS = ['venue_table_tick', 'venue_auction_settle', 'venue_auction_daily'];
 const ESCROW_ACCOUNT = 'sys:auction';
 // v5 新增的公开地点；旧引擎目录里没有。与 packages/engine/src/city/venue-games.ts 的 BOARDGAME_CHAYA_ID 一致
 const CHAYA_PLACE = 'ryokogai:boardgame-chaya';
