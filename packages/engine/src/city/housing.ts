@@ -13,6 +13,7 @@ import type { Row } from '../core/sqlite.js';
 import {
   RESIDENTIAL_DISTRICTS,
   area,
+  findCatalogedAreaTarget,
   homePlace,
   isHomePlace,
   place,
@@ -538,6 +539,22 @@ export function preflightMoveIn(
   }
   const hp = resolveHomeInput(homeInput);
   if (!hp?.homeSpec) {
+    if (c.expansionCatalogedWardsEnabled && typeof homeInput === 'string') {
+      const catArea = findCatalogedAreaTarget(homeInput);
+      if (catArea) {
+        return {
+          code: 'PRECONDITION_FAILED',
+          reason: 'area_not_open',
+          say: `${catArea.name}这片区还在建，暂时去不了，也还不能入住。`,
+          data: {
+            area: catArea.id,
+            area_name: catArea.name,
+            openness: 'cataloged',
+            fix: '这片区还在建，暂时不能入住；请先调用 world_query(what="homes") 查看已开放住宅区的空房。',
+          },
+        };
+      }
+    }
     return {
       code: 'NOT_FOUND',
       reason: 'no_such_home',
@@ -675,6 +692,22 @@ export function preflightMoveHome(
   if (homeInput !== undefined) {
     targetHome = resolveHomeInput(homeInput);
     if (!targetHome?.homeSpec) {
+      if (c.expansionCatalogedWardsEnabled && typeof homeInput === 'string') {
+        const catArea = findCatalogedAreaTarget(homeInput);
+        if (catArea) {
+          return {
+            code: 'PRECONDITION_FAILED',
+            reason: 'area_not_open',
+            say: `${catArea.name}这片区还在建，暂时去不了，也还不能入住。`,
+            data: {
+              area: catArea.id,
+              area_name: catArea.name,
+              openness: 'cataloged',
+              fix: '这片区还在建，暂时不能入住；请先调用 world_query(what="homes") 查看已开放住宅区的空房。',
+            },
+          };
+        }
+      }
       return {
         code: 'NOT_FOUND',
         reason: 'no_such_home',

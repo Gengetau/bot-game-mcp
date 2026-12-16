@@ -137,9 +137,13 @@ const state = {
   /** @type {{ id: string; name: string; in_city: boolean } | null} */
   sessionResident: null,
   /** @type {Record<string, any> | null} */
+  config: null,
+  /** @type {Record<string, any> | null} */
   view: null,
   /** @type {Record<string, any> | null} */
   publicView: null,
+  /** @type {string | null} */
+  selectedCatalogedWardId: null,
   /** @type {{ collected: number; total: number; stamps: Array<Record<string, any>> } | null} */
   stampBook: null,
   motionPaused: false,
@@ -199,6 +203,7 @@ const enterNameInput = /** @type {HTMLInputElement} */ (mustEl('enter-name-input
 const enterNameError = mustEl('enter-name-error');
 const enterBioInput = /** @type {HTMLInputElement} */ (mustEl('enter-bio-input'));
 const enterStationFieldset = /** @type {HTMLFieldSetElement} */ (mustEl('enter-station-fieldset'));
+const entryStationRadios = mustEl('entry-station-radios');
 const enterSubmitBtn = /** @type {HTMLButtonElement} */ (mustEl('enter-submit-btn'));
 
 const chatForm = /** @type {HTMLFormElement} */ (mustEl('chat-form'));
@@ -218,8 +223,12 @@ const lcdBoard = mustEl('lcd-board');
 const lcdStampBtn = /** @type {HTMLButtonElement} */ (mustEl('lcd-stamp-btn'));
 const sceneStampBtn = /** @type {HTMLButtonElement} */ (mustEl('scene-stamp-btn'));
 const toggleMotionBtn = /** @type {HTMLButtonElement} */ (mustEl('toggle-motion-btn'));
+const travelMapLegend = mustEl('travel-map-legend');
+const travelWardDetail = mustEl('travel-ward-detail');
+const overviewMapLegend = mustEl('overview-map-legend');
+const overviewWardDetail = mustEl('overview-ward-detail');
 
-// ───────────────────────── 三站铁道拓扑与印章常量 ─────────────────────────
+// ───────────────────────── 动态城市目录、交通拓扑与印章派生（消费 /config 与 /public） ─────────────────────────
 
 /**
  * @typedef {{
@@ -228,90 +237,214 @@ const toggleMotionBtn = /** @type {HTMLButtonElement} */ (mustEl('toggle-motion-
  *   area: string;
  *   code: string;
  *   name: string;
+ *   openness: string;
+ *   isSubStation: boolean;
  *   lineKey: string;
  *   lineSummary: string;
  *   stampTitle: string;
- *   x: number;
- *   y: number;
- *   labelDy: number;
+ *   stampEmblem: string;
+ *   hasStamp: boolean;
+ *   mapCenterKm: { x: number; y: number } | null;
  * }} StationMeta
  */
 
-/** @type {readonly StationMeta[]} */
-const RAIL_STATIONS = [
-  {
-    id: 'st:hiyorizaka',
-    placeId: 'hiyorizaka:station',
-    area: 'hiyorizaka',
-    code: 'HW',
-    name: '日和坂站',
-    lineKey: 'hokkan',
-    lineSummary: '晴空都铁道 北环快线',
-    stampTitle: '日和坂站 · 浮光川铁桥与晚霞',
-    x: 148,
-    y: 64,
-    labelDy: 32,
-  },
-  {
-    id: 'st:ryokogai',
-    placeId: 'ryokogai:station',
-    area: 'ryokogai',
-    code: 'KG',
-    name: '棱光街站',
-    lineKey: 'seikan',
-    lineSummary: '晴空都铁道 晴环线 · 北环快线',
-    stampTitle: '棱光街站 · 木雕猫头鹰与书灯',
-    x: 336,
-    y: 138,
-    labelDy: 32,
-  },
-  {
-    id: 'st:kumominato',
-    placeId: 'kumominato:station',
-    area: 'kumominato',
-    code: 'ST',
-    name: '云港站',
-    lineKey: 'seikan',
-    lineSummary: '晴空都铁道 晴环线 · 北环快线',
-    stampTitle: '云港站 · 南口跨线露台与钟塔',
-    x: 524,
-    y: 178,
-    labelDy: 32,
-  },
-];
+/**
+ * @typedef {{
+ *   id: string;
+ *   fromStation: string;
+ *   toStation: string;
+ *   fromPlace: string;
+ *   toPlace: string;
+ *   line: string;
+ *   lineId: string;
+ *   mode: string;
+ *   minutes: number;
+ *   fareYen: number;
+ *   open: boolean;
+ *   openness: string;
+ *   emergencyOnly: boolean;
+ * }} EdgeMeta
+ */
 
-const RAIL_EDGES = [
-  {
-    id: 'te:hiyorizaka-ryokogai',
-    fromPlace: 'hiyorizaka:station',
-    toPlace: 'ryokogai:station',
-    d: 'M 148 64 L 336 138',
-    className: 'rail-hokkan',
-    label: '北环快线 · 13分 · ¥200',
-    lx: 232,
-    ly: 118,
-  },
-  {
-    id: 'te:hiyorizaka-kumominato',
-    fromPlace: 'hiyorizaka:station',
-    toPlace: 'kumominato:station',
-    d: 'M 148 64 Q 368 18 524 178',
-    className: 'rail-direct',
-    label: '北环快线直达 · 19分 · ¥260',
-    lx: 364,
-    ly: 52,
-  },
-  {
-    id: 'te:ryokogai-kumominato',
-    fromPlace: 'ryokogai:station',
-    toPlace: 'kumominato:station',
-    d: 'M 336 138 L 524 178',
-    className: 'rail-seikan',
-    label: '晴环线 · 10分 · ¥200',
-    lx: 424,
-    ly: 176,
-  },
-];
+/**
+ * @param {string | undefined | null} mode
+ * @returns {boolean}
+ */
+function isTransitMode(mode) {
+  return mode === 'train' || mode === 'ferry' || mode === 'airship';
+}
+
+/**
+ * @param {string | undefined | null} mode
+ * @param {string | undefined | null} lineName
+ * @returns {string}
+ */
+function transitModeLabel(mode, lineName) {
+  const line = String(lineName || '');
+  if (mode === 'ferry') return line ? `水上巴士（${line}）` : '水上巴士';
+  if (mode === 'airship') return line ? `飞艇（${line}）` : '飞艇';
+  if (mode === 'train') return line ? `电车（${line}）` : '电车';
+  return '步行';
+}
+
+/**
+ * @param {string | undefined} lineName
+ * @param {string | undefined} mode
+ * @param {string | undefined} [lineId]
+ * @returns {string}
+ */
+function lineKeyOf(lineName, mode, lineId) {
+  if (mode === 'walk') return 'walk';
+  const id = String(lineId || '');
+  if (id.startsWith('L1')) return 'l1';
+  if (id.startsWith('L2')) return 'l2';
+  if (id.startsWith('L3')) return 'l3';
+  if (id.startsWith('L4')) return 'l4';
+  if (id.startsWith('L5')) return 'l5';
+  if (id.startsWith('L6')) return 'l6';
+  if (id.startsWith('A1')) return 'a1';
+  if (id.startsWith('A2')) return 'a2';
+  if (id.startsWith('S1')) return 's1';
+  if (mode === 'ferry') return 'ferry';
+  if (mode === 'airship') return 'airship';
+  const s = String(lineName || '');
+  if (s.includes('北环')) return 'l2';
+  if (s.includes('湾岸')) return 'l3';
+  if (s.includes('紫星')) return 'l4';
+  if (s.includes('水上')) return 'l5';
+  if (s.includes('萤瀑')) return 'l6';
+  if (s.includes('环城飞艇')) return 'a1';
+  if (s.includes('海湾快艇')) return 'a2';
+  if (s.includes('晴环')) return 'l1';
+  return 'default';
+}
+
+/**
+ * @returns {Array<Record<string, any>>}
+ */
+function getCatalogAreas() {
+  const pubAreas = Array.isArray(state.publicView?.areas) ? state.publicView.areas : [];
+  const cfgAreas = Array.isArray(state.config?.areas) ? state.config.areas : [];
+  /** @type {Map<string, Record<string, any>>} */
+  const byId = new Map();
+  for (const a of cfgAreas) {
+    if (a && a.id) byId.set(String(a.id), { ...a });
+  }
+  for (const a of pubAreas) {
+    if (!a || !a.id) continue;
+    const id = String(a.id);
+    const prev = byId.get(id) || {};
+    byId.set(id, { ...prev, ...a });
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * @returns {StationMeta[]}
+ */
+function getCatalogStations() {
+  const pubStations = Array.isArray(state.publicView?.transit?.stations) ? state.publicView.transit.stations : [];
+  const cfgStations = Array.isArray(state.config?.stations) ? state.config.stations : [];
+  const areaById = new Map(getCatalogAreas().map((a) => [String(a.id), a]));
+  const stampByStationId = new Map(
+    (state.stampBook?.stamps || []).map((s) => [String(s.station_id), s]),
+  );
+
+  /** @type {Map<string, Record<string, any>>} */
+  const merged = new Map();
+  for (const s of cfgStations) {
+    if (s && s.id) merged.set(String(s.id), { ...s });
+  }
+  for (const s of pubStations) {
+    if (!s || !s.id) continue;
+    const id = String(s.id);
+    const prev = merged.get(id) || {};
+    merged.set(id, { ...prev, ...s });
+  }
+
+  /** @type {StationMeta[]} */
+  const out = [];
+  for (const raw of merged.values()) {
+    const areaId = String(raw.area || '');
+    const areaMeta = areaById.get(areaId);
+    const lines = Array.isArray(raw.lines) ? raw.lines.map((x) => String(x)) : [];
+    const stampInfo = raw.stamp || stampByStationId.get(String(raw.id));
+    const code = String(
+      raw.code || areaMeta?.station_code || (areaId ? areaId.slice(0, 2).toUpperCase() : 'ST'),
+    );
+    const center = raw.map_center_km || areaMeta?.map_center_km || null;
+    const mapCenterKm =
+      center && typeof center.x === 'number' && typeof center.y === 'number'
+        ? { x: Number(center.x), y: Number(center.y) }
+        : null;
+    const lineSummary = lines.length > 0 ? `晴空都交通 · ${lines.join(' · ')}` : '晴空都交通网';
+    out.push({
+      id: String(raw.id || ''),
+      placeId: String(raw.place_id || ''),
+      area: areaId,
+      code,
+      name: String(raw.name || raw.id || ''),
+      openness: String(raw.openness || areaMeta?.openness || 'livable'),
+      isSubStation: Boolean(raw.is_sub_station),
+      lineKey: lineKeyOf(lines[0], 'train'),
+      lineSummary,
+      stampTitle: String(stampInfo?.title || `${String(raw.name || '车站')} · 纪念站章`),
+      stampEmblem: String(stampInfo?.emblem || ''),
+      hasStamp: Boolean(stampInfo),
+      mapCenterKm,
+    });
+  }
+  return out;
+}
+
+/**
+ * @returns {StationMeta[]}
+ */
+function getMainStations() {
+  return getCatalogStations().filter((s) => !s.isSubStation);
+}
+
+/**
+ * @returns {StationMeta[]}
+ */
+function getOpenMainStations() {
+  return getMainStations().filter((s) => s.openness !== 'cataloged');
+}
+
+/**
+ * @returns {EdgeMeta[]}
+ */
+function getCatalogEdges() {
+  const rawEdges = Array.isArray(state.publicView?.transit?.edges) ? state.publicView.transit.edges : [];
+  return rawEdges.map((/** @type {any} */ e) => ({
+    id: String(e.id || ''),
+    fromStation: String(e.from_station || ''),
+    toStation: String(e.to_station || ''),
+    fromPlace: String(e.from_place || ''),
+    toPlace: String(e.to_place || ''),
+    line: String(e.line || ''),
+    lineId: String(e.line_id || ''),
+    mode: String(e.mode || 'train'),
+    minutes: Number(e.minutes || 0),
+    fareYen: Number(e.fare_yen || 0),
+    open: Boolean(e.open),
+    openness: String(e.openness || 'livable'),
+    emergencyOnly: Boolean(e.emergency_only),
+  }));
+}
+
+/**
+ * @returns {Array<{ id: string; code: string; name: string; mode: string; color: string; is_loop?: boolean }>}
+ */
+function getCatalogLines() {
+  if (Array.isArray(state.publicView?.transit?.lines) && state.publicView.transit.lines.length > 0) {
+    return state.publicView.transit.lines;
+  }
+  if (Array.isArray(state.config?.lines) && state.config.lines.length > 0) {
+    return state.config.lines;
+  }
+  return [];
+}
 
 /**
  * @param {string | undefined | null} areaOrPlace
@@ -320,19 +453,25 @@ const RAIL_EDGES = [
 function stationMetaFor(areaOrPlace) {
   const raw = String(areaOrPlace || '');
   const areaPrefix = raw.includes(':') ? raw.split(':')[0] : raw;
-  return RAIL_STATIONS.find((s) => s.area === areaPrefix || s.placeId === raw || s.id === raw) || RAIL_STATIONS[2];
-}
-
-/**
- * @param {string | undefined} lineName
- * @param {string | undefined} mode
- * @returns {string}
- */
-function lineKeyOf(lineName, mode) {
-  if (mode === 'walk') return 'walk';
-  const s = String(lineName || '');
-  if (s.includes('北环')) return 'hokkan';
-  return 'seikan';
+  const all = getMainStations();
+  const hit = all.find((s) => s.placeId === raw || s.id === raw || s.area === areaPrefix);
+  if (hit) return hit;
+  const fallbackArea = getCatalogAreas().find((a) => String(a.id) === areaPrefix);
+  return {
+    id: areaPrefix ? `st:${areaPrefix}` : '',
+    placeId: raw || (areaPrefix ? `${areaPrefix}:station` : ''),
+    area: areaPrefix,
+    code: String(fallbackArea?.station_code || (areaPrefix ? areaPrefix.slice(0, 2).toUpperCase() : '—')),
+    name: fallbackArea ? `${String(fallbackArea.name)}站` : areaPrefix || '晴空都',
+    openness: String(fallbackArea?.openness || 'livable'),
+    isSubStation: false,
+    lineKey: 'default',
+    lineSummary: '晴空都交通网',
+    stampTitle: '车站纪念印章台',
+    stampEmblem: '',
+    hasStamp: false,
+    mapCenterKm: null,
+  };
 }
 
 /**
@@ -342,15 +481,173 @@ function lineKeyOf(lineName, mode) {
 function friendlyPlaceLabel(placeId) {
   const id = String(placeId || '');
   if (!id) return '未知地点';
-  const st = RAIL_STATIONS.find((s) => s.placeId === id);
+  const st = getCatalogStations().find((s) => s.placeId === id);
   if (st) return st.name;
-  const areas = Array.isArray(state.publicView?.areas) ? state.publicView.areas : [];
+  const areas = getCatalogAreas();
   for (const a of areas) {
     for (const p of Array.isArray(a.places) ? a.places : []) {
       if (p.id === id) return String(p.name || id);
     }
   }
   return id;
+}
+
+/**
+ * 动态渲染首次入城入口站单选卡（完全由 /city/api/config.entry_stations 派生，不含 cataloged 片区）。
+ */
+function renderEntryStationRadios() {
+  const entries = Array.isArray(state.config?.entry_stations) ? state.config.entry_stations : [];
+  if (entries.length === 0) return;
+  const prevChecked = /** @type {HTMLInputElement | null} */ (
+    entryStationRadios.querySelector('input[name="entry"]:checked')
+  );
+  const prevVal = prevChecked ? prevChecked.value : '';
+  entryStationRadios.replaceChildren();
+  for (let i = 0; i < entries.length; i += 1) {
+    const st = entries[i];
+    const placeId = String(st.place_id || '');
+    const areaSlug = String(st.area || placeId.split(':')[0] || `entry-${i}`);
+    const inputId = `entry-${areaSlug}`;
+    const label = make('label', { className: 'radio-card', attrs: { for: inputId } });
+    const isChecked = prevVal ? prevVal === placeId : i === 0;
+    const input = /** @type {HTMLInputElement} */ (
+      make('input', {
+        attrs: {
+          type: 'radio',
+          id: inputId,
+          name: 'entry',
+          value: placeId,
+          ...(isChecked ? { checked: '' } : {}),
+        },
+      })
+    );
+    input.checked = isChecked;
+    const body = make('span');
+    body.appendChild(make('strong', { text: String(st.name || placeId) }));
+    const subtitle = String(st.blurb || (st.area_name ? `${st.area_name}开放入口站` : '开放入口站'));
+    body.appendChild(make('small', { text: subtitle }));
+    label.appendChild(input);
+    label.appendChild(body);
+    entryStationRadios.appendChild(label);
+  }
+}
+
+/**
+ * 将片区物理公里坐标投影至 SVG 视图框（北向为 -y），自动适配 3 区与 12 区视图。
+ * @param {StationMeta[]} stations
+ * @param {number} width
+ * @param {number} height
+ * @returns {Map<string, { x: number; y: number; labelDy: number }>}
+ */
+function computeStationLayout(stations, width, height) {
+  /** @type {Map<string, { x: number; y: number; labelDy: number }>} */
+  const pos = new Map();
+  if (stations.length === 0) return pos;
+  const padX = stations.length > 6 ? 68 : 132;
+  const padTop = stations.length > 6 ? 38 : 64;
+  const padBottom = stations.length > 6 ? 48 : 64;
+
+  /** @type {Array<{ st: StationMeta; kx: number; ky: number }>} */
+  const pts = stations.map((st, idx) => {
+    if (st.mapCenterKm) return { st, kx: st.mapCenterKm.x, ky: st.mapCenterKm.y };
+    const angle = (idx / Math.max(1, stations.length)) * Math.PI * 2;
+    return { st, kx: Math.cos(angle) * 2.5, ky: Math.sin(angle) * 2.5 };
+  });
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.kx < minX) minX = p.kx;
+    if (p.kx > maxX) maxX = p.kx;
+    if (p.ky < minY) minY = p.ky;
+    if (p.ky > maxY) maxY = p.ky;
+  }
+  const spanX = Math.max(0.5, maxX - minX);
+  const spanY = Math.max(0.5, maxY - minY);
+  const usableW = Math.max(120, width - padX * 2);
+  const usableH = Math.max(100, height - padTop - padBottom);
+
+  for (const p of pts) {
+    const nx = maxX === minX ? 0.5 : (p.kx - minX) / spanX;
+    const ny = maxY === minY ? 0.5 : (maxY - p.ky) / spanY;
+    const x = Math.round(padX + nx * usableW);
+    const y = Math.round(padTop + ny * usableH);
+    const labelDy = y < padTop + 18 ? -18 : stations.length > 6 ? 26 : 32;
+    pos.set(p.st.id, { x, y, labelDy });
+  }
+  return pos;
+}
+
+/**
+ * 渲染动态线路图例条（纯 CSS class，零行内 style）。
+ * @param {HTMLElement} containerEl
+ */
+function renderMapLegend(containerEl) {
+  const lines = getCatalogLines();
+  containerEl.replaceChildren();
+  if (lines.length === 0) {
+    containerEl.hidden = true;
+    return;
+  }
+  containerEl.hidden = false;
+  for (const l of lines) {
+    const key = lineKeyOf(l.name, l.mode, l.id);
+    const item = make('span', { className: 'map-legend-item' });
+    item.appendChild(make('span', { className: `map-legend-swatch map-legend-swatch-${key}`, attrs: { 'aria-hidden': 'true' } }));
+    const modeTag = l.mode === 'ferry' ? '水运' : l.mode === 'airship' ? '飞艇' : '铁道';
+    const loopTag = l.is_loop ? ' · 环线运营' : '';
+    item.appendChild(make('span', { text: `${l.code} ${l.name}（${modeTag}${loopTag}）` }));
+    containerEl.appendChild(item);
+  }
+}
+
+/**
+ * 展示规划在建片区的只读说明卡（严格不提供「前往」或「路线试算」按钮）。
+ * @param {string | null} areaId
+ */
+function renderCatalogedWardDetail(areaId) {
+  state.selectedCatalogedWardId = areaId;
+  const targets = [travelWardDetail, overviewWardDetail];
+  if (!areaId) {
+    for (const el of targets) {
+      el.hidden = true;
+      el.replaceChildren();
+    }
+    return;
+  }
+  const areaMeta = getCatalogAreas().find((a) => String(a.id) === areaId);
+  if (!areaMeta || areaMeta.openness !== 'cataloged') {
+    for (const el of targets) {
+      el.hidden = true;
+      el.replaceChildren();
+    }
+    return;
+  }
+  for (const el of targets) {
+    el.replaceChildren();
+    const head = make('div', { className: 'card-head' });
+    head.appendChild(make('strong', { text: String(areaMeta.name || areaId) }));
+    const right = make('div', { className: 'entity-actions' });
+    right.appendChild(make('span', { className: 'badge', text: '规划在建 · 暂未开放' }));
+    const closeBtn = make('button', {
+      className: 'btn btn-ghost btn-compact',
+      text: '收起',
+      attrs: { type: 'button' },
+    });
+    closeBtn.addEventListener('click', () => renderCatalogedWardDetail(null));
+    right.appendChild(closeBtn);
+    head.appendChild(right);
+    el.appendChild(head);
+    el.appendChild(
+      make('p', {
+        className: 'muted small-note',
+        text: String(areaMeta.blurb || '这片区还在建设中，暂时还去不了。'),
+      }),
+    );
+    el.hidden = false;
+  }
 }
 
 /**
@@ -1488,7 +1785,7 @@ function renderWindowSilhouette(areaKey) {
     g.appendChild(makeSvg('rect', { x: 92, y: 68, width: 42, height: 28 }));
     g.appendChild(makeSvg('rect', { x: 140, y: 58, width: 38, height: 38 }));
     g.appendChild(makeSvg('rect', { x: 150, y: 72, width: 10, height: 10, class: 'win-lamp' }));
-  } else {
+  } else if (areaKey === 'kumominato') {
     // 云港：西口钟塔天际线与南口跨线露台
     g.appendChild(makeSvg('rect', { x: 20, y: 36, width: 34, height: 60 }));
     g.appendChild(makeSvg('rect', { x: 60, y: 28, width: 38, height: 68 }));
@@ -1497,6 +1794,14 @@ function renderWindowSilhouette(areaKey) {
     g.appendChild(makeSvg('rect', { x: 214, y: 44, width: 44, height: 52 }));
     g.appendChild(makeSvg('rect', { x: 70, y: 44, width: 10, height: 10, class: 'win-lamp' }));
     g.appendChild(makeSvg('rect', { x: 226, y: 60, width: 12, height: 12, class: 'win-lamp' }));
+  } else {
+    // 通用新片区剪影：高低错落的街区檐口与柔和窗灯
+    g.appendChild(makeSvg('rect', { x: 22, y: 54, width: 42, height: 42 }));
+    g.appendChild(makeSvg('rect', { x: 72, y: 40, width: 48, height: 56 }));
+    g.appendChild(makeSvg('rect', { x: 128, y: 58, width: 52, height: 38 }));
+    g.appendChild(makeSvg('rect', { x: 188, y: 46, width: 64, height: 50 }));
+    g.appendChild(makeSvg('rect', { x: 86, y: 56, width: 12, height: 12, class: 'win-lamp' }));
+    g.appendChild(makeSvg('rect', { x: 208, y: 62, width: 14, height: 12, class: 'win-lamp' }));
   }
 }
 
@@ -1529,12 +1834,12 @@ function renderCommuterDeck() {
     const legs = Array.isArray(trip.legs) ? trip.legs : [];
     const curLeg = legs.find((/** @type {any} */ l) => Number(l.n) === Number(trip.leg_index)) || legs[0] || {};
     const destMeta = stationMetaFor(curLeg.to || trip.to);
-    lcdBoard.setAttribute('data-line', lineKeyOf(curLeg.line, curLeg.mode));
+    lcdBoard.setAttribute('data-line', lineKeyOf(curLeg.line, curLeg.mode, curLeg.line_id));
     codeEl.textContent = destMeta.code;
     kickerEl.textContent = `次駅・運行中 · 第 ${Number(curLeg.n ?? 0) + 1}/${Math.max(1, legs.length)} 段`;
     titleEl.textContent = `前往 ${friendlyPlaceLabel(curLeg.to || trip.to)}`;
     etaEl.textContent = `预计 ${fmtClock(trip.ends_at_ms, state.timezone)} 到 · ${fmtYen(trip.fare_yen)}`;
-    lineLabelEl.textContent = `${curLeg.mode === 'train' ? curLeg.line || '铁道运行' : '站间步行连络'} · 全程终点：${friendlyPlaceLabel(trip.to)}`;
+    lineLabelEl.textContent = `${isTransitMode(curLeg.mode) ? transitModeLabel(curLeg.mode, curLeg.line) : '站间步行连络'} · 全程终点：${friendlyPlaceLabel(trip.to)}`;
     stampPill.hidden = true;
     lcdStampBtn.hidden = true;
 
@@ -1598,10 +1903,11 @@ function renderCommuterDeck() {
 }
 
 /**
- * 绘制二维三站铁道拓扑 SVG（仅高亮当前居民本人所在站或在途电车段，附本人已集站章朱印点）。
+ * 绘制二维城市交通拓扑 SVG（动态消费 /config 与 /public，支持 3 区与 12 区骨架灰显、平行边曲线分离与仅高亮本人所在站/区间）。
  * @param {SVGSVGElement} svgEl
+ * @param {boolean} [allowRoutePreview]
  */
-function renderRailTopologyInto(svgEl) {
+function renderRailTopologyInto(svgEl, allowRoutePreview = false) {
   svgEl.replaceChildren();
   const v = state.view;
   const inTransit = Boolean(v?.location?.in_transit && v?.location?.trip);
@@ -1609,7 +1915,12 @@ function renderRailTopologyInto(svgEl) {
   const legs = Array.isArray(trip?.legs) ? trip.legs : [];
   const curLeg = trip ? legs.find((/** @type {any} */ l) => Number(l.n) === Number(trip.leg_index)) : null;
   const currentArea = !inTransit && v?.here?.place?.area ? String(v.here.place.area) : null;
+  const currentPlace = !inTransit && v?.here?.place?.id ? String(v.here.place.id) : '';
   const activeTargetPlace = curLeg ? String(curLeg.to || '') : null;
+
+  const mainStations = getMainStations();
+  const pos = computeStationLayout(mainStations, 680, 300);
+  const edges = getCatalogEdges().filter((e) => !e.emergencyOnly && pos.has(e.fromStation) && pos.has(e.toStation));
 
   const stampedStationIds = new Set(
     (state.stampBook?.stamps || [])
@@ -1620,58 +1931,158 @@ function renderRailTopologyInto(svgEl) {
     stampedStationIds.add(stationMetaFor(currentArea).id);
   }
 
-  for (const edge of RAIL_EDGES) {
-    const isActiveEdge =
-      Boolean(curLeg && curLeg.mode === 'train') &&
-      ((edge.fromPlace === curLeg.from && edge.toPlace === curLeg.to) ||
-        (edge.fromPlace === curLeg.to && edge.toPlace === curLeg.from));
-    const edgeClass = inTransit && curLeg?.mode === 'train'
-      ? isActiveEdge
-        ? `${edge.className} rail-edge-active`
-        : `${edge.className} rail-edge-dim`
-      : edge.className;
-    svgEl.appendChild(makeSvg('path', { d: edge.d, class: edgeClass }));
-    svgEl.appendChild(makeSvg('text', { x: edge.lx, y: edge.ly, 'text-anchor': 'middle', class: 'rail-label' }, edge.label));
+  // 按无向端点对分组，给同站对的平行多式联运边分配法向偏移量以免重叠
+  /** @type {Map<string, EdgeMeta[]>} */
+  const pairGroups = new Map();
+  for (const e of edges) {
+    const key = e.fromStation < e.toStation ? `${e.fromStation}|${e.toStation}` : `${e.toStation}|${e.fromStation}`;
+    const list = pairGroups.get(key) || [];
+    list.push(e);
+    pairGroups.set(key, list);
   }
 
-  for (const st of RAIL_STATIONS) {
-    const isHere = st.area === currentArea || st.placeId === activeTargetPlace;
-    const g = makeSvg('g', { transform: `translate(${st.x},${st.y})` });
-    if (isHere) {
-      g.appendChild(makeSvg('circle', { r: 20, class: 'rail-breathe-ring' }));
+  const showEdgeTextLabels = edges.length <= 6;
+  const activeTransit = Boolean(inTransit && curLeg && isTransitMode(curLeg.mode));
+
+  for (const [pairKey, group] of pairGroups.entries()) {
+    const [ka, kb] = pairKey.split('|');
+    const pa = pos.get(ka || '');
+    const pb = pos.get(kb || '');
+    if (!pa || !pb) continue;
+    const dx = pb.x - pa.x;
+    const dy = pb.y - pa.y;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const nx = -dy / dist;
+    const ny = dx / dist;
+
+    for (let idx = 0; idx < group.length; idx += 1) {
+      const edge = group[idx];
+      if (!edge) continue;
+      const isCataloged = edge.openness === 'cataloged';
+      const isActiveEdge =
+        activeTransit &&
+        ((curLeg.edge_id && String(curLeg.edge_id) === edge.id) ||
+          (!curLeg.edge_id &&
+            ((edge.fromPlace === curLeg.from && edge.toPlace === curLeg.to) ||
+              (edge.fromPlace === curLeg.to && edge.toPlace === curLeg.from))));
+
+      let offset = (idx - (group.length - 1) / 2) * 18;
+      // 3 区视图里将长距直达线微微向上拱起，避免压在中间站上
+      if (group.length === 1 && mainStations.length <= 3 && dist > 320) {
+        offset = -46;
+      }
+      const mx = Math.round((pa.x + pb.x) / 2 + nx * offset);
+      const my = Math.round((pa.y + pb.y) / 2 + ny * offset);
+      const d =
+        offset === 0
+          ? `M ${pa.x} ${pa.y} L ${pb.x} ${pb.y}`
+          : `M ${pa.x} ${pa.y} Q ${mx} ${my} ${pb.x} ${pb.y}`;
+
+      const lineCls = `rail-${lineKeyOf(edge.line, edge.mode, edge.lineId)}`;
+      let edgeClass = isCataloged ? `${lineCls} rail-edge-cataloged` : lineCls;
+      if (activeTransit && !isCataloged) {
+        edgeClass = isActiveEdge ? `${edgeClass} rail-edge-active` : `${edgeClass} rail-edge-dim`;
+      }
+
+      const pathEl = makeSvg('path', { d, class: edgeClass, 'data-edge-id': edge.id });
+      const titleText = `${edge.line} · ${edge.minutes}分 · ${fmtYen(edge.fareYen)}${isCataloged ? '（规划在建 · 暂未开放）' : ''}`;
+      pathEl.appendChild(makeSvg('title', {}, titleText));
+      svgEl.appendChild(pathEl);
+
+      if (showEdgeTextLabels) {
+        const lx = Math.round(0.25 * pa.x + 0.5 * mx + 0.25 * pb.x);
+        const ly = Math.round(0.25 * pa.y + 0.5 * my + 0.25 * pb.y - 6);
+        svgEl.appendChild(
+          makeSvg(
+            'text',
+            { x: lx, y: ly, 'text-anchor': 'middle', class: 'rail-label' },
+            `${edge.line} · ${edge.minutes}分 · ${fmtYen(edge.fareYen)}`,
+          ),
+        );
+      }
     }
-    g.appendChild(makeSvg('circle', { r: 14, class: isHere ? 'station-node station-node-active' : 'station-node' }));
+  }
+
+  const nodeRadius = mainStations.length > 6 ? 11.5 : 14;
+  for (const st of mainStations) {
+    const p = pos.get(st.id);
+    if (!p) continue;
+    const isCataloged = st.openness === 'cataloged';
+    const isHere = !isCataloged && (st.area === currentArea || st.placeId === activeTargetPlace);
+    const gAttrs = /** @type {Record<string, string | number>} */ ({
+      transform: `translate(${p.x},${p.y})`,
+      class: 'station-group-interactive',
+      'data-area': st.area,
+      'data-openness': st.openness,
+      role: 'button',
+      tabindex: '0',
+      'aria-label': isCataloged ? `${st.name}（规划在建 · 暂未开放）` : st.name,
+    });
+    const g = makeSvg('g', gAttrs);
+    if (isHere) {
+      g.appendChild(makeSvg('circle', { r: nodeRadius + 6, class: 'rail-breathe-ring' }));
+    }
+    const circleClass = isCataloged
+      ? 'station-node station-node-cataloged'
+      : isHere
+        ? 'station-node station-node-active'
+        : 'station-node';
+    g.appendChild(makeSvg('circle', { r: nodeRadius, class: circleClass }));
     g.appendChild(makeSvg('text', { y: 4, 'text-anchor': 'middle', class: 'rail-label' }, st.code));
-    if (stampedStationIds.has(st.id)) {
-      g.appendChild(makeSvg('circle', { cx: 12, cy: -11, r: 4.5, class: 'station-stamp-dot' }));
+    if (!isCataloged && stampedStationIds.has(st.id)) {
+      g.appendChild(makeSvg('circle', { cx: nodeRadius - 2, cy: -(nodeRadius - 3), r: 4.5, class: 'station-stamp-dot' }));
     }
     g.appendChild(
-      makeSvg('text', { y: st.labelDy, 'text-anchor': 'middle', class: 'station-title' }, st.name),
+      makeSvg(
+        'text',
+        { y: p.labelDy, 'text-anchor': 'middle', class: isCataloged ? 'station-title-cataloged' : 'station-title' },
+        isCataloged ? `${st.name}（在建）` : st.name,
+      ),
     );
+    const handleActivate = () => {
+      if (isCataloged) {
+        renderCatalogedWardDetail(st.area);
+        return;
+      }
+      renderCatalogedWardDetail(null);
+      if (allowRoutePreview && currentPlace && st.placeId && st.placeId !== currentPlace) {
+        void showRoutePreview(currentPlace, st.placeId);
+      }
+    };
+    g.addEventListener('click', handleActivate);
+    g.addEventListener('keydown', (/** @type {any} */ ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        handleActivate();
+      }
+    });
     svgEl.appendChild(g);
   }
 }
 
 function renderTravelTopology() {
-  renderRailTopologyInto(mustSvg('rail-topology-svg'));
+  renderRailTopologyInto(mustSvg('rail-topology-svg'), true);
+  renderMapLegend(travelMapLegend);
   const overviewSvg = document.getElementById('overview-rail-svg');
   if (overviewSvg && String(overviewSvg.tagName || '').toLowerCase() === 'svg') {
-    renderRailTopologyInto(/** @type {SVGSVGElement} */ (/** @type {unknown} */ (overviewSvg)));
+    renderRailTopologyInto(/** @type {SVGSVGElement} */ (/** @type {unknown} */ (overviewSvg)), false);
   }
+  renderMapLegend(overviewMapLegend);
+  const openStations = getOpenMainStations();
   const statusEl = mustEl('travel-topology-status');
   const v = state.view;
   if (v?.location?.in_transit && v?.location?.trip) {
     statusEl.textContent = `运行区间高亮：前往 ${friendlyPlaceLabel(v.location.trip.to)}（仅显示本人状态）`;
   } else if (v?.here?.place) {
     const st = stationMetaFor(v.here.place.area);
-    statusEl.textContent = `当前呼吸高亮：${st.name} · 已集站章 ${v.stamp_book?.collected ?? 0}/${v.stamp_book?.total ?? RAIL_STATIONS.length}`;
+    statusEl.textContent = `当前呼吸高亮：${st.name} · 已集站章 ${v.stamp_book?.collected ?? 0}/${v.stamp_book?.total ?? openStations.length}`;
   }
 
   const quickBar = mustEl('station-quick-bar');
   quickBar.replaceChildren();
   const currentPlace = v?.here?.place?.id ? String(v.here.place.id) : '';
   if (!currentPlace) return;
-  for (const st of RAIL_STATIONS) {
+  for (const st of openStations) {
     if (st.placeId === currentPlace) continue;
     const btn = make('button', {
       className: 'btn btn-ghost btn-compact',
@@ -1711,15 +2122,12 @@ function buildStampEmblemSvg(emblem, areaId, collected) {
     return svg;
   }
   svg.appendChild(makeSvg('circle', { cx: 24, cy: 24, r: 17.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1 }));
-  if (emblem === 'book-nib') {
-    /* legacy alias */
-  }
   if (emblem === 'books' || emblem === 'book-nib') {
-    // 摊开的书页与钢笔尖
+    // 墨染町：摊开的书页与钢笔尖
     svg.appendChild(makeSvg('path', { d: 'M13 30 L24 27 L35 30 L35 18 L24 15 L13 18 Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
     svg.appendChild(makeSvg('line', { x1: 24, y1: 15, x2: 24, y2: 33, stroke: 'currentColor', 'stroke-width': 2 }));
   } else if (emblem === 'stage' || emblem === 'theatre-mask') {
-    // 小剧场拱门与星芒
+    // 神乐坂：小剧场拱门与星芒
     svg.appendChild(makeSvg('path', { d: 'M15 32 L15 20 A9 9 0 0 1 33 20 L33 32 Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
     svg.appendChild(makeSvg('circle', { cx: 24, cy: 23, r: 3, fill: 'currentColor' }));
   } else if (emblem === 'bridge' || emblem === 'torii-gate') {
@@ -1731,6 +2139,32 @@ function buildStampEmblemSvg(emblem, areaId, collected) {
     svg.appendChild(makeSvg('circle', { cx: 19, cy: 23, r: 4, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
     svg.appendChild(makeSvg('circle', { cx: 29, cy: 23, r: 4, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
     svg.appendChild(makeSvg('polygon', { points: '24,26 21,31 27,31', fill: 'currentColor' }));
+  } else if (emblem === 'wings') {
+    // 东云新都心：光翼双塔与连桥折翼
+    svg.appendChild(makeSvg('path', { d: 'M12 29 L24 14 L36 29', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+    svg.appendChild(makeSvg('path', { d: 'M16 32 L24 22 L32 32', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }));
+    svg.appendChild(makeSvg('line', { x1: 24, y1: 14, x2: 24, y2: 34, stroke: 'currentColor', 'stroke-width': 1.8 }));
+  } else if (emblem === 'firefly') {
+    // 萤泽：溪涧微光萤火
+    svg.appendChild(makeSvg('circle', { cx: 24, cy: 26, r: 4.5, fill: 'currentColor' }));
+    svg.appendChild(makeSvg('path', { d: 'M24 22 C18 14 13 18 17 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }));
+    svg.appendChild(makeSvg('path', { d: 'M24 22 C30 14 35 18 31 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }));
+    svg.appendChild(makeSvg('circle', { cx: 16, cy: 32, r: 1.5, fill: 'currentColor' }));
+    svg.appendChild(makeSvg('circle', { cx: 32, cy: 31, r: 1.5, fill: 'currentColor' }));
+  } else if (emblem === 'ferris') {
+    // 碧海：港湾摩天轮
+    svg.appendChild(makeSvg('circle', { cx: 24, cy: 22, r: 9, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+    svg.appendChild(makeSvg('circle', { cx: 24, cy: 22, r: 2, fill: 'currentColor' }));
+    svg.appendChild(makeSvg('line', { x1: 24, y1: 13, x2: 24, y2: 31, stroke: 'currentColor', 'stroke-width': 1.4 }));
+    svg.appendChild(makeSvg('line', { x1: 15, y1: 22, x2: 33, y2: 22, stroke: 'currentColor', 'stroke-width': 1.4 }));
+    svg.appendChild(makeSvg('path', { d: 'M17 35 L24 23 L31 35', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+  } else if (emblem === 'lighthouse') {
+    // 月见岬：岬角灯塔与海平线
+    svg.appendChild(makeSvg('path', { d: 'M20 33 L22 17 L26 17 L28 33 Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+    svg.appendChild(makeSvg('circle', { cx: 24, cy: 14, r: 2.2, fill: 'currentColor' }));
+    svg.appendChild(makeSvg('line', { x1: 13, y1: 14, x2: 19, y2: 14, stroke: 'currentColor', 'stroke-width': 1.6 }));
+    svg.appendChild(makeSvg('line', { x1: 29, y1: 14, x2: 35, y2: 14, stroke: 'currentColor', 'stroke-width': 1.6 }));
+    svg.appendChild(makeSvg('line', { x1: 12, y1: 34, x2: 36, y2: 34, stroke: 'currentColor', 'stroke-width': 1.8 }));
   } else {
     // 云港：双塔与跨线桥
     svg.appendChild(makeSvg('rect', { x: 15, y: 15, width: 7, height: 17, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
@@ -1742,28 +2176,32 @@ function buildStampEmblemSvg(emblem, areaId, collected) {
 function renderStampBook() {
   const badge = mustEl('stamp-book-badge');
   const list = mustEl('stamp-book-list');
+  const openStations = getOpenMainStations();
   const summary = state.stampBook || state.view?.stamp_book;
-  badge.textContent = `${summary?.collected ?? 0} / ${summary?.total ?? RAIL_STATIONS.length} 枚`;
+  const totalCount = summary?.total ?? openStations.filter((st) => st.hasStamp).length;
+  badge.textContent = `${summary?.collected ?? 0} / ${totalCount || '—'} 枚`;
   badge.className = summary && summary.collected > 0 ? 'badge badge-ok' : 'badge';
 
   list.replaceChildren();
   const entries = Array.isArray(state.stampBook?.stamps)
     ? state.stampBook.stamps
-    : RAIL_STATIONS.map((st) => ({
-        station_id: st.id,
-        station_name: st.name,
-        area: st.area,
-        title: st.stampTitle,
-        motif: `${st.name}纪念站章`,
-        emblem: st.area === 'hiyorizaka' ? 'bridge' : st.area === 'ryokogai' ? 'owl' : 'terrace',
-        collected: false,
-        stamped_at_ms: null,
-      }));
+    : openStations
+        .filter((st) => st.hasStamp)
+        .map((st) => ({
+          station_id: st.id,
+          station_name: st.name,
+          area: st.area,
+          title: st.stampTitle,
+          motif: `${st.name}纪念站章`,
+          emblem: st.stampEmblem,
+          collected: false,
+          stamped_at_ms: null,
+        }));
 
   for (const s of entries) {
     const collected = Boolean(s.collected);
     const li = make('li', { className: collected ? 'stamp-slot stamp-slot-collected' : 'stamp-slot' });
-    li.appendChild(buildStampEmblemSvg(String(s.emblem || ''), String(s.area || 'kumominato'), collected));
+    li.appendChild(buildStampEmblemSvg(String(s.emblem || ''), String(s.area || ''), collected));
     const meta = make('div', { className: 'entity-meta' });
     meta.appendChild(make('strong', { text: String(s.title || s.station_name) }));
     meta.appendChild(
@@ -1829,7 +2267,7 @@ function renderScenePanel() {
     titleEl.textContent = '在途中';
     openBadge.textContent = '移动中';
     openBadge.className = 'badge badge-warn';
-    blurbEl.textContent = '你正在步行或乘坐电车途中。到站后将自动刷新现场视图。';
+    blurbEl.textContent = '你正在步行或乘坐城市交通工具途中。到站后将自动刷新现场视图。';
     weatherEl.textContent = '移动期间暂不能与地点商品或储物柜交互。';
     stampBar.hidden = true;
     eventsBox.hidden = true;
@@ -1868,11 +2306,12 @@ function renderScenePanel() {
   if (canList.includes('stamp_station')) {
     const stMeta = stationMetaFor(p.area || p.id);
     const hereStamped = Boolean(v.stamp_book?.here_stamped);
+    const totalStamps = v.stamp_book?.total ?? getOpenMainStations().length;
     stampBar.hidden = false;
     stampTitle.textContent = stMeta.stampTitle;
     stampDesc.textContent = hereStamped
-      ? `已收录进个人车站印章帐（进度 ${v.stamp_book?.collected ?? 1}/${v.stamp_book?.total ?? RAIL_STATIONS.length}，重复加盖幂等且不占背包）`
-      : `站在${stMeta.name}大厅可免费加盖本站纪念章（进度 ${v.stamp_book?.collected ?? 0}/${v.stamp_book?.total ?? RAIL_STATIONS.length}）`;
+      ? `已收录进个人车站印章帐（进度 ${v.stamp_book?.collected ?? 1}/${totalStamps}，重复加盖幂等且不占背包）`
+      : `站在${stMeta.name}大厅可免费加盖本站纪念章（进度 ${v.stamp_book?.collected ?? 0}/${totalStamps}）`;
     sceneStampBtn.textContent = hereStamped ? '再次加盖留念' : '盖下本站纪念章';
     sceneStampBtn.disabled = !writable;
   } else {
@@ -2015,7 +2454,7 @@ function renderTravelPanel() {
     const legUl = make('ul', { className: 'entity-list' });
     for (const leg of Array.isArray(trip.legs) ? trip.legs : []) {
       const current = Number(leg.n) === Number(trip.leg_index);
-      const modeLabel = leg.mode === 'train' ? `电车（${leg.line || '幹線'}）` : '步行';
+      const modeLabel = isTransitMode(leg.mode) ? transitModeLabel(leg.mode, leg.line) : '步行';
       legUl.appendChild(
         make('li', {
           className: 'entity-item',
@@ -2079,7 +2518,7 @@ async function showRoutePreview(fromId, toId) {
     );
     const ul = make('ul', { className: 'entity-list' });
     for (const l of Array.isArray(r.legs) ? r.legs : []) {
-      const mode = l.mode === 'train' ? `乘坐 ${l.line || '电车'}` : '步行';
+      const mode = isTransitMode(l.mode) ? `乘坐 ${transitModeLabel(l.mode, l.line)}` : '步行';
       ul.appendChild(
         make('li', {
           className: 'entity-item',
@@ -2367,10 +2806,15 @@ function renderOverview() {
   if (!pub) return;
   const overviewSvg = document.getElementById('overview-rail-svg');
   if (overviewSvg && String(overviewSvg.tagName || '').toLowerCase() === 'svg') {
-    renderRailTopologyInto(/** @type {SVGSVGElement} */ (/** @type {unknown} */ (overviewSvg)));
+    renderRailTopologyInto(/** @type {SVGSVGElement} */ (/** @type {unknown} */ (overviewSvg)), false);
   }
+  renderMapLegend(overviewMapLegend);
   const areaList = Array.isArray(pub.areas) ? pub.areas : [];
-  mustEl('overview-summary').textContent = `目录版本 ${pub.city_catalog_version} · 开放街区 ${areaList.length} 片 · 票价规则 ${pub.transit?.rule_version ?? ''}（模拟运价）`;
+  const openCount = areaList.filter((/** @type {any} */ a) => a.openness !== 'cataloged').length;
+  const catalogedCount = areaList.length - openCount;
+  const areaSummary =
+    catalogedCount > 0 ? `开放片区 ${openCount} 片 · 规划在建 ${catalogedCount} 片` : `开放街区 ${openCount} 片`;
+  mustEl('overview-summary').textContent = `目录版本 ${pub.city_catalog_version} · ${areaSummary} · 票价规则 ${pub.transit?.rule_version ?? ''}（模拟运价）`;
 
   const writable = canControl();
   const currentPlace = state.view?.here?.place?.id ? String(state.view.here.place.id) : '';
@@ -2378,9 +2822,19 @@ function renderOverview() {
   const areasBox = mustEl('overview-areas');
   areasBox.replaceChildren();
   for (const a of areaList) {
-    const card = make('article', { className: 'card' });
-    card.appendChild(make('h3', { text: a.ward ? `${a.name}（${a.ward}）` : String(a.name || a.id) }));
+    const isCataloged = a.openness === 'cataloged';
+    const card = make('article', { className: isCataloged ? 'card area-card-cataloged' : 'card' });
+    const head = make('div', { className: 'card-head' });
+    head.appendChild(make('h3', { text: a.ward ? `${a.name}（${a.ward}）` : String(a.name || a.id) }));
+    if (isCataloged) {
+      head.appendChild(make('span', { className: 'badge', text: '规划在建 · 暂未开放' }));
+    }
+    card.appendChild(head);
     card.appendChild(make('p', { className: 'muted small-note', text: String(a.blurb || '') }));
+    if (isCataloged) {
+      areasBox.appendChild(card);
+      continue;
+    }
     if (a.weather) {
       card.appendChild(
         make('p', {
@@ -2761,12 +3215,14 @@ async function boot() {
   const hashTicket = extractTicketFromHash();
   try {
     const cfg = await apiCall('GET', '/config');
+    state.config = cfg;
     state.timezone = String(cfg.world?.timezone || 'JST');
     state.heartbeatMs = Number(cfg.heartbeat_ms || 60_000);
     state.chatMaxChars = Number(cfg.limits?.chat_max_chars || 300);
     chatInput.maxLength = state.chatMaxChars;
     devForm.hidden = !cfg.dev_login;
     syncFooterWeatherSource(cfg.weather_source === 'qingkong');
+    renderEntryStationRadios();
   } catch {
     /* config probe failed; keep safe defaults */
   }

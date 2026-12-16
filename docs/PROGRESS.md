@@ -1,5 +1,26 @@
 # 开发进度与测试记录
 
+## 2026-12-16：晴空都 Wave 2·引擎 AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings v9（#1085）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` AD-6 / §9 V2.7 与 `docs/city/EXPANSION-ROADMAP.md` §3.5 落地 Wave 2 引擎侧底座。**不修改数据库 schema（维持 v32）**，仅升级目录版本 `toto-p3.8` → **`toto-p3.9`** 与映射表 `MAPPINGS.version` 8 → **`9`**（须先上线小屋配对单兼容 v9 后再发布本单）。新增两项默认关开关：`city.expansion.catalogedWards`（环境变量 `BOTGAME_CITY_EXPANSION_CATALOGED_WARDS`）与 `city.transit.multimodal`（环境变量 `BOTGAME_CITY_TRANSIT_MULTIMODAL`），关闭态三区路线、票价、末班、出口、视图与文档逐字节不变。
+- **AD-6 10 处三片区硬编码解耦（`city/catalog.ts` / `city/weather.ts` / `city/trips.ts` / `city/visits.ts` / `city/residents.ts` / `city/action-docs.ts` / `city/action-registry.ts` / `city/views.ts` / `config.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - `AreaId` 与 `ResidentialDistrictId` 放开为运行期目录校验字符串（同步放开 `bridge-v1.schema.json` `AreaId` 为 `^[a-z0-9-]+$`）；`weather.ts` 移除硬编码 `AREA_TEMP_OFFSET`，改为读取片区 `climate` 元数据（未知片区默认 0），并新增 `isValidWmoCode` 与双端恶劣天气停航判别 `isTransitWeatherSuspended`。
+  - `LegPlan.mode` 与 `Leg.mode` 扩展为 `'walk' | 'train' | 'ferry' | 'airship'`（统一归并不使用 `waterbus`）；`visits.ts` 修复 `transitWindowAt` 不跨午夜运营窗在凌晨误回卷前一日的问题，并将 `lastTrainSafeDepartToMs` 升级为按边 ID（`transitEdgeById` O(1) 查表，支持平行边）与动态末班包络迭代试探（自动越过 20:00 水巴 / 21:00 飞艇锚定 00:20 铁道末班）。
+  - `planRoute` 新增 `canUseEdge` 动态子图过滤（支持多式联运开关、气候暴露边过滤、应急边控制与环线闭环状态 `deriveLoopOperationalState`）；新增 `selectBoundedExits(allExits, 24, currentArea)` 保证 3/6/7/8/12 区下跨区主站 0 截丢；`ENTRY_PLACES` / `EXTERNAL_ENTRY_PLACES` 改为由 `livable` 且 `externalEntry: true` 片区动态派生。
+- **12 片区 `cataloged` 骨架与 `mappings` v9（`city/packs/cataloged-wards.ts` / `city/packs/types.ts` / `city/packs/index.ts` / `city/mappings.ts` / `docs/city/mappings.json`）**：
+  - 新增 `shinonome`、`sumizomecho`、`hotaruzawa`、`aoiumi`、`tsukimi`、`hoshioka`、`kagurazaka`、`shirakawa`、`tenku` 9 个 `openness: 'cataloged'` 骨架内容包（共 12 片区、20 座车站含核心三区与新区折叠支站、37 条交通边含 34 条规划边，0 个可停留 `Place` 节点）；永久冻结 3 条既有交通边与 5 个双冒号站台 ID，保持旧线路名不变仅补 `lineId`，新增跨区边严守单冒号正则与 ASCII 字典序；站章类型补齐 `'wings' | 'firefly' | 'ferris' | 'lighthouse'`（镜花归属 `'stage'`，09/11/12 暂留空）。
+  - `MAPPINGS` 升至 **v9**，保留全部既有 `items`/`effects`/`restaurant_menus` 并新增 `wards` (12) / `stations` (20) / `transit_edges` (37) 字段（由 `mappingsForBridge` 随开关门控下发），同步重生 `docs/city/mappings.json` 与 `bridge-v1.schema.json`。
+- **`422 area_not_open` 保护、零泄露隔离与前端去硬编码（`city/errors.ts` / `city/actions.ts` / `city/housing.ts` / `city/http.ts` / `city/portal.ts` / `city/app.js` / `city/index.html` / `city/style.css`）**：
+  - 开关开启时对 `cataloged` 片区（含 slug / 车站 ID / 主规划别名）的 `travel`、`route`、`prepareVisit`、`move_in` / `move_home`、`enter_world(entry)` 统一返回 `422 PRECONDITION_FAILED / area_not_open`（中文原因「这片区还在建，暂时去不了」+ 修法），关闭时维持既有 `404 no_such_place` / `400 bad_entry`；`/city/connect.txt`、文档、提示词、`options`、`exits`、`stamp_book`、`homes` 与 `/city/api/portal` 全程零泄露 `cataloged` 片区。
+  - `/city/api/config` 导出动态 `entry_stations`/`areas`/`stations`/`lines`/`flags`；`/city/` 与 `/city/play/` 彻底移除三区硬编码（`RAIL_STATIONS`/`RAIL_EDGES`/入口单选框/标题），改为按 `map_center_km` 动态投影 SVG 拓扑（支持平行边弯曲分离、动态图例与规划节点只读详情卡），补齐全局 `[hidden] { display: none !important; }`、C-04 印泥色表与 4 个新纹章 SVG（纯原生 DOM，零 `innerHTML`/行内 `style`）。
+  - 同步更新 `docs/city/IDENTITY-AND-FACTS.md`、`docs/city/ITEM-AND-LOCKER-SPEC.md`、`docs/city/CONTENT-PACK-SPEC.md`、`docs/city/V2-PLAN.md` 与 `docs/city/bridge-v1.schema.json`。
+- **验证结果**（分支 `collab/1085`，基线 `6124f0990`）：
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc `// @ts-check`）与根 `tsconfig.json` 0 错误。
+  - `npm run docs` + `git diff --exit-code`：5 份单源派生文档零漂移、零泄露 `cataloged` 片区。
+  - `npm run build && npm run e2e`：全部 3 个 workspace 构建成功；S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（86.5s）。
+  - 全量三包单测（`npx vitest run --maxWorkers=2`，开关默认关）：120 个测试文件、1,440 个测试全部通过（含新增 `packages/engine/test/city/wave2-expansion-ad6.test.ts` 9 项专项测试，覆盖开关默认关与环境解析、12 区/20 站/37 边正则与禁词红线、三区逐字节不变快照、`422 area_not_open` 全入口拦截与零泄露、`transitWindowAt` 跨午夜与日间边界、`transitEdgeById`/`planRoute(canUseEdge)`/强风停航/`lastTrainSafeDepartToMs` 动态末班包络、`selectBoundedExits` 3/6/7/8/12 区压测、`weather` 元数据偏移与前端静态红线）。
+  - 双开关全开城市全量单测（`BOTGAME_CITY_EXPANSION_CATALOGED_WARDS=1 BOTGAME_CITY_TRANSIT_MULTIMODAL=1 npx vitest run packages/engine/test/city --maxWorkers=2`）：76 个测试文件、734 个测试全部通过。
+
 ## 2026-12-16：晴空都 V2.6·引擎 1/2 竞拍每日两场 + 去掉离场撤标（#1086）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.5，落地 V2.6 不改库部分（沿用 schema **v32**、`docs/city/mappings.json` **v8**、`CITY_CATALOG_VERSION` `toto-p3.8`，不新增开关，沿用既有茶屋/竞拍开关）：将旧物密封竞拍从每 15 分钟一场、无人不生成、离场/离线即撤标改为每天固定两场并支持离店/离线自动结算发货，同时导出纯函数 `dailyAuctionsFor(day)` 供后续城市日历模块复用。

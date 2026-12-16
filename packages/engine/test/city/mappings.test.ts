@@ -54,7 +54,7 @@ describe('docs/city/mappings.json', () => {
   });
 
   it('v5 食材、v6 外卖菜品（kind=dish）、v7 主人礼物（kind=gift）与 v8 预约餐厅菜单映射及 ingredientIdOf', () => {
-    expect(MAPPINGS.version).toBe(8);
+    expect(MAPPINGS.version).toBe(9);
     const rawIngredients = [
       'rice', 'egg', 'pork', 'chicken', 'beef', 'fish', 'potato', 'carrot',
       'onion', 'cabbage', 'tofu', 'miso', 'curry_roux', 'flour', 'pasta',
