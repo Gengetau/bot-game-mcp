@@ -89,6 +89,7 @@ import {
   expireLockerDeposit,
   heldItems,
   holdAccount,
+  isAuctionPickupDepositId,
   ledger,
   lockerItems,
   purseOf,
@@ -565,9 +566,18 @@ function doStoreLocker(c: CityService, r: CityResident, a: Action, visit: VisitR
 }
 
 function doTakeLocker(c: CityService, r: CityResident, a: Action, visit: VisitRow | null): Record<string, unknown> {
-  const placeId = mustBeAtLocker(r);
+  const placeId = mustBeAtPlace(r);
+  const p = place(placeId);
   const voucher = typeof a.voucher === 'string' ? a.voucher.trim() : '';
   const depositId = typeof a.deposit_id === 'string' ? a.deposit_id.trim() : '';
+  const isStation = p?.type === 'station';
+  // 竞拍柜满留店待领：仅允许在原竞拍茶屋凭 dep_auc_ 前缀 deposit_id 领取，不开放个人柜或车站凭条
+  const isAuctionPickupAtVenue = Boolean(
+    p && placeHasCapability(p, 'auction_house') && depositId && !voucher && isAuctionPickupDepositId(depositId),
+  );
+  if (!isStation && !isAuctionPickupAtVenue) {
+    throw cityPrecondition('这里没有公共储物柜，请先去车站大厅。', 'not_at_locker');
+  }
   if (voucher || depositId) {
     const at = c.now();
     // 跨居民防刷检查（含匿名凭条领取）由 claimLockerDeposit 统一执行

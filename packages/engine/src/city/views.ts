@@ -95,6 +95,7 @@ import {
   projectHubDoorplates,
 } from './housing-door.js';
 import {
+  activeAuctionPickupsAt,
   activeLockerDepositsBySender,
   activeLockerDepositsForRecipient,
   cornerBooksAt,
@@ -971,6 +972,13 @@ export function sceneView(
     if (viewer.origin === 'external' && !actions.includes('consign')) actions.push('consign');
     if (!actions.includes('take_shelf')) actions.push('take_shelf');
   }
+  if (
+    placeHasCapability(p, 'auction_house') &&
+    !actions.includes('take_locker') &&
+    activeAuctionPickupsAt(c, viewer.resident_id, p.id, 1).length > 0
+  ) {
+    actions.push('take_locker');
+  }
   if (c.tradeEffective && !actions.includes('offer')) {
     actions.push('offer');
   }
@@ -1371,6 +1379,10 @@ export function selfView(
       c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'consignment');
     const canLegacyTakeShelf =
       c.consignmentEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'consignment');
+    const canLegacyAuctionPickup =
+      Boolean(herePlaceLegacy) &&
+      placeHasCapability(herePlaceLegacy, 'auction_house') &&
+      activeAuctionPickupsAt(c, r.resident_id, herePlaceLegacy!.id, 1).length > 0;
     const legacyOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
     const canLegacyStop = (c.jobsEffective || c.craftEffective) && runningActivity(c, r.resident_id) !== undefined;
     actions = !inCity
@@ -1389,6 +1401,7 @@ export function selfView(
               ...(canLegacyDeliver && !withPostboxActions.includes('deliver_order') ? ['deliver_order'] : []),
               ...(canLegacyConsign && !withPostboxActions.includes('consign') ? ['consign'] : []),
               ...(canLegacyTakeShelf && !withPostboxActions.includes('take_shelf') ? ['take_shelf'] : []),
+              ...(canLegacyAuctionPickup && !withPostboxActions.includes('take_locker') ? ['take_locker'] : []),
               ...(c.tradeEffective && !herePlaceLegacy?.homeSpec && herePlaceLegacy?.id !== HOUSE_ENTRANCE
                 ? [
                     'offer',
