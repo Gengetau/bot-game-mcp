@@ -22,6 +22,7 @@ export type CityErrorCode =
   | 'VISIT_NOT_ACTIVE'
   | 'VERSION_MISMATCH'
   | 'CONTROL_LOST'
+  | 'PAUSED_BY_OWNER'
   | 'INTERNAL';
 
 export interface CityErrorEnvelope {
@@ -49,6 +50,7 @@ export const CITY_HTTP_STATUS: Record<CityErrorCode, number> = {
   VISIT_NOT_ACTIVE: 409,
   VERSION_MISMATCH: 422,
   CONTROL_LOST: 409,
+  PAUSED_BY_OWNER: 403,
   INTERNAL: 500,
 };
 
@@ -526,10 +528,22 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: 'mail_policy 只能是 all（所有人）、talked（仅熟人）或 none（拒收），小屋室友固定为 talked 不可修改。' };
     case 'social_no_change':
       return { fix: 'set_social 至少需要传入 mail_policy、block 或 unblock 之一。' };
+    case 'paused_by_owner':
+      return { fix: '这位居民已被主人暂停，当前只能查看只读视图，待主人在主人页恢复后再执行写动作。' };
+    case 'pending_deletion':
+      return { fix: '这位居民已申请注销并处于 7 天冷静期暂停中，写动作已停用；如需恢复请主人在主人页撤销注销。' };
+    case 'resident_deleted':
+      return { fix: '这位居民已完成注销并永久冻结，无法再执行城市动作或登录。' };
+    case 'rename_cooldown':
+      return { fix: '改名处于 7 天冷却期内，请等到 retry_at_ms 之后再修改名字。' };
+    case 'recipient_deleted':
+      return { fix: '对方居民已注销，无法向其寄信。' };
     default:
       break;
   }
   switch (code) {
+    case 'PAUSED_BY_OWNER':
+      return { fix: '这位居民已被主人暂停，当前只能读取视图，待主人恢复后再执行写动作。' };
     case 'RATE_LIMITED':
       return { fix: '动作或请求过于频繁，请按 retry_at_ms / retryAfterMs 等待后再用同一个 request_id 重试。' };
     case 'RECOVERING':

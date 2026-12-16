@@ -134,6 +134,14 @@ import {
   type OwnerAccountSessionContext,
 } from './owner-accounts.js';
 import {
+  cancelDeletionByOwner,
+  occupiedResidentAndIdentityNames,
+  pauseResidentByOwner,
+  renameResidentByOwner,
+  requestDeletionByOwner,
+  resumeResidentByOwner,
+} from './owner-manage.js';
+import {
   OWNER_SESSION_COOKIE,
   OwnerLoginGuard,
   authenticateOwnerSession,
@@ -169,7 +177,7 @@ import {
   touchPresence,
   type CityWebSession,
 } from './residents.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import type { CityResident, CityService } from './service.js';
 import { stampBookView } from './stamps.js';
 import {
   createTakeoutOrder,
@@ -1140,14 +1148,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
             ...invitesOpt.config.reservedNames,
             ...c.house.flatMap((m) => [m.name, m.actorId]),
           ];
-          const residentRows = c.db.all<{ name: string }>(
-            'SELECT r.name FROM residents r JOIN principals p ON p.principal_id = r.principal_id WHERE p.provider <> ?',
-            OWNER_PROVIDER,
-          );
-          const existingNames = [
-            ...invitesOpt.auth.allIdentityNames(),
-            ...residentRows.map((r) => String(r.name)),
-          ];
+          const existingNames = occupiedResidentAndIdentityNames(c, invitesOpt.auth, { now });
           const nameCheck = validateInviteBotName(rawBody.name, { reservedNames, existingNames });
           if (!nameCheck.ok) {
             if (nameCheck.reason === 'name_taken') {
@@ -1913,6 +1914,61 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }),
   );
 
+  // V2.4b 主人管理接口（暂停/恢复、改名、注销 7 天冷静期；受 city.ownerPage.manage 开关与 schema v32 门控，严格要求主人会话与同源 JSON，拒绝只读令牌）
+  ownerApi.post(
+    '/manage/pause',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return pauseResidentByOwner(c, sess);
+    }),
+  );
+
+  ownerApi.post(
+    '/manage/resume',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return resumeResidentByOwner(c, sess);
+    }),
+  );
+
+  ownerApi.post(
+    '/manage/rename',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      const b = jsonObj(req);
+      return renameResidentByOwner(c, sess, b.name, {
+        verifier: ownerAccountAuth ?? opts.ownerAuth,
+        ...(ownerAccountInviteReservedNames ? { inviteReservedNames: ownerAccountInviteReservedNames } : {}),
+      });
+    }),
+  );
+
+  ownerApi.post(
+    '/manage/delete',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return requestDeletionByOwner(c, sess);
+    }),
+  );
+
+  ownerApi.post(
+    '/manage/delete/cancel',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerSession(req);
+      return cancelDeletionByOwner(c, sess);
+    }),
+  );
+
   // 主人页举报入口（受 city.law.enabled 与 city.ownerPage.enabled 双控，严格要求主人会话与同源，拒绝只读令牌）
   ownerApi.post(
     '/cases',
@@ -2287,6 +2343,91 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         String(req.params.identityId ?? ''),
       );
       return revokeOwnerToken(c, authCtx);
+    }),
+  );
+
+  // V2.4b 主人账号页对名下 bot 的管理接口（暂停/恢复、改名、注销 7 天冷静期；同受 city.ownerPage.manage 开关与 schema v32 门控）
+  ownerAccountApi.post(
+    '/bots/:identityId/manage/pause',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return pauseResidentByOwner(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/manage/resume',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return resumeResidentByOwner(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/manage/rename',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      const b = jsonObj(req);
+      return renameResidentByOwner(c, authCtx, b.name, {
+        verifier: ownerAccountAuth ?? opts.ownerAuth,
+        ...(ownerAccountInviteReservedNames ? { inviteReservedNames: ownerAccountInviteReservedNames } : {}),
+      });
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/manage/delete',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return requestDeletionByOwner(c, authCtx);
+    }),
+  );
+
+  ownerAccountApi.post(
+    '/bots/:identityId/manage/delete/cancel',
+    apiSync((req) => {
+      if (!c.ownerPageManageEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const sess = requireOwnerAccountSession(req);
+      const { authCtx } = buildAccountBotAuthContext(
+        c,
+        ownerAccountAuth ?? opts.ownerAuth,
+        sess,
+        String(req.params.identityId ?? ''),
+      );
+      return cancelDeletionByOwner(c, authCtx);
     }),
   );
 
