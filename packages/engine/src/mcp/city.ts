@@ -59,6 +59,7 @@ import {
   queryEnforcementNoticesOnly,
   queryHomes,
   queryInbox,
+  queryJobs,
   queryOfficialNotices,
   recentCityUpdates,
   renderCityGuide,
@@ -1085,6 +1086,7 @@ function query(
       ...(c.civicEffective ? ['civic'] : []),
       ...(c.ugcEffective ? ['salons'] : []),
       ...(c.inboxEffective ? ['inbox', 'acquaintances'] : []),
+      ...(c.jobsEffective ? ['jobs'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1161,6 +1163,21 @@ function query(
         ...(district ? { district } : {}),
         ...(areaFilter ? { area: areaFilter } : {}),
       });
+    }
+    if (what === 'jobs' && c.jobsEffective) {
+      // 查全城打工岗位（未进城亦可只读查看岗位与空位；已进城居民一并返回个人小时/日配额）
+      const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'jobs', area: 'ryokogai' }, 'bad_area');
+      let who: CityResident | undefined;
+      try {
+        const id = me();
+        if (!isHouseIdentity(c, id.id)) {
+          const principal = findPrincipal(c, id, { selfClaimed: !ctx.fixed });
+          if (principal) who = c.residentOfPrincipal(principal.principal_id);
+        }
+      } catch {
+        // 未登录或未进城时仍返回公开岗位列表（不含个人配额）
+      }
+      return queryJobs(c, who, c.now(), areaFilter);
     }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
@@ -1610,6 +1627,7 @@ export function registerCityTools(
     ...(deps.city.civicEffective ? ['civic'] : []),
     ...(deps.city.ugcEffective ? ['salons'] : []),
     ...(deps.city.inboxEffective ? ['inbox', 'acquaintances'] : []),
+    ...(deps.city.jobsEffective ? ['jobs'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1645,6 +1663,9 @@ export function registerCityTools(
         (deps.city.microEffective ? 'micro=本人近期个人微事件记录（可选 limit）。' : '') +
         (deps.city.inboxEffective
           ? 'inbox=查看本人收件箱列表或单条全文（可选 item_id、limit、before、unread_only、mark_read、ids，不在城里也可看）；acquaintances=查看双向熟人名单、正向标签与收信偏好（可选 limit、offset）。'
+          : '') +
+        (deps.city.jobsEffective
+          ? 'jobs=查看全城打工岗位、报酬、招工时段、当前名额与个人小时/日剩余配额（可选 area 筛选，不用进城也能看）。'
           : ''),
       inputSchema: {
         what: z

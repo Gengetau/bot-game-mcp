@@ -29,6 +29,7 @@ import {
   type TransitHours,
 } from './catalog.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
+import { incomeSummaryOfVisit, type SettlementIncomeEntry } from './jobs.js';
 import {
   BRIDGE,
   SHOPS,
@@ -924,6 +925,8 @@ export interface Settlement {
   pending: { order_id: string; what: string; yen: number; place: string }[];
   purchases?: SettlementPurchase[];
   spend_summary: { what: string; yen: number }[];
+  /** V2.5 打工（及后续委托）结构化收入汇总；与 spend_summary 严格分列，无收入时省略。 */
+  income_summary?: SettlementIncomeEntry[];
   notes?: string[];
   settled_at_ms: number;
 }
@@ -1086,6 +1089,7 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
       });
     }
   }
+  const incomeSummary = incomeSummaryOfVisit(c, fresh);
   const settlement: Settlement = {
     settlement_id: c.id('set'),
     visit_id: fresh.visit_id,
@@ -1104,6 +1108,7 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
     pending,
     ...(purchases.length > 0 ? { purchases } : {}),
     spend_summary: spendSummaryOfAccount(c, fresh.visit_id, fb.funding_account),
+    ...(incomeSummary.length > 0 ? { income_summary: incomeSummary } : {}),
     ...(notes.length > 0 ? { notes } : {}),
     settled_at_ms: at,
   };

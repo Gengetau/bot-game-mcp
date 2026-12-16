@@ -27,7 +27,9 @@ import {
   projectPlaceActivities,
   projectPlaceAtmosphere,
   projectRunningActivityForSelf,
+  runningActivity,
 } from './activities.js';
+import { projectPlaceJobs } from './jobs.js';
 import {
   AREAS,
   BOOK_SHELF_RESALE_YEN,
@@ -625,6 +627,7 @@ export function sceneView(
     tracesCap?: number;
     dropActions?: boolean;
     dropActivities?: boolean;
+    dropJobs?: boolean;
     dropAmbiance?: boolean;
     dropFamiliarity?: boolean;
     dropChronicle?: boolean;
@@ -807,8 +810,17 @@ export function sceneView(
     return focus || acq ? { ...base, ...(focus ?? {}), ...(acq ?? {}) } : base;
   });
   const placeActivities =
-    c.activitiesEffective && !opts.dropActivities && !(p.wave1SkyportPier && !c.wave1SkyportPierEffective)
+    c.activitiesEffective &&
+    !opts.dropActivities &&
+    !(p.wave1SkyportPier && !c.wave1SkyportPierEffective) &&
+    !(p.wave1EastFlowerJazz && !c.jobsEffective)
       ? projectPlaceActivities(p)
+      : [];
+  const placeJobs =
+    c.jobsEffective &&
+    !opts.dropJobs &&
+    !(p.wave1EastFlowerJazz && !c.jobsEffective)
+      ? projectPlaceJobs(c, p, at)
       : [];
   const allGoods = goodsForPlace(p, ct).map((g) => ({
     sku: g.sku,
@@ -831,10 +843,14 @@ export function sceneView(
   const canPostLetterHere =
     placeHasCapability(p, 'postbox') &&
     (viewer.origin === 'house' ? c.inboxHouseLettersEffective : c.inboxEffective);
-  const actions =
+  const withLetter =
     canPostLetterHere && !withTreats.includes('write_letter')
       ? [...withTreats, 'write_letter']
       : withTreats;
+  const actions =
+    c.jobsEffective && placeHasCapability(p, 'workplace') && !withLetter.includes('work')
+      ? [...withLetter, 'work']
+      : withLetter;
   const traces = projectPlaceTraces(c, viewer, placeId, at, opts.tracesCap ?? 3, opts.includeTraces);
   // 门牌一览只给走到该住宅区街口的居民看（不进 publicCityView）；栖光馆门前仅子开关开启时投影现场门牌
   const hubDoorplates =
@@ -890,6 +906,7 @@ export function sceneView(
     goods,
     ...(goods.length < allGoods.length ? { goods_truncated: allGoods.length - goods.length } : {}),
     ...(placeActivities.length > 0 ? { activities: placeActivities } : {}),
+    ...(placeJobs.length > 0 ? { jobs: placeJobs } : {}),
     ...(books.length > 0 ? { books } : {}),
     ...(opts.dropActions ? {} : { actions }),
     ...(hubDoorplates
@@ -1214,6 +1231,9 @@ export function selfView(
         : hereActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
+    const canLegacyWork =
+      c.jobsEffective && Boolean(r.place_id) && placeHasCapability(place(r.place_id!), 'workplace');
+    const canLegacyStop = c.jobsEffective && runningActivity(c, r.resident_id) !== undefined;
     actions = !inCity
       ? []
       : visit?.state === 'returning'
@@ -1225,6 +1245,8 @@ export function selfView(
           : [
               ...withPostboxActions,
               ...(canBridgeDo && !withPostboxActions.includes('do') ? ['do'] : []),
+              ...(canLegacyWork && !withPostboxActions.includes('work') ? ['work'] : []),
+              ...(canLegacyStop && !withPostboxActions.includes('stop_activity') ? ['stop_activity'] : []),
               ...(r.origin === 'house'
                 ? visit
                   ? ['go_home']
@@ -1303,6 +1325,7 @@ export function selfView(
   let dropOptions = false;
   let dropHereActions = false;
   let dropHereActivities = false;
+  let dropHereJobs = false;
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
   let dropHereNpcs = false;
@@ -1465,6 +1488,7 @@ export function selfView(
               tracesCap,
               ...(dropHereActions ? { dropActions: true } : {}),
               ...(dropHereActivities ? { dropActivities: true } : {}),
+              ...(dropHereJobs ? { dropJobs: true } : {}),
               dropChronicle: dropHereChronicle,
               dropRegion: !showRegion,
               dropNpcs: dropHereNpcs,
@@ -1525,6 +1549,20 @@ export function selfView(
       inboxLatestCap = 1;
     } else if (useCapRegistry && !compactWeather) {
       compactWeather = true;
+    } else if (
+      c.jobsEffective &&
+      useCapRegistry &&
+      !dropHereJobs &&
+      out.here &&
+      typeof out.here === 'object' &&
+      'jobs' in out.here &&
+      exitCap > 6
+    ) {
+      // V2.5：带 workplace 岗位卡片的地点预算较紧，优先微收多余出口以保全地点描写、专注态与岗位摘要
+      exitCap = 6;
+    } else if (c.jobsEffective && !dropHereJobs && herePlaceObj && out.here && typeof out.here === 'object' && 'jobs' in out.here) {
+      // V2.5：极端拥挤时先省去 here.jobs（options 与 world_query what=jobs 仍可查看），避免挤掉地点描写与专注态
+      dropHereJobs = true;
     } else if (useCapRegistry && !compactPlace) {
       compactPlace = true;
     } else if (useCapRegistry && eventCap === undefined) {
@@ -2018,6 +2056,10 @@ export function enforceSelfViewBudget(
     }
     if (Array.isArray(here.activities) && here.activities.length > 0) {
       delete here.activities;
+      if (bytes(out) <= maxBytes) return out;
+    }
+    if (Array.isArray(here.jobs) && here.jobs.length > 0) {
+      delete here.jobs;
       if (bytes(out) <= maxBytes) return out;
     }
     if ('familiarity' in here) {

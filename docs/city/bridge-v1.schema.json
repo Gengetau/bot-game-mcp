@@ -1327,6 +1327,9 @@
           "$ref": "#/$defs/ActionStopActivity"
         },
         {
+          "$ref": "#/$defs/ActionWork"
+        },
+        {
           "$ref": "#/$defs/ActionLook"
         },
         {
@@ -2108,7 +2111,7 @@
       ]
     },
     "ActionStopActivity": {
-      "description": "提前中断当前进行中的 V2.3 持久活动（记 interrupted，无产出且已付费用不退）。",
+      "description": "提前中断当前进行中的 V2.3 持久活动或 V2.5 打工（记 interrupted，无产出无报酬且已付费用不退）。",
       "type": "object",
       "properties": {
         "type": {
@@ -2117,6 +2120,24 @@
       },
       "required": [
         "type"
+      ],
+      "additionalProperties": false
+    },
+    "ActionWork": {
+      "description": "V2.5 打工（受 city.jobs.enabled 控制）：在声明 workplace 能力的地点按岗位 ID 发起打工，到点自动由 sys:jobs 结算发薪并写入 activity_finish outbox 与 Settlement.income_summary。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "work"
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "job"
       ],
       "additionalProperties": false
     },
@@ -4530,6 +4551,13 @@
             ]
           }
         },
+        "income_summary": {
+          "description": "V2.5 结构化收入汇总（按原因分类，与 spend_summary 严格分列）；无论室友钱包是否已迁移至城市账本，只要本次访问期间完成打工均会汇报；无收入时省略。",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettlementIncomeEntry"
+          }
+        },
         "purchases": {
           "description": "本次访问已确认完成的逐单购买明细（用于内核按 receipt_id / item_key 幂等入库；pending 订单绝不进入此列表）。",
           "type": "array",
@@ -4918,6 +4946,9 @@
         },
         "house_allowance": {
           "$ref": "#/$defs/HouseAllowanceReconcileSummary"
+        },
+        "currency_panel": {
+          "$ref": "#/$defs/CurrencyDayPanel"
         }
       },
       "required": [
@@ -4928,8 +4959,239 @@
         "findings"
       ]
     },
+    "SettlementIncomeItem": {
+      "description": "单班打工收入明细（以账本 work:<activity_id> 入账为准）。",
+      "type": "object",
+      "properties": {
+        "cause_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activity_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "def_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "type": "string"
+        },
+        "place_name": {
+          "type": "string"
+        },
+        "yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "finished_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        }
+      },
+      "required": [
+        "cause_key",
+        "activity_id",
+        "def_id",
+        "name",
+        "place_id",
+        "place_name",
+        "yen",
+        "finished_at_ms"
+      ]
+    },
+    "SettlementIncomeEntry": {
+      "description": "按收入类别归并的结构化收入汇报项（如打工 work:）。",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "work"
+          ]
+        },
+        "cause_prefix": {
+          "type": "string",
+          "const": "work:"
+        },
+        "what": {
+          "type": "string",
+          "minLength": 1
+        },
+        "yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shifts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettlementIncomeItem"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "cause_prefix",
+        "what",
+        "yen",
+        "shifts",
+        "entries"
+      ]
+    },
+    "CurrencyCategoryBreakdown": {
+      "description": "每日货币面板中按原因归类的居民侧净发行与净回收聚合项（不含任何居民身份明细）。",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issued_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sunk_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "net_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "tx_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "issued_yen",
+        "sunk_yen",
+        "net_yen",
+        "tx_count"
+      ]
+    },
+    "CurrencyDayPanel": {
+      "description": "单日（世界时区自然日）「发行与回收」聚合面板。",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "issued_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sunk_yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "net_yen": {
+          "$ref": "#/$defs/Yen"
+        },
+        "tx_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyCategoryBreakdown"
+          }
+        },
+        "summary_text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "issued_yen",
+        "sunk_yen",
+        "net_yen",
+        "tx_count",
+        "categories",
+        "summary_text"
+      ]
+    },
+    "CurrencyRecentPanel": {
+      "description": "近 N 天（默认 7 天）「发行与回收」聚合面板。",
+      "type": "object",
+      "properties": {
+        "window_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "from_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "to_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyDayPanel"
+          }
+        },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "issued_yen": {
+              "type": "integer",
+          "minimum": 0
+            },
+            "sunk_yen": {
+              "type": "integer",
+          "minimum": 0
+            },
+            "net_yen": {
+              "$ref": "#/$defs/Yen"
+            },
+            "tx_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "categories": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CurrencyCategoryBreakdown"
+              }
+            }
+          },
+          "required": [
+            "issued_yen",
+            "sunk_yen",
+            "net_yen",
+            "tx_count",
+            "categories"
+          ]
+        }
+      },
+      "required": [
+        "window_days",
+        "from_date",
+        "to_date",
+        "days",
+        "totals"
+      ]
+    },
     "ReconcileResponse": {
-      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附当前外卖、主人邀约、室友钱包迁移与零花钱发行账户对账汇总。",
+      "description": "GET /reconcile：最近 10 份对账报告，新的在前，并附近 7 天货币面板「发行与回收」及外卖、主人邀约、室友钱包迁移与零花钱发行账户对账汇总。",
       "type": "object",
       "properties": {
         "reports": {
@@ -4937,6 +5199,9 @@
           "items": {
             "$ref": "#/$defs/ReconcileReport"
           }
+        },
+        "currency_panel": {
+          "$ref": "#/$defs/CurrencyRecentPanel"
         },
         "takeout": {
           "$ref": "#/$defs/TakeoutReconcileSummary"

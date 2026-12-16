@@ -16,6 +16,7 @@ import { findActivityDef } from './activity-catalog.js';
 import { place, placeHasCapability, publicPlace } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { CityError, cityConflict, type CityErrorCode } from './errors.js';
+import { findJobDef } from './job-catalog.js';
 import { heldItems, takeItems, type ItemRow } from './ledger.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
@@ -93,6 +94,7 @@ export interface WhileAwayActivitySummary {
   place_name: string;
   finished_at_ms: number;
   summary?: string;
+  earned_yen?: number;
 }
 
 export interface WhileAwayMissedChatExcerpt {
@@ -340,7 +342,12 @@ function throwInboxIssue(issue: InboxIssue): never {
 
 function publicPlaceNameOf(placeId: string | null | undefined): string | null {
   if (!placeId) return null;
-  const pub = publicPlace(placeId, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true });
+  const pub = publicPlace(placeId, {
+    includeHousing: true,
+    includeHouseDoor: true,
+    includeSkyportPier: true,
+    includeEastFlowerJazz: true,
+  });
   if (pub) return pub.name;
   const p = place(placeId);
   if (p && !p.hidden) return p.name;
@@ -1930,7 +1937,12 @@ export function deliverLetter(c: CityService, letterId: string, at: number = c.n
         pb,
       );
       const metPlace = acqRow?.first_place_id
-        ? publicPlace(acqRow.first_place_id, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true })
+        ? publicPlace(acqRow.first_place_id, {
+            includeHousing: true,
+            includeHouseDoor: true,
+            includeSkyportPier: true,
+            includeEastFlowerJazz: true,
+          })
         : undefined;
       appendHouseInbox(
         c,
@@ -2172,11 +2184,18 @@ export function buildWhileAway(
             since,
           );
     for (const row of actRows) {
-      const parsed = parseJson<{ name?: string; text?: string }>(row.result_json, {});
-      const def = findActivityDef(String(row.def_id));
+      const parsed = parseJson<{ name?: string; text?: string; earned_yen?: number }>(row.result_json, {});
+      const def = findActivityDef(String(row.def_id)) ?? findJobDef(String(row.def_id));
       const name = def?.name ?? (typeof parsed.name === 'string' && parsed.name ? parsed.name : String(row.def_id));
       const placeId = String(row.place_id);
-      const summary = typeof parsed.text === 'string' && parsed.text ? excerptOf(parsed.text, 60) : undefined;
+      const earnedYen = typeof parsed.earned_yen === 'number' && parsed.earned_yen > 0 ? parsed.earned_yen : 0;
+      const rawText = typeof parsed.text === 'string' && parsed.text ? excerptOf(parsed.text, 60) : undefined;
+      const summary =
+        earnedYen > 0
+          ? rawText
+            ? `+¥${earnedYen} · ${rawText}`
+            : `+¥${earnedYen}`
+          : rawText;
       activities.push({
         activity_id: String(row.activity_id),
         def_id: String(row.def_id),
@@ -2185,6 +2204,7 @@ export function buildWhileAway(
         place_name: publicPlaceNameOf(placeId) ?? placeId,
         finished_at_ms: Number(row.finished_at),
         ...(summary ? { summary } : {}),
+        ...(earnedYen > 0 ? { earned_yen: earnedYen } : {}),
       });
     }
   }

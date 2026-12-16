@@ -119,7 +119,7 @@ function setupOwner(
 
 describe('V2.0e 1：餐厅菜单目录与 mappings v8', () => {
   it('三家预约餐厅各有 8~16 道菜品、覆盖四类分类，并与 mappings v8 逐字对齐', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.7');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.8');
     expect(CITY_SCHEMA_VERSION).toBe(31);
     expect(MAPPINGS.version).toBe(8);
     expect(validateCatalog()).toEqual([]);

@@ -195,6 +195,14 @@ export const cityParamsSchema = z.object({
   inboxTagSalonHostMin: z.number().int().min(1).max(100).default(1),
   /** 正向熟人标签「热心帮手」所需具名待用饮品与已完成悬赏合计次数阈值，默认 1 */
   inboxTagHelpfulMin: z.number().int().min(1).max(100).default(1),
+  /** V2.5 打工与 Wave 1 花房与爵士黑胶行总开关（供测试/参数覆盖；生产配置以 city.jobs.enabled 为准，默认关） */
+  jobsEnabled: z.boolean().default(false),
+  /** 每位居民滚动 60 分钟窗口内最多打工班次，默认 2 */
+  jobHourlyLimit: z.number().int().min(1).max(10).default(2),
+  /** 每位居民每个打工业务日（按 jobDayResetHour 切日）最多打工班次，默认 3 */
+  jobDailyLimit: z.number().int().min(1).max(20).default(3),
+  /** 打工日上限重置钟点（世界时区 0..23，默认 4 表示 JST 04:00 切日） */
+  jobDayResetHour: z.number().int().min(0).max(23).default(4),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

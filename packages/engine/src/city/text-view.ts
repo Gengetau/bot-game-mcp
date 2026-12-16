@@ -80,7 +80,12 @@ function areaLabel(id: string): string {
 
 function placeLabel(id: string): string {
   if (!id) return '';
-  return publicPlace(id, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true })?.name ?? homePlace(id)?.homeSpec?.doorplate ?? id;
+  return (
+    publicPlace(id, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true, includeEastFlowerJazz: true })
+      ?.name ??
+    homePlace(id)?.homeSpec?.doorplate ??
+    id
+  );
 }
 
 function truncateChars(s: string, maxChars: number): string {
@@ -453,8 +458,9 @@ function buildActivityLines(view: Record<string, unknown>): string[] {
   if (act) {
     const name = sanitizeSingleLineText(act.name ?? act.def_id);
     const eta = fmtClockMs(asNum(act.ends_at_ms));
+    const kindLabel = act.kind === 'job' ? '进行中打工' : '进行中活动';
     if (name) {
-      lines.push(`进行中活动：${name}${eta ? `（预计 ${eta} 结束）` : ''}`);
+      lines.push(`${kindLabel}：${name}${eta ? `（预计 ${eta} 结束）` : ''}`);
     }
   }
   const notice = asRec(view.activity_notice);
@@ -465,10 +471,12 @@ function buildActivityLines(view: Record<string, unknown>): string[] {
     const yields = asArr(notice.yields)
       .map((y) => sanitizeSingleLineText(asRec(y)?.name))
       .filter(Boolean);
+    const earned = asNum(notice.earned_yen);
+    const wageStr = earned && earned > 0 ? `（+${yen(earned)}）` : '';
     const yieldStr = yields.length > 0 ? `（得到：${yields.join('、')}）` : '';
     const detail = text ? `：${truncateChars(text, 48)}` : '';
     if (name || text) {
-      lines.push(`活动完成：${name || '活动'}${doneClk ? `（${doneClk}）` : ''}${detail}${yieldStr}`);
+      lines.push(`活动完成：${name || '活动'}${doneClk ? `（${doneClk}）` : ''}${wageStr}${detail}${yieldStr}`);
     }
   }
   return lines;
@@ -542,6 +550,7 @@ function buildBlockedLines(view: Record<string, unknown>, herePlaceId = ''): str
 const OPTION_TEXT_PRIORITY: Record<string, number> = {
   buy: 1,
   do: 2,
+  work: 2,
   stop_activity: 3,
   game_act: 4,
   start_table: 4,
@@ -587,6 +596,7 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   travel: '去别处',
   say: '说话',
   do: '活动',
+  work: '打工',
   stop_activity: '结束活动',
   consume: '吃/喝',
   give: '送人',
@@ -730,6 +740,22 @@ function buildOptionCanLines(
         const cost = asNum(matched.cost_yen);
         const meta = [mins !== null ? `${mins}分` : '', cost && cost > 0 ? yen(cost) : ''].filter(Boolean).join('，');
         lines.push(`- 活动：${name}${meta ? `（${meta}）` : ''}  ${exJson}`);
+        continue;
+      }
+    }
+
+    if (type === 'work') {
+      const targetJob = asStr(example?.job);
+      const hereJobs = asArr(here?.jobs)
+        .map((j) => asRec(j))
+        .filter((j): j is Record<string, unknown> => Boolean(j));
+      const matched = targetJob ? hereJobs.find((j) => asStr(j.id) === targetJob) : hereJobs[0];
+      if (matched) {
+        const name = sanitizeSingleLineText(matched.name ?? targetJob);
+        const mins = asNum(matched.minutes);
+        const wage = asNum(matched.wage_yen);
+        const meta = [mins !== null ? `${mins}分` : '', wage && wage > 0 ? yen(wage) : ''].filter(Boolean).join('，');
+        lines.push(`- 打工：${name}${meta ? `（${meta}）` : ''}  ${exJson}`);
         continue;
       }
     }

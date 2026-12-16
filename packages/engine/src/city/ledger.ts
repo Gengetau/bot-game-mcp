@@ -46,6 +46,8 @@ export const CIVIC_FUND = 'sys:civic_fund';
 const FINANCE_ACCOUNTS = [BANK_VAULT, CIVIC_ESCROW, CIVIC_FUND] as const;
 /** 喫茶「灯」待用饮品托管账户：留杯入账为正，领杯结给 sys:shops 或满 7 天原路退回留杯人 */
 export const TREATS = 'sys:treats';
+/** V2.5 打工工资发行账户：按原因键 work:<activity_id> 记账发薪，纳入复式零和与每日货币面板 */
+export const JOBS = 'sys:jobs';
 
 export const SYSTEM_ACCOUNTS = [
   MINT,
@@ -59,6 +61,7 @@ export const SYSTEM_ACCOUNTS = [
   HOUSE_ALLOWANCE,
   ...FINANCE_ACCOUNTS,
   TREATS,
+  JOBS,
 ] as const;
 
 export const VISIT_HOUSE_ACCOUNT_PREFIX = 'visit-house:';
@@ -196,12 +199,12 @@ export function unhold(c: CityService, residentId: string, yen: number): void {
   unholdAccount(c, purseOf(residentId), yen);
 }
 
-/** 某次访问在指定资金账户上的收支，按说法归并（结算清单的 spend_summary）。不含出门入账和回家扣回那两笔。 */
+/** 某次访问在指定资金账户上的花销汇总（结算清单的 spend_summary）。不含出门入账、回家扣回、未决订单退款以及单独汇报的打工/委托收入。 */
 export function spendSummaryOfAccount(c: CityService, visitId: string, accountId: string): { what: string; yen: number }[] {
   return c.db
     .all<{ label: string; yen: number } & Row>(
       `SELECT t.label AS label, SUM(e.delta) AS yen FROM ledger_entries e JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
-       WHERE t.visit_id = ? AND e.account_id = ? AND t.kind NOT IN ('visit_in','visit_out','order_refund') GROUP BY t.label ORDER BY MIN(e.entry_id)`,
+       WHERE t.visit_id = ? AND e.account_id = ? AND t.kind NOT IN ('visit_in','visit_out','order_refund','work','deliver') GROUP BY t.label ORDER BY MIN(e.entry_id)`,
       visitId,
       accountId,
     )
