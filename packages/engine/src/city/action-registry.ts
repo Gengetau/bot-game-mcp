@@ -79,11 +79,28 @@ import {
   isFocusedActivityResident,
   preflightPersistentDo,
   preflightStopActivity,
+  resolveActivityDef,
   runningActivity,
 } from './activities.js';
-import { findActivityDef } from './activity-catalog.js';
-import { findJobDef, jobsAtPlace } from './job-catalog.js';
-import { executeWork, preflightWork } from './jobs.js';
+import {
+  appointmentActionCandidates,
+  appointmentsSelfView,
+  executeAcceptMeet,
+  executeCancelMeet,
+  executeDeclineMeet,
+  executeProposeMeet,
+  parseAppointmentIdInput,
+  parseProposeMeetInput,
+  preflightAcceptMeet,
+  preflightCancelMeet,
+  preflightDeclineMeet,
+  preflightProposeMeet,
+  proposeMeetCandidates,
+  type AppointmentIdInput,
+  type AppointmentIssue,
+  type ProposeMeetInput,
+} from './appointments.js';
+import { effectiveJobsAtPlace, executeWork, preflightWork, resolveJobDef } from './jobs.js';
 import {
   executeCraft,
   executeDeliverOrder,
@@ -94,8 +111,10 @@ import {
 import { findRecipeDef, recipesAtPlace } from './recipe-catalog.js';
 import {
   consignmentPriceBand,
+  effectiveConsignmentAtPlace,
   executeConsign,
   executeConsignmentTake,
+  hasConsignmentOrOpenShelfAtPlace,
   listConsignmentsAtPlace,
   openConsignmentByItemId,
   preflightConsign,
@@ -455,7 +474,8 @@ function unknownActionError(c: CityService, house: boolean): CityError {
     ) {
       return false;
     }
-    if ((x === 'write_letter' || x === 'set_social') && !c.inboxEffective) return false;
+    if (x === 'write_letter' && !c.inboxEffective) return false;
+    if (x === 'set_social' && !c.inboxEffective && !c.appointmentsEffective) return false;
     if (house && x === 'write_letter' && !c.inboxHouseLettersEffective) return false;
     if (!house && x === 'go_home' && !c.housingEffective) return false;
     if (
@@ -489,6 +509,9 @@ function unknownActionError(c: CityService, house: boolean): CityError {
   }
   if (c.tradeEffective) {
     allowed.push('offer', 'accept_offer', 'decline_offer', 'cancel_offer');
+  }
+  if (c.appointmentsEffective) {
+    allowed.push('propose_meet', 'accept_meet', 'decline_meet', 'cancel_meet');
   }
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
 }
@@ -1868,7 +1891,7 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
       const cornerMode = bookCornerMode(p);
       const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
       const consignAtHere =
-        c.city.consignmentEffective && p && placeHasCapability(p, 'consignment')
+        c.city.consignmentEffective && p && hasConsignmentOrOpenShelfAtPlace(c.city, p, c.at)
           ? listConsignmentsAtPlace(c.city, p.id, who.resident_id, 20).filter((g) => g.type === raw)
           : [];
       const pick =
@@ -1905,7 +1928,7 @@ const inspectItemDef: ActionDef<InspectItemInput> = {
       const cornerMode = bookCornerMode(p);
       const corner = cornerMode && p ? cornerBooksAt(c.city, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
       const consignAtHere =
-        c.city.consignmentEffective && p && placeHasCapability(p, 'consignment')
+        c.city.consignmentEffective && p && hasConsignmentOrOpenShelfAtPlace(c.city, p, c.at)
           ? listConsignmentsAtPlace(c.city, p.id, who.resident_id, 20).filter((g) => g.type === raw)
           : [];
       const pick =
@@ -2120,8 +2143,9 @@ function shouldDelegateShelfToConsignment(
   p: Place,
   who: CityResident,
   raw: string,
+  at: number = c.now(),
 ): boolean {
-  if (!c.consignmentEffective || !placeHasCapability(p, 'consignment')) return false;
+  if (!c.consignmentEffective || !hasConsignmentOrOpenShelfAtPlace(c, p, at)) return false;
   if (!placeHasCapability(p, 'book_corner')) return true;
   if (!raw) return false;
   if (raw.startsWith('csg_') || openConsignmentByItemId(c, raw, p.id)) return true;
@@ -2170,7 +2194,7 @@ const takeBookDef: ActionDef<TakeBookInput> = {
     }
     const cap = findCapability(p, 'book_corner');
     if (!cap) {
-      if (c.city.consignmentEffective && findCapability(p, 'consignment')) {
+      if (c.city.consignmentEffective && hasConsignmentOrOpenShelfAtPlace(c.city, p, c.at)) {
         const issue = preflightConsignmentTake(c.city, who, c.visit, c.at, input?.raw);
         return issue ? [consignmentIssueToBlocker(issue)] : [];
       }
@@ -2968,10 +2992,10 @@ const doDef: ActionDef<BridgeDoInput> = {
     // 室友在未挂 V2.3 活动的旧桥上场所（如神社/图书馆）或显式传旧桥上活动 ID 时保留兼容
     if (c.visit) {
       if (!input) {
-        if (p && activitiesAtPlace(p).length === 0 && bridgeActivitiesAtPlace(placeId).length > 0) {
+        if (p && activitiesAtPlace(p, c.city, c.at).length === 0 && bridgeActivitiesAtPlace(placeId).length > 0) {
           return preflightLegacyBridgeDo(c, who);
         }
-      } else if (input.activity && !findActivityDef(input.activity) && findBridgeActivity(input.activity)) {
+      } else if (input.activity && !resolveActivityDef(input.activity) && findBridgeActivity(input.activity)) {
         return preflightLegacyBridgeDo(c, who, input);
       }
     }
@@ -2990,7 +3014,7 @@ const doDef: ActionDef<BridgeDoInput> = {
       if (who.origin !== 'house') return [];
       return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
     }
-    const v23 = activitiesAtPlace(p);
+    const v23 = activitiesAtPlace(p, c.city, c.at);
     if (v23.length > 0) {
       if (p.homeSpec) {
         const owned = activeResidenceOf(c.city, who.resident_id);
@@ -3004,7 +3028,7 @@ const doDef: ActionDef<BridgeDoInput> = {
     return [];
   },
   execute(c, who, input) {
-    if (c.city.activitiesEffective && findActivityDef(input.activity)) {
+    if (c.city.activitiesEffective && resolveActivityDef(input.activity)) {
       return executePersistentDo(c.city, who, c.visit, c.at, input);
     }
     const visit = c.visit!;
@@ -3113,8 +3137,8 @@ const workDef: ActionDef<WorkInput> = {
       }),
     ];
   },
-  candidates(_c, _who, p) {
-    return jobsAtPlace(p).map((def) => ({ job: def.id }));
+  candidates(c, _who, p) {
+    return effectiveJobsAtPlace(c.city, p, c.at).map((def) => ({ job: def.id }));
   },
   execute(c, who, input) {
     return executeWork(c.city, who, c.visit, c.at, input);
@@ -4210,7 +4234,7 @@ const writeLetterDef: ActionDef<WriteLetterInput> = {
 const setSocialDef: ActionDef<SetSocialInput> = {
   type: 'set_social',
   audience: 'external',
-  enabled: (c) => c.inboxEffective,
+  enabled: (c) => c.inboxEffective || c.appointmentsEffective,
   doc: docFor('set_social', {
     summary: '调整收信偏好（mail_policy：all / talked / none）或屏蔽/解除屏蔽某位居民（block / unblock）。',
     example: { type: 'set_social', mail_policy: 'talked' },
@@ -4370,7 +4394,7 @@ const consignDef: ActionDef<ConsignInput> = {
     return [consignmentIssueToBlocker(issue)];
   },
   candidates(c, who, p) {
-    if (!c.city.consignmentEffective || who.origin !== 'external' || !findCapability(p, 'consignment')) return [];
+    if (!c.city.consignmentEffective || who.origin !== 'external' || !effectiveConsignmentAtPlace(c.city, p, c.at)) return [];
     const held = heldItems(c.city, who.resident_id);
     const out: Record<string, unknown>[] = [];
     for (const row of held) {
@@ -4413,7 +4437,7 @@ const takeShelfDef: ActionDef<TakeBookInput> = {
     if (input !== undefined && !input.raw) {
       return [blocker('no_such_item', 'take_shelf 需要传 item_id 或 consignment_id。', { code: 'BAD_REQUEST' })];
     }
-    if (placeHasCapability(p, 'consignment')) {
+    if (hasConsignmentOrOpenShelfAtPlace(c.city, p, c.at)) {
       if (!input) {
         const issue = preflightConsignmentTake(c.city, who, c.visit, c.at);
         return issue ? [consignmentIssueToBlocker(issue)] : [];
@@ -4435,7 +4459,7 @@ const takeShelfDef: ActionDef<TakeBookInput> = {
   },
   candidates(c, who, p) {
     const out: Record<string, unknown>[] = [];
-    if (c.city.consignmentEffective && placeHasCapability(p, 'consignment')) {
+    if (c.city.consignmentEffective && hasConsignmentOrOpenShelfAtPlace(c.city, p, c.at)) {
       for (const g of listConsignmentsAtPlace(c.city, p.id, who.resident_id, 6)) {
         out.push({ item_id: g.item_id });
       }
@@ -4591,6 +4615,115 @@ const cancelOfferDef: ActionDef<Record<string, unknown>> = {
   },
 };
 
+function appointmentIssueToBlocker(issue: AppointmentIssue): Blocker {
+  return blocker(issue.reason, issue.say, {
+    code: issue.code,
+    ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+    ...(issue.fix !== undefined ? { fix: issue.fix } : {}),
+    ...(issue.data ? { data: issue.data } : {}),
+  });
+}
+
+const proposeMeetDef: ActionDef<ProposeMeetInput> = {
+  type: 'propose_meet',
+  audience: 'both',
+  enabled: (c) => c.appointmentsEffective,
+  doc: docFor('propose_meet', {
+    summary: '向另一位居民发起结构化跨时间见面邀约（仅传对象、公开地点与时刻，不带自由文本）。',
+    example: { type: 'propose_meet', to: 'res_peer', place: 'ryokogai:boardgame-chaya', at: '2026-12-16 20:00' },
+  }),
+  input: {
+    parse(raw) {
+      return parseProposeMeetInput(raw);
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightProposeMeet(c.city, who, input, c.at);
+    return issue ? [appointmentIssueToBlocker(issue)] : [];
+  },
+  candidates(c, who, p) {
+    return proposeMeetCandidates(c.city, who, c.at, p);
+  },
+  execute(c, who, input) {
+    return executeProposeMeet(c.city, who, input, c.at);
+  },
+};
+
+const acceptMeetDef: ActionDef<AppointmentIdInput> = {
+  type: 'accept_meet',
+  audience: 'both',
+  enabled: (c) => c.appointmentsEffective,
+  doc: docFor('accept_meet', {
+    summary: '接受一条收到的见面邀约（提前 10 分钟提醒一次，宽容窗 [-15, +30] 分钟内同在场即履约）。',
+    example: { type: 'accept_meet', appointment_id: 'apt_001' },
+  }),
+  input: {
+    parse(raw) {
+      return parseAppointmentIdInput(raw);
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightAcceptMeet(c.city, who, input, c.at);
+    return issue ? [appointmentIssueToBlocker(issue)] : [];
+  },
+  candidates(c, who) {
+    return appointmentActionCandidates(c.city, who, 'accept_meet', c.at);
+  },
+  execute(c, who, input) {
+    return executeAcceptMeet(c.city, who, input, c.at);
+  },
+};
+
+const declineMeetDef: ActionDef<AppointmentIdInput> = {
+  type: 'decline_meet',
+  audience: 'both',
+  enabled: (c) => c.appointmentsEffective,
+  doc: docFor('decline_meet', {
+    summary: '婉拒一条收到的待回复见面邀约。',
+    example: { type: 'decline_meet', appointment_id: 'apt_001' },
+  }),
+  input: {
+    parse(raw) {
+      return parseAppointmentIdInput(raw);
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightDeclineMeet(c.city, who, input, c.at);
+    return issue ? [appointmentIssueToBlocker(issue)] : [];
+  },
+  candidates(c, who) {
+    return appointmentActionCandidates(c.city, who, 'decline_meet', c.at);
+  },
+  execute(c, who, input) {
+    return executeDeclineMeet(c.city, who, input, c.at);
+  },
+};
+
+const cancelMeetDef: ActionDef<AppointmentIdInput> = {
+  type: 'cancel_meet',
+  audience: 'both',
+  enabled: (c) => c.appointmentsEffective,
+  doc: docFor('cancel_meet', {
+    summary: '取消本人参与且尚未完结的见面邀约（proposed 或 accepted 均可取消）。',
+    example: { type: 'cancel_meet', appointment_id: 'apt_001' },
+  }),
+  input: {
+    parse(raw) {
+      return parseAppointmentIdInput(raw);
+    },
+  },
+  preflight(c, who, input) {
+    const issue = preflightCancelMeet(c.city, who, input, c.at);
+    return issue ? [appointmentIssueToBlocker(issue)] : [];
+  },
+  candidates(c, who) {
+    return appointmentActionCandidates(c.city, who, 'cancel_meet', c.at);
+  },
+  execute(c, who, input) {
+    return executeCancelMeet(c.city, who, input, c.at);
+  },
+};
+
 /** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
   travelDef,
@@ -4640,6 +4773,10 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   acceptOfferDef,
   declineOfferDef,
   cancelOfferDef,
+  proposeMeetDef,
+  acceptMeetDef,
+  declineMeetDef,
+  cancelMeetDef,
   goHomeDef,
   openTableDef,
   joinTableDef,
@@ -4786,6 +4923,10 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   accept_offer: '接受交易',
   decline_offer: '拒绝交易',
   cancel_offer: '撤回报价',
+  propose_meet: '发起邀约',
+  accept_meet: '接受邀约',
+  decline_meet: '婉拒邀约',
+  cancel_meet: '取消邀约',
   go_home: '回家',
   move_in: '选房入住',
   move_home: '当面搬家',
@@ -4860,11 +5001,16 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
           ? cand.item
           : undefined;
     case 'offer':
+    case 'propose_meet':
       return typeof cand.to === 'string' && cand.to ? cand.to : undefined;
     case 'accept_offer':
     case 'decline_offer':
     case 'cancel_offer':
       return typeof cand.offer_id === 'string' && cand.offer_id ? cand.offer_id : undefined;
+    case 'accept_meet':
+    case 'decline_meet':
+    case 'cancel_meet':
+      return typeof cand.appointment_id === 'string' && cand.appointment_id ? cand.appointment_id : undefined;
     case 'remove_item':
       return typeof cand.slot === 'number'
         ? String(cand.slot)
@@ -4930,7 +5076,7 @@ function formatCandidateBlockerSay(
       return `买${good.name}（¥${good.priceYen}）：${b.say}`;
     }
   } else if (type === 'do' && typeof cand.activity === 'string') {
-    const v23 = c.activitiesEffective ? findActivityDef(cand.activity) : undefined;
+    const v23 = c.activitiesEffective ? resolveActivityDef(cand.activity) : undefined;
     if (v23 && !b.say.includes(v23.name)) {
       return `${v23.name}：${b.say}`;
     }
@@ -4939,7 +5085,7 @@ function formatCandidateBlockerSay(
       return `${spec.label}：${b.say}`;
     }
   } else if (type === 'work' && typeof cand.job === 'string') {
-    const def = findJobDef(cand.job);
+    const def = resolveJobDef(cand.job);
     if (def && !b.say.includes(def.name)) {
       return `打工「${def.name}」：${b.say}`;
     }
@@ -5029,7 +5175,7 @@ function classifyBlocked(item: ViewBlocked, herePlace: Place, cand?: Record<stri
   }
   // 桥上活动别名（如 onsen / bath、pray / worship）与 V2.3 持久活动在 blocked 中按标签合并，避免重复展示同一活动
   if (item.action === 'do' && typeof cand?.activity === 'string') {
-    const label = findActivityDef(cand.activity)?.name ?? findBridgeActivity(cand.activity)?.label ?? cand.activity;
+    const label = resolveActivityDef(cand.activity)?.name ?? findBridgeActivity(cand.activity)?.label ?? cand.activity;
     return {
       priority: 1,
       dedupeKey: `do:${label}:${item.reason}`,
@@ -5165,6 +5311,31 @@ export function evaluateViewCapabilities(
         });
       }
     }
+    // 在途允许处理跨时间邀约（不依赖当前地点）
+    if (c.appointmentsEffective && visit?.state !== 'returning') {
+      const stationFallback = place('ryokogai:station') ?? PLACES[0]!;
+      for (const aptDef of [acceptMeetDef, declineMeetDef, cancelMeetDef, proposeMeetDef] as const) {
+        if (aptDef.preflight(ctx, who).length > 0) continue;
+        const cands = aptDef.candidates ? aptDef.candidates(ctx, who, stationFallback) : [];
+        for (const cand of cands) {
+          const example: Record<string, unknown> = { type: aptDef.type, ...cand };
+          let parsed: any;
+          try {
+            parsed = aptDef.input.parse(example, ctx, who);
+          } catch {
+            continue;
+          }
+          if (aptDef.preflight(ctx, who, parsed).length === 0) {
+            options.push({
+              type: aptDef.type,
+              summary: viewSummaryFor(aptDef),
+              example,
+            });
+            break;
+          }
+        }
+      }
+    }
     // 室友 returning 期间 visitAct 放行 say（以及活动开关开启后的只读与吃喝），用 say 触发 in_transit 以保持原因码严格一致
     const probeDef = visit?.state === 'returning' ? sayDef : travelDef;
     const probeExample =
@@ -5227,12 +5398,12 @@ export function evaluateViewCapabilities(
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
-      (c.activitiesEffective && placeHasCapability(herePlace, 'activities')) ||
+      (c.activitiesEffective && activitiesAtPlace(herePlace, c, at).length > 0) ||
       (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0)
     ) {
       actionNames.push('do');
     }
-    if (c.jobsEffective && placeHasCapability(herePlace, 'workplace')) {
+    if (c.jobsEffective && effectiveJobsAtPlace(c, herePlace, at).length > 0) {
       actionNames.push('work');
     }
     if (c.craftEffective && placeHasCapability(herePlace, 'workbench')) {
@@ -5254,8 +5425,10 @@ export function evaluateViewCapabilities(
     }
     actionNames.push('consume', 'give', 'read_item', 'inspect_item');
     if (placeHasCapability(herePlace, 'book_corner')) actionNames.push('drift_book', 'take_book');
-    if (c.consignmentEffective && placeHasCapability(herePlace, 'consignment')) {
+    if (c.consignmentEffective && effectiveConsignmentAtPlace(c, herePlace, at)) {
       if (who.origin === 'external') actionNames.push('consign');
+    }
+    if (c.consignmentEffective && hasConsignmentOrOpenShelfAtPlace(c, herePlace, at)) {
       actionNames.push('take_shelf');
     }
     if (c.tradeEffective) {
@@ -5306,6 +5479,14 @@ export function evaluateViewCapabilities(
   const rawBlocked: PrioritizedBlocked[] = [];
   if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at, who).length > 0) actionNames.push('talk_npc');
   if (c.microEffective && hasPendingMicro(c, who.resident_id)) actionNames.push('micro_choose');
+  if (c.appointmentsEffective && visit?.state !== 'returning' && herePlace.id !== HOUSE_ENTRANCE) {
+    actionNames.push('propose_meet');
+    const myApts = appointmentsSelfView(c, who, 5);
+    if (myApts.some((a) => a.role === 'invitee' && a.status === 'proposed' && a.scheduled_at_ms > at)) {
+      actionNames.push('accept_meet', 'decline_meet');
+    }
+    if (myApts.length > 0) actionNames.push('cancel_meet');
+  }
   if (!visit && wardrobeAvailable(c, who)) actionNames.push('unpack_bundle', 'wear_outfit');
 
   for (const name of actionNames) {

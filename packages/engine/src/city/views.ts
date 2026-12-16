@@ -29,9 +29,15 @@ import {
   projectRunningActivityForSelf,
   runningActivity,
 } from './activities.js';
-import { projectPlaceJobs } from './jobs.js';
+import { effectiveJobsAtPlace, projectPlaceJobs } from './jobs.js';
 import { projectPlaceCommissions, projectPlaceRecipesCompact } from './craft.js';
-import { listConsignmentsAtPlace } from './consignment.js';
+import {
+  effectiveConsignmentAtPlace,
+  hasConsignmentOrOpenShelfAtPlace,
+  listConsignmentsAtPlace,
+} from './consignment.js';
+import { appointmentsSelfView } from './appointments.js';
+import { calendarUpcomingForSelf, calendarWeekView } from './calendar.js';
 import { pendingTradeOffersFor } from './trade.js';
 import {
   ALL_SOURCES,
@@ -65,6 +71,7 @@ import {
   publicPlace,
   publicPlaces,
   residentialDistrict,
+  resolvePublicPlaceInput,
   selectBoundedExits,
   station,
   stationStamp,
@@ -160,39 +167,7 @@ export interface CityBlocker {
   fix?: string | Record<string, unknown>;
 }
 
-const normPlaceName = (raw: string): string =>
-  raw.normalize('NFKC').toLowerCase().replace(/[\s「」『』""''·・()（）]+/g, '');
-
-/**
- * 宽容解析公开地点入参（V2.0 5.6）：
- *  1. 精确 ID 匹配 publicPlace；
- *  2. 规范化名称精确匹配；
- *  3. 唯一子串匹配（仅搜 publicPlaces()，绝不暴露 HOUSE_ENTRANCE 或隐藏节点）。
- */
-export function resolvePublicPlaceInput(
-  raw: string,
-  opts?: PublicPlaceFilterOpts,
-): { place: Place; matchedByName: boolean } | { ambiguous: Place[] } | null {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return null;
-  const exactId = publicPlace(trimmed, opts);
-  if (exactId) return { place: exactId, matchedByName: false };
-  // 带冒号的视为地点 ID 写法，未命中精确 ID 直接判无，避免意外子串撞上名称或旧编号
-  if (trimmed.includes(':')) return null;
-
-  const norm = normPlaceName(trimmed);
-  if (!norm) return null;
-  const all = publicPlaces(opts);
-
-  const exactNames = all.filter((p) => normPlaceName(p.name) === norm);
-  if (exactNames.length === 1) return { place: exactNames[0]!, matchedByName: true };
-  if (exactNames.length > 1) return { ambiguous: exactNames };
-
-  const partial = all.filter((p) => normPlaceName(p.name).includes(norm));
-  if (partial.length === 1) return { place: partial[0]!, matchedByName: true };
-  if (partial.length > 1) return { ambiguous: partial };
-  return null;
-}
+export { resolvePublicPlaceInput };
 
 const missedWakesKey = (residentId: string): string => `missed_wakes:${residentId}`;
 
@@ -624,6 +599,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
       OWNER_PROVIDER,
     ),
     events_today: eventsToday(c, now),
+    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now) } : {}),
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
       ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
       : {}),
@@ -831,7 +807,7 @@ export function sceneView(
           goods: [],
           ...(c.activitiesEffective && !opts.dropActivities
             ? (() => {
-                const acts = projectPlaceActivities(p);
+                const acts = projectPlaceActivities(p, c, at);
                 return acts.length > 0 ? { activities: acts } : {};
               })()
             : {}),
@@ -900,7 +876,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceActivities(p)
+      ? projectPlaceActivities(p, c, at)
       : [];
   const placeJobs =
     c.jobsEffective &&
@@ -927,7 +903,7 @@ export function sceneView(
   const placeConsignments =
     c.consignmentEffective &&
     !opts.dropConsignments &&
-    placeHasCapability(p, 'consignment') &&
+    hasConsignmentOrOpenShelfAtPlace(c, p, at) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? listConsignmentsAtPlace(c, p.id, viewer.resident_id, 6)
@@ -1364,23 +1340,31 @@ export function selfView(
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
     const herePlaceLegacy = r.place_id ? place(r.place_id) : undefined;
-    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'workplace');
+    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now).length > 0;
     const canLegacyCraft = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'workbench');
     const canLegacyDeliver = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'commission_board');
     const canLegacyConsign =
-      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'consignment');
+      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && Boolean(effectiveConsignmentAtPlace(c, herePlaceLegacy, now));
     const canLegacyTakeShelf =
-      c.consignmentEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'consignment');
+      c.consignmentEffective && Boolean(herePlaceLegacy) && hasConsignmentOrOpenShelfAtPlace(c, herePlaceLegacy, now);
     const legacyOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
+    const legacyAppointments = c.appointmentsEffective && inCity ? appointmentsSelfView(c, r, 5) : [];
+    const legacyAptActions = c.appointmentsEffective
+      ? [
+          'propose_meet',
+          ...(legacyAppointments.some((a) => a.role === 'invitee' && a.status === 'proposed')
+            ? ['accept_meet', 'decline_meet']
+            : []),
+          ...(legacyAppointments.length > 0 ? ['cancel_meet'] : []),
+        ]
+      : [];
     const canLegacyStop = (c.jobsEffective || c.craftEffective) && runningActivity(c, r.resident_id) !== undefined;
     actions = !inCity
       ? []
       : visit?.state === 'returning'
-        ? ['say', 'go_home']
+        ? ['say', 'go_home', ...legacyAptActions]
         : trip
-          ? visit
-            ? ['go_home']
-            : []
+          ? [...(visit ? ['go_home'] : []), ...legacyAptActions]
           : [
               ...withPostboxActions,
               ...(canBridgeDo && !withPostboxActions.includes('do') ? ['do'] : []),
@@ -1396,12 +1380,13 @@ export function selfView(
                     ...(legacyOffers.some((o) => o.role === 'proposer') ? ['cancel_offer'] : []),
                   ]
                 : []),
+              ...legacyAptActions,
               ...(canLegacyStop && !withPostboxActions.includes('stop_activity') ? ['stop_activity'] : []),
               ...(r.origin === 'house'
                 ? visit
                   ? ['go_home']
                   : []
-                : ['update_profile', ...(c.inboxEffective ? ['set_social'] : [])]),
+                : ['update_profile', ...(c.inboxEffective || c.appointmentsEffective ? ['set_social'] : [])]),
             ];
     // 空 options 同时阻止旧文字视图用当前地点推断出未放行的示例。
     if (residentActionRestriction(c, r)) allOptions = [];
@@ -1466,6 +1451,10 @@ export function selfView(
 
   const rawTradeOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
   let tradeOffersCap = rawTradeOffers.length;
+  const rawUpcoming = c.calendarEffective ? calendarUpcomingForSelf(c, now) : [];
+  let upcomingCap = rawUpcoming.length;
+  const rawAppointments = c.appointmentsEffective ? appointmentsSelfView(c, r, 3) : [];
+  let appointmentsCap = rawAppointments.length;
   let chatCap = c.params.recentChat;
   let itemCap = itemRemain;
   let lockerCap = lockerRemain;
@@ -1629,6 +1618,8 @@ export function selfView(
       ...(shownPending.length ? { pending_orders: shownPending } : {}),
       ...(shownPending.length < pending.length ? { pending_orders_truncated: pending.length - shownPending.length } : {}),
       ...(rawTradeOffers.length > 0 && tradeOffersCap > 0 ? { trade_offers: rawTradeOffers.slice(0, tradeOffersCap) } : {}),
+      ...(rawUpcoming.length > 0 && upcomingCap > 0 ? { upcoming: rawUpcoming.slice(0, upcomingCap) } : {}),
+      ...(rawAppointments.length > 0 && appointmentsCap > 0 ? { appointments: rawAppointments.slice(0, appointmentsCap) } : {}),
       here:
         inCity && r.place_id && !trip
           ? sceneView(c, r.place_id, r, now, chatCap, {
@@ -1706,6 +1697,11 @@ export function selfView(
       whileAwayInboxLatestCap = 0;
     } else if (rawInbox && !dropInbox && inboxLatestCap > 1) {
       inboxLatestCap = 1;
+    } else if (upcomingCap > 1) {
+      // V2.6：视图预算紧张时优先收紧城市日历 upcoming（完整日程可走 world_query what=calendar），避免挤掉地点配方、专注态与 V2.1 options/blocked
+      upcomingCap = 1;
+    } else if (upcomingCap > 0) {
+      upcomingCap = 0;
     } else if (useCapRegistry && !compactWeather) {
       compactWeather = true;
     } else if (
@@ -1745,6 +1741,8 @@ export function selfView(
       dropHereConsignments = true;
     } else if (tradeOffersCap > 1) {
       tradeOffersCap = 1;
+    } else if (appointmentsCap > 1) {
+      appointmentsCap = 1;
     } else if (useCapRegistry && !compactPlace) {
       compactPlace = true;
     } else if (useCapRegistry && eventCap === undefined) {
@@ -1914,6 +1912,8 @@ export function selfView(
       pendingCap = Math.max(0, (pendingCap ?? pending.length) - 1);
     } else if (tradeOffersCap > 0) {
       tradeOffersCap = 0;
+    } else if (appointmentsCap > 0) {
+      appointmentsCap = 0;
     } else if (!compactNote) {
       compactNote = true;
     } else if (!dropItemMeta) {
@@ -2005,6 +2005,23 @@ export function enforceSelfViewBudget(
   }
   delete out.outfit;
   if (bytes(out) <= maxBytes) return out;
+  // V2.6：极端紧预算下先裁掉可按需查询的 upcoming / appointments，避免挤占 blocked 与 V2.1 options[].example
+  if (Array.isArray(out.upcoming)) {
+    if (out.upcoming.length > 1) {
+      out.upcoming = out.upcoming.slice(0, 1);
+      if (bytes(out) <= maxBytes) return out;
+    }
+    delete out.upcoming;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (Array.isArray(out.appointments) && out.appointments.length > 1) {
+    out.appointments = out.appointments.slice(0, 1);
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (Array.isArray(out.appointments)) {
+    delete out.appointments;
+    if (bytes(out) <= maxBytes) return out;
+  }
 
   // V2.4b：先裁剪冗余的 while_away.inbox_latest 与次要明细、收紧 inbox.latest（保住 unread 与 while_away.inbox_new），
   // 再按 V2.0/V2.1 阶梯压缩 blocked / 剥离 options[].example 退回 can，之后仍超限才整块裁掉 while_away
@@ -2333,6 +2350,18 @@ export function enforceSelfViewBudget(
   }
   if (Array.isArray(out.trade_offers) && bytes(out) > maxBytes) {
     delete out.trade_offers;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (Array.isArray(out.appointments) && bytes(out) > maxBytes) {
+    delete out.appointments;
+    if (bytes(out) <= maxBytes) return out;
+  }
+  if (Array.isArray(out.upcoming) && bytes(out) > maxBytes) {
+    if (out.upcoming.length > 1) {
+      out.upcoming = out.upcoming.slice(0, 1);
+      if (bytes(out) <= maxBytes) return out;
+    }
+    delete out.upcoming;
     if (bytes(out) <= maxBytes) return out;
   }
   if ('inbox' in out && bytes(out) > maxBytes) {

@@ -1,5 +1,27 @@
 # 开发进度与测试记录
 
+## 2026-12-16：晴空都 V2.6·引擎 2/2 城市日历 + 跨时间结构化邀约（#1087）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.6、§4.7、§6（v12 行）与 §9 V2.6 行，完成晴空都 V2.6 改库阶段（schema **v33 → v34**，沿用 `mappings` **v9** 与 `CITY_CATALOG_VERSION` **`toto-p3.9`**）。新增两项独立默认关开关：`city.calendar.enabled`（`BOTGAME_CITY_CALENDAR`）与 `city.appointments.enabled`（`BOTGAME_CITY_APPOINTMENTS`），代码默认关闭，关闭时新动作、视图字段、限定货品/活动/加成与 `/pulse` 日历字段零暴露。
+- **Schema v34、定时作业与栈顶降级（`city/db.ts` / `city/service.ts` / `city/reconcile.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - 新增 `calendar_instances`（`UNIQUE(business_date, def_id)`）与 `appointments`（含 `proposed / accepted / kept / missed / cancelled / declined / expired` 七态约束）两张 `STRICT` 表；注册 `calendar_tick`、`appointment_window_open`、`appointment_remind`、`appointment_expire`、`appointment_settle` 作业并接入 `MUST_COMPLETE_JOBS` 与 `checkCalendarReconcile()` / `checkAppointmentsReconcile()` 对账。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 33`（`v34 → v33` 栈顶降级）：存在未结清邀约（`proposed/accepted`）或进行中日历专属活动/早班岗位时拦截；排空后自动备份、清理 v34 定时作业、**保留 `calendar_instances` 与 `appointments` 两张历史表**并回拨 `PRAGMA user_version = 33`，实测真 v33 引擎重开对账全绿、重升 v34 历史数据无损。
+- **城市日历（`city/calendar-catalog.ts` / `city/calendar.ts` / `city/catalog.ts` / `city/trips.ts` / `city/activities.ts` / `city/jobs.ts` / `city/consignment.ts` / `city/views.ts` / `city/traces.ts` / `city/http.ts` / `mcp/city.ts`）**：
+  - 目录定义周期（`daily` / `weekly` / `monthly_nth_weekend` / `seasonal`）、地点、时段与效果（限定商品 `tempGoods`、限定活动 `tempActivities`、临时岗位 `extraJobs`、岗位扩容 `jobSlotBonus`、临时寄售摊位 `consignmentSlotBonus`、早开覆盖 `openOverride`）；`calendar_tick` 确定性幂等展开当天与次日实例。
+  - 落地首批 6 项：① 每日 07:00 麦之灯出炉（早开 + `fresh_brioche` + 早班烘焙岗名额 +1）；② 每晚 20:00–22:00 桌游茶屋桌游之夜（`spiced_apple_tea` + `chaya:boardgame-night`）；③ 每日两场旧物密封竞拍（复用 `dailyAuctionsFor` 单一真源）；④ 周三 19:00–21:00 喫茶「灯」爵士夜（两款限定特调 + `kissa:jazz-listen`）；⑤ 周六 13:00–17:00 日和坂站前广场跳蚤市（10 格 5% 抽成临时寄售摊位，散市后原摊主可 `take_shelf` 取回）；⑥ 每月第一个完整周末 10:00–20:00 栞堂古书市（两款限定古书/藏书票 + 古书整理岗名额 +2）。
+  - 公开视图 `calendar_week` 与 `/city` 首页渲染「本周」；本人视图 `upcoming` 上限 2 条（同日优先特殊场次、4KB 预算紧张时优先让位于地点配方/专注态与 V2.1 `options`/`blocked`）；桥接 `/pulse` 携带可选 `calendar: { today, tomorrow }`；`world_query(what="calendar")` 支持公开查单日或未来 1–14 天。
+- **跨时间结构化邀约（`city/appointments.ts` / `city/inbox.ts` / `city/residents.ts` / `city/owner-manage.ts` / `city/owner-page.ts` / `city/action-docs.ts` / `city/action-registry.ts` / `city/actions.ts` / `city/text-view.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - 四个动作 `propose_meet` / `accept_meet` / `decline_meet` / `cancel_meet`（动作注册表覆盖全部 73 项动作），严禁自由文本附言（`no_free_text_allowed`）；五种终态（`kept / missed / cancelled / declined / expired`，未接受到点自动 `expired` 不算爽约）。
+  - `appointment_remind` 提前 10 分钟各提醒一次（原子更新 `reminded_at` 防重发、在场者走 `takeWakeToken` 占叫醒额度、写入 `inbox_items kind='appointment'` 并驱动 `/city/api/owner/notify` 投影 `appointment_received` / `appointment_reminder`）；闭区间宽容窗 `[-15, +30]` 分钟内双方同时在约定地点在场判 `kept`，过窗判 `missed`。
+  - 屏蔽与收件偏好沿用信件规则（独立开启 `appointments` 时 `set_social` 与熟人记录亦生效）；注销清理自动取消未结邀约。涉及室友的状态变化写 `house_inbox`（`kind='appointment'`，`HouseInboxAppointmentPayload` 写入 `bridge-v1.schema.json`，仅带不透明 `appointment_id` 与熟人句柄，绝不带外部 `resident_id`/`principal_id`，固定标 `untrusted: true`，不写 `bridge_outbox`）。
+- **验证结果**（分支 `collab/1087`，基线 `56f5974d0`）：
+  - `npm run docs`：5 份派生文档与 `packages/agent-kit` 生成产物一致、无漂移。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city`）与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功。
+  - 全量三包单测（`npx vitest run --maxWorkers=2`，默认开关关）：127 个测试文件、1,471 个测试全部通过（326.82s），含新增 `v2-6-calendar.test.ts`（5 项）、`v2-6-appointments.test.ts`（6 项）与 `v2-6-calendar-appointments-downgrade.test.ts`（1 项完整 v33↔v34 升降级回放）。
+  - 双开关回归（`BOTGAME_CITY_CALENDAR=1 BOTGAME_CITY_APPOINTMENTS=1`）：`v2-1-view-options-blocked`、`v2-3-activities`、`v2-5-craft-commissions`、`bridge-schema`、`r0-rename-guard` 共 5 组 73 项测试全部通过。
+  - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（80.9s）。
+
 ## 2026-12-16：晴空都 V2.5·引擎 2/2 制作交付、委托板、寄售、当面交易、家里小厨房与 Wave 1 陶艺工坊/画廊副馆（#1070）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4–§4.5、§6（v11 行、降级约束）、§7.3、§8 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 2–3 块，完成晴空都 V2.5 经济改库阶段（schema **v32 → v33**，沿用 `origin/main` `#1085` 的 `docs/city/mappings.json` **v9** 与 `CITY_CATALOG_VERSION` **`toto-p3.9`**）及 Wave 1 两处新地点。新增三项默认关开关：`city.craft.enabled`（`BOTGAME_CITY_CRAFT`）、`city.consignment.enabled`（`BOTGAME_CITY_CONSIGNMENT`）、`city.trade.enabled`（`BOTGAME_CITY_TRADE`），关闭时新动作、新地点、工坊专售材料与视图字段零暴露（其中 `city.craft.enabled` 须待成对内核单 `#1091` 消费 `house_inbox` `commission_delivered` 上线后再开启）。

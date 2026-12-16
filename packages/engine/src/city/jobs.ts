@@ -27,6 +27,8 @@ import {
   type Place,
 } from './catalog.js';
 import { CityError } from './errors.js';
+import { CALENDAR_EXTRA_JOBS, findCalendarJobDef } from './calendar-catalog.js';
+import { calendarExtraJobsAtPlace, calendarJobSlotBonusAt } from './calendar.js';
 import { JOBS_CATALOG, findJobDef, jobsAtPlace, type JobDef } from './job-catalog.js';
 import { deliverIncomeSummaryOfVisit } from './craft.js';
 import { purseOf, wallet } from './ledger.js';
@@ -217,6 +219,26 @@ export function jobQuotaSnapshot(c: CityService, residentId: string, at: number)
   };
 }
 
+/** 查找常驻或城市日历专属打工岗位定义。 */
+export function resolveJobDef(id: string): JobDef | undefined {
+  return findJobDef(id) ?? findCalendarJobDef(id);
+}
+
+/** 查询某地点在 at 时刻生效的打工岗位列表（含激活的城市日历早班岗位）。 */
+export function effectiveJobsAtPlace(c: CityService, p: Place | undefined, at: number): JobDef[] {
+  const base = jobsAtPlace(p);
+  if (!p || !c.calendarEffective) return base;
+  const extra = calendarExtraJobsAtPlace(c, p.id, at);
+  if (extra.length === 0) return base;
+  const seen = new Set(base.map((j) => j.id));
+  return [...base, ...extra.filter((j) => !seen.has(j.id))];
+}
+
+/** 计算岗位在 at 时刻的每班有效人数上限（叠加活跃日历的岗位名额加成）。 */
+export function effectiveJobMaxSlots(c: CityService, def: JobDef, at: number): number {
+  return def.maxSlots + calendarJobSlotBonusAt(c, def.placeId, def.id, at);
+}
+
 function checkJobEnvAndSlots(
   c: CityService,
   p: Place,
@@ -247,15 +269,16 @@ function checkJobEnvAndSlots(
       };
     }
   }
+  const maxSlots = effectiveJobMaxSlots(c, def, at);
   const activeSlots = countRunningJobSlots(c, def.id);
-  if (activeSlots >= def.maxSlots) {
+  if (activeSlots >= maxSlots) {
     const until = nextJobSlotFreeMs(c, def.id);
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'job_slots_full',
-      say: `「${def.name}」这一班人手已满（${activeSlots}/${def.maxSlots}），等有人交班再来吧。`,
+      say: `「${def.name}」这一班人手已满（${activeSlots}/${maxSlots}），等有人交班再来吧。`,
       ...(until !== undefined ? { until_ms: until } : {}),
-      data: { job: def.id, active_slots: activeSlots, max_slots: def.maxSlots, ...(until !== undefined ? { until_ms: until } : {}) },
+      data: { job: def.id, active_slots: activeSlots, max_slots: maxSlots, ...(until !== undefined ? { until_ms: until } : {}) },
     };
   }
   return null;
@@ -264,10 +287,11 @@ function checkJobEnvAndSlots(
 /** 投影某个地点当前可做的打工岗位列表（给 sceneView.jobs 用）。 */
 export function projectPlaceJobs(c: CityService, p: Place | undefined, at: number): PlaceJobSummary[] {
   if (!c.jobsEffective || !p) return [];
-  const defs = jobsAtPlace(p);
+  const defs = effectiveJobsAtPlace(c, p, at);
   if (defs.length === 0) return [];
   const open = placeOpen(c, p, at);
   return defs.map((def) => {
+    const maxSlots = effectiveJobMaxSlots(c, def, at);
     const activeSlots = countRunningJobSlots(c, def.id);
     let blockedReason: string | undefined;
     if (!open.open) {
@@ -283,7 +307,7 @@ export function projectPlaceJobs(c: CityService, p: Place | undefined, at: numbe
       minutes: def.minutes,
       wage_yen: def.wageYen,
       hours: formatJobHours(def),
-      max_slots: def.maxSlots,
+      max_slots: maxSlots,
       active_slots: activeSlots,
       available_now: blockedReason === undefined,
       ...(blockedReason ? { blocked_reason: blockedReason } : {}),
@@ -340,7 +364,7 @@ export function preflightWork(
   let def: JobDef | undefined;
   if (input !== undefined) {
     const jobId = (input.job ?? '').trim();
-    def = jobId ? findJobDef(jobId) : undefined;
+    def = jobId ? resolveJobDef(jobId) : undefined;
     if (!def) {
       return { code: 'BAD_REQUEST', reason: 'unknown_job', say: '不认识这个打工岗位。' };
     }
@@ -368,8 +392,8 @@ export function preflightWork(
   ) {
     return { code: 'PRECONDITION_FAILED', reason: 'job_not_available', say: '当前位置没有可做的打工岗位。' };
   }
-  const cap = findCapability(p, 'workplace');
-  if (!cap || cap.jobs.length === 0) {
+  const availJobs = effectiveJobsAtPlace(c, p, at);
+  if (availJobs.length === 0) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'job_not_available',
@@ -377,7 +401,7 @@ export function preflightWork(
       data: { place: p.id },
     };
   }
-  if (def && !cap.jobs.includes(def.id)) {
+  if (def && !availJobs.some((j) => j.id === def!.id)) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'job_not_available',
@@ -484,7 +508,7 @@ export function executeWork(
 ): Record<string, unknown> {
   const placeId = who.place_id!;
   const p = place(placeId)!;
-  const def = findJobDef(input.job);
+  const def = resolveJobDef(input.job);
   if (!def) {
     throw new CityError('BAD_REQUEST', '不认识这个打工岗位。', 'unknown_job');
   }
@@ -576,12 +600,22 @@ export function queryJobs(
 } {
   const visibleIds = new Set(publicPlaces(c.publicPlaceFilter()).map((p) => p.id));
   const list: WorldJobQueryEntry[] = [];
-  for (const def of JOBS_CATALOG) {
+  const allDefs: JobDef[] = [...JOBS_CATALOG];
+  if (c.calendarEffective) {
+    for (const extra of CALENDAR_EXTRA_JOBS) {
+      const p = place(extra.placeId);
+      if (p && calendarExtraJobsAtPlace(c, p.id, at).some((x) => x.id === extra.id)) {
+        allDefs.push(extra);
+      }
+    }
+  }
+  for (const def of allDefs) {
     if (!visibleIds.has(def.placeId)) continue;
     const p = place(def.placeId);
     if (!p) continue;
     if (areaFilter && p.area !== areaFilter) continue;
     const open = placeOpen(c, p, at);
+    const maxSlots = effectiveJobMaxSlots(c, def, at);
     const activeSlots = countRunningJobSlots(c, def.id);
     let blockedReason: string | undefined;
     if (!open.open) {
@@ -599,7 +633,7 @@ export function queryJobs(
       minutes: def.minutes,
       wage_yen: def.wageYen,
       hours: formatJobHours(def),
-      max_slots: def.maxSlots,
+      max_slots: maxSlots,
       active_slots: activeSlots,
       blurb: def.blurb,
       open_now: open.open && jobHoursOpen(def, c, at),
@@ -656,7 +690,7 @@ export function incomeSummaryOfVisit(c: CityService, visit: VisitRow): Settlemen
             )
           : undefined;
         const defId = act ? String(act.def_id) : '';
-        const def = defId ? findJobDef(defId) : undefined;
+        const def = defId ? resolveJobDef(defId) : undefined;
         const placeId = act ? String(act.place_id) : (def?.placeId ?? '');
         const p = placeId ? place(placeId) : undefined;
         entries.push({
@@ -694,10 +728,14 @@ export function checkJobsReconcile(
   const runningByJob = c.db.all<{ def_id: string; cnt: number } & Row>(
     "SELECT def_id, COUNT(*) AS cnt FROM activities WHERE kind = 'job' AND status = 'running' GROUP BY def_id",
   );
+  const now = c.now();
   for (const row of runningByJob) {
-    const def = findJobDef(String(row.def_id));
-    if (def && Number(row.cnt) > def.maxSlots) {
-      err('job_slots_overflow', { job: def.id, running: Number(row.cnt), max_slots: def.maxSlots });
+    const def = resolveJobDef(String(row.def_id));
+    if (def) {
+      const maxSlots = effectiveJobMaxSlots(c, def, now);
+      if (Number(row.cnt) > maxSlots) {
+        err('job_slots_overflow', { job: def.id, running: Number(row.cnt), max_slots: maxSlots });
+      }
     }
   }
   const unpaidCompleted = c.db.all<{ activity_id: string; def_id: string; resident_id: string } & Row>(

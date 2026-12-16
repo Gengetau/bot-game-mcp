@@ -697,6 +697,13 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'memento:station-stub', name: '站台旧车票', kind: 'thing' },
   { type: 'memento:tea-coaster', name: '茶屋纸杯垫', kind: 'thing' },
   { type: 'memento:auction-tag', name: '落槌编号签', kind: 'thing' },
+  // ── v2.6：城市日历限定饮品、出炉面包与古书市藏品（不升 mappings.json；仅在 city.calendar.enabled 生效且活动时段内陈列） ──
+  { type: 'fresh_brioche', name: '现烤黄油布里欧修', kind: 'food', carry_home: true },
+  { type: 'spiced_apple_tea', name: '香料苹果热茶', kind: 'drink', carry_home: false },
+  { type: 'jazz_night_espresso_tonic', name: '爵士夜冷萃汤力', kind: 'drink', carry_home: false },
+  { type: 'amber_irish_coffee_na', name: '琥珀焦糖咖啡特调', kind: 'drink', carry_home: false },
+  { type: 'vintage_pocket_anthology', name: '绝版袖珍诗文集', kind: 'thing', carry_home: true },
+  { type: 'ex_libris_bookmark_set', name: '铜版藏书票套组', kind: 'thing', carry_home: true },
 ];
 
 export const GIFT_ITEM_TYPES = [
@@ -749,6 +756,8 @@ export interface CatalogTimeContext {
   minuteOfDay?: number;
   /** 是否包含制作耗材（city.craft.enabled 生效时由 c.catalogTime 自动置 true） */
   includeCraftGoods?: boolean;
+  /** 可选：按地点附加的城市日历临时商品（仅在 city.calendar.enabled 生效且活动时段内注入） */
+  extraGoodsByPlace?: ReadonlyMap<string, readonly Good[]>;
 }
 
 const CONBINI_GOODS: Good[] = [
@@ -3742,7 +3751,13 @@ export function validateCatalog(): string[] {
   return problems;
 }
 
-function normalizeCatalogTime(ctx?: string | CatalogTimeContext): Required<CatalogTimeContext> {
+function normalizeCatalogTime(ctx?: string | CatalogTimeContext): {
+  dateStr: string;
+  jstMonth: number;
+  minuteOfDay: number;
+  includeCraftGoods: boolean;
+  extraGoodsByPlace?: ReadonlyMap<string, readonly Good[]>;
+} {
   if (typeof ctx === 'string') {
     const m = Number(ctx.slice(5, 7));
     return {
@@ -3756,7 +3771,13 @@ function normalizeCatalogTime(ctx?: string | CatalogTimeContext): Required<Catal
   const parsedMonth = Number(dateStr.slice(5, 7));
   const jstMonth = ctx?.jstMonth ?? (Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : 11);
   const minuteOfDay = ctx?.minuteOfDay ?? 10 * 60;
-  return { dateStr, jstMonth, minuteOfDay, includeCraftGoods: ctx?.includeCraftGoods === true };
+  return {
+    dateStr,
+    jstMonth,
+    minuteOfDay,
+    includeCraftGoods: ctx?.includeCraftGoods === true,
+    ...(ctx?.extraGoodsByPlace ? { extraGoodsByPlace: ctx.extraGoodsByPlace } : {}),
+  };
 }
 
 /** 按晴空都世界日与时段返回地点当前陈列商品（纯函数，无随机与外部状态）。 */
@@ -3776,15 +3797,23 @@ export function goodsForPlace(p: Place, ctx?: string | CatalogTimeContext): read
     return vendingGoodsForMonth(t.jstMonth);
   }
   const visibleGoods = t.includeCraftGoods ? p.goods : p.goods.filter((g) => !g.craftOnly);
+  const extraGoods = t.extraGoodsByPlace?.get(p.id);
+  const baseGoods =
+    extraGoods && extraGoods.length > 0
+      ? [
+          ...visibleGoods,
+          ...extraGoods.filter((eg) => !visibleGoods.some((vg) => vg.sku === eg.sku)),
+        ]
+      : visibleGoods;
   if (p.id === 'kumominato:muginohi' && isMuginohiEveningDiscount(t.minuteOfDay)) {
-    return visibleGoods.map((g) => ({
+    return baseGoods.map((g) => ({
       ...g,
       priceYen: Math.floor((g.priceYen * 8) / 10),
       originalPriceYen: g.priceYen,
       discountLabel: '晚间八折',
     }));
   }
-  return visibleGoods;
+  return baseGoods;
 }
 
 /** 查找地点可售或历史已下单商品（allowOffWindow=true 供跨日未决订单结算查找全池）。 */
@@ -3834,6 +3863,17 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
     const prev = prices.get(type) ?? 0;
     if (refYen > prev) prices.set(type, refYen);
   }
+  for (const [type, refYen] of Object.entries({
+    fresh_brioche: 320,
+    spiced_apple_tea: 380,
+    jazz_night_espresso_tonic: 620,
+    amber_irish_coffee_na: 680,
+    vintage_pocket_anthology: 950,
+    ex_libris_bookmark_set: 420,
+  })) {
+    const prev = prices.get(type) ?? 0;
+    if (refYen > prev) prices.set(type, refYen);
+  }
   return prices;
 })();
 
@@ -3843,4 +3883,38 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
  */
 export function catalogOriginalPriceYen(type: string): number {
   return ITEM_ORIGINAL_PRICE_BY_TYPE.get(type) ?? 0;
+}
+
+const normPlaceName = (raw: string): string =>
+  raw.normalize('NFKC').toLowerCase().replace(/[\s「」『』""''·・()（）]+/g, '');
+
+/**
+ * 宽容解析公开地点入参（V2.0 5.6）：
+ *  1. 精确 ID 匹配 publicPlace；
+ *  2. 规范化名称精确匹配；
+ *  3. 唯一子串匹配（仅搜 publicPlaces()，绝不暴露 HOUSE_ENTRANCE 或隐藏节点）。
+ */
+export function resolvePublicPlaceInput(
+  raw: string,
+  opts?: PublicPlaceFilterOpts,
+): { place: Place; matchedByName: boolean } | { ambiguous: Place[] } | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const exactId = publicPlace(trimmed, opts);
+  if (exactId) return { place: exactId, matchedByName: false };
+  // 带冒号的视为地点 ID 写法，未命中精确 ID 直接判无，避免意外子串撞上名称或旧编号
+  if (trimmed.includes(':')) return null;
+
+  const norm = normPlaceName(trimmed);
+  if (!norm) return null;
+  const all = publicPlaces(opts);
+
+  const exactNames = all.filter((p) => normPlaceName(p.name) === norm);
+  if (exactNames.length === 1) return { place: exactNames[0]!, matchedByName: true };
+  if (exactNames.length > 1) return { ambiguous: exactNames };
+
+  const partial = all.filter((p) => normPlaceName(p.name).includes(norm));
+  if (partial.length === 1) return { place: partial[0]!, matchedByName: true };
+  if (partial.length > 1) return { ambiguous: partial };
+  return null;
 }

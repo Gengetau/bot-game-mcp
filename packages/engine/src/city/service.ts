@@ -132,6 +132,10 @@ export interface CityOptions {
   expansion?: { catalogedWards?: boolean };
   /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
   transit?: { multimodal?: boolean };
+  /** V2.6 城市日历开关（来自配置 city.calendar；须达到 schema v34 才生效，默认关） */
+  calendar?: { enabled?: boolean };
+  /** V2.6 跨时间结构化邀约开关（来自配置 city.appointments；须达到 schema v34 才生效，默认关） */
+  appointments?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -194,9 +198,14 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   deletion_finalize: 2,
   presence_expire: 3,
   offer_expire: 3,
+  appointment_window_open: 3,
+  appointment_remind: 3,
+  appointment_expire: 3,
+  appointment_settle: 3,
   locker_expire: 4,
   venue_table_tick: 4,
   venue_auction_daily: 4,
+  calendar_tick: 4,
   letter_deliver: 5,
   consign_expire: 5,
   salon_start: 6,
@@ -260,6 +269,11 @@ const MUST_COMPLETE_JOBS = new Set([
   'consign_expire',
   'offer_expire',
   'venue_auction_settle',
+  'calendar_tick',
+  'appointment_window_open',
+  'appointment_remind',
+  'appointment_expire',
+  'appointment_settle',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -342,7 +356,13 @@ export class CityService {
   readonly economyV25SchemaReady: boolean;
   readonly expansionCatalogedWardsEnabled: boolean;
   readonly transitMultimodalEnabled: boolean;
+  readonly calendarEnabled: boolean;
+  readonly appointmentsEnabled: boolean;
+  readonly calendarSchemaReady: boolean;
+  readonly appointmentsSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
+  /** 可选：由 installCalendar 注入的按时刻读取日历临时商品回调，避免 service ↔ calendar 循环依赖 */
+  calendarTempGoodsProvider?: (at: number) => ReadonlyMap<string, readonly import('./catalog.js').Good[]>;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -468,6 +488,16 @@ export class CityService {
   /** 律法 A2 L1 自动处置生效态：须打开 city.law.autoEnforce 且数据库达到 schema v25 才生效。 */
   get autoEnforceEffective(): boolean {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
+  }
+
+  /** V2.6 城市日历生效态：须打开 city.calendar.enabled 且数据库达到 schema v34 才生效。 */
+  get calendarEffective(): boolean {
+    return this.calendarEnabled && this.calendarSchemaReady;
+  }
+
+  /** V2.6 跨时间结构化邀约生效态：须打开 city.appointments.enabled 且数据库达到 schema v34 才生效。 */
+  get appointmentsEffective(): boolean {
+    return this.appointmentsEnabled && this.appointmentsSchemaReady;
   }
 
   /** 当前实例生效的目录范围参数（控制地图与公开目录是否展示 cataloged 规划片区）。 */
@@ -601,6 +631,8 @@ export class CityService {
       opts.expansion?.catalogedWards ?? this.params.expansionCatalogedWards,
     );
     this.transitMultimodalEnabled = Boolean(opts.transit?.multimodal ?? this.params.transitMultimodal);
+    this.calendarEnabled = Boolean(opts.calendar?.enabled ?? this.params.calendarEnabled);
+    this.appointmentsEnabled = Boolean(opts.appointments?.enabled ?? this.params.appointmentsEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -701,6 +733,12 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('commission_orders','commission_deliveries','consignments','trade_offers','visit_ledger_links')",
       ) === 5;
+    this.calendarSchemaReady =
+      this.db.userVersion() >= 34 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'calendar_instances'") === 1;
+    this.appointmentsSchemaReady =
+      this.db.userVersion() >= 34 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'appointments'") === 1;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -739,11 +777,14 @@ export class CityService {
   /** 给目录纯函数用的世界日历与时段切面（无副作用）。 */
   catalogTime(at: number = this.now()): CatalogTimeContext {
     const dateStr = this.today(at);
+    const extraGoodsByPlace =
+      this.calendarEffective && this.calendarTempGoodsProvider ? this.calendarTempGoodsProvider(at) : undefined;
     return {
       dateStr,
       jstMonth: Number(dateStr.slice(5, 7)),
       minuteOfDay: this.minuteOfDay(at),
       includeCraftGoods: this.craftEffective,
+      ...(extraGoodsByPlace && extraGoodsByPlace.size > 0 ? { extraGoodsByPlace } : {}),
     };
   }
 

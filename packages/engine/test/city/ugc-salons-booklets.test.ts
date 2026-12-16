@@ -960,7 +960,7 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
   });
 
   it('schema v30 -> v29 栈顶降级门禁拦未结沙龙/在押押金，结清后无损降级并重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_SCHEMA_VERSION).toBe(34);
     const dir = makeTmpDir('ugc-v30-down');
     const dbPath = join(dir, 'city.db');
     try {
@@ -989,6 +989,8 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
       t.c.close();
 
       // 先从 v32 栈顶降级至 v30，再验证有未结沙龙与押金时 --to 29 必须拒绝
+      const step33a = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '33'], { encoding: 'utf8' });
+      expect(step33a.status, step33a.stderr).toBe(0);
       const step32a = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '32'], { encoding: 'utf8' });
       expect(step32a.status, step32a.stderr).toBe(0);
       const step31a = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '31'], { encoding: 'utf8' });
@@ -1028,6 +1030,8 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
       expect(runReconcile(c2, 'test').ok).toBe(true);
       c2.close();
 
+      const step33b = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '33'], { encoding: 'utf8' });
+      expect(step33b.status, step33b.stderr).toBe(0);
       const step32b = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '32'], { encoding: 'utf8' });
       expect(step32b.status, step32b.stderr).toBe(0);
       const step31b = spawnSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '31'], { encoding: 'utf8' });
@@ -1051,7 +1055,7 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
         ugc: { enabled: true },
       });
       c3.startSync();
-      expect(c3.db.userVersion()).toBe(33);
+      expect(c3.db.userVersion()).toBe(34);
       expect(salonsView(c3, { status: 'all' }).salons.find((s) => s.salon_id === salonId)?.status).toBe('no_show');
       expect(runReconcile(c3, 'test').ok).toBe(true);
       c3.close();
