@@ -113,7 +113,7 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     audience: 'both',
     group: '车站储物柜',
     title: '从储物柜取出',
-    summary: '须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品。',
+    summary: '须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品（竞拍柜满留店待领物品须凭 deposit_id 在原茶屋领取）。',
     example: { type: 'take_locker', item: 'notebook', qty: 1 },
   },
   {
