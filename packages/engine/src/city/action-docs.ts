@@ -603,7 +603,7 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     audience: 'both',
     group: '桌游茶屋与竞拍',
     title: '密封竞拍出价',
-    summary: '在桌游茶屋对开放中的旧物密封竞拍出价（yen 为不低于起拍价的正整数，每人每场限一次，离店或离线自动撤回退押）。',
+    summary: '在桌游茶屋对开放中的旧物密封竞拍出价（每天午间 12:30 / 晚间 20:30 两场，yen 为不低于起拍价的正整数，每人每场限一次；投完即可离开或下线，室友仅可参拍截标不晚于 leave_by_ms 的场次）。',
     example: { type: 'auction_bid', yen: 500 },
   },
   {

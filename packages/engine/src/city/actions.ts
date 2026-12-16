@@ -624,7 +624,7 @@ export function inspectSingleItem(c: CityService, r: CityResident, rawItemId: st
     c.housingEffective &&
     row.owner_id === r.resident_id &&
     row.state === 'space' &&
-    !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE item_id = ?', row.item_id);
+    !c.db.get("SELECT 1 AS x FROM venue_auctions WHERE item_id = ? AND status <> 'settled'", row.item_id);
   const isMine = (row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker')) || isOwnHomeSpace;
   const openConsign =
     c.economyV25SchemaReady && row.state === 'shelf' && r.place_id

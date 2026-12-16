@@ -2185,7 +2185,7 @@
       "additionalProperties": false
     },
     "ActionDeliverOrder": {
-      "description": "V2.5 委托交付（受 city.craft.enabled 控制）：在声明 commission_board 能力的地点按今日单号交付所需物品，由 sys:jobs 结算报酬并计入 Settlement.income_summary。",
+      "description": "V2.5 委托交付（受 city.craft.enabled 控制）：在声明 commission_board 能力的地点按今日单号交付所需物品，由 sys:jobs 结算报酬，同步写入室友 house_inbox（commission_delivered，按 delivery_id 幂等）并计入 Settlement.income_summary。",
       "type": "object",
       "properties": {
         "type": {
@@ -6487,7 +6487,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆；V2.4b 扩展 letter（HouseInboxLetterPayload），承载外人寄给室友的整点投递信件，仅带显示名、地点与不透明句柄（ltr_… / acq_…），绝不带 sender_id / resident_id / principal_id。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆；V2.4b 扩展 letter（HouseInboxLetterPayload），承载外人寄给室友的整点投递信件，仅带显示名、地点与不透明句柄（ltr_… / acq_…），绝不带 sender_id / resident_id / principal_id；V2.5 扩展 commission_delivered（HouseInboxCommissionDeliveredPayload），承载室友交付城内委托板的幂等回执（按 delivery_id 去重），仅带 actor_id / recipient_actor_id 与委托结算字段，绝不带 resident_id / principal_id，固定标 untrusted: false。",
       "type": "object",
       "properties": {
         "seq": {
@@ -6817,6 +6817,99 @@
         "excerpt",
         "body",
         "sent_at_ms",
+        "delivered_at_ms",
+        "untrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxCommissionDeliveredPayload": {
+      "description": "house_inbox kind='commission_delivered' 载荷（V2.5）：室友交付城内委托板收购单的幂等回执（按 delivery_id 去重），仅带 actor_id / recipient_actor_id 与委托结算字段，绝不带 resident_id / principal_id，固定标 untrusted: false。",
+      "type": "object",
+      "properties": {
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cause_key": {
+          "type": "string",
+          "pattern": "^deliver:.+$"
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visit_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qty": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reward_yen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delivered_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "untrusted": {
+          "const": false
+        }
+      },
+      "required": [
+        "delivery_id",
+        "cause_key",
+        "actor_id",
+        "recipient_actor_id",
+        "recipient_name",
+        "visit_id",
+        "order_code",
+        "title",
+        "place_id",
+        "place_name",
+        "item_type",
+        "item_name",
+        "qty",
+        "reward_yen",
+        "summary",
         "delivered_at_ms",
         "untrusted"
       ],

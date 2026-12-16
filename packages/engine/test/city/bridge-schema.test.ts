@@ -75,7 +75,7 @@ describe('bridge-v1.schema.json 本身', () => {
       'OwnerReservationOrderLine', 'OwnerReservationOrderCreateRequest', 'OwnerReservationOrderResponse',
       'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
-      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload', 'HouseInboxLetterPayload',
+      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload', 'HouseInboxLetterPayload', 'HouseInboxCommissionDeliveredPayload',
       'ActionLook', 'ActionKnock', 'ActionLeaveNote', 'ActionWriteLetter',
       'FundingMode', 'FundingPayer', 'WalletProjection',
       'WalletMigrationCreditRequest', 'WalletMigrationRevokeRequest', 'WalletMigrationRollbackRequest', 'WalletMigrationReceipt',
@@ -1151,6 +1151,32 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, resident_id: 'res_secret' });
     expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, principal_id: 'pr_secret' });
     expectInvalid('HouseInboxDoorNotePayload', { ...notePayload, body: '字'.repeat(121) });
+
+    // V2.5 室友交单 house_inbox 回执载荷（严禁带 resident_id / principal_id）
+    const commissionDeliveredPayload = {
+      delivery_id: 'dlv_001',
+      cause_key: 'deliver:dlv_001',
+      actor_id: 'nia',
+      recipient_actor_id: 'nia',
+      recipient_name: '妮娅',
+      visit_id: 'v-nia-1',
+      order_code: 'COM-1216-01',
+      title: '展厅手绘明信片补货',
+      place_id: 'ryokogai:ryokobou-gallery',
+      place_name: '棱光坊画廊副馆',
+      item_type: 'hand_painted_postcard',
+      item_name: '手绘明信片',
+      qty: 1,
+      reward_yen: 540,
+      summary: '在棱光坊画廊副馆交付委托「展厅手绘明信片补货」（+¥540）：送交 手绘明信片×1，报酬已入钱包。',
+      delivered_at_ms: 1765864800000,
+      untrusted: false,
+    };
+    expectValid('HouseInboxCommissionDeliveredPayload', commissionDeliveredPayload);
+    expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, resident_id: 'res_secret' });
+    expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, principal_id: 'pr_secret' });
+    expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, untrusted: true });
+    expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, reward_yen: 0 });
 
     // ActionLook / ActionKnock / ActionLeaveNote / ActionFileReport 正反例
     expectValid('Action', { type: 'look', home: 'ryokogai:home:tomoshibi-201' });

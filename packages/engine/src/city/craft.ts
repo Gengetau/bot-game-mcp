@@ -28,6 +28,7 @@ import {
 import { CityError } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
+import { appendHouseInbox } from './takeout.js';
 import { jobDayBounds, type SettlementIncomeEntry, type SettlementIncomeItem } from './jobs.js';
 import {
   JOBS,
@@ -1040,8 +1041,8 @@ export function executeDeliverOrder(
     at,
   );
 
+  const summary = `在${p.name}交付委托「${spec.title}」（+¥${spec.rewardYen}）：送交 ${itemName(spec.itemType)}×${spec.qty}，报酬已入钱包。`;
   if (who.origin !== 'house') {
-    const summary = `在${p.name}交付委托「${spec.title}」（+¥${spec.rewardYen}）：送交 ${itemName(spec.itemType)}×${spec.qty}，报酬已入钱包。`;
     addInboxItem(c, {
       residentId: who.resident_id,
       kind: 'activity_result',
@@ -1053,6 +1054,41 @@ export function executeDeliverOrder(
       untrusted: false,
       createdAt: at,
     });
+  } else {
+    // 室友交单通过既有家域收件箱桥接（house_inbox）幂等投递交单回执，绝不携带外部 resident_id / principal_id
+    const hm = c.db.get<{ actor_id: string }>('SELECT actor_id FROM house_members WHERE resident_id = ?', who.resident_id);
+    if (hm) {
+      const alreadySent = c.db.scalar(
+        "SELECT COUNT(*) FROM house_inbox WHERE kind = 'commission_delivered' AND json_extract(payload, '$.delivery_id') = ?",
+        deliveryId,
+      );
+      if (alreadySent === 0) {
+        appendHouseInbox(
+          c,
+          'commission_delivered',
+          {
+            delivery_id: deliveryId,
+            cause_key: causeKey,
+            actor_id: hm.actor_id,
+            recipient_actor_id: hm.actor_id,
+            recipient_name: who.name,
+            visit_id: visit?.visit_id ?? null,
+            order_code: spec.orderCode,
+            title: spec.title,
+            place_id: placeId,
+            place_name: p.name,
+            item_type: spec.itemType,
+            item_name: itemName(spec.itemType),
+            qty: spec.qty,
+            reward_yen: spec.rewardYen,
+            summary,
+            delivered_at_ms: at,
+            untrusted: false,
+          },
+          at,
+        );
+      }
+    }
   }
 
   const quota = commissionQuotaSnapshot(c, who.resident_id, at);
@@ -1130,7 +1166,8 @@ export function queryCommissions(
 
 /** 室友结算单（Settlement.income_summary）中的委托交付收入条目，供 jobs.ts#incomeSummaryOfVisit 合并。 */
 export function deliverIncomeSummaryOfVisit(c: CityService, visit: VisitRow): SettlementIncomeEntry | null {
-  if (!c.craftEffective) return null;
+  // 历史已入账明细按 v33 表是否存在与访程账本核验，不以新增交单的功能开关为条件，避免关开关重启后漏报未返程室友的已入账交单收入
+  if (!c.economyV25SchemaReady) return null;
   const accountId = purseOf(visit.resident_id);
   const rows = c.db.all<
     {

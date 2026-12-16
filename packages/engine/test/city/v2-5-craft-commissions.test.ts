@@ -1,8 +1,10 @@
 /**
  * 晴空都 V2.5 · 引擎 2/2（制作交付 + 每日委托板 + 家里小厨房 + Wave 1 陶艺工坊 / 画廊副馆）。
  */
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { localToUtc } from '../../src/core/time.js';
 import {
@@ -38,6 +40,8 @@ import {
   queryCommissions,
   queryInbox,
   queryRecipes,
+  readHouseInbox,
+  readOutbox,
   recipesAtPlace,
   renderSelfText,
   resolveCityParams,
@@ -46,11 +50,28 @@ import {
   utf8Bytes,
   validateCatalog,
   validateRecipesCatalog,
+  visitAct,
   wallet,
+  type Settlement,
 } from '../../src/city/index.js';
+import { FakeClock } from '../helpers.js';
 import { HOUR, MIN, makeCity, rejects, type CityTest } from './helpers.js';
 
 const DAY = 24 * HOUR;
+const REPO_TMP = fileURLToPath(new URL('../../../../.tmp', import.meta.url));
+const tmpDirs: string[] = [];
+function makeTmpDir(prefix: string): string {
+  mkdirSync(REPO_TMP, { recursive: true });
+  const dir = mkdtempSync(join(REPO_TMP, prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 const jst = (date: string, h: number, m = 0): number => localToUtc('Asia/Tokyo', date, h, m);
 
@@ -401,9 +422,12 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     });
     rejects(() => nia.act({ type: 'craft', recipe: 'recipe:homemade_bento' }), 'PRECONDITION_FAILED', 'carried_from_home');
 
-    // 室友去画廊交付委托单，返家结算检查 Settlement.income_summary 包含 deliver
-    const trip1 = nia.act({ type: 'travel', to: 'ryokogai:station' });
+    // 室友先在商店街买一份食材、去栞堂打一班工，再去画廊交付委托单，验证打工/交单/消费严格分账 + 幂等重放 + 回家结算 + house_inbox 单次到达
+    nia.act({ type: 'buy', sku: 'carrot' });
+    const trip1 = nia.act({ type: 'travel', to: 'ryokogai:shiorido' });
     t.run((trip1.payload as any).trip.ends_at_ms - t.clock.t + 1000);
+    const workStart = nia.act({ type: 'work', job: 'ryokogai:shiorido-shelve' });
+    t.run((workStart.payload as any).ends_at_ms - t.clock.t + 1000);
     const trip2 = nia.act({ type: 'travel', to: RYOKOBOU_GALLERY });
     t.run((trip2.payload as any).trip.ends_at_ms - t.clock.t + 1000);
 
@@ -412,19 +436,134 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     t.c.commit(() => {
       addPlain(t.c, niaId, targetOrder.itemType, targetOrder.qty, null, 'acquired', 'test');
     });
-    const deliv = nia.act({ type: 'deliver_order', order_code: targetOrder.orderCode });
+    const deliverReqId = `${nia.visitId}:deliver:001`;
+    const deliv = nia.act({ type: 'deliver_order', order_code: targetOrder.orderCode }, deliverReqId);
     expect((deliv.payload as any).status).toBe('completed');
+    const deliveryId = String((deliv.payload as any).delivery_id);
+    // 同 request_id 幂等重放不重复发款、不重复写 house_inbox
+    const delivReplay = nia.act({ type: 'deliver_order', order_code: targetOrder.orderCode }, deliverReqId);
+    expect(delivReplay.replayed).toBe(true);
+    expect((delivReplay.payload as any).delivery_id).toBe(deliveryId);
 
     nia.act({ type: 'go_home' });
     t.run(2 * HOUR);
     nia.pull();
     const settled = nia.settlement;
     expect(settled).toBeDefined();
+    const workSummary = settled!.income_summary?.find((e) => e.kind === 'work');
+    expect(workSummary).toBeDefined();
+    expect(workSummary!.cause_prefix).toBe('work:');
+    expect(workSummary!.yen).toBe(580);
     const deliverSummary = settled!.income_summary?.find((e) => e.kind === 'deliver');
     expect(deliverSummary).toBeDefined();
     expect(deliverSummary!.cause_prefix).toBe('deliver:');
     expect(deliverSummary!.yen).toBe(targetOrder.rewardYen);
+    expect(deliverSummary!.shifts).toBe(1);
+    // 消费汇总与打工、委托交付收入严格分账（只含购买支出，不混入 work/deliver 收入）
+    expect(settled!.spend_summary.length).toBeGreaterThan(0);
+    expect(settled!.spend_summary.every((s) => s.yen < 0)).toBe(true);
+    expect(settled!.spend_summary.some((s) => s.what.includes(targetOrder.title))).toBe(false);
+
+    // 室友交单回执通过 house_inbox 单次到达，且不泄露内部 resident_id / principal_id
+    const houseInbox = readHouseInbox(t.c, 0, 50).items.filter((i) => i.kind === 'commission_delivered');
+    expect(houseInbox).toHaveLength(1);
+    const inboxPayload = houseInbox[0]!.payload as Record<string, unknown>;
+    expect(inboxPayload.delivery_id).toBe(deliveryId);
+    expect(inboxPayload.cause_key).toBe(`deliver:${deliveryId}`);
+    expect(inboxPayload.actor_id).toBe('nia');
+    expect(inboxPayload.recipient_actor_id).toBe('nia');
+    expect(inboxPayload.recipient_name).toBe('妮娅');
+    expect(inboxPayload.visit_id).toBe(nia.visitId);
+    expect(inboxPayload.order_code).toBe(targetOrder.orderCode);
+    expect(inboxPayload.title).toBe(targetOrder.title);
+    expect(inboxPayload.place_id).toBe(RYOKOBOU_GALLERY);
+    expect(inboxPayload.item_type).toBe(targetOrder.itemType);
+    expect(inboxPayload.qty).toBe(targetOrder.qty);
+    expect(inboxPayload.reward_yen).toBe(targetOrder.rewardYen);
+    expect(inboxPayload.untrusted).toBe(false);
+    expect(String(inboxPayload.summary)).toContain(targetOrder.title);
+    expect(inboxPayload).not.toHaveProperty('resident_id');
+    expect(inboxPayload).not.toHaveProperty('principal_id');
     expect(runReconcile(t.c, 'roommate_deliver').ok).toBe(true);
+  });
+
+  it('关 city.craft.enabled 重启后，未返程室友的已入账委托交付明细仍在返家结算 income_summary 中投影', () => {
+    const dir = makeTmpDir('v25-craft-off-deliver-');
+    const dbPath = join(dir, 'city.sqlite');
+    const clock = new FakeClock();
+    clock.t = jst('2026-12-16', 11, 0);
+
+    let t1: CityTest | null = null;
+    let t2: CityTest | null = null;
+    try {
+      t1 = makeCraftCity({ dbPath, clock });
+      const nia = t1.kernel('nia');
+      nia.depart({
+        yen: 3000,
+        to: RYOKOBOU_GALLERY,
+        returnIn: 4 * HOUR,
+      });
+      t1.run(45 * MIN);
+
+      const niaId = houseResidentOfActor(t1.c, 'nia')!.resident_id;
+      const orders = dailyCommissionsForDate('2026-12-16', RYOKOBOU_GALLERY);
+      const targetOrder = orders[0]!;
+      t1.c.commit(() => {
+        addPlain(t1!.c, niaId, targetOrder.itemType, targetOrder.qty, null, 'acquired', 'test');
+      });
+      const deliv = nia.act({ type: 'deliver_order', order_code: targetOrder.orderCode }, `${nia.visitId}:deliver:off-check`);
+      expect((deliv.payload as any).status).toBe('completed');
+      const deliveryId = String((deliv.payload as any).delivery_id);
+      const visitId = nia.visitId;
+      const epoch = nia.epoch;
+
+      t1.c.close();
+      t1 = null;
+
+      // 关掉 city.craft.enabled 重启引擎（schema 仍为 v33，已入账访程账本不受新增功能开关门控）
+      t2 = makeCity({
+        dbPath,
+        clock,
+        capabilityRegistry: { enabled: true },
+        activities: { enabled: true },
+        jobs: { enabled: true },
+        craft: { enabled: false },
+        consignment: { enabled: false },
+        trade: { enabled: false },
+      });
+      expect(t2.c.craftEffective).toBe(false);
+      expect(t2.c.economyV25SchemaReady).toBe(true);
+      // 关开关重启时，滞留在画廊副馆的室友被安全疏散至棱光街站，但仍处于本次访程中
+      expect(t2.c.mustResident(niaId).place_id).toBe('ryokogai:station');
+
+      visitAct(t2.c, visitId, {
+        request_id: `${visitId}:go_home:after_off`,
+        domain_epoch: epoch,
+        action: { type: 'go_home' },
+      });
+      t2.run(2 * HOUR);
+
+      const outbox = readOutbox(t2.c, 0, 200).records as Array<{ kind: string; visit_id: string; payload: unknown }>;
+      const settledRec = outbox.find((r) => r.kind === 'visit_settled' && r.visit_id === visitId);
+      expect(settledRec).toBeDefined();
+      const settled = settledRec!.payload as Settlement;
+      const deliverSummary = settled.income_summary?.find((e) => e.kind === 'deliver');
+      expect(deliverSummary).toBeDefined();
+      expect(deliverSummary!.cause_prefix).toBe('deliver:');
+      expect(deliverSummary!.yen).toBe(targetOrder.rewardYen);
+      expect(deliverSummary!.shifts).toBe(1);
+      expect(deliverSummary!.entries[0]!.cause_key).toBe(`deliver:${deliveryId}`);
+      expect(deliverSummary!.entries[0]!.place_id).toBe(RYOKOBOU_GALLERY);
+
+      // 重启后 house_inbox 仍保留唯一一条交单回执
+      const houseInbox = readHouseInbox(t2.c, 0, 50).items.filter((i) => i.kind === 'commission_delivered');
+      expect(houseInbox).toHaveLength(1);
+      expect((houseInbox[0]!.payload as Record<string, unknown>).delivery_id).toBe(deliveryId);
+      expect(runReconcile(t2.c, 'craft_off_pending_deliver').ok).toBe(true);
+    } finally {
+      t1?.c.close();
+      t2?.c.close();
+    }
   });
 
   it('高压满载视图预算守卫：selfView <= 4KB、renderSelfText <= 1.5KB、Wave 1 关开关疏散', () => {

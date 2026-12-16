@@ -56,6 +56,7 @@ import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { announceArrival, placeOpen, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
+import { withdrawAuctionBids } from './venue-games.js';
 import {
   isHouseWalletFrozen,
   isHouseWalletMigrated,
@@ -939,6 +940,11 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
   const fresh = visitById(c, visit.visit_id)!;
   if (fresh.state !== 'returning' && fresh.state !== 'active') throw new Error(`访问 ${fresh.visit_id} 不在可结算的状态：${fresh.state}`);
   const fb = visitFundingOf(c, fresh);
+  // 未迁城内账本的桥接访问（bridge_legacy）结账时随身钱包将清零交回桥接池：
+  // 若室友主动提前回家导致截标前就到门口结账，先解冻未结竞拍押金归还钱包再汇总余额，避免事后退款破坏零余额不变量。
+  if (fb.funding_mode === 'bridge_legacy') {
+    withdrawAuctionBids(c, fresh.resident_id, 'visit_settled_before_close', at);
+  }
   const w = walletOfAccount(c, fb.funding_account);
   const items: Settlement['items'] = [];
   const notes: string[] = [...(opts?.extraNotes ?? [])];

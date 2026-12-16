@@ -34,6 +34,7 @@ import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './own
 import { checkOwnerManageReconcile } from './owner-manage.js';
 import type { CityService } from './service.js';
 import { checkTakeoutReconcile, type TakeoutReconcileSummary } from './takeout.js';
+import { checkVenueAuctionReconcile } from './venue-games.js';
 import {
   checkHouseAllowanceReconcile,
   checkWalletMigrationReconcile,
@@ -420,12 +421,14 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkInboxReconcile(c, err);
   checkOwnerManageReconcile(c, err);
 
-  // V2.3 持久活动与 V2.5 打工/制作委托/寄售/当面交易对账
+  // V2.3 持久活动、V2.5 打工/制作委托/寄售/当面交易与 V2.6 旧物密封竞拍对账
   checkActivitiesReconcile(c, err);
   checkJobsReconcile(c, err);
   checkCraftCommissionsReconcile(c, err);
   checkConsignmentReconcile(c, err);
   checkTradeReconcile(c, err);
+  // V2.6 C6-A：核对旧物密封竞拍托管账户 sys:auction 与活跃出价押金之和一致
+  checkVenueAuctionReconcile(c, err);
 
   // 室友钱包迁移与零花钱发行账户对账
   const walletMigrationSummary = checkWalletMigrationReconcile(c, err);

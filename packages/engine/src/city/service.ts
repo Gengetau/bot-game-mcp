@@ -179,6 +179,7 @@ export type CityJobHandler = (payload: Record<string, any>, job: CityJobRow, now
 export const CITY_JOB_PRIORITY: Record<string, number> = {
   trip_leg: 1,
   activity_finish: 1,
+  venue_auction_settle: 1,
   visit_return: 2,
   takeout_deliver: 2,
   owner_resv_expire: 2,
@@ -190,7 +191,7 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   offer_expire: 3,
   locker_expire: 4,
   venue_table_tick: 4,
-  venue_auction_settle: 4,
+  venue_auction_daily: 4,
   letter_deliver: 5,
   consign_expire: 5,
   salon_start: 6,
@@ -253,6 +254,7 @@ const MUST_COMPLETE_JOBS = new Set([
   'deletion_finalize',
   'consign_expire',
   'offer_expire',
+  'venue_auction_settle',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -481,9 +483,9 @@ export class CityService {
     recoverAsync: [] as ((now: number) => Promise<void>)[],
     /** 每次 tick（已在 running 状态；可以发起事务外的异步工作，比如抓天气） */
     tick: [] as ((now: number) => void)[],
-    /** 居民离开当前地点、掉线或开始返程时触发（用于牌桌退座与未结算竞拍撤回） */
+    /** 居民离开当前地点、掉线或开始返程时触发（用于牌桌退座与持久活动中断） */
     departPlace: [] as ((residentId: string, placeId: string | null, reason: string, at: number) => void)[],
-    /** 居民到达某个地点时触发（用于按需激活茶屋固定场次竞拍） */
+    /** 居民到达某个地点时触发（用于按需补齐茶屋每日固定竞拍场次） */
     arrivePlace: [] as ((residentId: string, placeId: string, at: number) => void)[],
     /** 账号邀请码奖励钩子（默认注册「引路人」徽章，可扩展其他非货币纪念奖励；严禁改动钱包/货币规则） */
     ownerReferralReward: [] as ((ctx: OwnerReferralRewardContext) => void)[],
