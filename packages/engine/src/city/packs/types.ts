@@ -85,7 +85,11 @@ export interface NpcSpec {
   breakAt: number;
   routeVia?: string;
   routePlaceId?: string;
-  lines: Readonly<Record<NpcLinePool, readonly string[]>> & { readonly treat?: readonly string[] };
+  lines: Readonly<Record<NpcLinePool, readonly string[]>> & {
+    readonly treat?: readonly string[];
+    /** 仅告知店里还有待用饮品、不承诺当前视角可直接领取的固定台词（如未迁移或冻结室友视角）。 */
+    readonly treatNotice?: readonly string[];
+  };
 }
 
 export interface CityContentPack {

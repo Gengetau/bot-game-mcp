@@ -65,7 +65,7 @@ import {
   type TreatIssue,
 } from './treats.js';
 import { checkChronicleNote, writeChronicleNote } from './chronicle.js';
-import { joinRegionEvent, regionHere } from './region-events.js';
+import { checkJoinRegionEvent, hasJoinedRegionEvent, joinRegionEvent, regionHere } from './region-events.js';
 import { sha256 } from '../core/ids.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
@@ -3808,12 +3808,20 @@ const regionJoinDef: ActionDef<{ event_id: unknown; goods: unknown }> = {
   doc: docFor('region_join', { summary: '参加本处区域活动。', example: { type: 'region_join', event_id: 'dyn_…' } }),
   input: { parse: (raw) => ({ event_id: raw.event_id, goods: raw.goods }) },
   preflight: (c, who, input) => {
+    if (input) {
+      // 带参预检与 joinRegionEvent 共用同一校验，确保硬选预订/重复参加在注册表开关开启时也能明确拒绝「你已参加本场」。
+      const issue = checkJoinRegionEvent(c.city, who, input.event_id, input.goods, c.at);
+      return issue ? [blocker(issue.reason, issue.say, { code: issue.code })] : [];
+    }
     const e = who.in_city && !who.trip_id && who.place_id ? regionHere(c.city, who.place_id, c.at, who.origin) : null;
-    return e?.act && (input?.event_id === undefined || input.event_id === e.event_id)
-      ? [] : [blocker('region_event_unavailable', '没有可参加的现场区域活动。')];
+    if (!e?.act) return [blocker('region_event_unavailable', '没有可参加的现场区域活动。')];
+    if (hasJoinedRegionEvent(c.city, e.event_id, who.resident_id)) {
+      return [blocker('region_already_joined', '你已参加本场区域活动，不能重复参加或追加预订。')];
+    }
+    return [];
   },
   candidates: (c, who, p) => {
-    const e = regionHere(c.city, p.id, c.at, who.origin);
+    const e = regionHere(c.city, p.id, c.at, who.origin, who.resident_id);
     return e?.act ? [{event_id:e.event_id}] : [];
   },
   execute: (c, who, input) => joinRegionEvent(c.city, who, input.event_id, input.goods),
@@ -4618,7 +4626,7 @@ export function evaluateViewCapabilities(
     );
   } else {
     actionNames.push('say', 'travel');
-    if (who.origin !== 'human' && regionHere(c, herePlace.id, at, who.origin)?.act) actionNames.push('region_join');
+    if (who.origin !== 'human' && regionHere(c, herePlace.id, at, who.origin, who.resident_id)?.act) actionNames.push('region_join');
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
