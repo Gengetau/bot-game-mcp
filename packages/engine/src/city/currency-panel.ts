@@ -10,6 +10,7 @@
  */
 import type { Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
+import { formatKongbi, formatSignedKongbi } from './currency.js';
 import type { CityService } from './service.js';
 
 export type CurrencyCategoryKey =
@@ -59,9 +60,9 @@ const CATEGORY_LABEL = new Map<CurrencyCategoryKey, string>(
 export interface CurrencyCategoryBreakdown {
   key: CurrencyCategoryKey;
   label: string;
-  /** 居民侧净发行（正数日元） */
+  /** 居民侧净发行（正数空币） */
   issued_yen: number;
-  /** 居民侧净回收（正数日元） */
+  /** 居民侧净回收（正数空币） */
   sunk_yen: number;
   /** 净变动 = issued_yen - sunk_yen */
   net_yen: number;
@@ -72,9 +73,9 @@ export interface CurrencyCategoryBreakdown {
 export interface CurrencyDayPanel {
   /** 业务日期 YYYY-MM-DD（世界时区 00:00..24:00） */
   date: string;
-  /** 居民侧总发行（日元） */
+  /** 居民侧总发行（空币） */
   issued_yen: number;
-  /** 居民侧总回收（日元） */
+  /** 居民侧总回收（空币） */
   sunk_yen: number;
   /** 当日净变动 = issued_yen - sunk_yen */
   net_yen: number;
@@ -82,7 +83,7 @@ export interface CurrencyDayPanel {
   tx_count: number;
   /** 按原因归类的非零明细（固定顺序） */
   categories: CurrencyCategoryBreakdown[];
-  /** 一行简明中文汇总（如「发行与回收：发行 +¥450 / 回收 -¥160 / 净 +¥290（打工 +¥450、商店与餐食 -¥160）」） */
+  /** 一行简明中文汇总（如「发行与回收：发行 +450 空币 / 回收 -160 空币 / 净 +290 空币（打工 +450 空币、商店与餐食 -160 空币）」） */
   summary_text: string;
 }
 
@@ -197,10 +198,6 @@ export function classifyLedgerKind(kind: string): CurrencyCategoryKey {
   }
 }
 
-function formatSignedYen(yen: number): string {
-  return yen >= 0 ? `+¥${yen}` : `-¥${Math.abs(yen)}`;
-}
-
 function buildSummaryText(
   issued: number,
   sunk: number,
@@ -210,8 +207,8 @@ function buildSummaryText(
   if (categories.length === 0) {
     return '发行与回收：当日无居民侧发行或回收变动。';
   }
-  const parts = categories.map((cat) => `${cat.label} ${formatSignedYen(cat.net_yen)}`);
-  return `发行与回收：发行 +¥${issued} / 回收 -¥${sunk} / 净 ${formatSignedYen(net)}（${parts.join('、')}）`;
+  const parts = categories.map((cat) => `${cat.label} ${formatSignedKongbi(cat.net_yen)}`);
+  return `发行与回收：发行 +${formatKongbi(issued)} / 回收 -${formatKongbi(sunk)} / 净 ${formatSignedKongbi(net)}（${parts.join('、')}）`;
 }
 
 /** 计算指定业务日（YYYY-MM-DD，世界时区 00:00..24:00）的「发行与回收」聚合面板。 */

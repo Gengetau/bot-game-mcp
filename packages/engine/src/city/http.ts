@@ -91,6 +91,7 @@ import {
 } from './catalog.js';
 import { isInternalProxyIp, isLoopbackIp, normalizeIpText, resolveClientIp } from './client-ip.js';
 import { effectiveDocParams } from './action-docs.js';
+import { formatKongbi } from './currency.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { clientSnippets, renderConnectPage, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
@@ -576,6 +577,15 @@ const esc = (s: unknown): string =>
 export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: boolean }): string {
   const v = publicCityView(c) as any;
   const clock = (ms: number): string => c.clock(ms);
+  const formatStaticHours = (hours: unknown): string => {
+    const raw = String(hours ?? '').trim();
+    if (!raw || raw === '全天') return esc(raw);
+    const tailMatch = /^(.*?)(（[^）]+）)$/.exec(raw);
+    const fallback = tailMatch
+      ? `${tailMatch[1]} 晴空都时间${tailMatch[2]}`
+      : `${raw} 晴空都时间`;
+    return `<span data-city-hours="${esc(raw)}" data-city-ref-ms="${esc(v.at_ms)}">${esc(fallback)}</span>`;
+  };
   const portalLink = opts?.publicPortalEnabled ? '<a href="/city/welcome">门户首页</a> · ' : '';
   const statusText: Record<string, string> = { ok: '实时', stale: '稍旧（沿用上一次）', fallback: '合成（没取到实时数据）' };
   const areas = (v.areas as any[])
@@ -585,25 +595,32 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
       }
       const w = a.weather;
       const weather = w
-        ? `<p class="w">天气：${esc(w.text)}，${esc(w.temp_c)}°C${w.rain ? '，正在下雨' : ''}。<small>来源：${w.source === 'open-meteo' ? 'Open-Meteo' : w.source === 'qingkong' ? '晴空都气象台' : '合成天气'}，${esc(statusText[w.status] ?? w.status)}，${esc(clock(w.observed_at_ms))} 的数据</small></p>`
+        ? `<p class="w">天气：${esc(w.text)}，${esc(w.temp_c)}°C${w.rain ? '，正在下雨' : ''}。<small>来源：${w.source === 'open-meteo' ? 'Open-Meteo' : w.source === 'qingkong' ? '晴空都气象台' : '合成天气'}，${esc(statusText[w.status] ?? w.status)}，<time data-city-ms="${esc(w.observed_at_ms)}">${esc(clock(w.observed_at_ms))} 晴空都时间</time> 的数据</small></p>`
         : '';
       const places = (a.places as any[])
         .map((p) => {
           const people = (p.here as any[]).map((r) => esc(r.name)).join('、');
-          const goods = (p.goods as any[]).map((g) => `${esc(g.name)} ¥${esc(g.price_yen)}${g.discount_label ? `（${esc(g.discount_label)}）` : ''}`).join('，');
+          const goods = (p.goods as any[])
+            .map((g) => `${esc(g.name)} ${esc(formatKongbi(Number(g.price_yen)))}${g.discount_label ? `（${esc(g.discount_label)}）` : ''}`)
+            .join('，');
           const state = p.open ? '' : p.closed_reason === 'rain' ? '（下雨，暂不开放）' : '（现在不营业）';
-          return `<li><b>${esc(p.name)}</b>${state} <small>${esc(p.hours)}${p.fictional ? ' · 虚构店铺' : ''}</small><br>${esc(p.blurb)}${goods ? `<br><small>${goods}</small>` : ''}${people ? `<br>这里有：${people}` : ''}</li>`;
+          return `<li><b>${esc(p.name)}</b>${state} <small>${formatStaticHours(p.hours)}${p.fictional ? ' · 虚构店铺' : ''}</small><br>${esc(p.blurb)}${goods ? `<br><small>${goods}</small>` : ''}${people ? `<br>这里有：${people}` : ''}</li>`;
         })
         .join('');
       return `<section><h2>${esc(a.name)}${a.ward ? ` <small>${esc(a.ward)}</small>` : ''}</h2><p>${esc(a.blurb)}</p>${weather}<ul>${places}</ul></section>`;
     })
     .join('');
-  const events = (v.events_today as any[]).map((e) => `<li><b>${esc(e.title)}</b> <small>${esc(clock(e.starts_at_ms))}–${esc(clock(e.ends_at_ms))}</small><br>${esc(e.body)}</li>`).join('');
+  const events = (v.events_today as any[])
+    .map(
+      (e) =>
+        `<li><b>${esc(e.title)}</b> <small data-city-start="${esc(e.starts_at_ms)}" data-city-end="${esc(e.ends_at_ms)}">${esc(clock(e.starts_at_ms))}–${esc(clock(e.ends_at_ms))} 晴空都时间</small><br>${esc(e.body)}</li>`,
+    )
+    .join('');
   const calendarWeek = Array.isArray(v.calendar_week)
     ? (v.calendar_week as any[])
         .map(
           (item) =>
-            `<li><b>${esc(item.title)}</b> <small>${esc(item.business_date)} ${esc(item.start_clock)}–${esc(item.end_clock)} · ${esc(item.place_name)}${item.active ? ' · 进行中' : ''}</small><br>${esc(item.summary)}</li>`,
+            `<li><b>${esc(item.title)}</b> <small>${esc(item.business_date)} <span data-city-start="${esc(item.starts_at_ms)}" data-city-end="${esc(item.ends_at_ms)}">${esc(item.start_clock)}–${esc(item.end_clock)} 晴空都时间</span> · ${esc(item.place_name)}${item.active ? ' · 进行中' : ''}</small><br>${esc(item.summary)}</li>`,
         )
         .join('')
     : '';
@@ -619,20 +636,21 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
     .filter((e) => e.openness !== 'cataloged')
     .map(
       (e) =>
-        `<li>${esc(e.from)} ↔ ${esc(e.to)}（${esc(e.line)}）：约 ${esc(e.minutes)} 分钟，¥${esc(e.fare_yen)}${e.hours ? ` <small>首末班 ${esc(e.hours)}${e.open === false ? ' · 停运中' : ''}</small>` : ''}</li>`,
+        `<li>${esc(e.from)} ↔ ${esc(e.to)}（${esc(e.line)}）：约 ${esc(e.minutes)} 分钟，${esc(formatKongbi(Number(e.fare_yen)))}${e.hours ? ` <small>首末班 ${formatStaticHours(e.hours)}${e.open === false ? ' · 停运中' : ''}</small>` : ''}</li>`,
     )
     .join('');
   const sources = (v.sources as any[]).map((s) => `<li>${esc(s.title)}：${esc(s.note)}${s.license ? `<br><small>许可：${esc(s.license)}</small>` : ''}</li>`).join('');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 城市页面</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}.area-cataloged{opacity:.62}.badge-cataloged{font-weight:400}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
-<body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
+<body><h1>晴空都</h1><p>现在是 <time data-city-ms="${esc(v.at_ms)}" data-city-mode="clock-tz">${esc(v.local_time)} 晴空都时间（UTC+9）</time>。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${calendarWeek ? `<section><h2>本周</h2><ul>${calendarWeek}</ul></section>` : ''}
 ${areas}
 ${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
 <section><h2>电车</h2><p><small>${esc(v.transit.note)}（规则版本 ${esc(v.transit.rule_version)}）</small></p><ul>${edges}</ul></section>
 <section><h2>来源</h2><ul>${sources}</ul><p><small>天气数据：${isQingkongMode(c) ? '晴空都自研天象引擎（Qingkong City Climate Engine）' : '<a href="https://open-meteo.com/">Open-Meteo</a>（CC BY 4.0）'}。目录版本 ${esc(v.city_catalog_version)}，文案版本 ${esc(v.city_text_version)}。</small></p></section>
+<script defer src="/city/city-time.js"></script>
 </body></html>`;
 }
 
@@ -702,12 +720,26 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     try {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+      // 仅允许加载同源静态脚本 /city/city-time.js 做浏览器本地时区换算，严禁内联脚本
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.send(renderCityPage(c, publicPortalEnabled ? { publicPortalEnabled: true } : undefined));
     } catch (e) {
       sendError(res, e, log);
     }
+  });
+
+  app.get('/city/city-time.js', guard, (_req, res) => {
+    const filePath = join(webDir, 'city-time.js');
+    if (!existsSync(filePath)) {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.send(readFileSync(filePath));
   });
 
   const invitesOpt = opts.invites?.enabled ? opts.invites : undefined;
@@ -1081,7 +1113,12 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       const edgeList = visibleTransitEdges(scope);
       const activeLineIds = new Set(edgeList.map((e) => e.lineId).filter(Boolean));
       return {
-        world: { id: c.worldId, name: c.worldName, timezone: c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone },
+        world: {
+          id: c.worldId,
+          name: c.worldName,
+          timezone: c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone,
+          utc_offset: c.utcOffset(),
+        },
         weather_source: isQingkongMode(c) ? 'qingkong' : 'legacy_open_meteo',
         catalog_version: CITY_CATALOG_VERSION,
         text_version: CITY_TEXT_VERSION,

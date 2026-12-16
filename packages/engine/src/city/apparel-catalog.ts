@@ -2,7 +2,7 @@
  * RuiC-PoseAtlas 全量 1,407 套服饰目录与晴空都三家虚构买手店确定性轮换橱窗 (#260)。
  *
  * 由 world-catalog/tools/compile_poseatlas.py 自动生成，请勿手改单条记录。
- * 原图托管于主人谷歌云盘 AI小屋/图鉴/衣装图鉴/，公开目录仅含虚构商品名、编号、分级与日元定价。
+ * 原图托管于主人谷歌云盘 AI小屋/图鉴/衣装图鉴/，公开目录仅含虚构商品名、编号、分级与空币定价。
  */
 
 export type ApparelShopKey = 'suzuran' | 'lumiere' | 'velours';

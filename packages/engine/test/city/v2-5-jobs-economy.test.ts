@@ -616,7 +616,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
     expect(report.currency_panel!.date).toBe('2026-11-18');
     const workCat = report.currency_panel!.categories.find((c) => c.key === 'work');
     expect(workCat).toMatchObject({ key: 'work', label: '打工', issued_yen: 450, sunk_yen: 0, net_yen: 450, tx_count: 1 });
-    expect(report.currency_panel!.summary_text).toContain('打工 +¥450');
+    expect(report.currency_panel!.summary_text).toContain('打工 +450 空币');
 
     // 管理接口 /city/api/admin/currency 取近 7 天（鉴权保护）且不进公开页
     const srv = await serveHttp(t);

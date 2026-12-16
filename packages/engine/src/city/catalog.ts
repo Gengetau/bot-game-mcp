@@ -119,7 +119,7 @@ const BASE_SOURCES: readonly SourceReference[] = [
     id: 'sim-fares',
     kind: 'simulated',
     title: '模拟票价（按晴空都铁道干线营业里程分段运价档）',
-    note: '按干线营业里程不足 1 km 进位模拟计价：4–6 km 档 ¥200，11–15 km 档 ¥260。日和坂—棱光街 5.5 km、棱光街—云港 4.8 km 计入 4–6 km 档（¥200），日和坂—云港 10.3 km 进位按 11 km 计入 11–15 km 档（¥260）。不设 IC 运价、换乘优惠或浮动调价，标注为 simulated。',
+    note: '按干线营业里程不足 1 km 进位模拟计价：4–6 km 档 200 空币，11–15 km 档 260 空币。日和坂—棱光街 5.5 km、棱光街—云港 4.8 km 计入 4–6 km 档（200 空币），日和坂—云港 10.3 km 进位按 11 km 计入 11–15 km 档（260 空币）。不设 IC 运价、换乘优惠或浮动调价，标注为 simulated。',
     retrieved: '2026-11-17',
     sourcebook: ['T04'],
   },
@@ -134,7 +134,7 @@ const BASE_SOURCES: readonly SourceReference[] = [
     id: 'sim-hours',
     kind: 'simulated',
     title: '模拟铁道首末班运营时间窗',
-    note: '统一采用纯确定性的模拟首末班运营时间窗（首班 05:00、末班 00:20 JST），按每段铁道的计划上车时刻（board_at_ms）判定是否在运营窗内（如 04:56 先步行到站、05:00 准点上车获准通行；00:19 出发但 00:23 才到站上车前置拦截），不依赖有许可期限的 ODPT 实时时刻表，标注为 simulated。',
+    note: '统一采用纯确定性的模拟首末班运营时间窗（首班 05:00、末班 00:20 晴空都时间 UTC+9），按每段铁道的计划上车时刻（board_at_ms）判定是否在运营窗内（如 04:56 先步行到站、05:00 准点上车获准通行；00:19 出发但 00:23 才到站上车前置拦截），不依赖有许可期限的 ODPT 实时时刻表，标注为 simulated。',
     retrieved: '2026-11-18',
   },
   {
@@ -672,7 +672,7 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'pressed_flower', name: '押花', kind: 'thing' },
   { type: 'sea_glass', name: '海玻璃', kind: 'thing' },
   { type: 'bookmark_leaf', name: '干叶书签', kind: 'thing' },
-  // ── v2.5 / Wave 1 花房与爵士黑胶行小摆件（M2 §2.7 价带 ¥580–¥1,480，可随身带回或摆家里陈设位） ──
+  // ── v2.5 / Wave 1 花房与爵士黑胶行小摆件（M2 §2.7 价带 580–1,480 空币，可随身带回或摆家里陈设位） ──
   { type: 'mini_bouquet', name: '小束鲜切花', kind: 'thing', carry_home: true },
   { type: 'mini_potted_plant', name: '窗台小盆栽', kind: 'thing', carry_home: true },
   { type: 'jazz_vinyl_ep', name: '爵士七寸黑胶', kind: 'thing', carry_home: true },
@@ -871,9 +871,9 @@ export interface DeliverySpec {
   closedWeekdays?: readonly number[];
   /** 可配送菜单（独立于店内 goods，不改变城内堂食货架） */
   goods: readonly Good[];
-  /** 配送费（整数日元） */
+  /** 配送费（整数空币） */
   deliveryFeeYen: number;
-  /** 起送门槛（菜价合计，不含配送费，整数日元） */
+  /** 起送门槛（菜价合计，不含配送费，整数空币） */
   minOrderYen: number;
   /** 每单总份数上限 */
   maxItems: number;
@@ -887,7 +887,7 @@ export interface DeliverySpec {
 export interface ReservationCourseSpec {
   id: string;
   name: string;
-  /** 单人套餐价格（整数日元；双人约会结账按 2 份计） */
+  /** 单人套餐价格（整数空币；双人约会结账按 2 份计） */
   priceYen: number;
   /** 套餐用餐时长（分钟） */
   durationMinutes: number;
@@ -902,7 +902,7 @@ export interface ReservationMenuItemSpec {
   id: string;
   name: string;
   category: ReservationMenuCategory;
-  /** 单份价格（正整数日元） */
+  /** 单份价格（正整数空币） */
   priceYen: number;
   /** 是否限量供应 */
   limited: boolean;
@@ -1801,7 +1801,7 @@ const BASE_PLACES: readonly Place[] = [
     goods: CONBINI_GOODS,
     capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
-    blurb: '二十四小时开着，备有 ¥550 透明雨伞与晚归歇脚简餐。',
+    blurb: '二十四小时开着，备有 550 空币透明雨伞与晚归歇脚简餐。',
     source: 'fictional',
     fictional: true,
   },
@@ -3411,7 +3411,7 @@ export function validateCatalog(): string[] {
     dup(p.goods.map((g) => g.sku), `地点 ${p.id} 的商品`);
     for (const g of p.goods) {
       if (!ITEM_BY_TYPE.has(g.type)) problems.push(`地点 ${p.id} 的商品 ${g.sku} 的物品类型不存在`);
-      if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的商品 ${g.sku} 价格不是正整数日元`);
+      if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的商品 ${g.sku} 价格不是正整数空币`);
     }
     if (p.delivery !== undefined) {
       const d = p.delivery;
@@ -3432,7 +3432,7 @@ export function validateCatalog(): string[] {
       dup(d.goods.map((g) => g.sku), `地点 ${p.id} 的配送菜品`);
       for (const g of d.goods) {
         if (!ITEM_BY_TYPE.has(g.type)) problems.push(`地点 ${p.id} 的配送菜品 ${g.sku} 的物品类型不存在`);
-        if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的配送菜品 ${g.sku} 价格不是正整数日元`);
+        if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`地点 ${p.id} 的配送菜品 ${g.sku} 价格不是正整数空币`);
       }
       if (!Number.isInteger(d.deliveryFeeYen) || d.deliveryFeeYen < 0) problems.push(`地点 ${p.id} 的配送费不对`);
       if (!Number.isInteger(d.minOrderYen) || d.minOrderYen < 0) problems.push(`地点 ${p.id} 的起送金额不对`);
@@ -3462,7 +3462,7 @@ export function validateCatalog(): string[] {
       dup(r.courses.map((c) => c.id), `地点 ${p.id} 的预约套餐`);
       for (const c of r.courses) {
         if (!c.id || !c.name) problems.push(`地点 ${p.id} 的预约套餐缺少编号或名称`);
-        if (!Number.isInteger(c.priceYen) || c.priceYen <= 0) problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 价格不是正整数日元`);
+        if (!Number.isInteger(c.priceYen) || c.priceYen <= 0) problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 价格不是正整数空币`);
         if (!Number.isInteger(c.durationMinutes) || c.durationMinutes <= 0) {
           problems.push(`地点 ${p.id} 的预约套餐 ${c.id} 时长不是正整数分钟`);
         }
@@ -3476,7 +3476,7 @@ export function validateCatalog(): string[] {
           if (!m.id || !m.name) problems.push(`地点 ${p.id} 的单点菜品缺少编号或名称`);
           if (!validCats.has(m.category)) problems.push(`地点 ${p.id} 的单点菜品 ${m.id} 分类不合法：${String(m.category)}`);
           if (!Number.isInteger(m.priceYen) || m.priceYen <= 0) {
-            problems.push(`地点 ${p.id} 的单点菜品 ${m.id} 单价不是正整数日元`);
+            problems.push(`地点 ${p.id} 的单点菜品 ${m.id} 单价不是正整数空币`);
           }
           if (typeof m.limited !== 'boolean') {
             problems.push(`地点 ${p.id} 的单点菜品 ${m.id} limited 必须是布尔值`);
@@ -3604,7 +3604,7 @@ export function validateCatalog(): string[] {
   }
   for (const g of ALL_VENDING_GOODS) {
     if (!ITEM_BY_TYPE.has(g.type)) problems.push(`售货机商品 ${g.sku} 的物品类型不存在`);
-    if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`售货机商品 ${g.sku} 价格不是正整数日元`);
+    if (!Number.isInteger(g.priceYen) || g.priceYen <= 0) problems.push(`售货机商品 ${g.sku} 价格不是正整数空币`);
   }
   for (const s of WALK_SHORTCUTS) {
     if (!PLACE_BY_ID.has(s.a) || !PLACE_BY_ID.has(s.b)) problems.push(`步行近路 ${s.a} ↔ ${s.b} 的地点不存在`);
@@ -3878,7 +3878,7 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
 })();
 
 /**
- * 物品类型的目录原价（整数日元；折扣前原价，多店销售取最高目录原价；无价活动小物返回 0）。
+ * 物品类型的目录原价（整数空币；折扣前原价，多店销售取最高目录原价；无价活动小物返回 0）。
  * 服饰礼盒（apparel_bundle）与拍卖孤品由 transfer-guard 按单件实例的资产/拍卖记录精算。
  */
 export function catalogOriginalPriceYen(type: string): number {

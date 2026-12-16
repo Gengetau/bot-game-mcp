@@ -12,6 +12,7 @@ import { sanitizeUserText } from '../core/text.js';
 import { findActivityDef } from './activity-catalog.js';
 import { interruptRunningActivity, runningActivity } from './activities.js';
 import { itemName, place, publicPlace, type Place } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import {
   CIVIC_ESCROW,
@@ -338,7 +339,7 @@ function parseHostSalonInput(
       return issue(
         'BAD_REQUEST',
         'bad_salon_deposit',
-        `沙龙押金须为 0～${SALON_MAX_DEPOSIT_YEN.toLocaleString('en-US')} 的整数日元。`,
+        `沙龙押金须为 0～${SALON_MAX_DEPOSIT_YEN.toLocaleString('en-US')} 的整数空币。`,
       );
     }
     depositYen = rawDep;
@@ -386,14 +387,14 @@ export function checkHostSalon(
         return issue(
           'PRECONDITION_FAILED',
           'return_fare_reserved',
-          `托管押金后就回不了家：需要 ¥${parsed.depositYen}，得留 ¥${can.returnReserveYen} 的回程车费。`,
+          `托管押金后就回不了家：需要 ${formatKongbi(parsed.depositYen)}，得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
           { data: { deposit_yen: parsed.depositYen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen } },
         );
       }
       return issue(
         'PRECONDITION_FAILED',
         'insufficient_funds',
-        `钱不够：押金需要 ¥${parsed.depositYen}，你能花的只有 ¥${can.yen}。`,
+        `钱不够：押金需要 ${formatKongbi(parsed.depositYen)}，你能花的只有 ${formatKongbi(can.yen)}。`,
         { data: { deposit_yen: parsed.depositYen, spendable_yen: can.yen } },
       );
     }
@@ -1387,7 +1388,7 @@ export function installUgc(c: CityService): void {
     );
     return held.map((s) => ({
       code: 'active_salon_deposit',
-      detail: `存在未结清的公开沙龙押金托管 ${s.salon_id}（¥${s.deposit_yen}）`,
+      detail: `存在未结清的公开沙龙押金托管 ${s.salon_id}（${formatKongbi(s.deposit_yen)}）`,
     }));
   });
 

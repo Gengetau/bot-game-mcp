@@ -6,7 +6,7 @@
  *     对 docs/city/rename-r0.json 中全部 57 项旧名/旧编号大小写不敏感零命中（桥接 /catalog 仅 handover_node 合法为 hiyorizaka:ai-house:entrance）；
  *  2. world_id: "tokyo" 在仅开城市与城市+栖灯镇同开两种配置下均返回 NOT_FOUND；
  *  3. 隐藏交接点（新/旧）与暂卸包地点对外部 bot travel 的报错码、原因与文案同不存在的乱写地点逐字一致；
- *  4. 非 JST 宿主机时区（TZ=UTC 子进程）下 city/app.js fmtClock 的 Intl 正常路径与异常算术回退路径均输出东京时间；
+ *  4. 非 JST 宿主机时区（TZ=UTC 子进程）下 city/app.js fmtCityClock 的 Intl 正常路径与异常算术回退路径均输出晴空都时间（UTC+9）；
  *  5. 暂卸内容包（jinbocho / shimokitazawa）留仓不删、脱离挂载与编译产物，维持 3 片区 / 35 公开地点（含桌游茶屋、日和坂生活圈与预约餐厅/礼品店）/ 3 车站印章。
  */
 import { execFileSync } from 'node:child_process';
@@ -415,39 +415,44 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
     }
   });
 
-  it('门禁 4：非 JST 设备时区（TZ=UTC 子进程）下 city/app.js fmtClock 正常路径与异常回退路径均输出东京时间', () => {
+  it('门禁 4：非 JST 设备时区（TZ=UTC 子进程）下 city/app.js fmtCityClock 正常路径与异常回退路径均输出晴空都时间（UTC+9）', () => {
     const appJsPath = `${CITY_WEB_DIR}/app.js`;
     const appJs = readFileSync(appJsPath, 'utf8');
     expect(appJs).not.toContain('Asia/Tokyo');
+    expect(appJs).not.toMatch(/function fmtClock\(/);
 
-    const fnMatch = appJs.match(/function fmtClock\([\s\S]*?\n\}/);
-    expect(fnMatch, '未能在 city/app.js 中定位 function fmtClock').not.toBeNull();
-    const fmtClockSrc = fnMatch![0];
-    expect(fmtClockSrc).not.toContain('.getHours(');
-    expect(fmtClockSrc).not.toContain('.getMinutes(');
+    const startIdx = appJs.indexOf('const CITY_OFFSET_MS =');
+    const endIdx = appJs.indexOf('/**\n * 将晴空都时间 HH:MM');
+    expect(startIdx, '未能在 city/app.js 中定位 CITY_OFFSET_MS').toBeGreaterThan(-1);
+    expect(endIdx, '未能在 city/app.js 中定位 fmtCityClock 结束边界').toBeGreaterThan(startIdx);
+    const fmtClockBlock = appJs.slice(startIdx, endIdx);
+    expect(fmtClockBlock).toContain('function fmtCityClock(');
+    expect(fmtClockBlock).not.toContain('.getHours(');
+    expect(fmtClockBlock).not.toContain('.getMinutes(');
 
     const childScript = `
-      ${fmtClockSrc}
+      ${fmtClockBlock}
       const hostOffsetMin = new Date(Date.UTC(2026, 10, 19, 6, 5, 0)).getTimezoneOffset();
       const hostLocalHour = new Date(Date.UTC(2026, 10, 19, 6, 5, 0)).getHours();
-      const tMorningUtc = Date.UTC(2026, 10, 19, 6, 5, 0);   // 15:05 JST
-      const tCrossDayUtc = Date.UTC(2026, 10, 19, 15, 30, 0); // 次日 00:30 JST
-      const tLateNightUtc = Date.UTC(2026, 10, 19, 14, 59, 0); // 23:59 JST
+      const tMorningUtc = Date.UTC(2026, 10, 19, 6, 5, 0);   // 15:05 UTC+9 (06:05 UTC)
+      const tCrossDayUtc = Date.UTC(2026, 10, 19, 15, 30, 0); // 次日 00:30 UTC+9 (11-19 15:30 UTC)
+      const tLateNightUtc = Date.UTC(2026, 10, 19, 14, 59, 0); // 23:59 UTC+9 (14:59 UTC)
 
       const intlOut = {
-        morning: fmtClock(tMorningUtc, 'JST'),
-        crossDay: fmtClock(tCrossDayUtc, 'JST'),
-        defaultArg: fmtClock(tLateNightUtc),
+        morning: fmtCityClock(tMorningUtc),
+        crossDay: fmtCityClock(tCrossDayUtc),
+        defaultArg: fmtCityClock(tLateNightUtc),
       };
 
       const OrigDateTimeFormat = Intl.DateTimeFormat;
+      browserLocalPartsFmt = null;
       Intl.DateTimeFormat = function () {
         throw new RangeError('Simulated unsupported offset timeZone');
       };
       const fallbackOut = {
-        morning: fmtClock(tMorningUtc, 'JST'),
-        crossDay: fmtClock(tCrossDayUtc, 'JST'),
-        defaultArg: fmtClock(tLateNightUtc),
+        morning: fmtCityClock(tMorningUtc),
+        crossDay: fmtCityClock(tCrossDayUtc),
+        defaultArg: fmtCityClock(tLateNightUtc),
       };
       Intl.DateTimeFormat = OrigDateTimeFormat;
 
@@ -468,14 +473,14 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
     expect(parsed.hostOffsetMin).toBe(0);
     expect(parsed.hostLocalHour).toBe(6);
     expect(parsed.intlOut).toEqual({
-      morning: '15:05',
-      crossDay: '00:30',
-      defaultArg: '23:59',
+      morning: '15:05 晴空都时间（你的时间 06:05）',
+      crossDay: '00:30 晴空都时间（你的时间 11-19 15:30）',
+      defaultArg: '23:59 晴空都时间（你的时间 14:59）',
     });
     expect(parsed.fallbackOut).toEqual({
-      morning: '15:05',
-      crossDay: '00:30',
-      defaultArg: '23:59',
+      morning: '15:05 晴空都时间',
+      crossDay: '00:30 晴空都时间',
+      defaultArg: '23:59 晴空都时间',
     });
   });
 

@@ -99,3 +99,27 @@ export function localClock(tz: string, at: number): string {
   const p = localParts(tz, at);
   return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
 }
+
+/** 世界时区在指定时刻的 UTC 偏移字符串（如 +09:00、+00:00、-05:00）。 */
+export function formatUtcOffset(tz: string, at: number): string {
+  const p = localParts(tz, at);
+  const [y, m, d] = p.date.split('-').map(Number) as [number, number, number];
+  const localAsUtc = Date.UTC(y, m - 1, d, p.hour, p.minute, p.second);
+  const atSec = Math.floor(at / 1000) * 1000;
+  const offsetMin = Math.round((localAsUtc - atSec) / 60_000);
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const oh = String(Math.floor(absMin / 60)).padStart(2, '0');
+  const om = String(absMin % 60).padStart(2, '0');
+  return `${sign}${oh}:${om}`;
+}
+
+/** 带显式时区偏移的 ISO 8601 时间点（如 2026-12-16T14:00:00+09:00），供对外接口统一返回。 */
+export function formatIsoWithOffset(tz: string, at: number): string {
+  const p = localParts(tz, at);
+  const offset = formatUtcOffset(tz, at);
+  const hh = String(p.hour).padStart(2, '0');
+  const mm = String(p.minute).padStart(2, '0');
+  const ss = String(p.second).padStart(2, '0');
+  return `${p.date}T${hh}:${mm}:${ss}${offset}`;
+}

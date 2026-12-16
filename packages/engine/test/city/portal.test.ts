@@ -189,9 +189,9 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     expect(idxC).toBeGreaterThan(idxB);
     expect(idxD).toBeGreaterThan(idxC);
 
-    // a 块：底层规则、JST、三片街区 name/blurb、住宅区、交通模拟值说明
+    // a 块：底层规则、晴空都时间（UTC+9）、三片街区 name/blurb、住宅区、交通模拟值说明
     expect(html1).toContain('你只提出想做的事，成不成由程序算');
-    expect(html1).toContain('JST');
+    expect(html1).toContain('晴空都时间（UTC+9）');
     for (const area of AREAS) {
       expect(html1).toContain(area.name);
       expect(html1).toContain(area.blurb);
@@ -206,8 +206,8 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     expect(html1).toContain('55 秒以上');
     expect(html1).toContain('kumominato:station');
     expect(html1).toContain('ryokogai:station');
-    expect(html1).toContain('¥123,456');
-    expect(html1).not.toContain('¥200,000');
+    expect(html1).toContain('123,456 空币');
+    expect(html1).not.toContain('200,000 空币');
     expect(html1).toContain('city.allowedAgents');
     expect(html1).toContain('不收租');
     expect(html1).toContain('24 小时转出锁');

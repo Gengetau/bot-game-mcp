@@ -10,6 +10,7 @@
  */
 import { parseJson, type Row } from '../core/sqlite.js';
 import { hasCalendarOpenOverrideAt } from './calendar.js';
+import { formatKongbi } from './currency.js';
 import { noteMicroEvent } from './micro-events.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
@@ -530,8 +531,8 @@ export function preflightStartTrip(
       code: 'PRECONDITION_FAILED',
       reason: 'insufficient_funds',
       say: purpose === 'go_home'
-        ? `回家的车费不够：回${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`
-        : `车费不够：去${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`,
+        ? `回家的车费不够：回${dest.name}要 ${formatKongbi(route.fareYen)}，你手上能动的只有 ${formatKongbi(w.available)}。`
+        : `车费不够：去${dest.name}要 ${formatKongbi(route.fareYen)}，你手上能动的只有 ${formatKongbi(w.available)}。`,
       data: { fare_yen: route.fareYen },
     };
   }
@@ -539,7 +540,7 @@ export function preflightStartTrip(
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'return_fare_reserved',
-      say: `去了就回不了家：去${dest.name}要 ¥${route.fareYen}，从那里回家还要留 ¥${reserve}。`,
+      say: `去了就回不了家：去${dest.name}要 ${formatKongbi(route.fareYen)}，从那里回家还要留 ${formatKongbi(reserve)}。`,
       data: { fare_yen: route.fareYen, return_reserve_yen: reserve },
     };
   }
@@ -616,9 +617,9 @@ export function startTrip(
     const fundingAccount = activeFundingAccount(c, r, visit);
     const w = walletOfAccount(c, fundingAccount);
     const reserve = visit ? homeward(toId).fareYen : 0;
-    if (w.available < route.fareYen) throw cityPrecondition(`车费不够：去${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`, 'insufficient_funds', { fare_yen: route.fareYen });
+    if (w.available < route.fareYen) throw cityPrecondition(`车费不够：去${dest.name}要 ${formatKongbi(route.fareYen)}，你手上能动的只有 ${formatKongbi(w.available)}。`, 'insufficient_funds', { fare_yen: route.fareYen });
     if (w.available - route.fareYen < reserve) {
-      throw cityPrecondition(`去了就回不了家：去${dest.name}要 ¥${route.fareYen}，从那里回家还要留 ¥${reserve}。`, 'return_fare_reserved', { fare_yen: route.fareYen, return_reserve_yen: reserve });
+      throw cityPrecondition(`去了就回不了家：去${dest.name}要 ${formatKongbi(route.fareYen)}，从那里回家还要留 ${formatKongbi(reserve)}。`, 'return_fare_reserved', { fare_yen: route.fareYen, return_reserve_yen: reserve });
     }
   } else if (purpose === 'go_home') {
     // 外来居民回家走正常票价校验，不复用室友 return 的免兜底分支
@@ -626,7 +627,7 @@ export function startTrip(
     const w = walletOfAccount(c, fundingAccount);
     if (w.available < route.fareYen) {
       throw cityPrecondition(
-        `回家的车费不够：回${dest.name}要 ¥${route.fareYen}，你手上能动的只有 ¥${w.available}。`,
+        `回家的车费不够：回${dest.name}要 ${formatKongbi(route.fareYen)}，你手上能动的只有 ${formatKongbi(w.available)}。`,
         'insufficient_funds',
         { fare_yen: route.fareYen },
       );
@@ -720,7 +721,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
     if (trip.purpose === 'return') {
       // 回程用预留的车费。预留额由规则保证够；万一不够（不该发生），有多少付多少，人照样回家，差额记进日志等对账
       if (w.available < pay) {
-        c.log(`[city] 回程车费不足：${trip.trip_id} 第 ${n} 段要 ¥${pay}，只有 ¥${w.available}`);
+        c.log(`[city] 回程车费不足：${trip.trip_id} 第 ${n} 段要 ${formatKongbi(pay)}，只有 ${formatKongbi(w.available)}`);
         pay = Math.max(0, w.available);
       }
     } else if (w.available < pay || (visit && w.available - pay < homeward(leg.to).fareYen)) {

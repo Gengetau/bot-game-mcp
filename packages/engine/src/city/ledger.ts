@@ -1,7 +1,7 @@
 /**
  * 城市世界的钱和物品。
  *
- * 钱（虚拟日元，整数）只通过 ledger() 变动：每笔交易的分录合计为零、原因键（cause_key）永久唯一，
+ * 钱（空币，整数）只通过 ledger() 变动：每笔交易的分录合计为零、原因键（cause_key）永久唯一，
  * 同一个原因键第二次调用什么都不做（返回 false）。居民账户不能为负、不能动用被锁住的钱；系统账户可以为负。
  * 物品只通过这里的函数变动；带出门的物品每件资源一行（带着 origin_ref），不和城里得到的同类物品合并。
  */
@@ -133,7 +133,7 @@ export function ledger(
 ): boolean {
   let sum = 0;
   for (const [, delta] of entries) {
-    if (!Number.isSafeInteger(delta)) throw new Error(`账目金额必须是整数日元：${causeKey}`);
+    if (!Number.isSafeInteger(delta)) throw new Error(`账目金额必须是整数空币：${causeKey}`);
     sum += delta;
   }
   if (sum !== 0) throw new Error(`账目不平：${causeKey}`);

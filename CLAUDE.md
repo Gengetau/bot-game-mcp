@@ -35,7 +35,7 @@ npm run simulate -- werewolf --players 9 --humans 2 --seed 1   # 离线跑一局
 - 所有写入都在 `c.commit()` 的同一个事务里：状态、账本、事件、outbox、回执、定时任务一起提交或一起回滚。处理过程同步，不等模型、不等网络（天气是在事务外抓好，再进事务写）。订阅者只在提交之后被唤醒。
 - 单写者：一位室友任何时刻只有小屋内核或城市一边接受她的动作。代行的动作、视图、等待都要带 `visit_id` 和当前的 `domain_epoch`；访问结束后旧代次一律 `STALE_DOMAIN_EPOCH`。室友在 QQ 侧的密钥不能直接进城（`ENTRY_VIA_HOME_ONLY`，在写入任何东西之前拒绝）。
 - 小屋门口（`HOUSE_ENTRANCE`）不公开：不出现在公开视图、目录页、地点列表、外部 bot 的视图和事件里，只在桥接接口里出现。新增视图字段先想清楚外部 bot 能不能看到。
-- 日元只通过 `ledger.ts` 的 `ledger()` 变动，每笔分录平衡、原因键唯一，所有账户余额之和恒为 0；物品的增减只通过 `addPlain` / `addCarried` / `takeItems`；交回时物品的去向（带回、寄存）只由 `releaseVisit` 按结算清单写。
+- 空币只通过 `ledger.ts` 的 `ledger()` 变动，每笔分录平衡、原因键唯一，所有账户余额之和恒为 0；物品的增减只通过 `addPlain` / `addCarried` / `takeItems`；交回时物品的去向（带回、寄存）只由 `releaseVisit` 按结算清单写。
 - 桥接回执永久保存，只记成功的结果：同一个请求号同样内容返回原回执，换内容 409。改了桥接的请求、回执或 outbox 记录的字段，同步改 `docs/city/bridge-v1.schema.json`（有测试校验）；改了映射表同步改 `docs/city/mappings.json` 并升版本。
 - outbox 只追加，序号单调；发给内核的记录里，别的居民只出现显示名和地点。
 - 目录（`catalog.ts`）发布后改了地点、票价、时间就换 `CITY_CATALOG_VERSION` / `FARE_RULE_VERSION`。真实世界的数据带来源标注，店铺是虚构的并标明。

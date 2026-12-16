@@ -28,6 +28,7 @@ import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
 import { performViaRegistry } from './action-registry.js';
+import { formatKongbi } from './currency.js';
 import {
   ACTIVITIES_ALLOWED_WHILE_BUSY,
   activityOrJobName,
@@ -343,9 +344,9 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   if (can.yen < total) {
     // 钱是够的，只是动了回程车费就回不了家（规格 F12）
     if (walletOfAccount(c, fb.funding_account).available >= total) {
-      throw cityPrecondition(`买了就回不了家：这要 ¥${total}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen });
+      throw cityPrecondition(`买了就回不了家：这要 ${formatKongbi(total)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`, 'return_fare_reserved', { price_yen: total, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen });
     }
-    throw cityPrecondition(`钱不够：这要 ¥${total}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', { price_yen: total, spendable_yen: can.yen });
+    throw cityPrecondition(`钱不够：这要 ${formatKongbi(total)}，你能花的只有 ${formatKongbi(can.yen)}。`, 'insufficient_funds', { price_yen: total, spendable_yen: can.yen });
   }
   const orderId = c.id('ord');
   const insert = (status: 'pending' | 'completed') => {
@@ -848,13 +849,13 @@ function doTakeBook(
     const can = spendable(c, r);
     if (can.yen < price) {
       if (wallet(c, r.resident_id).available >= price) {
-        throw cityPrecondition(`买了就回不了家：这要 ¥${price}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', {
+        throw cityPrecondition(`买了就回不了家：这要 ${formatKongbi(price)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`, 'return_fare_reserved', {
           price_yen: price,
           return_reserve_yen: can.returnReserveYen,
           spendable_yen: can.yen,
         });
       }
-      throw cityPrecondition(`钱不够：这要 ¥${price}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', { price_yen: price, spendable_yen: can.yen });
+      throw cityPrecondition(`钱不够：这要 ${formatKongbi(price)}，你能花的只有 ${formatKongbi(can.yen)}。`, 'insufficient_funds', { price_yen: price, spendable_yen: can.yen });
     }
     const taken = takeBookFromCorner(c, r.resident_id, itemId, 'shelf', placeId, visit?.visit_id ?? null, at);
     const txKey = `shelf_buy:${itemId}:${c.id('tx')}`;
@@ -921,13 +922,13 @@ function doBridgeActivity(c: CityService, r: CityResident, a: Action, at: number
     const can = spendable(c, r);
     if (can.yen < costYen) {
       if (wallet(c, r.resident_id).available >= costYen) {
-        throw cityPrecondition(`花了就回不了家：这要 ¥${costYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`, 'return_fare_reserved', {
+        throw cityPrecondition(`花了就回不了家：这要 ${formatKongbi(costYen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`, 'return_fare_reserved', {
           price_yen: costYen,
           return_reserve_yen: can.returnReserveYen,
           spendable_yen: can.yen,
         });
       }
-      throw cityPrecondition(`钱不够：这要 ¥${costYen}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', {
+      throw cityPrecondition(`钱不够：这要 ${formatKongbi(costYen)}，你能花的只有 ${formatKongbi(can.yen)}。`, 'insufficient_funds', {
         price_yen: costYen,
         spendable_yen: can.yen,
       });

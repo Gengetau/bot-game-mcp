@@ -9,6 +9,7 @@ import { createRegistry } from '../games/index.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { isMementoType, place, placeHasCapability, placesWithCapability } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { homeBoxItems } from './housing-door.js';
@@ -1070,10 +1071,10 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         residentId: winnerResident.resident_id,
         kind: 'auction_won',
         placeId: auction.place_id,
-        summary: `在${venueName}以 ¥${price} 拍得「${auction.item_name}」，${destText}。`,
+        summary: `在${venueName}以 ${formatKongbi(price)} 拍得「${auction.item_name}」，${destText}。`,
         refKind: 'auction',
         refId: auctionId,
-        bodyText: `你在${venueName}的旧物密封竞拍中以 ¥${price} 拍得「${auction.item_name}」（${auction.item_id}），${destText}。`,
+        bodyText: `你在${venueName}的旧物密封竞拍中以 ${formatKongbi(price)} 拍得「${auction.item_name}」（${auction.item_id}），${destText}。`,
         untrusted: false,
         createdAt: at,
       });
@@ -1177,7 +1178,7 @@ function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown
   assertHouseAuctionWithinLeaveBy(c, visit, auction, at);
   const bidYen = a.yen;
   if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {
-    throw cityBadRequest(`出价必须是不少于起拍价 ¥${auction.reserve_yen} 的正整数日元。`, 'invalid_bid');
+    throw cityBadRequest(`出价必须是不少于起拍价 ${formatKongbi(auction.reserve_yen)} 的正整数空币。`, 'invalid_bid');
   }
   const existing = c.db.get<BidRow & Row>(
     "SELECT * FROM venue_auction_bids WHERE auction_id = ? AND resident_id = ? AND status = 'active'",
@@ -1190,12 +1191,12 @@ function doAuctionBid(c: CityService, r: CityResident, a: Record<string, unknown
   if (can.yen < bidYen) {
     if (wallet(c, r.resident_id).available >= bidYen) {
       throw cityPrecondition(
-        `出价后就回不了家：出价 ¥${bidYen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+        `出价后就回不了家：出价 ${formatKongbi(bidYen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
         'return_fare_reserved',
         { bid_yen: bidYen, return_reserve_yen: can.returnReserveYen, spendable_yen: can.yen },
       );
     }
-    throw cityPrecondition(`钱不够：出价 ¥${bidYen}，你能花的只有 ¥${can.yen}。`, 'insufficient_funds', { bid_yen: bidYen, spendable_yen: can.yen });
+    throw cityPrecondition(`钱不够：出价 ${formatKongbi(bidYen)}，你能花的只有 ${formatKongbi(can.yen)}。`, 'insufficient_funds', { bid_yen: bidYen, spendable_yen: can.yen });
   }
 
   ledger(

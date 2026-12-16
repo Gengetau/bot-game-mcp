@@ -165,7 +165,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
       const inTarget = deltaOf(inEntries, fb.funding_account);
       const inAccountsOk =
         inEntries !== null && inEntries.every((e) => e.account_id === BRIDGE || e.account_id === fb.funding_account);
-      // 带出 0 日元的访问没有入账分录，只有交易头（inEntries = []，deltaOf = 0）
+      // 带出 0 空币的访问没有入账分录，只有交易头（inEntries = []，deltaOf = 0）
       if (!inAccountsOk || inBridge !== -carryYen || inTarget !== carryYen) {
         err('visit_in_mismatch', {
           visit_id: visitId,
@@ -208,7 +208,7 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
       });
     }
   }
-  // 关单后确认为 failed 的桥接未决订单会通过 order_refund 分录把解锁日元退回桥接池
+  // 关单后确认为 failed 的桥接未决订单会通过 order_refund 分录把解锁空币退回桥接池
   expectedBridge += c.db.scalar(
     "SELECT COALESCE(SUM(e.delta), 0) FROM ledger_entries e JOIN ledger_transactions t ON t.transaction_id = e.transaction_id WHERE t.kind = 'order_refund' AND e.account_id = ?",
     BRIDGE,

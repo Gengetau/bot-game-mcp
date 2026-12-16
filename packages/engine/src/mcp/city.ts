@@ -623,6 +623,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
       world_id: c.worldId,
       at_ms: now,
       local_time: c.clock(now),
+      local_time_at: c.isoTime(now),
       in_city: false,
       present: false,
       has_resident: false,
@@ -669,6 +670,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     world_id: c.worldId,
     at_ms: now,
     local_time: c.clock(now),
+    local_time_at: c.isoTime(now),
     in_city: false,
     present: false,
     has_resident: true,
@@ -1815,8 +1817,8 @@ export function registerCityTools(
                 .optional()
                 .describe(
                   [
-                    ...(deps.city.chronicleEffective ? ['chronicle：JST 日期 YYYY-MM-DD，省略取最新一期'] : []),
-                    ...(deps.city.calendarEffective ? ['calendar：起始 JST 日期 YYYY-MM-DD，默认今日'] : []),
+                    ...(deps.city.chronicleEffective ? ['chronicle：晴空都时间（UTC+9）日期 YYYY-MM-DD，省略取最新一期'] : []),
+                    ...(deps.city.calendarEffective ? ['calendar：起始晴空都时间（UTC+9）日期 YYYY-MM-DD，默认今日'] : []),
                   ].join('；'),
                 ),
             }

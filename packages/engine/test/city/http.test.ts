@@ -67,7 +67,9 @@ describe('公开页面', () => {
     const shown = t.c.mustResident(odd.id).name;
     expect(shown.length).toBeGreaterThan(0);
     expect(html.includes(shown.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'))).toBe(true);
-    expect(html.includes('<b>"') || html.includes('<script')).toBe(false);
+    expect(html.includes('<b>"')).toBe(false);
+    const scriptTags = [...html.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
+    expect(scriptTags).toEqual(['<script defer src="/city/city-time.js">']);
     expect(html.includes(HOUSE_ENTRANCE) || html.includes('小屋')).toBe(false);
     const json = await (await fetch(`${base}/city/api/public`)).json();
     expect(json).toMatchObject({ world_id: 'city', timezone: 'JST', city_text_version: 'toto-text-1.1', in_transit: 1 });

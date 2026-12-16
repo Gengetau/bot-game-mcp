@@ -16,7 +16,7 @@ import type { CityOwnerAccountsConfig } from '../config.js';
 import { DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES } from '../config.js';
 import { CryptoRng, type Rng } from '../core/rng.js';
 import { parseJson, type Row, type SqliteDb } from '../core/sqlite.js';
-import { businessDate, localParts } from '../core/time.js';
+import { businessDate, formatIsoWithOffset, formatUtcOffset, localParts } from '../core/time.js';
 import {
   CITY_WORLD_ID,
   CITY_WORLD_NAME,
@@ -798,6 +798,16 @@ export class CityService {
   clock(at: number): string {
     const p = localParts(this.params.timezone, at);
     return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+  }
+
+  /** 带显式时区偏移的 ISO 8601 时间点（如 2026-12-16T14:00:00+09:00）。 */
+  isoTime(at: number = this.now()): string {
+    return formatIsoWithOffset(this.params.timezone, at);
+  }
+
+  /** 当前世界时区的 UTC 偏移（如 +09:00）。 */
+  utcOffset(at: number = this.now()): string {
+    return formatUtcOffset(this.params.timezone, at);
   }
 
   /** 永久去重：这个键第一次出现返回 true，之后都是 false。 */

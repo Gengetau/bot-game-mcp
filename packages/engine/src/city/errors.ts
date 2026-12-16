@@ -86,7 +86,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'no_such_good':
       return { fix: '这里不卖该商品，请查看当前视图 here.goods 里的 sku。', example: docExample('buy') };
     case 'insufficient_funds':
-      return { fix: '当前可用日元不足，请查看 wallet.spendable_yen 后减少数量或换更便宜的商品。', example: docExample('buy') };
+      return { fix: '当前可用空币不足，请查看 wallet.spendable_yen 后减少数量或换更便宜的商品。', example: docExample('buy') };
     case 'return_fare_reserved':
       return { fix: '需要保留回程车费，请减少本次消费金额或先返程。' };
     case 'no_such_item':
@@ -100,15 +100,15 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'not_here':
       return { fix: '对方此刻不在这个地点，请先看视图里 here.people 列出的在场居民编号。', example: docExample('give') };
     case 'new_resident_transfer_lock':
-      return { fix: '进城未满 24 小时不能向其他居民转出原价 ≥ ¥1,000 的物品或现金，请等到解锁时刻（until_ms）后再试；期间可照常赠送低于 ¥1,000 的小物品。' };
+      return { fix: '进城未满 24 小时不能向其他居民转出原价 ≥ 1,000 空币的物品或现金，请等到解锁时刻（until_ms）后再试；期间可照常赠送低于 1,000 空币的小物品。' };
     case 'transfer_to_human_forbidden':
       return { fix: '不能向主人代理居民转钱或转送物品；约会相关费用由约会流程自动结算。' };
     case 'same_account_transfer_daily_limit':
-      return { fix: '同一主人账号名下 bot 之间今日流转折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
+      return { fix: '同一主人账号名下 bot 之间今日流转折算额度已满，请等到明天 00:00 晴空都时间（UTC+9，until_ms）重置后再试。' };
     case 'transfer_out_daily_limit':
-      return { fix: '今日对其他居民的转出折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
+      return { fix: '今日对其他居民的转出折算额度已满，请等到明天 00:00 晴空都时间（UTC+9，until_ms）重置后再试。' };
     case 'transfer_in_daily_limit':
-      return { fix: '对方今日从外来居民接收的折算额度已满，请等到明天 00:00 JST（until_ms）重置后再试。' };
+      return { fix: '对方今日从外来居民接收的折算额度已满，请等到明天 00:00 晴空都时间（UTC+9，until_ms）重置后再试。' };
     case 'not_at_locker':
       return { fix: '只有车站大厅设有公共储物柜，请先前往任意车站再存取。', example: { type: 'travel', to: 'ryokogai:station' } };
     case 'not_storable':
@@ -364,7 +364,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'empty_target':
       return { fix: '该目标当前没有可记录的正文内容。' };
     case 'report_daily_limit':
-      return { fix: '今日举报次数已达上限，请等到明天 00:00 JST（retry_at_ms）重置后再试。' };
+      return { fix: '今日举报次数已达上限，请等到明天 00:00 晴空都时间（UTC+9，retry_at_ms）重置后再试。' };
     case 'no_such_case':
       return { fix: '找不到该案件编号，请先查询案件列表核对 case_id。' };
     case 'invalid_case_state':
@@ -374,7 +374,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'bad_article':
       return { fix: 'article 必须是 ART-201 至 ART-205 之一。' };
     case 'bad_fine_amount':
-      return { fix: 'T2 罚金 amount_yen 须为 500 到 2000 之间的整数日元。' };
+      return { fix: 'T2 罚金 amount_yen 须为 500 到 2,000 之间的整数空币。' };
     case 'bad_mute_minutes':
       return { fix: 'T3 禁言时长 minutes 只能是 60、1440 或 4320 分钟。' };
     case 'bad_appeal_reason':
@@ -420,7 +420,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'bad_civic_choice':
       return { fix: 'choice 必须是 yes、no 或 abstain 之一。', example: docExample('vote_civic') };
     case 'bad_civic_grant_amount':
-      return { fix: '公益拨款金额须为 1 到 20,000 之间的整数日元。', example: docExample('propose_civic') };
+      return { fix: '公益拨款金额须为 1 到 20,000 之间的整数空币。', example: docExample('propose_civic') };
     case 'bad_civic_grant_target':
       return { fix: '公益拨款必须绑定真实存在的公开活动（target_kind="activity"）或漂流角/古书架地点（target_kind="bookshelf"）。' };
     case 'bad_venue_tweak_param':
@@ -478,7 +478,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'bad_salon_max_participants':
       return { fix: 'max_participants 须为 2–12 之间的整数（含主办人）。' };
     case 'bad_salon_deposit':
-      return { fix: 'deposit_yen 须为 0–1000 之间的整数日元。' };
+      return { fix: 'deposit_yen 须为 0–1,000 之间的整数空币。' };
     case 'salon_host_limit':
       return { fix: '每人同时只能主办 1 场尚未结束的沙龙，请等当前沙龙结束或取消后再发新场。' };
     case 'bad_salon_id':
@@ -523,7 +523,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
         example: { type: 'buy', sku: 'postcard' },
       };
     case 'letter_daily_limit':
-      return { fix: '今日寄信数量已达上限，请等到明天 00:00 JST（until_ms）重置后再寄。' };
+      return { fix: '今日寄信数量已达上限，请等到明天 00:00 晴空都时间（UTC+9，until_ms）重置后再寄。' };
     case 'letter_too_long':
       return { fix: '信件正文超过字数上限，请精简文字后重试。' };
     case 'letter_empty':
@@ -592,7 +592,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '0 成本拾取小物不能上架寄售，可以自留、摆陈设或当面赠送。' };
     case 'price_out_of_band':
     case 'bad_price':
-      return { fix: '请将 price_yen 调整到报错中给出的允许价带内（正整数日元）。', example: docExample('consign') };
+      return { fix: '请将 price_yen 调整到报错中给出的允许价带内（正整数空币）。', example: docExample('consign') };
     case 'consignment_resident_limit':
       return { fix: '每人同时在架最多 3 件，请等售出或用 take_shelf 取回一件后再挂新件。', example: docExample('take_shelf') };
     case 'consignment_place_full':
