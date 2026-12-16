@@ -71,7 +71,7 @@ afterEach(() => {
 
 describe('V2.5 Schema v32 ↔ v33 升降级与 --to 32 退物回放闭环', () => {
   it('v32 → v33 → 退物/取消/疏散降级至 v32 → 真实 v32 对账全绿 → 重升 v33', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_SCHEMA_VERSION).toBe(34);
     const dir = makeTmpDir('v25-economy-downgrade-');
     const file = join(dir, 'city.db');
     const t0 = jst('2026-12-16', 11, 0);

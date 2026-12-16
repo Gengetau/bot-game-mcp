@@ -9,6 +9,7 @@
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
+import { hasCalendarOpenOverrideAt } from './calendar.js';
 import { noteMicroEvent } from './micro-events.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
@@ -188,10 +189,12 @@ export function spendable(c: CityService, r: CityResident, visit?: VisitRow | nu
   return { yen: Math.max(0, w.available), returnReserveYen: 0 };
 }
 
-/** 这个地点这一刻开不开（营业时间 + 星期公休 + 雨天策略）。 */
+/** 这个地点这一刻开不开（营业时间 + 星期公休 + 日历临时开放时段 + 雨天策略）。 */
 export function placeOpen(c: CityService, p: Place, at: number): { open: boolean; why?: 'closed_hours' | 'closed_rain' } {
   const weekday = localParts(c.params.timezone, at).weekday;
-  if (!openAt(p, c.minuteOfDay(at), weekday)) return { open: false, why: 'closed_hours' };
+  if (!openAt(p, c.minuteOfDay(at), weekday) && !hasCalendarOpenOverrideAt(c, p.id, at)) {
+    return { open: false, why: 'closed_hours' };
+  }
   if (p.rain === 'closed' && isRaining(c, p.area)) return { open: false, why: 'closed_rain' };
   return { open: true };
 }

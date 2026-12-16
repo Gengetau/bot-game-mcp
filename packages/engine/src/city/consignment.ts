@@ -13,6 +13,7 @@
  *    柜满 → 留店待卖家亲取（expired_pending_pickup），绝不进入 lost_found。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
+import { activeCalendarInstancesAt, calendarConsignmentBonusAt } from './calendar.js';
 import {
   findCapability,
   isMementoType,
@@ -21,6 +22,7 @@ import {
   itemType,
   place,
   placesWithCapability,
+  type Place,
 } from './catalog.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
@@ -151,6 +153,58 @@ export function openConsignmentByItemId(c: CityService, itemId: string, placeId?
   return row ? parseConsignmentRow(row) : undefined;
 }
 
+/**
+ * 计算某地点在 at 时刻生效的寄售能力（支持常驻寄售店，以及周六站前广场跳蚤市等城市日历临时寄售位加成）。
+ * 返回 null 表示该地点此刻不能新上架寄售。
+ */
+export function effectiveConsignmentAtPlace(
+  c: CityService,
+  p: Place | undefined,
+  at: number = c.now(),
+): { feePct: number; types: readonly string[] | null; maxPerPlace: number; temporary: boolean } | null {
+  if (!p) return null;
+  const placeDisabled =
+    (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+    (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
+  if (placeDisabled) return null;
+  const cap = findCapability(p, 'consignment');
+  const bonus = calendarConsignmentBonusAt(c, p.id, at);
+  if (cap) {
+    return {
+      feePct: cap.feePct,
+      types: cap.types,
+      maxPerPlace: c.params.consignmentMaxPerPlace + (bonus?.bonusSlots ?? 0),
+      temporary: false,
+    };
+  }
+  if (bonus && bonus.bonusSlots > 0) {
+    return {
+      feePct: bonus.feePct ?? 5,
+      types: null,
+      maxPerPlace: bonus.bonusSlots,
+      temporary: true,
+    };
+  }
+  return null;
+}
+
+/** 判断某地点是否处于寄售开放态（常驻、日历跳蚤市或仍有未结寄售单待购/待领）。 */
+export function hasConsignmentOrOpenShelfAtPlace(
+  c: CityService,
+  p: Place | undefined,
+  at: number = c.now(),
+): boolean {
+  if (!p || !c.consignmentEffective) return false;
+  if (effectiveConsignmentAtPlace(c, p, at)) return true;
+  if (!c.economyV25SchemaReady) return false;
+  return Boolean(
+    c.db.get(
+      "SELECT 1 AS x FROM consignments WHERE place_id = ? AND status IN ('active', 'expired_pending_pickup') LIMIT 1",
+      p.id,
+    ),
+  );
+}
+
 /** 列出当前地点在架寄售物品（视图用：他人只看 active，本人额外看到自己待领的 expired_pending_pickup）。 */
 export function listConsignmentsAtPlace(
   c: CityService,
@@ -160,7 +214,7 @@ export function listConsignmentsAtPlace(
 ): ConsignmentShelfViewItem[] {
   if (!c.consignmentEffective) return [];
   const p = place(placeId);
-  if (!p || !findCapability(p, 'consignment')) return [];
+  if (!p || !hasConsignmentOrOpenShelfAtPlace(c, p, c.now())) return [];
   const rows = c.db.all<Row & { seller_name: string; meta_json: string | null }>(
     `SELECT g.*, r.name AS seller_name, i.meta_json
      FROM consignments g
@@ -291,15 +345,12 @@ export function preflightConsign(
   }
 
   const p = place(who.place_id);
-  const cap = p ? findCapability(p, 'consignment') : undefined;
-  const placeDisabled =
-    (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
-    (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
-  if (!p || !cap || placeDisabled) {
+  const effCap = effectiveConsignmentAtPlace(c, p, at);
+  if (!p || !effCap) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'not_at_consignment_shop',
-      say: '当前地点没有寄售架，请前往日和陶艺工坊或棱光坊画廊副馆寄售。',
+      say: '当前地点没有寄售架，请前往日和陶艺工坊、棱光坊画廊副馆，或在周六下午跳蚤市前往日和坂站前广场寄售。',
     };
   }
   const open = placeOpen(c, p, at);
@@ -330,12 +381,12 @@ export function preflightConsign(
     "SELECT COUNT(*) FROM consignments WHERE place_id = ? AND status IN ('active', 'expired_pending_pickup')",
     p.id,
   );
-  if (placeActive >= c.params.consignmentMaxPerPlace) {
+  if (placeActive >= effCap.maxPerPlace) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'consignment_place_full',
-      say: `${p.name}的寄售架已经摆满了（上限 ${c.params.consignmentMaxPerPlace} 件），稍后再来或换一家店寄售。`,
-      data: { active: placeActive, limit: c.params.consignmentMaxPerPlace },
+      say: `${p.name}的寄售架已经摆满了（上限 ${effCap.maxPerPlace} 件），稍后再来或换一家店寄售。`,
+      data: { active: placeActive, limit: effCap.maxPerPlace },
     };
   }
 
@@ -365,12 +416,12 @@ export function preflightConsign(
       say: `${itemName(row.type)}是无原价的拾取小物，不能上架寄售。`,
     };
   }
-  if (!cap.types.includes(row.type)) {
+  if (effCap.types !== null && !effCap.types.includes(row.type)) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'consignment_type_not_accepted',
       say: `${p.name}的寄售架不收${itemName(row.type)}。`,
-      data: { accepted_types: cap.types },
+      data: { accepted_types: effCap.types },
     };
   }
 
@@ -422,7 +473,7 @@ export function executeConsign(
   }
   const placeId = who.place_id!;
   const p = place(placeId)!;
-  const cap = findCapability(p, 'consignment')!;
+  const cap = effectiveConsignmentAtPlace(c, p, at)!;
   const picked = resolveHeldConsignItem(c, who.resident_id, input);
   if (!picked.ok) throw new CityError(picked.issue.code, picked.issue.say, picked.issue.reason);
   const row = picked.row;
@@ -1174,17 +1225,52 @@ export function queryConsignments(
   my_active_count?: number;
   max_per_resident: number;
 } {
+  const now = c.now();
   const capPlaces = placesWithCapability('consignment', c.publicPlaceFilter());
-  const shops = capPlaces
-    .filter(({ place: p }) => !placeFilter || p.id === placeFilter || p.area === placeFilter)
-    .map(({ place: p, capability }) => ({
+  const seenIds = new Set<string>();
+  const shops: Array<{
+    place_id: string;
+    place_name: string;
+    area: string;
+    fee_pct: number;
+    accepted_types: readonly string[];
+    max_slots?: number;
+    items: ConsignmentShelfViewItem[];
+  }> = [];
+  for (const { place: p, capability } of capPlaces) {
+    if (placeFilter && p.id !== placeFilter && p.area !== placeFilter) continue;
+    seenIds.add(p.id);
+    const eff = effectiveConsignmentAtPlace(c, p, now);
+    const maxSlots = eff?.maxPerPlace ?? c.params.consignmentMaxPerPlace;
+    shops.push({
       place_id: p.id,
       place_name: p.name,
       area: p.area,
       fee_pct: capability.feePct,
       accepted_types: capability.types,
-      items: listConsignmentsAtPlace(c, p.id, who?.resident_id, c.params.consignmentMaxPerPlace),
-    }));
+      ...(eff && eff.maxPerPlace > c.params.consignmentMaxPerPlace ? { max_slots: maxSlots } : {}),
+      items: listConsignmentsAtPlace(c, p.id, who?.resident_id, maxSlots),
+    });
+  }
+  if (c.calendarEffective) {
+    for (const inst of activeCalendarInstancesAt(c, now)) {
+      if (!inst.effects.consignmentSlotBonus || seenIds.has(inst.placeId)) continue;
+      const p = place(inst.placeId);
+      if (!p || (placeFilter && p.id !== placeFilter && p.area !== placeFilter)) continue;
+      const eff = effectiveConsignmentAtPlace(c, p, now);
+      if (!eff) continue;
+      seenIds.add(p.id);
+      shops.push({
+        place_id: p.id,
+        place_name: p.name,
+        area: p.area,
+        fee_pct: eff.feePct,
+        accepted_types: eff.types ?? ['*'],
+        max_slots: eff.maxPerPlace,
+        items: listConsignmentsAtPlace(c, p.id, who?.resident_id, eff.maxPerPlace),
+      });
+    }
+  }
   const myActiveCount =
     who && c.economyV25SchemaReady
       ? c.db.scalar(

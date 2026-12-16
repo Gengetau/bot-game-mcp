@@ -12,6 +12,7 @@ import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
+import { calendarPulseView, type CityPulseCalendar } from './calendar.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
 import { INJECTION_RE, OFFICIAL_NOTICE_FORGERY_RE } from './text-guard.js';
@@ -20,6 +21,8 @@ import { allWeather, eventsToday } from './weather.js';
 
 export const MAX_HERE_TRACES_BYTES = 600;
 export const MAX_PULSE_BYTES = 2048;
+/** 开启城市日历开关时 pulse 允许携带今明两天日历的字节上限（关开关时仍严格守 MAX_PULSE_BYTES = 2048）。 */
+export const MAX_PULSE_WITH_CALENDAR_BYTES = 4096;
 export const MAX_TRACE_CHARS = 80;
 export const MIN_TRACE_CHARS = 4;
 export const MAX_TRACES_PER_PLACE_PER_DAY = 2;
@@ -625,6 +628,8 @@ export interface CityPulseResponse {
   highlights: string[];
   recent_traces: CityPulseTraceItem[];
   recent_external_names: string[];
+  /** V2.6 城市日历（仅 city.calendar.enabled 生效时返回今天与明天两日日历；关开关时省略） */
+  calendar?: CityPulseCalendar;
 }
 
 export function cityPulseView(c: CityService): CityPulseResponse {
@@ -695,10 +700,14 @@ export function cityPulseView(c: CityService): CityPulseResponse {
     highlights,
     recent_traces,
     recent_external_names,
+    ...(c.calendarEffective ? { calendar: calendarPulseView(c, at) } : {}),
   };
-  while (Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_PULSE_BYTES) {
+  const maxBytes = c.calendarEffective ? MAX_PULSE_WITH_CALENDAR_BYTES : MAX_PULSE_BYTES;
+  while (Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
     if (out.recent_traces.length > 0) out.recent_traces.pop();
     else if (out.recent_external_names.length > 0) out.recent_external_names.pop();
+    else if (out.calendar && out.calendar.tomorrow.length > 0) out.calendar.tomorrow.pop();
+    else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
     else if (out.highlights.length > 0) out.highlights.pop();
     else {
       out.weather_summary = excerptOf(out.weather_summary, 40);

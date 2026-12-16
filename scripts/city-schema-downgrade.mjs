@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 33：仅 v34 -> v33（V2.6 城市日历与邀约回退；仅无未结邀约 proposed/accepted 且无进行中日历专属活动/早班岗位时允许，清理残留 calendar_tick / appointment_* 作业，保留 calendar_instances 与 appointments 两张历史表，回拨 PRAGMA user_version = 33；重升 v34 无损衔接）。
  *  - --to 32：仅 v33 -> v32（V2.5 经济 2/2 制作/委托板/寄售/当面交易与 Wave 1 陶艺工坊/画廊副馆回退；拒绝前往新地点的在途行程，先将未结寄售退回卖家家里储物箱/随身/个人储物柜/车站待领（绝不进 lost_found）、取消待处理当面交易报价、中断进行中制作并清理相关定时作业、疏散新地点停留居民，校验无残留后删除 v33 五表并回拨 PRAGMA user_version = 32）。
  *  - --to 31：仅 v32 -> v31（V2.4b 主人管理生命周期列回退；存在 pending_deletion / deletion_finalize 待跑作业 / 主人暂停 / 已注销冻结居民时拒绝降级，删除索引与 7 个生命周期列并清理残留 deletion_finalize 作业，重升 v32 无损衔接）。
  *  - --to 30：仅 v31 -> v30（V2.4b 收件箱、寄信、熟人与社交设置回退；仅无待投递信件与待跑 letter_deliver 作业时允许，保留历史表与 law_cases，清理残留 letter_deliver 作业）。
@@ -103,6 +104,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [33, 34],
   [32, 33],
   [31, 32],
   [30, 31],
@@ -227,7 +229,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 32、--to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 33、--to 32、--to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -323,6 +325,74 @@ const V33_TABLES = [
 ];
 
 /** v33 -> v32 回退门禁：确认 v33 五表完整且无前往 Wave 1 新地点的在途行程，统计待退寄售、待取消交易与待中断制作。 */
+/**
+ * v34 -> v33 回退（V2.6 城市日历与邀约）：
+ * 拒绝存在未结清邀约（proposed / accepted）或进行中日历专属活动/早班岗位；
+ * 降级保留 calendar_instances 与 appointments 两张历史表，清理残留的 calendar_tick / appointment_* 作业并回拨 PRAGMA user_version = 33。
+ */
+function inspectV34ToV33Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 34) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tables = Number(
+    db
+      .prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN ('calendar_instances', 'appointments')")
+      .get()?.n ?? 0,
+  );
+  if (tables !== 2) throw new Error('v34 日历与邀约表缺失，拒绝降级。');
+
+  const openAppointments = Number(
+    db.prepare("SELECT count(*) AS n FROM appointments WHERE status IN ('proposed', 'accepted')").get()?.n ?? 0,
+  );
+  if (openAppointments > 0) {
+    throw new Error(`存在 ${openAppointments} 条未结清邀约（proposed/accepted），请先取消或等待结清后再降级。`);
+  }
+
+  const runningCalActivities = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM activities
+         WHERE status = 'running'
+           AND def_id IN (
+             'chaya:boardgame-night',
+             'kissa:jazz-listen',
+             'plaza:flea-browse',
+             'shiorido:old-book-hunt',
+             'kumominato:muginohi-bake-shift'
+           )`,
+      )
+      .get()?.n ?? 0,
+  );
+  if (runningCalActivities > 0) {
+    throw new Error(`存在 ${runningCalActivities} 项进行中的日历专属活动或早班岗位，请等待结束后再降级。`);
+  }
+
+  const calendarInstancesTotal = Number(db.prepare('SELECT count(*) AS n FROM calendar_instances').get()?.n ?? 0);
+  const appointmentsTotal = Number(db.prepare('SELECT count(*) AS n FROM appointments').get()?.n ?? 0);
+  const pendingJobs = Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM scheduled_jobs WHERE kind IN ('calendar_tick','appointment_window_open','appointment_remind','appointment_expire','appointment_settle') AND status = 'pending'",
+      )
+      .get()?.n ?? 0,
+  );
+  return {
+    v34_tables_preserved: true,
+    calendar_instances_total: calendarInstancesTotal,
+    appointments_total: appointmentsTotal,
+    pending_v34_jobs_to_clean: pendingJobs,
+  };
+}
+
+function executeV34ToV33Downgrade(db) {
+  const gate = inspectV34ToV33Gates(db);
+  db.exec(`
+    DELETE FROM scheduled_jobs
+    WHERE kind IN ('calendar_tick','appointment_window_open','appointment_remind','appointment_expire','appointment_settle');
+    PRAGMA user_version = 33;
+  `);
+  return gate;
+}
+
 function inspectV33ToV32Gates(db) {
   const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version !== 33) throw new Error(`降级期间 schema 版本改变：${version}`);
@@ -2557,8 +2627,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 32
-        ? inspectV33ToV32Gates(db)
+      args.to === 33
+        ? inspectV34ToV33Gates(db)
+        : args.to === 32
+          ? inspectV33ToV32Gates(db)
         : args.to === 31
           ? inspectV32ToV31Gates(db)
         : args.to === 30
@@ -2625,7 +2697,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 32) {
+      if (args.to === 33) {
+        extraOut = executeV34ToV33Downgrade(db);
+      } else if (args.to === 32) {
         extraOut = executeV33ToV32Downgrade(db);
       } else if (args.to === 31) {
         extraOut = executeV32ToV31Downgrade(db);

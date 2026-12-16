@@ -74,6 +74,8 @@ export interface CityTestOpts {
   craft?: CityOptions['craft'];
   consignment?: CityOptions['consignment'];
   trade?: CityOptions['trade'];
+  calendar?: CityOptions['calendar'];
+  appointments?: CityOptions['appointments'];
   treats?: CityOptions['treats'];
   chronicle?: CityOptions['chronicle'];
   finance?: CityOptions['finance'];
@@ -244,6 +246,14 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     process.env.BOTGAME_CITY_TRADE === '1' || process.env.BOTGAME_CITY_TRADE === 'true';
   const hasExplicitTrade =
     opts.trade !== undefined || (opts.params !== undefined && 'tradeEnabled' in opts.params);
+  const envCalendar =
+    process.env.BOTGAME_CITY_CALENDAR === '1' || process.env.BOTGAME_CITY_CALENDAR === 'true';
+  const hasExplicitCalendar =
+    opts.calendar !== undefined || (opts.params !== undefined && 'calendarEnabled' in opts.params);
+  const envAppointments =
+    process.env.BOTGAME_CITY_APPOINTMENTS === '1' || process.env.BOTGAME_CITY_APPOINTMENTS === 'true';
+  const hasExplicitAppointments =
+    opts.appointments !== undefined || (opts.params !== undefined && 'appointmentsEnabled' in opts.params);
   const envExpansionCataloged =
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true';
@@ -359,6 +369,16 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { trade: opts.trade }
       : !hasExplicitTrade && envTrade
         ? { trade: { enabled: true } }
+        : {}),
+    ...(opts.calendar
+      ? { calendar: opts.calendar }
+      : !hasExplicitCalendar && envCalendar
+        ? { calendar: { enabled: true } }
+        : {}),
+    ...(opts.appointments
+      ? { appointments: opts.appointments }
+      : !hasExplicitAppointments && envAppointments
+        ? { appointments: { enabled: true } }
         : {}),
     ...(opts.treats ? { treats: opts.treats } : {}),
     ...(opts.chronicle ? { chronicle: opts.chronicle } : {}),

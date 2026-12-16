@@ -14,6 +14,7 @@ import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
 import { ENTRY_PLACES, findCatalogedAreaTarget, place, publicPlace } from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
+import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
 import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
@@ -544,6 +545,10 @@ export function enterCity(
       // 仅首次进城或离线后再次回到公开地点时记一次熟客事实；在城幂等重连（wasPresent = true）不重复计数
       recordPlaceVisit(c, fresh.resident_id, placeId, now);
       c.emitTo(c.presentAt(placeId).filter((x) => x.resident_id !== fresh.resident_id).map((x) => x.resident_id), 'arrived', { who: card(fresh), place: placeId }, now);
+    }
+    if (placeId && !fresh.trip_id && !place(placeId)?.hidden) {
+      // 居民离线后回到约定地点上线（enter_world）同样参与邀约宽容窗同场履约判定
+      checkAppointmentsFulfillmentAtPlace(c, placeId, now);
     }
     return {
       resident: fresh,

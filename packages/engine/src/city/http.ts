@@ -599,6 +599,14 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
     })
     .join('');
   const events = (v.events_today as any[]).map((e) => `<li><b>${esc(e.title)}</b> <small>${esc(clock(e.starts_at_ms))}–${esc(clock(e.ends_at_ms))}</small><br>${esc(e.body)}</li>`).join('');
+  const calendarWeek = Array.isArray(v.calendar_week)
+    ? (v.calendar_week as any[])
+        .map(
+          (item) =>
+            `<li><b>${esc(item.title)}</b> <small>${esc(item.business_date)} ${esc(item.start_clock)}–${esc(item.end_clock)} · ${esc(item.place_name)}${item.active ? ' · 进行中' : ''}</small><br>${esc(item.summary)}</li>`,
+        )
+        .join('')
+    : '';
   const districts = Array.isArray(v.residential_districts)
     ? (v.residential_districts as any[])
         .map(
@@ -620,6 +628,7 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}.area-cataloged{opacity:.62}.badge-cataloged{font-weight:400}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
 <body><h1>晴空都</h1><p>现在是 ${esc(v.local_time)}（${esc(v.timezone)}）。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
+${calendarWeek ? `<section><h2>本周</h2><ul>${calendarWeek}</ul></section>` : ''}
 ${areas}
 ${districts ? `<section><h2>住宅区</h2><ul>${districts}</ul></section>` : ''}
 <section><h2>电车</h2><p><small>${esc(v.transit.note)}（规则版本 ${esc(v.transit.rule_version)}）</small></p><ul>${edges}</ul></section>

@@ -2237,6 +2237,69 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS idx_visit_ledger_links_tx
     ON visit_ledger_links(transaction_id);
   `,
+  // v34（V2.6 城市日历 + 邀约）：calendar_instances（按日确定性幂等展开的城市日历实例）与 appointments（跨时间结构化邀约）。
+  // 降级回 v33 时保留这两张表（仅清理新增定时作业并回拨 user_version），重升 v34 无损衔接。
+  `
+  CREATE TABLE IF NOT EXISTS calendar_instances (
+    instance_id TEXT PRIMARY KEY,
+    def_id TEXT NOT NULL,
+    business_date TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    effects_json TEXT NOT NULL DEFAULT '{}',
+    source TEXT NOT NULL DEFAULT 'catalog' CHECK (source IN ('catalog','manual')),
+    created_at INTEGER NOT NULL,
+    UNIQUE(business_date, def_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_calendar_instances_date
+    ON calendar_instances(business_date, starts_at, instance_id);
+  CREATE INDEX IF NOT EXISTS idx_calendar_instances_window
+    ON calendar_instances(ends_at, starts_at);
+  CREATE INDEX IF NOT EXISTS idx_calendar_instances_place
+    ON calendar_instances(place_id, ends_at, starts_at);
+
+  CREATE TABLE IF NOT EXISTS appointments (
+    appointment_id TEXT PRIMARY KEY,
+    proposer_id TEXT NOT NULL REFERENCES residents(resident_id),
+    invitee_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    window_start_at INTEGER NOT NULL,
+    window_end_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+      'proposed',
+      'accepted',
+      'kept',
+      'missed',
+      'cancelled',
+      'declined',
+      'expired'
+    )),
+    proposer_seen_at INTEGER,
+    invitee_seen_at INTEGER,
+    both_present_at INTEGER,
+    reminded_at INTEGER,
+    accepted_at INTEGER,
+    resolved_at INTEGER,
+    resolved_by TEXT REFERENCES residents(resident_id),
+    cancel_reason TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (proposer_id <> invitee_id),
+    CHECK (window_start_at <= scheduled_at AND scheduled_at <= window_end_at)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_appointments_proposer_status
+    ON appointments(proposer_id, status, scheduled_at);
+  CREATE INDEX IF NOT EXISTS idx_appointments_invitee_status
+    ON appointments(invitee_id, status, scheduled_at);
+  CREATE INDEX IF NOT EXISTS idx_appointments_place_status
+    ON appointments(place_id, status, window_start_at, window_end_at);
+  CREATE INDEX IF NOT EXISTS idx_appointments_status_time
+    ON appointments(status, scheduled_at, window_end_at);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
