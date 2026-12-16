@@ -7,7 +7,7 @@
  *  - 0 成本拾取物（原价 <= 0）、纪念小物（memento:*）、现点不可存物、借来物、室友带出物一律禁止寄售；
  *  - 价带限制：[max(100, floor(原价*0.5)), ceil(原价*2.0)]；每人在架上限 3 件，单店容量上限默认 20 件；
  *  - 同一物品寄售成交后 24 小时内禁止再次寄售（含具名实例与同买家同类型堆叠物防倒腾）；
- *  - 成交严格双方向走 transfer-guard.ts（24h 锁、禁转 human、同账号日上限、日转出 ¥20,000 / 日收 ¥30,000）；
+ *  - 成交严格双方向走 transfer-guard.ts（24h 锁、禁转 human、同账号日上限、日转出 20,000 空币 / 日收 30,000 空币）；
  *    抽成进 sys:shops，卖家实得进钱包并收 consignment_sold 信箱通知；
  *  - 到期（consign_expire）按优先级退回：有有效住处且箱未满 → 家里储物箱（state='space'）；否则车站个人储物柜（state='locker'）；
  *    柜满 → 留店待卖家亲取（expired_pending_pickup），绝不进入 lost_found。
@@ -24,6 +24,7 @@ import {
   placesWithCapability,
   type Place,
 } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
@@ -441,7 +442,7 @@ export function preflightConsign(
     return {
       code: 'BAD_REQUEST',
       reason: 'bad_price',
-      say: `price_yen 必须是正整数日元（${itemName(row.type)}允许价带 ¥${band.minYen}–¥${band.maxYen}）。`,
+      say: `price_yen 必须是正整数空币（${itemName(row.type)}允许价带 ${band.minYen.toLocaleString('en-US')}–${formatKongbi(band.maxYen)}）。`,
       data: { min_yen: band.minYen, max_yen: band.maxYen, base_yen: band.baseYen },
     };
   }
@@ -449,7 +450,7 @@ export function preflightConsign(
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'price_out_of_band',
-      say: `标价 ¥${price} 超出${itemName(row.type)}允许的寄售价带（¥${band.minYen}–¥${band.maxYen}）。`,
+      say: `标价 ${formatKongbi(price)} 超出${itemName(row.type)}允许的寄售价带（${band.minYen.toLocaleString('en-US')}–${formatKongbi(band.maxYen)}）。`,
       data: { price_yen: price, min_yen: band.minYen, max_yen: band.maxYen, base_yen: band.baseYen },
     };
   }
@@ -845,7 +846,7 @@ export function preflightConsignmentTake(
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'return_fare_reserved',
-        say: `买了就回不了家：这件寄售要 ¥${consignment.price_yen}，你得留 ¥${can.returnReserveYen} 的回程车费。`,
+        say: `买了就回不了家：这件寄售要 ${formatKongbi(consignment.price_yen)}，你得留 ${formatKongbi(can.returnReserveYen)} 的回程车费。`,
         data: {
           price_yen: consignment.price_yen,
           return_reserve_yen: can.returnReserveYen,
@@ -856,7 +857,7 @@ export function preflightConsignmentTake(
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'insufficient_funds',
-      say: `钱不够：这件寄售要 ¥${consignment.price_yen}，你能花的只有 ¥${can.yen}。`,
+      say: `钱不够：这件寄售要 ${formatKongbi(consignment.price_yen)}，你能花的只有 ${formatKongbi(can.yen)}。`,
       data: { price_yen: consignment.price_yen, spendable_yen: can.yen },
     };
   }
@@ -1020,7 +1021,7 @@ export function executeConsignmentTake(
   );
   c.cancelJob(`consign:${consignment.consignment_id}`);
 
-  const noticeText = `你在${p.name}寄售的${itemName(consignment.item_type)}以 ¥${consignment.price_yen} 成交（抽成 ¥${feeYen}，实得 ¥${sellerNet}）。`;
+  const noticeText = `你在${p.name}寄售的${itemName(consignment.item_type)}以 ${formatKongbi(consignment.price_yen)} 成交（抽成 ${formatKongbi(feeYen)}，实得 ${formatKongbi(sellerNet)}）。`;
   addInboxItem(c, {
     residentId: seller.resident_id,
     kind: 'consignment_sold',

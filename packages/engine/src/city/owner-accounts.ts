@@ -1156,6 +1156,7 @@ export function getOwnerAccountOverview(
           in_transit: Boolean(nowView.location?.in_transit),
           status_line: String(nowView.status_line ?? ''),
           local_time: String(nowView.local_time ?? ''),
+          local_time_at: String(nowView.local_time_at ?? c.isoTime(now)),
           timezone: String(nowView.timezone ?? 'JST'),
           wallet: nowView.wallet ?? null,
           ...(c.ownerPageManageEffective ? { management: nowView.management ?? null } : {}),

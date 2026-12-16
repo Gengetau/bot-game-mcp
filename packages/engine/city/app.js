@@ -79,26 +79,173 @@ function newRequestId() {
   return `web_${Date.now().toString(36)}_${randomHex(5)}`;
 }
 
+const CITY_OFFSET_MS = 9 * 3_600_000;
+/** @type {Intl.DateTimeFormat | null} */
+let browserLocalPartsFmt = null;
+
 /**
- * @param {number | undefined | null} ms
- * @param {string} tz
+ * @param {number} n
  * @returns {string}
  */
-function fmtClock(ms, tz = 'JST') {
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
-  const zone = tz === 'JST' ? '+09:00' : tz;
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * @param {number} ms
+ * @returns {{ year: number; month: number; day: number; hour: number; minute: number }}
+ */
+function cityTimeParts(ms) {
+  const d = new Date(ms + CITY_OFFSET_MS);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+  };
+}
+
+/**
+ * 使用浏览器本地时区（Intl 默认时区）解析时间戳，避免硬编码用户时区；Intl 异常时安全回退为晴空都时间（UTC+9）。
+ * @param {number} ms
+ * @returns {{ year: number; month: number; day: number; hour: number; minute: number }}
+ */
+function browserLocalParts(ms) {
   try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: zone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      hourCycle: 'h23',
-    }).format(new Date(ms));
+    if (!browserLocalPartsFmt) {
+      browserLocalPartsFmt = new Intl.DateTimeFormat('en-GB', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+    }
+    const parts = browserLocalPartsFmt.formatToParts(new Date(ms));
+    /** @type {Record<string, string>} */
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const rawHour = Number(map.hour ?? '0');
+    return {
+      year: Number(map.year ?? '1970'),
+      month: Number(map.month ?? '1'),
+      day: Number(map.day ?? '1'),
+      hour: rawHour === 24 ? 0 : rawHour,
+      minute: Number(map.minute ?? '0'),
+    };
   } catch {
-    const d = new Date(ms + 9 * 3600_000);
-    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    return cityTimeParts(ms);
   }
+}
+
+/**
+ * @param {{ year: number; month: number; day: number; hour: number; minute: number }} a
+ * @param {{ year: number; month: number; day: number; hour: number; minute: number }} b
+ * @returns {boolean}
+ */
+function isSameLocalDay(a, b) {
+  return a.year === b.year && a.month === b.month && a.day === b.day;
+}
+
+/**
+ * @param {number} ms
+ * @returns {boolean}
+ */
+function isBrowserUtcPlus9(ms) {
+  const c = cityTimeParts(ms);
+  const l = browserLocalParts(ms);
+  return isSameLocalDay(c, l) && c.hour === l.hour && c.minute === l.minute;
+}
+
+/**
+ * 格式化晴空都时间点，并在浏览器非 UTC+9 时附带本地换算时间。
+ * @param {number | undefined | null} ms
+ * @param {boolean} [withOffset]
+ * @returns {string}
+ */
+function fmtCityClock(ms, withOffset = false) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) {
+    return withOffset ? '--:-- 晴空都时间（UTC+9）' : '--:-- 晴空都时间';
+  }
+  const c = cityTimeParts(ms);
+  const cClock = `${pad2(c.hour)}:${pad2(c.minute)}`;
+  const l = browserLocalParts(ms);
+  if (isSameLocalDay(c, l) && c.hour === l.hour && c.minute === l.minute) {
+    return withOffset ? `${cClock} 晴空都时间（UTC+9）` : `${cClock} 晴空都时间`;
+  }
+  const lClock = `${pad2(l.hour)}:${pad2(l.minute)}`;
+  const lText = isSameLocalDay(c, l) ? lClock : `${pad2(l.month)}-${pad2(l.day)} ${lClock}`;
+  return withOffset
+    ? `${cClock} 晴空都时间（UTC+9，你的时间 ${lText}）`
+    : `${cClock} 晴空都时间（你的时间 ${lText}）`;
+}
+
+/**
+ * 将晴空都时间 HH:MM 换算为浏览器本地 HH:MM（供无时间戳的固定日程说明使用）。
+ * @param {number} hh
+ * @param {number} mm
+ * @param {number} [refMs]
+ * @returns {string}
+ */
+function cityWallToLocalClock(hh, mm, refMs) {
+  const baseMs = typeof refMs === 'number' && Number.isFinite(refMs) ? refMs : Date.now();
+  const cBase = cityTimeParts(baseMs);
+  const utcMs = Date.UTC(cBase.year, cBase.month - 1, cBase.day, hh, mm) - CITY_OFFSET_MS;
+  const l = browserLocalParts(utcMs);
+  return `${pad2(l.hour)}:${pad2(l.minute)}`;
+}
+
+/**
+ * 格式化地点营业时间串（如 "08:00–21:00"、"10:00–21:00（周四公休）"、"全天"）。
+ * @param {string | undefined | null} hoursStr
+ * @param {number} [refMs]
+ * @returns {string}
+ */
+function fmtCityHours(hoursStr, refMs) {
+  const raw = String(hoursStr || '').trim();
+  if (!raw || raw === '全天') return raw;
+  const baseMs = typeof refMs === 'number' && Number.isFinite(refMs) ? refMs : Date.now();
+  const tailMatch = /^(.*?)(（[^）]+）)$/.exec(raw);
+  const main = tailMatch ? tailMatch[1] : raw;
+  const note = tailMatch ? tailMatch[2].slice(1, -1) : '';
+  const rangeRe = /(\d{2}):(\d{2})\s*[–-]\s*(\d{2}):(\d{2})/g;
+  if (!rangeRe.test(main)) return raw;
+  rangeRe.lastIndex = 0;
+  if (isBrowserUtcPlus9(baseMs)) {
+    return note ? `${main} 晴空都时间（${note}）` : `${main} 晴空都时间`;
+  }
+  /** @type {string[]} */
+  const localRanges = [];
+  let m;
+  while ((m = rangeRe.exec(main)) !== null) {
+    const s = cityWallToLocalClock(Number(m[1]), Number(m[2]), baseMs);
+    const e = cityWallToLocalClock(Number(m[3]), Number(m[4]), baseMs);
+    localRanges.push(`${s}–${e}`);
+  }
+  const localPart = `你的时间 ${localRanges.join('、')}`;
+  return note ? `${main} 晴空都时间（${localPart}，${note}）` : `${main} 晴空都时间（${localPart}）`;
+}
+
+/**
+ * 更新竞拍场次固定时刻说明，在非 UTC+9 浏览器中附带本地换算。
+ * @param {number} [refMs]
+ */
+function syncAuctionScheduleNote(refMs) {
+  const noteEl = document.getElementById('auction-schedule-note');
+  if (!noteEl) return;
+  const baseMs = typeof refMs === 'number' && Number.isFinite(refMs) ? refMs : Date.now();
+  if (isBrowserUtcPlus9(baseMs)) {
+    noteEl.textContent =
+      '每天固定两场（晴空都时间午间 12:30 / 晚间 20:30 截标，04:00 切日），每人每场限密封出价一次，出价后可自由离店或下线，截标自动结算并发信箱通知。';
+    return;
+  }
+  const noonLocal = cityWallToLocalClock(12, 30, baseMs);
+  const eveLocal = cityWallToLocalClock(20, 30, baseMs);
+  noteEl.textContent = `每天固定两场（晴空都时间午间 12:30 / 晚间 20:30 截标，你的时间 ${noonLocal} / ${eveLocal}；04:00 晴空都时间切日），每人每场限密封出价一次，出价后可自由离店或下线，截标自动结算并发信箱通知。`;
 }
 
 /**
@@ -106,7 +253,7 @@ function fmtClock(ms, tz = 'JST') {
  * @returns {string}
  */
 function fmtYen(n) {
-  return `¥${Number(n || 0).toLocaleString('ja-JP')}`;
+  return `${Number(n || 0).toLocaleString('en-US')} 空币`;
 }
 
 /**
@@ -651,7 +798,7 @@ function renderCatalogedWardDetail(areaId) {
 }
 
 /**
- * 从 JST local_time（"YYYY-MM-DD HH:MM"）解析小时，决定昼夜天色分段。
+ * 从晴空都时间 local_time（"YYYY-MM-DD HH:MM" 或 "HH:MM"）解析小时，决定昼夜天色分段。
  * @param {string | undefined} localTime
  * @returns {{ tod: 'dawn' | 'day' | 'dusk' | 'night'; label: string; hhmm: string }}
  */
@@ -1139,7 +1286,7 @@ async function loadHistory(reset) {
         const li = make('li', { className: 'chat-msg' });
         const head = make('div', { className: 'chat-msg-head' });
         head.appendChild(make('strong', { text: String(m.from?.name || '旅人') }));
-        head.appendChild(make('span', { text: `${String(m.place || '')} · ${fmtClock(m.at_ms, state.timezone)}` }));
+        head.appendChild(make('span', { text: `${String(m.place || '')} · ${fmtCityClock(m.at_ms)}` }));
         li.appendChild(head);
         li.appendChild(make('div', { text: String(m.text || '') }));
         list.appendChild(li);
@@ -1605,7 +1752,7 @@ function renderAuctionCard(v, writable) {
         meta.appendChild(
           make('span', {
             className: 'muted small-note',
-            text: `起拍价 ${fmtYen(auc.reserve_yen)} · 截标 ${fmtClock(auc.closes_at_ms, state.timezone)}`,
+            text: `起拍价 ${fmtYen(auc.reserve_yen)} · 截标 ${fmtCityClock(auc.closes_at_ms)}`,
           }),
         );
         meta.appendChild(
@@ -1673,7 +1820,7 @@ function renderAuctionCard(v, writable) {
             ev.preventDefault();
             const raw = bidInput.value.trim();
             if (!/^\d+$/.test(raw)) {
-              setFieldError(errEl, bidInput, `请输入不少于 ${auc.reserve_yen} 的正整数日元。`);
+              setFieldError(errEl, bidInput, `请输入不少于 ${Number(auc.reserve_yen || 0).toLocaleString('en-US')} 的正整数空币。`);
               bidInput.focus();
               return;
             }
@@ -1723,13 +1870,18 @@ function renderAuctionCard(v, writable) {
 
 function renderHeaderAndControl() {
   const v = state.view;
-  if (v?.local_time) {
-    headerClock.textContent = `晴空都时间 ${v.local_time}（${state.timezone}）`;
+  if (typeof v?.at_ms === 'number' && Number.isFinite(v.at_ms)) {
+    headerClock.textContent = fmtCityClock(v.at_ms, true);
+  } else if (typeof state.publicView?.at_ms === 'number' && Number.isFinite(state.publicView.at_ms)) {
+    headerClock.textContent = fmtCityClock(state.publicView.at_ms, true);
+  } else if (v?.local_time) {
+    headerClock.textContent = `${v.local_time} 晴空都时间（UTC+9）`;
   } else if (state.publicView?.local_time) {
-    headerClock.textContent = `晴空都时间 ${state.publicView.local_time}（${state.timezone}）`;
+    headerClock.textContent = `${state.publicView.local_time} 晴空都时间（UTC+9）`;
   } else {
-    headerClock.textContent = `晴空都持续世界（${state.timezone}）`;
+    headerClock.textContent = '晴空都持续世界 · 晴空都时间（UTC+9）';
   }
+  syncAuctionScheduleNote(v?.at_ms ?? state.publicView?.at_ms);
 
   headerUserBar.hidden = !state.loggedIn;
   if (!state.loggedIn) return;
@@ -1827,7 +1979,7 @@ function renderCommuterDeck() {
   const winFrame = mustEl('window-frame');
   const winCaption = mustEl('window-cutout-caption');
 
-  clockEl.textContent = `JST ${hhmm}`;
+  clockEl.textContent = typeof v.at_ms === 'number' && Number.isFinite(v.at_ms) ? fmtCityClock(v.at_ms) : `${hhmm} 晴空都时间`;
 
   if (inTransit) {
     const trip = v.location.trip;
@@ -1838,7 +1990,7 @@ function renderCommuterDeck() {
     codeEl.textContent = destMeta.code;
     kickerEl.textContent = `次駅・運行中 · 第 ${Number(curLeg.n ?? 0) + 1}/${Math.max(1, legs.length)} 段`;
     titleEl.textContent = `前往 ${friendlyPlaceLabel(curLeg.to || trip.to)}`;
-    etaEl.textContent = `预计 ${fmtClock(trip.ends_at_ms, state.timezone)} 到 · ${fmtYen(trip.fare_yen)}`;
+    etaEl.textContent = `预计 ${fmtCityClock(trip.ends_at_ms)} 到 · ${fmtYen(trip.fare_yen)}`;
     lineLabelEl.textContent = `${isTransitMode(curLeg.mode) ? transitModeLabel(curLeg.mode, curLeg.line) : '站间步行连络'} · 全程终点：${friendlyPlaceLabel(trip.to)}`;
     stampPill.hidden = true;
     lcdStampBtn.hidden = true;
@@ -1878,7 +2030,7 @@ function renderCommuterDeck() {
   titleEl.textContent = String(p.name || p.id || '未知地点');
   const sb = v.stamp_book;
   etaEl.textContent = sb ? `站章 ${sb.collected}/${sb.total}` : '';
-  lineLabelEl.textContent = `${stMeta.lineSummary} · ${p.open ? `开放中（${p.hours || '全天'}）` : `休息中（${p.hours || ''}）`}`;
+  lineLabelEl.textContent = `${stMeta.lineSummary} · ${p.open ? `开放中（${fmtCityHours(p.hours || '全天', v.at_ms)}）` : `休息中（${fmtCityHours(p.hours || '', v.at_ms)}）`}`;
 
   const canStamp = canList.includes('stamp_station');
   if (canStamp) {
@@ -2208,7 +2360,7 @@ function renderStampBook() {
       make('span', {
         className: 'muted small-note',
         text: collected
-          ? `已盖章 · ${fmtClock(s.stamped_at_ms, state.timezone)} · ${s.motif || ''}`
+          ? `已盖章 · ${fmtCityClock(s.stamped_at_ms)} · ${s.motif || ''}`
           : `${s.station_name}大厅可盖章`,
       }),
     );
@@ -2236,7 +2388,7 @@ function renderGate() {
       enterNameInput.value = state.principal.display_name.slice(0, 16);
     }
     enterStationFieldset.hidden = false;
-    enterSubmitBtn.textContent = '领取启动日元并进入晴空都';
+    enterSubmitBtn.textContent = '领取启动空币并进入晴空都';
   }
 }
 
@@ -2263,7 +2415,7 @@ function renderScenePanel() {
   if (inTransit) {
     const trip = v.location.trip;
     transitBanner.hidden = false;
-    transitBanner.textContent = `正在前往 ${friendlyPlaceLabel(trip.to)}（预计 ${fmtClock(trip.ends_at_ms, state.timezone)} 到达，共 ${trip.minutes} 分钟，车费 ${fmtYen(trip.fare_yen)}）`;
+    transitBanner.textContent = `正在前往 ${friendlyPlaceLabel(trip.to)}（预计 ${fmtCityClock(trip.ends_at_ms)} 到达，共 ${trip.minutes} 分钟，车费 ${fmtYen(trip.fare_yen)}）`;
     titleEl.textContent = '在途中';
     openBadge.textContent = '移动中';
     openBadge.className = 'badge badge-warn';
@@ -2290,7 +2442,7 @@ function renderScenePanel() {
 
   const p = here.place || {};
   titleEl.textContent = String(p.name || p.id || '未知地点');
-  openBadge.textContent = p.open ? `开放中 · ${p.hours || '全天'}` : `暂停开放（${p.hours || ''}）`;
+  openBadge.textContent = p.open ? `开放中 · ${fmtCityHours(p.hours || '全天', v.at_ms)}` : `暂停开放（${fmtCityHours(p.hours || '', v.at_ms)}）`;
   openBadge.className = `badge ${p.open ? 'badge-ok' : 'badge-warn'}`;
   blurbEl.textContent = `${p.blurb || ''}${p.rain_notice ? `（${p.rain_notice}）` : ''}`;
 
@@ -2422,7 +2574,7 @@ function renderScenePanel() {
       const li = make('li', { className: 'chat-msg' });
       const head = make('div', { className: 'chat-msg-head' });
       head.appendChild(make('strong', { text: `${m.from?.name || '旅人'}${m.mine ? '（我）' : ''}` }));
-      head.appendChild(make('span', { text: fmtClock(m.at_ms, state.timezone) }));
+      head.appendChild(make('span', { text: fmtCityClock(m.at_ms) }));
       li.appendChild(head);
       li.appendChild(make('div', { text: String(m.text || '') }));
       chatList.appendChild(li);
@@ -2448,7 +2600,7 @@ function renderTravelPanel() {
     activeTripCard.hidden = false;
     activeTripDetail.appendChild(
       make('p', {
-        text: `从 ${trip.from} 前往 ${trip.to} · 总计 ${trip.minutes} 分钟 · 模拟车费 ${fmtYen(trip.fare_yen)} · 预计 ${fmtClock(trip.ends_at_ms, state.timezone)} 到达`,
+        text: `从 ${trip.from} 前往 ${trip.to} · 总计 ${trip.minutes} 分钟 · 模拟车费 ${fmtYen(trip.fare_yen)} · 预计 ${fmtCityClock(trip.ends_at_ms)} 到达`,
       }),
     );
     const legUl = make('ul', { className: 'entity-list' });
@@ -2698,7 +2850,7 @@ function renderLifePanel() {
     box.appendChild(make('dd', { text: val }));
     walletStats.appendChild(box);
   };
-  addStat('可支配日元', fmtYen(v.wallet?.spendable_yen ?? 0));
+  addStat('可支配空币', fmtYen(v.wallet?.spendable_yen ?? 0));
   addStat('账面总余额', fmtYen(v.wallet?.yen ?? 0));
   addStat('待确认冻结额', fmtYen(v.wallet?.held_yen ?? 0));
 
@@ -2849,7 +3001,7 @@ function renderOverview() {
       const li = make('li', { className: 'entity-item' });
       const meta = make('div', { className: 'entity-meta' });
       const kindTag = p.fictional ? '虚构店铺' : '公共空间';
-      meta.appendChild(make('strong', { text: `${p.name}（${p.open ? '开放' : '关闭'} · ${p.hours}）` }));
+      meta.appendChild(make('strong', { text: `${p.name}（${p.open ? '开放' : '关闭'} · ${fmtCityHours(p.hours || '全天', state.publicView?.at_ms)}）` }));
       meta.appendChild(
         make('span', {
           className: 'muted small-note',
@@ -3121,7 +3273,7 @@ leaveCityBtn.addEventListener('click', async () => {
     stopRealtime();
     await syncSession();
     renderApp();
-    showNotice('已暂离晴空都休息。随身日元、物品与储物柜均已保留。');
+    showNotice('已暂离晴空都休息。随身空币、物品与储物柜均已保留。');
   } catch (e) {
     showError(e instanceof ApiError ? e.message : '暂离失败');
   }

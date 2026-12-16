@@ -15,6 +15,7 @@ import { sanitizeUserText } from '../core/text.js';
 import { findActivityDef } from './activity-catalog.js';
 import { place, placeHasCapability, publicPlace } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
+import { formatSignedKongbi } from './currency.js';
 import { CityError, cityConflict, type CityErrorCode } from './errors.js';
 import { findJobDef } from './job-catalog.js';
 import { findRecipeDef } from './recipe-catalog.js';
@@ -2221,8 +2222,8 @@ export function buildWhileAway(
       const summary =
         earnedYen > 0
           ? rawText
-            ? `+¥${earnedYen} · ${rawText}`
-            : `+¥${earnedYen}`
+            ? `${formatSignedKongbi(earnedYen)} · ${rawText}`
+            : formatSignedKongbi(earnedYen)
           : rawText;
       activities.push({
         activity_id: String(row.activity_id),

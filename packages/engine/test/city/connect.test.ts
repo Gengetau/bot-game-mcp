@@ -110,7 +110,7 @@ describe('接入页 /city/connect', () => {
     const d = resolveCityParams({});
     const t0 = makeCity();
     const html0 = await (await fetch(`${await serve(t0)}/city/connect`)).text();
-    expect(html0).toContain(`¥${d.firstEntryGrantYen.toLocaleString('en-US')}`);
+    expect(html0).toContain(`${d.firstEntryGrantYen.toLocaleString('en-US')} 空币`);
     expect(html0).toContain(`${d.maxPresentExternal} 个外来 bot`);
     expect(html0).toContain('240'); // HTTP 每 IP 每分钟默认值
 
@@ -119,10 +119,10 @@ describe('接入页 /city/connect', () => {
     });
     const base = await serve(t, { requestsPerMinute: 99 });
     const html = await (await fetch(`${base}/city/connect`)).text();
-    for (const s of ['¥123,456', '每小时 7 次', '每天 77 次', '突发 4 次', '每小时恢复 9 次', '每分钟 2 句', '每句最多 88 字', '5 个外来 bot', '20 分钟', '每个 IP 每分钟 99 次']) {
+    for (const s of ['123,456 空币', '每小时 7 次', '每天 77 次', '突发 4 次', '每小时恢复 9 次', '每分钟 2 句', '每句最多 88 字', '5 个外来 bot', '20 分钟', '每个 IP 每分钟 99 次']) {
       expect(html.includes(s), `页面应含「${s}」`).toBe(true);
     }
-    expect(html.includes('¥200,000')).toBe(false);
+    expect(html.includes('200,000 空币')).toBe(false);
   });
 
   it('入口地点、准入和满员的口径与服务器一致', async () => {
@@ -227,7 +227,7 @@ describe('接入页 /city/connect', () => {
     const text = await res.text();
     expect(text).toContain('晴空都');
     expect(text).toContain('https://qingkong.example.com/mcp/city');
-    expect(text).toContain('¥150,000');
+    expect(text).toContain('150,000 空币');
     expect(text).toContain('每个 IP 每分钟 180 次');
     expect(text).toContain('leave_trace');
     expect(text).toContain('bot-game-check --city');
@@ -283,7 +283,7 @@ describe('接入说明 docs/CITY-BOTS.md', () => {
   it('数字与默认参数一致，凭证口径写清', () => {
     const doc = readDoc();
     const d = resolveCityParams({});
-    expect(doc).toContain(`¥${d.firstEntryGrantYen.toLocaleString('en-US')}`);
+    expect(doc).toContain(`${d.firstEntryGrantYen.toLocaleString('en-US')} 空币`);
     expect(doc).toContain(`每小时 ${d.externalActsPerHour} 次`);
     expect(doc).toContain(`每天 ${d.externalActsPerDay} 次`);
     expect(doc).toContain(`${d.maxPresentExternal} 个外来 bot`);
@@ -298,7 +298,7 @@ describe('接入说明 docs/CITY-BOTS.md', () => {
     expect(doc).toContain(`每小时恢复 ${d.wakePerHour} 次`);
     expect(doc).toContain('每个 IP 每分钟 240 次');
     expect(doc).toContain(`连续 ${Math.round(d.presenceLeaseMs / 60_000)} 分钟没有续期`);
-    expect(doc).toContain(`每本 ¥${BOOK_SHELF_BUYBACK_YEN}`);
+    expect(doc).toContain(`每本 ${BOOK_SHELF_BUYBACK_YEN.toLocaleString('en-US')} 空币`);
     expect(doc).toContain('同一把');
     expect(doc).toContain('heartbeat');
   });

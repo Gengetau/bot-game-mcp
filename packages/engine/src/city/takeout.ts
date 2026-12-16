@@ -21,6 +21,7 @@ import {
   type Good,
   type Place,
 } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
 import { BRIDGE, SHOPS, ensurePurse, ledger, purseOf, wallet } from './ledger.js';
 import type { CityService } from './service.js';
@@ -526,7 +527,7 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
       });
     }
     if (subtotalYen < delivery.minOrderYen) {
-      throw cityConflict(`菜价合计 ¥${subtotalYen} 未达起送金额 ¥${delivery.minOrderYen}（不含配送费）。`, 'below_minimum', {
+      throw cityConflict(`菜价合计 ${formatKongbi(subtotalYen)} 未达起送金额 ${formatKongbi(delivery.minOrderYen)}（不含配送费）。`, 'below_minimum', {
         min_order_yen: delivery.minOrderYen,
         subtotal_yen: subtotalYen,
       });
@@ -549,7 +550,7 @@ export function createTakeoutOrder(c: CityService, body: Record<string, unknown>
       if (w.available < totalYen) {
         throw new CityError(
           'PRECONDITION_FAILED',
-          `个人账户可用余额不足：外卖合计 ¥${totalYen}，当前可用 ¥${w.available}。`,
+          `个人账户可用余额不足：外卖合计 ${formatKongbi(totalYen)}，当前可用 ${formatKongbi(w.available)}。`,
           'insufficient_funds',
           { required_yen: totalYen, available_yen: w.available },
         );

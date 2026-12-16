@@ -8,6 +8,7 @@
  */
 import { localClock } from '../core/time.js';
 import { area as areaById, homePlace, publicPlace } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import {
   OFFICIAL_NOTICE_FRAME_BAR,
   OFFICIAL_NOTICE_PREFIX,
@@ -61,7 +62,7 @@ const asStr = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 const asNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-const yen = (n: number): string => `¥${n.toLocaleString('en-US')}`;
+const yen = (n: number): string => formatKongbi(n);
 
 function fmtClockMs(ms: number | null): string {
   if (ms === null) return '';

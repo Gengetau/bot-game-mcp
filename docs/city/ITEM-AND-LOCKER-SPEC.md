@@ -200,7 +200,7 @@
    - 更新 `orders.status = 'completed'`。
 2. **若裁定为 `'failed'`（店家未成交，解锁退款）**：
    - `unhold(resident_id, order.yen)`，更新 `orders.status = 'failed'`；
-   - 对外部 Bot / 人类居民：解锁后日元直接回到其 `acct:<resident_id>` 可用余额；
+   - 对外部 Bot / 人类居民：解锁后空币直接回到其 `acct:<resident_id>` 可用余额；
    - 对**访问已关单（`reconcile / closed`）的小屋室友**（注：`settled` 且尚未 `release` 的短暂窗口返回 `409 CONFLICT / awaiting_release`，待内核按固化 `settlement_json` 完成 `release` 后再调）：为满足对账不变量 `purse_not_empty_at_home`，同事务记一笔退款回桥接池分录 `cause_key = 'order:<order_id>:refund_bridge'`（`acct:<resident_id> -yen` → `bridge:ai-house +yen`），并写入一条 `bridge_outbox` **`order_refunded`**（`record_id = '<visit_id>:refund:<order_id>'`，载荷 `{ actor_id, order_id, yen, all_pending_cleared }`）供内核按 `record_id` 幂等入账 `wallet_entries(entry_key = 'visit:<visit_id>:pending_refund:<order_id>', delta = +yen)`；当 `all_pending_cleared === true` 时，引擎与内核两侧同步将该访问从 `'reconcile'` 收口为 `'closed'`。
 
 ---
@@ -214,7 +214,7 @@
      - 校验 `catalog.protocol === 'city-bridge/1'` 且 `catalog.mappings.version === 2`（不匹配则在冻结前直接拒绝出门并记审计 `VERSION_MISMATCH`，零状态变更）；
      - **执行 F13 雨天规则**：查询目的地所属片区（`place.area`）在 `/weather` 快照中的 `rain` 布尔值（以及目的地 `rain === 'closed'` 策略）。若目的地片区正在下雨且 `Outings.rain_ready(actor)` 为 `False`（身上未打伞且衣橱无自有雨伞，注意阳伞 `parasol` 不算雨具），**在冻结任何现金与物品之前直接取消本次外出计划**（原因 `'rain_requires_owned_umbrella'`）。
 2. **可携带物品筛选与托管冻结（`carry.items`）**：
-   - 仅允许携带 `mappings.json`（`version = 2`）中**双向映射**（无 `direction: "home"`）的家庭可用食物资源：`food/cookie`、`food/onigiri`、`food/bottled_tea`（单角色试点 Q5 默认：妮娅 `nia` 带 `¥20,000` 与 `1` 件可用零食）。
+   - 仅允许携带 `mappings.json`（`version = 2`）中**双向映射**（无 `direction: "home"`）的家庭可用食物资源：`food/cookie`、`food/onigiri`、`food/bottled_tea`（单角色试点 Q5 默认：妮娅 `nia` 带 `20,000 空币` 与 `1` 件可用零食）。
    - 选定家庭 `resources` 行（须满足 `free_qty = qty - held >= carry_qty` 且未被其他动作占用）后，在单库事务 `T1` 内原子完成：
      - **现金冻结**：`Wallet.hold(f'visit:{visit_id}', actor_id, carry_yen)`（要求 `carry_yen >= 往返车费 + 安全余量` 且不超过个人可用余额）；
      - **物品托管锁**：在 `reservations` 表写入 `reservation_id = f'city:{visit_id}:{ref}'`、`action_id = f'visit:{visit_id}'`、`resource_id = <家庭资源ID>`、`qty = carry_qty`、`consume = 0`、`state = 'held'`（同时记入 `city_item_custody` 明细表绑定 `visit_id`、`ref`、`resource_id`、`qty`、`status = 'in_city'`）。**不直接扣减 `resources.qty`**，但因 `held` 增加，家庭做饭、进食、主人赠送与库存修改均自动感知 `in_use` 不可动用；

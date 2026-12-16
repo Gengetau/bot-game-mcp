@@ -36,6 +36,7 @@ import {
   station as stationById,
 } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
+import { formatKongbi } from './currency.js';
 import { activeResidenceOf, hasHousingTables, residenceViewFor } from './housing.js';
 import { formatHomeBoxItemSummary, homeBoxItems } from './housing-door.js';
 import { ownerInboxViewFor } from './inbox.js';
@@ -534,7 +535,7 @@ function summarizeExternalAction(action: unknown): { type: string; summary: stri
   if (typeof a.item === 'string' && a.item.trim()) parts.push(truncateChars(sanitizeSingleLineText(a.item), 32));
   else if (typeof a.item_id === 'string' && a.item_id.trim()) parts.push(truncateChars(sanitizeSingleLineText(a.item_id), 32));
   if (typeof a.qty === 'number' && Number.isInteger(a.qty) && a.qty > 1) parts.push(`×${a.qty}`);
-  if (typeof a.yen === 'number' && Number.isInteger(a.yen)) parts.push(`¥${a.yen}`);
+  if (typeof a.yen === 'number' && Number.isInteger(a.yen)) parts.push(formatKongbi(a.yen));
   if (typeof a.text === 'string' && a.text.trim()) parts.push(`「${truncateChars(sanitizeSingleLineText(a.text), 24)}」`);
   return { type, summary: truncateChars(parts.join(' '), 120) };
 }
@@ -711,7 +712,7 @@ function buildStatusLine(
   }
   if (loc.in_transit && loc.trip) {
     const destName = typeof loc.trip.to_name === 'string' ? loc.trip.to_name : String(loc.trip.to ?? '目的地');
-    const eta = typeof loc.trip.ends_at_ms === 'number' ? `（预计 ${c.clock(loc.trip.ends_at_ms)} 到站）` : '';
+    const eta = typeof loc.trip.ends_at_ms === 'number' ? `（预计 ${c.clock(loc.trip.ends_at_ms)} 晴空都时间到站）` : '';
     return loc.in_city
       ? `${name} 在城 · 在路上前往${destName}${eta}`
       : `${name} 不在城 · 行程在途前往${destName}${eta}`;
@@ -721,7 +722,7 @@ function buildStatusLine(
   }
   const where = loc.place ? loc.place.name : '城内';
   if (runningAct) {
-    return `${name} 在城 · ${where} · 正在「${runningAct.name}」（预计 ${c.clock(runningAct.ends_at_ms)} 结束）`;
+    return `${name} 在城 · ${where} · 正在「${runningAct.name}」（预计 ${c.clock(runningAct.ends_at_ms)} 晴空都时间结束）`;
   }
   return `${name} 在城 · ${where}`;
 }
@@ -744,6 +745,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
     return {
       at_ms: now,
       local_time: c.clock(now),
+      local_time_at: c.isoTime(now),
       timezone: displayTimezone,
       identity: authCtx.identity,
       entered: false,
@@ -764,6 +766,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
   return {
     at_ms: now,
     local_time: c.clock(now),
+    local_time_at: c.isoTime(now),
     timezone: displayTimezone,
     identity: authCtx.identity,
     entered: true,
@@ -1953,6 +1956,7 @@ export function ownerStatusCardView(c: CityService, r: CityResident): Record<str
     at_ms: now,
     date: c.today(now),
     local_time: c.clock(now),
+    local_time_at: c.isoTime(now),
     timezone: displayTimezone,
     resident: {
       id: r.resident_id,

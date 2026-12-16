@@ -25,6 +25,7 @@ import {
   type ResidentialDistrictId,
   type ResidentialDistrictSpec,
 } from './catalog.js';
+import { formatKongbi } from './currency.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
 import { addInboxItem } from './inbox.js';
 import { HOUSING, ledger, purseOf, wallet } from './ledger.js';
@@ -649,7 +650,7 @@ export function executeMoveIn(c: CityService, r: CityResident, homeInput: unknow
   };
 }
 
-/** 只读预检 move_home（须有活跃住处、站在目标住宅区公开街口当面办、满 7 天冷却、余额够 ¥3,000）。 */
+/** 只读预检 move_home（须有活跃住处、站在目标住宅区公开街口当面办、满 7 天冷却、余额够 3,000 空币）。 */
 export function preflightMoveHome(
   c: CityService,
   r: CityResident,
@@ -787,7 +788,7 @@ export function preflightMoveHome(
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'insufficient_funds',
-      say: `搬家费不够：办理搬家要 ¥${fee}，你手上能动的只有 ¥${w.available}。`,
+      say: `搬家费不够：办理搬家要 ${formatKongbi(fee)}，你手上能动的只有 ${formatKongbi(w.available)}。`,
       data: { fee_yen: fee },
     };
   }

@@ -275,7 +275,7 @@ async function main(argv: string[]): Promise<void> {
         } else {
           const s = res.summary;
           console.log(
-            `邀请码统计：共 ${s.total} 个（有效未用 ${s.active}/${s.active_unused_limit}，已用 ${s.used}，过期 ${s.expired}，作废 ${s.revoked}；今日 JST 兑换 ${s.redeemed_today_jst}/${s.daily_redemption_limit}）`,
+            `邀请码统计：共 ${s.total} 个（有效未用 ${s.active}/${s.active_unused_limit}，已用 ${s.used}，过期 ${s.expired}，作废 ${s.revoked}；今日晴空都时间（UTC+9）兑换 ${s.redeemed_today_jst}/${s.daily_redemption_limit}）`,
           );
           for (const item of res.invites) {
             const parts = [

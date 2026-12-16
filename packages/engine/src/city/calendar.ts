@@ -49,6 +49,10 @@ export interface CalendarPublicItem {
   area: string;
   starts_at_ms: number;
   ends_at_ms: number;
+  /** 开始时间（ISO 8601，含晴空都时区偏移如 +09:00） */
+  starts_at: string;
+  /** 结束时间（ISO 8601，含晴空都时区偏移如 +09:00） */
+  ends_at: string;
   start_clock: string;
   end_clock: string;
   active: boolean;
@@ -311,6 +315,8 @@ function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number): 
     area: p?.area ?? '',
     starts_at_ms: spec.startsAt,
     ends_at_ms: spec.endsAt,
+    starts_at: c.isoTime(spec.startsAt),
+    ends_at: c.isoTime(spec.endsAt),
     start_clock: localClock(c.params.timezone, spec.startsAt),
     end_clock: localClock(c.params.timezone, spec.endsAt),
     active: spec.startsAt <= now && now < spec.endsAt,

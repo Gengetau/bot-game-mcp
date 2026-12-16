@@ -166,19 +166,102 @@ function makeEl(tag, className, text) {
   return el;
 }
 
+const CITY_OFFSET_MS = 9 * 3_600_000;
+/** @type {Intl.DateTimeFormat | null} */
+let ownerLocalPartsFmt = null;
+
+/** @param {number} n */
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * @param {number} ms
+ * @returns {{ year: number; month: number; day: number; hour: number; minute: number }}
+ */
+function cityParts(ms) {
+  const d = new Date(ms + CITY_OFFSET_MS);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+  };
+}
+
+/**
+ * 使用浏览器本地时区（Intl 默认时区）解析时间戳。
+ * @param {number} ms
+ * @returns {{ year: number; month: number; day: number; hour: number; minute: number }}
+ */
+function localParts(ms) {
+  if (!ownerLocalPartsFmt) {
+    ownerLocalPartsFmt = new Intl.DateTimeFormat('en-GB', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+  }
+  const parts = ownerLocalPartsFmt.formatToParts(new Date(ms));
+  /** @type {Record<string, string>} */
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const rawHour = Number(map.hour ?? '0');
+  return {
+    year: Number(map.year ?? '1970'),
+    month: Number(map.month ?? '1'),
+    day: Number(map.day ?? '1'),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number(map.minute ?? '0'),
+  };
+}
+
 /** @param {number | null | undefined} ms */
 function fmtTime(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
-  const d = new Date(ms);
-  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
-  // 统一展示 JST（UTC+9）方便与晴空都时间对照
-  const jst = new Date(d.getTime() + 9 * 3600_000);
-  return `${pad(jst.getUTCMonth() + 1)}-${pad(jst.getUTCDate())} ${pad(jst.getUTCHours())}:${pad(jst.getUTCMinutes())}`;
+  const c = cityParts(ms);
+  const l = localParts(ms);
+  const cText = `${pad2(c.month)}-${pad2(c.day)} ${pad2(c.hour)}:${pad2(c.minute)} 晴空都时间`;
+  const sameDay = c.year === l.year && c.month === l.month && c.day === l.day;
+  if (sameDay && c.hour === l.hour && c.minute === l.minute) {
+    return cText;
+  }
+  const lClock = `${pad2(l.hour)}:${pad2(l.minute)}`;
+  const lText = sameDay ? lClock : `${pad2(l.month)}-${pad2(l.day)} ${lClock}`;
+  return `${cText}（你的时间 ${lText}）`;
+}
+
+/**
+ * 格式化主人页顶部时钟：标明「晴空都时间（UTC+9）」，浏览器不在 UTC+9 时附带本地换算。
+ * @param {number | null | undefined} ms
+ * @param {string | null | undefined} fallbackClock
+ * @returns {string}
+ */
+function fmtHeaderClock(ms, fallbackClock) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return `${fallbackClock || '--:--'} 晴空都时间（UTC+9）`;
+  }
+  const c = cityParts(ms);
+  const l = localParts(ms);
+  const cClock = `${pad2(c.hour)}:${pad2(c.minute)}`;
+  const sameDay = c.year === l.year && c.month === l.month && c.day === l.day;
+  if (sameDay && c.hour === l.hour && c.minute === l.minute) {
+    return `${cClock} 晴空都时间（UTC+9）`;
+  }
+  const lClock = `${pad2(l.hour)}:${pad2(l.minute)}`;
+  const lText = sameDay ? lClock : `${pad2(l.month)}-${pad2(l.day)} ${lClock}`;
+  return `${cClock} 晴空都时间（UTC+9，你的时间 ${lText}）`;
 }
 
 /** @param {number} n */
 function fmtYen(n) {
-  return `¥${Number(n || 0).toLocaleString('en-US')}`;
+  return `${Number(n || 0).toLocaleString('en-US')} 空币`;
 }
 
 /** @param {string} msg */
@@ -281,7 +364,7 @@ function renderDashboard(view, isAccountBot = false) {
   const identity = view.identity || { id: '', name: '' };
   const resident = view.resident || null;
   const clockEl = byId('header-clock');
-  clockEl.textContent = `晴空都时间 ${view.local_time || '--:--'}（${view.timezone || 'JST'}）`;
+  clockEl.textContent = fmtHeaderClock(view.at_ms, view.local_time);
 
   if (!isAccountBot) {
     const badge = byId('header-identity-badge');

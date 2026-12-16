@@ -25,6 +25,7 @@ import {
   placesWithCapability,
   type Place,
 } from './catalog.js';
+import { formatSignedKongbi } from './currency.js';
 import { CityError } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
@@ -1041,7 +1042,7 @@ export function executeDeliverOrder(
     at,
   );
 
-  const summary = `在${p.name}交付委托「${spec.title}」（+¥${spec.rewardYen}）：送交 ${itemName(spec.itemType)}×${spec.qty}，报酬已入钱包。`;
+  const summary = `在${p.name}交付委托「${spec.title}」（${formatSignedKongbi(spec.rewardYen)}）：送交 ${itemName(spec.itemType)}×${spec.qty}，报酬已入钱包。`;
   if (who.origin !== 'house') {
     addInboxItem(c, {
       residentId: who.resident_id,
