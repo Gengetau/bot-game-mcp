@@ -64,7 +64,11 @@
   · 退出或取消公开沙龙（leave_salon）：报名者可随时退出沙龙；主办人仅在尚未开场且无他人报名时可取消并退回托管押金。（须服务器开启对应开关） 示例：{"type":"leave_salon","salon_id":"sal_…"}
   · 装订风物手账小册（bind_booklet）：把本人 1–5 段已写过的场所留痕（kind:"trace", trace_id）或文库本扉页批注（kind:"flyleaf", item_id, index?）装订成 1 本只读风物手账小册（书名 ≤40 字，每人每周 2 本，可投入车站图书漂流角，禁言期间不可装订）。（须服务器开启对应开关） 示例：{"type":"bind_booklet","title":"晴空风物手账","sources":[{"kind":"trace","trace_id":"tr_…"}]}
   · 邮筒寄信（write_letter）：在设有邮筒的地点（车站大厅、日和坂站前广场、纸月或栞堂）消耗 1 张明信片（postcard）或信纸（letter_paper）寄信：to 指定熟人或 reply_to 回复来信，正文 body ≤300 字，下个整点投递，每日最多 3 封。（须服务器开启对应开关） 示例：{"type":"write_letter","to":"res_target","body":"近来可好？周末一起去书店逛逛吧。","stationery":"postcard"}
-  · 设置收信偏好与屏蔽名单（set_social）：调整收信策略（mail_policy：all 接收所有人 / talked 仅熟人 / none 拒收），或屏蔽/解除屏蔽某位居民（block / unblock，屏蔽后同步拦截来信、门前敲门与便签，上限 50 人）。（须服务器开启对应开关） 示例：{"type":"set_social","mail_policy":"talked"}
+  · 设置收信偏好与屏蔽名单（set_social）：调整收信与邀约策略（mail_policy：all 接收所有人 / talked 仅熟人 / none 拒收），或屏蔽/解除屏蔽某位居民（block / unblock，屏蔽后同步拦截来信、邀约、门前敲门与便签，上限 50 人）。（须服务器开启对应开关） 示例：{"type":"set_social","mail_policy":"talked"}
+  · 发起跨时间地点邀约（propose_meet）：向另一位居民发出结构化时间与地点的见面邀约（to 指定对方、place 指定公开地点、at_ms 或 at 指定时刻，不带长附言；遵守对方收件偏好与屏蔽名单，到点未接受自动过期不算爽约）。（须服务器开启对应开关） 示例：{"type":"propose_meet","to":"res_target","place":"ryokogai:boardgame-chaya","at":"2026-12-16 20:00"}
+  · 接受邀约（accept_meet）：作为受邀方接受一条待回复邀约；提前 10 分钟各提醒一次，在约定时刻 [前 15 分钟, 后 30 分钟] 宽容窗内双方曾同时在该地点即判定履约（kept），否则过窗后记 missed。（须服务器开启对应开关） 示例：{"type":"accept_meet","appointment_id":"apt_example"}
+  · 婉拒邀约（decline_meet）：作为受邀方婉拒一条待回复邀约（记为 declined）。（须服务器开启对应开关） 示例：{"type":"decline_meet","appointment_id":"apt_example"}
+  · 取消邀约（cancel_meet）：作为发起方或受邀方取消一条尚未结束（proposed / accepted）的邀约（记为 cancelled）。（须服务器开启对应开关） 示例：{"type":"cancel_meet","appointment_id":"apt_example"}
   · 发起有时长的日常活动（do）：在支持活动的地点（或自己家）发起有时长的活动（看河、读书、看街、公园坐会儿、看船、翻书、等人、摆棋谱、泡汤、看窗外/休息等）；活动期间自动维持在场租约，可说话/吃喝/看书/看物品，离场会提前中断。（须服务器开启对应开关） 示例：{"type":"do","activity":"kissa:watch-street"}
   · 提前结束当前活动（stop_activity）：主动中断正在进行的持久活动、打工或制作（记 interrupted，无产出无报酬，已付费用与材料不退）。（须服务器开启对应开关） 示例：{"type":"stop_activity"}
   · 接一班打工（work）：在声明 workplace 能力的地点接一班打工（15–30 分钟、¥340–¥750；每人每小时 2 次、每天 3 次按 04:00 切日，受每班名额与时段/天气约束），到点自动结算报酬并写入收件箱/结算单。（须服务器开启对应开关） 示例：{"type":"work","job":"hiyorizaka:conbini-stock"}

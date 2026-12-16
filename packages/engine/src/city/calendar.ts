@@ -1,0 +1,476 @@
+/**
+ * 晴空都 V2.6（§4.7）：城市日历引擎层（calendar_instances / calendar_tick / 公开本周 / 本人 upcoming / 桥接 pulse / 生效效果）。
+ *
+ * 设计要点：
+ *  - 受开关 city.calendar.enabled + schema v34（calendarEffective）双重控制；关着时公开视图、本人视图、pulse、店铺/岗位/寄售零变化；
+ *  - 定时任务 calendar_tick 按世界时区每日 00:00 触发，确定性幂等展开当天与次日实例写入 calendar_instances（同天重复跑绝不重复写）；
+ *  - 所有视图查询（calendarWeekView / calendarUpcomingForSelf / calendarPulseView / queryCalendar）严格只读不写库；
+ *  - 本人视图 upcoming 严格上限 2 条，字段紧凑以守护 4KB 预算；
+ *  - 桥接 pulse 返回今天与明天两日日历（字段名对齐 docs/city/bridge-v1.schema.json）。
+ */
+import { parseJson, type Row } from '../core/sqlite.js';
+import { localClock, localToUtc, nextDate } from '../core/time.js';
+import type { ActivityDef } from './activity-catalog.js';
+import {
+  expandCalendarDaySpecs,
+  findCalendarActivityDef,
+  findCalendarDef,
+  findCalendarJobDef,
+  type CalendarConsignmentSlotBonusEffect,
+  type CalendarEffects,
+  type ExpandedCalendarSpec,
+} from './calendar-catalog.js';
+import { place, type Good, type Place } from './catalog.js';
+import type { JobDef } from './job-catalog.js';
+import type { CityService } from './service.js';
+
+export interface CalendarInstanceRow {
+  instance_id: string;
+  def_id: string;
+  business_date: string;
+  place_id: string;
+  title: string;
+  summary: string;
+  starts_at: number;
+  ends_at: number;
+  effects_json: string;
+  source: 'catalog' | 'manual';
+  created_at: number;
+}
+
+export interface CalendarPublicItem {
+  instance_id: string;
+  def_id: string;
+  business_date: string;
+  title: string;
+  summary: string;
+  place_id: string;
+  place_name: string;
+  area: string;
+  starts_at_ms: number;
+  ends_at_ms: number;
+  start_clock: string;
+  end_clock: string;
+  active: boolean;
+  note?: string;
+}
+
+export interface CalendarSelfUpcomingItem {
+  id: string;
+  def_id: string;
+  title: string;
+  place_id: string;
+  place_name: string;
+  starts_at_ms: number;
+  ends_at_ms: number;
+  active: boolean;
+}
+
+export interface CityPulseCalendarItem {
+  instance_id: string;
+  def_id: string;
+  business_date: string;
+  title: string;
+  summary: string;
+  place_id: string;
+  place_name: string;
+  area: string;
+  starts_at_ms: number;
+  ends_at_ms: number;
+  active: boolean;
+}
+
+export interface CityPulseCalendar {
+  today: CityPulseCalendarItem[];
+  tomorrow: CityPulseCalendarItem[];
+}
+
+export const CALENDAR_TICK_DEDUPE_KEY = 'calendar_tick:daily';
+export const SELF_UPCOMING_MAX_ITEMS = 2;
+
+function parseInstanceRow(row: Row): CalendarInstanceRow {
+  return {
+    instance_id: String(row.instance_id),
+    def_id: String(row.def_id),
+    business_date: String(row.business_date),
+    place_id: String(row.place_id),
+    title: String(row.title),
+    summary: String(row.summary),
+    starts_at: Number(row.starts_at),
+    ends_at: Number(row.ends_at),
+    effects_json: String(row.effects_json ?? '{}'),
+    source: row.source === 'manual' ? 'manual' : 'catalog',
+    created_at: Number(row.created_at),
+  };
+}
+
+function rowToSpec(row: CalendarInstanceRow): ExpandedCalendarSpec {
+  return {
+    instanceId: row.instance_id,
+    defId: row.def_id,
+    businessDate: row.business_date,
+    placeId: row.place_id,
+    title: row.title,
+    summary: row.summary,
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    effects: parseJson<CalendarEffects>(row.effects_json, {}),
+    source: row.source,
+  };
+}
+
+/**
+ * 确定性幂等展开指定业务日期（YYYY-MM-DD）的城市日历实例并写入 calendar_instances。
+ * 同一天重复执行不会重复写入（依据 instance_id 主键与 UNIQUE(business_date, def_id)）。
+ */
+export function expandCalendarDay(
+  c: CityService,
+  businessDate: string,
+  at: number = c.now(),
+): CalendarInstanceRow[] {
+  if (!c.calendarSchemaReady) return [];
+  const specs = expandCalendarDaySpecs(businessDate, c.params.timezone);
+  const ts = Math.round(at);
+  c.commit(() => {
+    for (const spec of specs) {
+      c.db.run(
+        `INSERT OR IGNORE INTO calendar_instances(
+           instance_id, def_id, business_date, place_id, title, summary,
+           starts_at, ends_at, effects_json, source, created_at
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        spec.instanceId,
+        spec.defId,
+        spec.businessDate,
+        spec.placeId,
+        spec.title,
+        spec.summary,
+        spec.startsAt,
+        spec.endsAt,
+        JSON.stringify(spec.effects),
+        spec.source,
+        ts,
+      );
+    }
+  });
+  return c.db
+    .all<Row>(
+      'SELECT * FROM calendar_instances WHERE business_date = ? ORDER BY starts_at ASC, ends_at ASC, instance_id ASC',
+      businessDate,
+    )
+    .map(parseInstanceRow);
+}
+
+/** 只读获取指定业务日期的日历实例：已落库的直接读表（含可能的手动活动），未落库的按目录纯函数确定性投影。 */
+export function readCalendarDaySpecs(c: CityService, businessDate: string): ExpandedCalendarSpec[] {
+  if (!c.calendarEffective) return [];
+  const rows = c.db
+    .all<Row>(
+      'SELECT * FROM calendar_instances WHERE business_date = ? ORDER BY starts_at ASC, ends_at ASC, instance_id ASC',
+      businessDate,
+    )
+    .map(parseInstanceRow);
+  const catalogSpecs = expandCalendarDaySpecs(businessDate, c.params.timezone);
+  if (rows.length === 0) return catalogSpecs;
+  const byDef = new Map<string, ExpandedCalendarSpec>();
+  for (const r of rows) byDef.set(r.def_id, rowToSpec(r));
+  for (const s of catalogSpecs) {
+    if (!byDef.has(s.defId)) byDef.set(s.defId, s);
+  }
+  return [...byDef.values()].sort(
+    (a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt || a.instanceId.localeCompare(b.instanceId),
+  );
+}
+
+/** 查询某一时刻正在生效中的日历实例（startsAt <= at < endsAt，只读）。 */
+export function activeCalendarInstancesAt(c: CityService, at: number = c.now()): ExpandedCalendarSpec[] {
+  if (!c.calendarEffective) return [];
+  const today = c.today(at);
+  const yesterday = nextDate(today, -1);
+  // 兼顾跨午夜活动：检查昨天和今天的展开实例
+  const combined = [...readCalendarDaySpecs(c, yesterday), ...readCalendarDaySpecs(c, today)];
+  const seen = new Set<string>();
+  const out: ExpandedCalendarSpec[] = [];
+  for (const inst of combined) {
+    if (seen.has(inst.instanceId)) continue;
+    seen.add(inst.instanceId);
+    if (inst.startsAt <= at && at < inst.endsAt) {
+      out.push(inst);
+    }
+  }
+  return out;
+}
+
+/** 计算某一时刻各公开地点因活跃日历实例新增的临时商品映射（供 service.catalogTime 注入 goodsForPlace）。 */
+export function calendarTempGoodsByPlaceAt(c: CityService, at: number): Map<string, readonly Good[]> {
+  const out = new Map<string, Good[]>();
+  if (!c.calendarEffective) return out;
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    const goods = inst.effects.tempGoods;
+    if (!goods || goods.length === 0) continue;
+    const list = out.get(inst.placeId) ?? [];
+    for (const g of goods) {
+      if (!list.some((x) => x.sku === g.sku)) list.push(g);
+    }
+    out.set(inst.placeId, list);
+  }
+  return out;
+}
+
+/** 查询某地点在 at 时刻是否因活跃日历实例获得临时开门放行（例如麦之灯每天 07:00–09:00 早班/出炉）。 */
+export function hasCalendarOpenOverrideAt(c: CityService, placeId: string, at: number): boolean {
+  if (!c.calendarEffective) return false;
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    if (inst.placeId === placeId && inst.effects.openOverride) return true;
+  }
+  return false;
+}
+
+/** 查询某地点在 at 时刻因活跃日历实例额外开放的临时活动定义列表。 */
+export function calendarExtraActivitiesAtPlace(c: CityService, placeId: string, at: number): ActivityDef[] {
+  if (!c.calendarEffective) return [];
+  const out: ActivityDef[] = [];
+  const seen = new Set<string>();
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    if (inst.placeId !== placeId || !inst.effects.tempActivities) continue;
+    for (const actId of inst.effects.tempActivities) {
+      if (seen.has(actId)) continue;
+      const def = findCalendarActivityDef(actId);
+      if (def) {
+        seen.add(actId);
+        out.push(def);
+      }
+    }
+  }
+  return out;
+}
+
+/** 查询某地点在 at 时刻因活跃日历实例额外开放的临时打工岗位定义列表（如麦之灯早班岗位）。 */
+export function calendarExtraJobsAtPlace(c: CityService, placeId: string, at: number): JobDef[] {
+  if (!c.calendarEffective) return [];
+  const out: JobDef[] = [];
+  const seen = new Set<string>();
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    if (inst.placeId !== placeId || !inst.effects.extraJobs) continue;
+    for (const jobId of inst.effects.extraJobs) {
+      if (seen.has(jobId)) continue;
+      const def = findCalendarJobDef(jobId);
+      if (def) {
+        seen.add(jobId);
+        out.push(def);
+      }
+    }
+  }
+  return out;
+}
+
+/** 查询某岗位在 at 时刻因活跃日历实例获得的额外每班名额加成（如古书市栞堂 +2、麦之灯早班 +1）。 */
+export function calendarJobSlotBonusAt(c: CityService, placeId: string, jobId: string, at: number): number {
+  if (!c.calendarEffective) return 0;
+  let bonus = 0;
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    if (inst.placeId !== placeId || !inst.effects.jobSlotBonus) continue;
+    const b = inst.effects.jobSlotBonus;
+    if (!b.jobId || b.jobId === jobId) {
+      bonus += Math.max(0, Math.floor(b.bonusSlots));
+    }
+  }
+  return bonus;
+}
+
+/** 查询某地点在 at 时刻因活跃日历实例获得的寄售位加成（如周六站前广场跳蚤市 +10 架位）。 */
+export function calendarConsignmentBonusAt(
+  c: CityService,
+  placeId: string,
+  at: number,
+): CalendarConsignmentSlotBonusEffect | null {
+  if (!c.calendarEffective) return null;
+  let totalSlots = 0;
+  let feePct: number | undefined;
+  for (const inst of activeCalendarInstancesAt(c, at)) {
+    if (inst.placeId !== placeId || !inst.effects.consignmentSlotBonus) continue;
+    const b = inst.effects.consignmentSlotBonus;
+    totalSlots += Math.max(0, Math.floor(b.bonusSlots));
+    if (b.feePct !== undefined && feePct === undefined) feePct = b.feePct;
+  }
+  if (totalSlots <= 0) return null;
+  return { bonusSlots: totalSlots, ...(feePct !== undefined ? { feePct } : {}) };
+}
+
+// ───────────────────────── 视图投影（全部只读） ─────────────────────────
+
+function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number): CalendarPublicItem {
+  const p: Place | undefined = place(spec.placeId);
+  return {
+    instance_id: spec.instanceId,
+    def_id: spec.defId,
+    business_date: spec.businessDate,
+    title: spec.title,
+    summary: spec.summary,
+    place_id: spec.placeId,
+    place_name: p?.name ?? spec.placeId,
+    area: p?.area ?? '',
+    starts_at_ms: spec.startsAt,
+    ends_at_ms: spec.endsAt,
+    start_clock: localClock(c.params.timezone, spec.startsAt),
+    end_clock: localClock(c.params.timezone, spec.endsAt),
+    active: spec.startsAt <= now && now < spec.endsAt,
+    ...(spec.effects.note ? { note: spec.effects.note } : {}),
+  };
+}
+
+function toPulseItem(spec: ExpandedCalendarSpec, now: number): CityPulseCalendarItem {
+  const p = place(spec.placeId);
+  return {
+    instance_id: spec.instanceId,
+    def_id: spec.defId,
+    business_date: spec.businessDate,
+    title: spec.title,
+    summary: spec.summary,
+    place_id: spec.placeId,
+    place_name: p?.name ?? spec.placeId,
+    area: p?.area ?? '',
+    starts_at_ms: spec.startsAt,
+    ends_at_ms: spec.endsAt,
+    active: spec.startsAt <= now && now < spec.endsAt,
+  };
+}
+
+/** 公开视图与 /city 首页「本周」日历（从今天起连续 7 天，只读）。 */
+export function calendarWeekView(c: CityService, now: number = c.now(), days = 7): CalendarPublicItem[] {
+  if (!c.calendarEffective) return [];
+  const count = Math.max(1, Math.min(14, Math.floor(days)));
+  const startDay = c.today(now);
+  const items: CalendarPublicItem[] = [];
+  for (let i = 0; i < count; i++) {
+    const day = i === 0 ? startDay : nextDate(startDay, i);
+    for (const spec of readCalendarDaySpecs(c, day)) {
+      items.push(toPublicItem(c, spec, now));
+    }
+  }
+  return items;
+}
+
+/**
+ * 本人视图 upcoming 日历摘要：最多 2 条，涵盖今明两天内尚未结束的场次（正在进行或即将开始）。
+ * 字段尽量紧凑，守护本人视图 4KB 硬预算。
+ */
+export function calendarUpcomingForSelf(
+  c: CityService,
+  now: number = c.now(),
+  maxItems = SELF_UPCOMING_MAX_ITEMS,
+): CalendarSelfUpcomingItem[] {
+  if (!c.calendarEffective) return [];
+  const cap = Math.max(0, Math.min(SELF_UPCOMING_MAX_ITEMS, Math.floor(maxItems)));
+  if (cap === 0) return [];
+  const today = c.today(now);
+  const tomorrow = nextDate(today, 1);
+  const candidates = [...readCalendarDaySpecs(c, today), ...readCalendarDaySpecs(c, tomorrow)].filter(
+    (s) => s.endsAt > now,
+  );
+  const isSpecial = (s: ExpandedCalendarSpec): number => {
+    const def = findCalendarDef(s.defId);
+    return def && def.recurrence.kind !== 'daily' ? 0 : 1;
+  };
+  candidates.sort(
+    (a, b) =>
+      a.businessDate.localeCompare(b.businessDate) ||
+      isSpecial(a) - isSpecial(b) ||
+      a.startsAt - b.startsAt ||
+      a.endsAt - b.endsAt ||
+      a.instanceId.localeCompare(b.instanceId),
+  );
+  return candidates.slice(0, cap).map((spec) => {
+    const p = place(spec.placeId);
+    return {
+      id: spec.instanceId,
+      def_id: spec.defId,
+      title: spec.title,
+      place_id: spec.placeId,
+      place_name: p?.name ?? spec.placeId,
+      starts_at_ms: spec.startsAt,
+      ends_at_ms: spec.endsAt,
+      active: spec.startsAt <= now && now < spec.endsAt,
+    };
+  });
+}
+
+/** 桥接 GET /city/bridge/v1/pulse 携带的今天和明天两天日历（只读；关开关时由调用方省略该字段）。 */
+export function calendarPulseView(c: CityService, now: number = c.now()): CityPulseCalendar {
+  const today = c.today(now);
+  const tomorrow = nextDate(today, 1);
+  return {
+    today: readCalendarDaySpecs(c, today).map((s) => toPulseItem(s, now)),
+    tomorrow: readCalendarDaySpecs(c, tomorrow).map((s) => toPulseItem(s, now)),
+  };
+}
+
+/** world_query(what="calendar")：返回今天、明天及本周日历。 */
+export function queryCalendar(
+  c: CityService,
+  opts: { days?: number; date?: string } = {},
+  now: number = c.now(),
+): Record<string, unknown> {
+  const today = c.today(now);
+  if (opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) {
+    const items = readCalendarDaySpecs(c, opts.date).map((s) => toPublicItem(c, s, now));
+    return {
+      at_ms: now,
+      date: opts.date,
+      items,
+      total: items.length,
+    };
+  }
+  const days = opts.days !== undefined ? Math.max(1, Math.min(14, Math.floor(opts.days))) : 7;
+  const items = calendarWeekView(c, now, days);
+  return {
+    at_ms: now,
+    today,
+    days,
+    upcoming: calendarUpcomingForSelf(c, now),
+    items,
+    total: items.length,
+  };
+}
+
+// ───────────────────────── 定时任务 calendar_tick 与安装 ─────────────────────────
+
+/** 手动或定时触发一次日历展开（展开当天与次日，并安排下一世界日 00:00 的下一次 calendar_tick）。 */
+export function runCalendarTick(c: CityService, at: number = c.now()): { today: string; tomorrow: string; count: number } {
+  const today = c.today(at);
+  const tomorrow = nextDate(today, 1);
+  if (!c.calendarEffective) {
+    return { today, tomorrow, count: 0 };
+  }
+  const a = expandCalendarDay(c, today, at);
+  const b = expandCalendarDay(c, tomorrow, at);
+  const nextTickAt = localToUtc(c.params.timezone, tomorrow, 0, 0);
+  c.reschedule('calendar_tick', CALENDAR_TICK_DEDUPE_KEY, Math.max(nextTickAt, at + 60_000), {
+    scheduledForDate: tomorrow,
+  });
+  return { today, tomorrow, count: a.length + b.length };
+}
+
+/** 对账核查（只读）：校验已落盘日历实例时间窗合法。 */
+export function checkCalendarReconcile(
+  c: CityService,
+  err: (code: string, detail: Record<string, unknown>) => void,
+): void {
+  if (!c.calendarSchemaReady) return;
+  const badWindow = c.db.scalar('SELECT COUNT(*) FROM calendar_instances WHERE ends_at <= starts_at');
+  if (badWindow > 0) {
+    err('calendar_invalid_window', { count: badWindow });
+  }
+}
+
+/** 挂载日历模块：注册临时商品提供器、calendar_tick 作业处理器与启动恢复展开钩子。 */
+export function installCalendar(c: CityService): void {
+  c.calendarTempGoodsProvider = (at) => calendarTempGoodsByPlaceAt(c, at);
+  c.jobHandlers.set('calendar_tick', (_payload, _job, now) => {
+    if (!c.calendarEffective) return;
+    runCalendarTick(c, now);
+  });
+  c.hooks.recover.push((now) => {
+    if (!c.calendarEffective) return;
+    runCalendarTick(c, now);
+  });
+}

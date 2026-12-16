@@ -200,7 +200,7 @@ describe('V2.2 住宅区与住处（1/2）：开关、目录与寻路', () => {
   });
 
   it('目录：4 片住宅区 42 间 hidden 私有住处、门牌/楼层/窗景与经街口寻路', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_SCHEMA_VERSION).toBe(34);
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(SYSTEM_ACCOUNTS).toContain(HOUSING);
     expect(validateCatalog()).toEqual([]);
@@ -671,7 +671,7 @@ describe('V2.2 Schema v10 迁移与 --to 9 退物降级脚本演练', () => {
     const dir = makeTmpDir('housing-v10-downgrade-');
     const file = join(dir, 'city.db');
     const t = makeHousingCity({ dbPath: file, at: T0 });
-    expect(t.c.db.userVersion()).toBe(33);
+    expect(t.c.db.userVersion()).toBe(34);
 
     // 写入一条 house_inbox（验证降级不误删 v8 house_inbox）与一场茶屋竞拍（验证不动 venue_auctions 的 space 物品）
     t.c.commit(() => {
@@ -719,6 +719,7 @@ describe('V2.2 Schema v10 迁移与 --to 9 退物降级脚本演练', () => {
     t.c.close();
 
     // 先由 v32 栈顶降级到 v10，再测存在进行中 go_home 行程时 --to 9 必须拒绝降级
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '33']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '32']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '31']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '30']);
@@ -774,6 +775,7 @@ describe('V2.2 Schema v10 迁移与 --to 9 退物降级脚本演练', () => {
     t2.c.close();
 
     // 先由 v32 降至 v10，再执行真实 --to 9 降级（设 --max-locker-entries 2：B 两项刚好入个人储物柜，C 已有 2 条触发柜满留车站待领分支）
+    execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '33']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '32']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '31']);
     execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', file, '--to', '30']);
@@ -874,6 +876,6 @@ describe('V2.2 Schema v10 迁移与 --to 9 退物降级脚本演练', () => {
     const fk = dbV9.prepare('PRAGMA foreign_key_check').all();
     expect(fk).toEqual([]);
     dbV9.close();
-    expect(CITY_SCHEMA.migrations).toHaveLength(33);
+    expect(CITY_SCHEMA.migrations).toHaveLength(34);
   }, 30_000);
 });

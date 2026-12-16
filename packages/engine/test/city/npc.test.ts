@@ -120,6 +120,7 @@ describe('棱光坊固定台词 NPC', () => {
       const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
       const back = (to: string) => JSON.parse(execFileSync(process.execPath, [script, '--db', dbPath, '--to', to], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
       expect(() => back('20')).toThrow(/栈顶/);
+      expect(back('33')).toMatchObject({ from_version: 34, to_version: 33 });
       expect(back('32')).toMatchObject({ from_version: 33, to_version: 32 });
       expect(back('31')).toMatchObject({ from_version: 32, to_version: 31 });
       expect(back('30')).toMatchObject({ from_version: 31, to_version: 30, inbox_history_preserved: true });

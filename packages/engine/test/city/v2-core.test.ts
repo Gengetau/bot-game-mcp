@@ -77,6 +77,10 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
         'accept_offer',
         'decline_offer',
         'cancel_offer',
+        'propose_meet',
+        'accept_meet',
+        'decline_meet',
+        'cancel_meet',
         'unpack_bundle',
         'wear_outfit',
         'move_in',
@@ -127,6 +131,12 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
       expect(doc).toBeDefined();
       expect(doc!.enabled!(resolveCityParams({ tradeEnabled: false }))).toBe(false);
       expect(doc!.enabled!(resolveCityParams({ tradeEnabled: true }))).toBe(true);
+    }
+    for (const t of ['propose_meet', 'accept_meet', 'decline_meet', 'cancel_meet'] as const) {
+      const doc = actionDocOf(t);
+      expect(doc).toBeDefined();
+      expect(doc!.enabled!(resolveCityParams({ appointmentsEnabled: false }))).toBe(false);
+      expect(doc!.enabled!(resolveCityParams({ appointmentsEnabled: true }))).toBe(true);
     }
 
     const goHome = actionDocOf('go_home');

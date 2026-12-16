@@ -27,6 +27,8 @@ import {
   type ActivityKind,
   type ActivityStatus,
 } from './activity-catalog.js';
+import { findCalendarActivityDef, findCalendarJobDef } from './calendar-catalog.js';
+import { calendarExtraActivitiesAtPlace } from './calendar.js';
 import {
   findCapability,
   itemName,
@@ -158,6 +160,10 @@ export const ACTIVITIES_ALLOWED_WHILE_BUSY: ReadonlySet<string> = new Set([
   'join_salon',
   'leave_salon',
   'bind_booklet',
+  'propose_meet',
+  'accept_meet',
+  'decline_meet',
+  'cancel_meet',
 ]);
 
 /** 单店离线/专注态活动最多占容量的 75%，为实时到访者保留至少 25% 名额。 */
@@ -181,21 +187,39 @@ function parseActivityRow(row: Row): ActivityRow {
   };
 }
 
-/** 查询地点通过 { kind: 'activities', ids } 挂载的 V2.3 持久活动定义列表。 */
-export function activitiesAtPlace(p: Place | undefined): ActivityDef[] {
-  const cap = findCapability(p, 'activities');
-  if (!cap) return [];
+/** 查找常驻或日历专属持久活动定义。 */
+export function resolveActivityDef(id: string): ActivityDef | undefined {
+  return findActivityDef(id) ?? findCalendarActivityDef(id);
+}
+
+/** 查询地点通过 { kind: 'activities', ids } 挂载的 V2.3 持久活动定义列表（可选附加当前激活的日历临时活动）。 */
+export function activitiesAtPlace(p: Place | undefined, c?: CityService, at?: number): ActivityDef[] {
   const out: ActivityDef[] = [];
-  for (const id of cap.ids) {
-    const def = findActivityDef(id);
-    if (def) out.push(def);
+  const seen = new Set<string>();
+  const cap = findCapability(p, 'activities');
+  if (cap) {
+    for (const id of cap.ids) {
+      const def = findActivityDef(id);
+      if (def && !seen.has(def.id)) {
+        seen.add(def.id);
+        out.push(def);
+      }
+    }
+  }
+  if (p && c && c.calendarEffective) {
+    for (const def of calendarExtraActivitiesAtPlace(c, p.id, at ?? c.now())) {
+      if (!seen.has(def.id)) {
+        seen.add(def.id);
+        out.push(def);
+      }
+    }
   }
   return out;
 }
 
 /** 投影某个地点可供发起的 V2.3 持久活动列表（给 sceneView.activities 用）。 */
-export function projectPlaceActivities(p: Place | undefined): PlaceActivitySummary[] {
-  return activitiesAtPlace(p).map((def) => ({
+export function projectPlaceActivities(p: Place | undefined, c?: CityService, at?: number): PlaceActivitySummary[] {
+  return activitiesAtPlace(p, c, at).map((def) => ({
     id: def.id,
     name: def.name,
     minutes: def.minutes,
@@ -265,9 +289,16 @@ export function projectPlaceAtmosphere(c: CityService, p: Place, at: number): st
   });
 }
 
-/** 根据活动、打工或制作配方编号解析可读名称（同时兼容 do / salon / job / craft）。 */
+/** 根据活动、打工或制作配方编号解析可读名称（同时兼容 do / salon / job / craft / 日历临时活动与岗位）。 */
 export function activityOrJobName(defId: string): string {
-  return findActivityDef(defId)?.name ?? findJobDef(defId)?.name ?? findRecipeDef(defId)?.name ?? defId;
+  return (
+    findActivityDef(defId)?.name ??
+    findCalendarActivityDef(defId)?.name ??
+    findJobDef(defId)?.name ??
+    findCalendarJobDef(defId)?.name ??
+    findRecipeDef(defId)?.name ??
+    defId
+  );
 }
 
 /** 查询居民当前进行中的持久活动（兼容降级库：表不存在直接返回 undefined）。 */
@@ -540,8 +571,8 @@ export function preflightPersistentDo(
         return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '这里不是你的住处，不能发起居家活动。' };
       }
     }
-    const cap = findCapability(p, 'activities');
-    if (!cap || cap.ids.length === 0) {
+    const availActs = activitiesAtPlace(p, c, at);
+    if (availActs.length === 0) {
       return {
         code: 'PRECONDITION_FAILED',
         reason: 'activity_not_available',
@@ -579,7 +610,7 @@ export function preflightPersistentDo(
 
   // 带具名输入时先做参数合法性校验（BAD_REQUEST 优先于地点前置条件，与 V2.0b 桥上 do 保持一致）
   const actId = (input.activity ?? '').trim();
-  const def = actId ? findActivityDef(actId) : undefined;
+  const def = actId ? resolveActivityDef(actId) : undefined;
   if (!def) {
     return { code: 'BAD_REQUEST', reason: 'unknown_activity', say: '不认识这个活动。' };
   }
@@ -602,8 +633,8 @@ export function preflightPersistentDo(
       return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '这里不是你的住处，不能发起居家活动。' };
     }
   }
-  const cap = findCapability(p, 'activities');
-  if (!cap || !cap.ids.includes(def.id)) {
+  const availActs = activitiesAtPlace(p, c, at);
+  if (!availActs.some((x) => x.id === def.id)) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'activity_not_available',
@@ -727,7 +758,7 @@ export function executePersistentDo(
 ): Record<string, unknown> {
   const placeId = who.place_id!;
   const p = place(placeId)!;
-  const def = findActivityDef(input.activity)!;
+  const def = resolveActivityDef(input.activity)!;
   const dur = resolveActivityMinutes(def, input.rawMinutes);
   if (!dur.ok) {
     throw new CityError(dur.issue.code, dur.issue.say, dur.issue.reason, dur.issue.data);
@@ -914,9 +945,9 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const p = place(row.place_id);
   const isJob = row.kind === 'job';
   const isCraft = row.kind === 'craft';
-  const jobDef = isJob ? findJobDef(row.def_id) : undefined;
+  const jobDef = isJob ? (findJobDef(row.def_id) ?? findCalendarJobDef(row.def_id)) : undefined;
   const recipeDef = isCraft ? findRecipeDef(row.def_id) : undefined;
-  const actDef = isJob || isCraft ? undefined : findActivityDef(row.def_id);
+  const actDef = isJob || isCraft ? undefined : resolveActivityDef(row.def_id);
   const placeDisabled =
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
     (p?.wave1EastFlowerJazz && !c.jobsEffective) ||

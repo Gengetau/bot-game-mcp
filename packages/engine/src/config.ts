@@ -474,6 +474,18 @@ export const configSchema = z.object({
           multimodal: z.boolean().default(false),
         })
         .default({ multimodal: false }),
+      /** V2.6 城市日历开关：默认关；须达到 schema v34 才生效，关着时公开/本人/pulse 视图与店铺均零变化 */
+      calendar: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
+      /** V2.6 结构化跨时间邀约开关：默认关；须达到 schema v34 才生效，关着时邀约动作与视图字段均不出现 */
+      appointments: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -558,6 +570,8 @@ export const configSchema = z.object({
       trade: { enabled: false },
       expansion: { catalogedWards: false },
       transit: { multimodal: false },
+      calendar: { enabled: false },
+      appointments: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -682,6 +696,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_TRADE !== undefined ||
     env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined ||
     env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined ||
+    env.BOTGAME_CITY_CALENDAR !== undefined ||
+    env.BOTGAME_CITY_APPOINTMENTS !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -962,6 +978,18 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         multimodal:
           env.BOTGAME_CITY_TRANSIT_MULTIMODAL === '1' ||
           env.BOTGAME_CITY_TRANSIT_MULTIMODAL === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_CALENDAR !== undefined) {
+      raw.city.calendar = {
+        ...(raw.city.calendar ?? {}),
+        enabled: env.BOTGAME_CITY_CALENDAR === '1' || env.BOTGAME_CITY_CALENDAR === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_APPOINTMENTS !== undefined) {
+      raw.city.appointments = {
+        ...(raw.city.appointments ?? {}),
+        enabled: env.BOTGAME_CITY_APPOINTMENTS === '1' || env.BOTGAME_CITY_APPOINTMENTS === 'true',
       };
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {

@@ -23,6 +23,8 @@ import { checkInboxReconcile } from './inbox.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
+import { checkAppointmentsReconcile } from './appointments.js';
+import { checkCalendarReconcile } from './calendar.js';
 import { checkConsignmentReconcile } from './consignment.js';
 import { checkCraftCommissionsReconcile } from './craft.js';
 import { computeCurrencyDayPanel, type CurrencyDayPanel } from './currency-panel.js';
@@ -429,6 +431,9 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkTradeReconcile(c, err);
   // V2.6 C6-A：核对旧物密封竞拍托管账户 sys:auction 与活跃出价押金之和一致
   checkVenueAuctionReconcile(c, err);
+  // V2.6 C6-E：核对城市日历时间窗合法性与未结邀约定时任务完整性
+  checkCalendarReconcile(c, err);
+  checkAppointmentsReconcile(c, err);
 
   // 室友钱包迁移与零花钱发行账户对账
   const walletMigrationSummary = checkWalletMigrationReconcile(c, err);

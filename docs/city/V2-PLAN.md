@@ -733,7 +733,7 @@ interface ActivityDef {
 | v9 | `activities`、`activity_usage`（每日次数）、`place_visits`（熟客） | V2.3 |
 | v10 | `inbox_items`、`letters`（给室友的信写进 v8 已建的 `house_inbox`）、`social_settings`、`acquaintances`、`owner_sessions`、`owner_tokens`；`residents` 加暂停与注销生命周期列 | V2.4 |
 | v11 | `consignments`（寄售单与到期时间，不动 `items` 表结构）、`commission_orders`、`trade_offers`；账本分录关联参与方 `visit_id`（`visit_ledger_links`） | V2.5 |
-| v12 | `calendar_instances`、`appointments` | V2.6 |
+| v12（实装 schema v34） | `calendar_instances`、`appointments`（降级脚本 `--to 33` 保留表并清理定时作业） | V2.6（引擎已落地） |
 
 住宅区、楼、每间住处的属性是目录数据，不进库；库里只记谁住在哪。住处作为不公开的私有地点由目录按楼生成并关联 `residentialHub`。
 
@@ -830,7 +830,7 @@ interface ActivityDef {
 | V2.3 活动 | `do`（含在家的活动）；租约与专注态保护；熟客；地点现场感；路上的瞬时动作 | v9 | V2.1、V2.2 | 提示、`activity_finish` |
 | V2.4 信箱与主人页 | 信箱；信件（给室友的走 `house_inbox`）；双向熟人；`while_away`；独立主人会话、主人页、只读令牌与通知 | v10 | V2.3 | `/house-inbox` 加信件种类 |
 | V2.5 经济 | 打工；制作交付；寄售（`consignments`）；当面交易；家里的小厨房；服装店（看板 #260 的 M2）；全口径防刷；货币面板 | v11 | V2.3、V2.4 | `income_summary` 记账、映射表、#260 的衣柜联动 |
-| V2.6 日历与邀约 | 城市日历；邀约（室友这一侧并进内核的约定，看板 #337）；茶屋排期与竞拍解除离场撤标 | v12 | V2.3、V2.4、V2.5；室友邀约另依赖 #337 定稿 | `pulse`、约定合并 |
+| V2.6 日历与邀约（引擎 1/2 竞拍排期 + 引擎 2/2 日历与邀约已落地，默认开关关） | 城市日历（`city.calendar.enabled`）；跨时间结构化邀约（`city.appointments.enabled`，室友侧经 `house_inbox kind='appointment'` 对接内核约定）；茶屋每日两场密封竞拍与解除离场撤标 | v12（实装 v34） | V2.3、V2.4、V2.5；室友邀约另依赖小屋侧接入 `pulse.calendar` 与 `house_inbox kind='appointment'` | `pulse.calendar`、`house_inbox kind='appointment'` |
 | V2.7 AD-6 与 12 片区目录骨架（方案 Wave 2，12-10 修订；引擎侧已于 12-16 落地，默认开关关） | ~~新片区：墨染町、萤泽一起开，各带一片住宅区；两条新线路接云港站；两枚新站章；改名门禁加上两个原型的旧名；随片区带上活动、岗位、日历~~（**12-10 已由 [EXPANSION-ROADMAP.md](./EXPANSION-ROADMAP.md) 取代**）<br>**12-10 现行范围（方案 Wave 2）**：AD-6 目录开放化（解耦引擎 10 处硬编码与内核 7 处耦合、修复 `transitWindowAt` 不跨午夜边界、`LegPlan.mode` 扩展 `ferry`/`airship`、子图裁剪与网页 12 区动态地图）+ 12 片区目录骨架（其余 9 区以 `cataloged` 入图，暂不开放游玩）+ `mappings` v9（严守先小屋后引擎） | 无（只改目录与 `mappings` v9，不升 schema） | V2.2–V2.6；`mappings` v9 须小屋侧先兼容上线 | 是（双仓成对）：先在小屋侧扩 `SUPPORTED_MAPPINGS_VERSIONS` 含 9、解耦 7 处三片区硬编码并增暗装开关，再上引擎 |
 | V2.8+ 新片区渐进开放（方案 Wave 3 → Wave 4，12-10 新增） | 新片区开放由此承接，按 `cataloged` → `transitable` → `livable` 分级准入：**Wave 3（Phase 3）** 首发 **东云新都心 `shinonome_cbd` + 墨染町 `sumizomecho`**（运河工艺下町 + 北岸古书街，保留站章 `'books'`，开通 `L4` 东云段与 `L1/L5` 水上巴士）；**Wave 4（Phase 4–6）** 依次推进萤泽（山林温泉生态区）/碧海/月见岛 → 星冈/镜花（`kagurazaka_media`，承接「幕间座」「夜行船」与 `'stage'` 站章）/白川 → 天穹 12 区合龙 | 无（纯内容包与目录变更） | V2.7（AD-6 + 12 区骨架）、V2.5、V2.6 城市日历与活跃度门禁 | 是：成对暗装开关、`life1` 远行转真入城、降级疏散演练 |
 

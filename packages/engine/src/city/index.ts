@@ -11,6 +11,8 @@ import { installChronicle } from './chronicle.js';
 import { installRegionEvents } from './region-events.js';
 import { installActions } from './actions.js';
 import { installActivities } from './activities.js';
+import { installAppointments } from './appointments.js';
+import { installCalendar } from './calendar.js';
 import { installConsignment } from './consignment.js';
 import { installHousing } from './housing.js';
 import { ensureSystemAccounts } from './ledger.js';
@@ -71,6 +73,8 @@ export function createCity(opts: CityOptions): CityService {
     installOwnerManage(c);
     installConsignment(c);
     installTrade(c);
+    installCalendar(c);
+    installAppointments(c);
   } catch (e) {
     c.close();
     throw e;
@@ -86,6 +90,9 @@ export * from './action-registry.js';
 export * from './actions.js';
 export * from './activities.js';
 export * from './activity-catalog.js';
+export * from './appointments.js';
+export * from './calendar-catalog.js';
+export * from './calendar.js';
 export * from './catalog.js';
 export * from './client-ip.js';
 export * from './consignment.js';
