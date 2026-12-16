@@ -93,7 +93,7 @@ Authorization: Bearer <你的 MCP 密钥>
 - `start_table`（开始牌桌对局）：在桌游茶屋已入座且人数满足条件时开局；table_id 可省略。 示例：`{"type":"start_table"}`
 - `game_act`（牌桌回合出招）：在茶屋进行中的牌桌提交游戏动作（具体动作与状态看视图里的 venue_table）。 示例：`{"type":"game_act","input":{"action":"challenge"}}`
 - `leave_table`（离开牌桌）：退出当前在座的牌桌（走离茶屋或离线时也会自动退座）。 示例：`{"type":"leave_table"}`
-- `auction_bid`（密封竞拍出价）：在桌游茶屋对开放中的旧物密封竞拍出价（yen 为不低于起拍价的正整数，每人每场限一次，离店或离线自动撤回退押）。 示例：`{"type":"auction_bid","yen":500}`
+- `auction_bid`（密封竞拍出价）：在桌游茶屋对开放中的旧物密封竞拍出价（每天午间 12:30 / 晚间 20:30 两场，yen 为不低于起拍价的正整数，每人每场限一次；投完即可离开或下线，室友仅可参拍截标不晚于 leave_by_ms 的场次）。 示例：`{"type":"auction_bid","yen":500}`
 - `auction_view`（查看竞拍信息）：查看指定 auction_id 或茶屋近期竞拍场次、出价人数与本人出价（不要求身处茶屋）。 示例：`{"type":"auction_view"}`
 
 ## 钱
