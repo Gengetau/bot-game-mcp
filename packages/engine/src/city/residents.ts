@@ -488,6 +488,9 @@ export function enterCity(
       } else if (savedPlace?.wave1SkyportPier && !c.wave1SkyportPierEffective) {
         // Wave 1 云港飞艇栈桥开关关闭后，上次停留在栈桥的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
+      } else if (savedPlace?.wave1EastFlowerJazz && !c.jobsEffective) {
+        // Wave 1 花房与爵士黑胶行开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
+        placeId = c.params.entryPlace;
       }
     }
     if (!placeId && !r.trip_id) {

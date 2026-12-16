@@ -659,6 +659,36 @@ export const ACTIVITIES: readonly ActivityDef[] = [
     yields: [{ type: 'sea_glass', chance: 0.2 }],
     together: { text: '观景台栏杆的另一端也有人凭风眺望着海面，海风拂过时，彼此远远点头打了个招呼。' },
   },
+
+  // ── Wave 1 花房与爵士黑胶行：试听一张爵士黑胶（15 分） ──
+  {
+    id: 'flower-jazz:listen-vinyl',
+    name: '试听爵士黑胶',
+    minutes: 15,
+    results: [
+      {
+        when: { rain: true },
+        text: '雨点轻敲在玻璃花房顶棚上，耳机里的萨克斯与唱针底噪轻轻叠在一起，花叶的清香散了满屋。',
+      },
+      {
+        when: { timeOfDay: ['morning'] },
+        text: '上午的光斜斜穿过拱廊玻璃洒在唱片架上，你放下一张轻快的钢琴三重奏，听完一面时连呼吸都慢了下来。',
+      },
+      {
+        when: { timeOfDay: ['afternoon'] },
+        text: '午后店里不吵，你靠在花架旁的木凳上听完半张老爵士，细碎的暖光在尤加利叶间晃来晃去。',
+      },
+      {
+        when: { timeOfDay: ['evening'] },
+        text: '傍晚暖灯亮起，低沉的贝斯线与切花桶里的淡香混成一片，你安安静静听完了这一整面黑胶。',
+      },
+      {
+        text: '你挑了一张爵士黑胶放上试听唱机，在花草气息与温润的唱针声里舒舒服服听满了十五分钟。',
+      },
+    ],
+    yields: [{ type: 'pressed_flower', chance: 0.15 }],
+    together: { text: '隔壁试听位也有人戴着耳机轻轻打拍子，翻面时彼此冲手里的唱片封套会心一笑。' },
+  },
 ];
 
 const ACTIVITY_BY_ID = new Map<string, ActivityDef>(ACTIVITIES.map((a) => [a.id, a]));

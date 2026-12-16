@@ -68,6 +68,7 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
         ...CITY_ACTIONS,
         'do',
         'stop_activity',
+        'work',
         'unpack_bundle',
         'wear_outfit',
         'move_in',
@@ -92,6 +93,13 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(stopDoc).toBeDefined();
     expect(stopDoc!.enabled!(resolveCityParams({ activitiesEnabled: true, capabilityRegistryEnabled: true }))).toBe(true);
     expect(stopDoc!.enabled!(resolveCityParams({ activitiesEnabled: false, capabilityRegistryEnabled: true }))).toBe(false);
+    expect(stopDoc!.enabled!(resolveCityParams({ jobsEnabled: true }))).toBe(true);
+
+    const workDoc = actionDocOf('work');
+    expect(workDoc).toBeDefined();
+    expect(workDoc!.audience).toBe('both');
+    expect(workDoc!.enabled!(resolveCityParams({ jobsEnabled: false }))).toBe(false);
+    expect(workDoc!.enabled!(resolveCityParams({ jobsEnabled: true }))).toBe(true);
 
     const goHome = actionDocOf('go_home');
     expect(goHome).toBeDefined();

@@ -163,7 +163,7 @@ describe('V2.2 住宅区与住处（1/2）：开关、目录与寻路', () => {
     expect(JSON.stringify(publicCityView(tOnlyHousing.c))).toBe(JSON.stringify(publicCityView(tBothOff.c)));
     expect(publicCityView(tBothOff.c)).not.toHaveProperty('residential_districts');
     expect((publicCityView(tBothOff.c).areas as any[]).flatMap((a) => a.places)).toHaveLength(
-      35 + (tBothOff.c.wave1SkyportPierEffective ? 1 : 0),
+      35 + (tBothOff.c.wave1SkyportPierEffective ? 1 : 0) + (tBothOff.c.jobsEffective ? 1 : 0),
     );
 
     const b1 = tBothOff.bot('旅人甲');
@@ -197,7 +197,7 @@ describe('V2.2 住宅区与住处（1/2）：开关、目录与寻路', () => {
 
   it('目录：4 片住宅区 42 间 hidden 私有住处、门牌/楼层/窗景与经街口寻路', () => {
     expect(CITY_SCHEMA_VERSION).toBe(32);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.7');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.8');
     expect(SYSTEM_ACCOUNTS).toContain(HOUSING);
     expect(validateCatalog()).toEqual([]);
 

@@ -68,6 +68,7 @@ export interface CityTestOpts {
   civic?: CityOptions['civic'];
   ugc?: CityOptions['ugc'];
   inbox?: CityOptions['inbox'];
+  jobs?: CityOptions['jobs'];
   treats?: CityOptions['treats'];
   chronicle?: CityOptions['chronicle'];
   finance?: CityOptions['finance'];
@@ -222,6 +223,10 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitFinanceHouse =
     opts.finance !== undefined ||
     (opts.params !== undefined && 'financeHouseEnabled' in opts.params);
+  const envJobs =
+    process.env.BOTGAME_CITY_JOBS === '1' || process.env.BOTGAME_CITY_JOBS === 'true';
+  const hasExplicitJobs =
+    opts.jobs !== undefined || (opts.params !== undefined && 'jobsEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -295,6 +300,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { inbox: opts.inbox }
       : !hasExplicitInbox && (envInbox || envInboxHouseLetters)
         ? { inbox: { enabled: envInbox, houseLetters: envInboxHouseLetters } }
+        : {}),
+    ...(opts.jobs
+      ? { jobs: opts.jobs }
+      : !hasExplicitJobs && envJobs
+        ? { jobs: { enabled: true } }
         : {}),
     ...(opts.treats ? { treats: opts.treats } : {}),
     ...(opts.chronicle ? { chronicle: opts.chronicle } : {}),

@@ -1,5 +1,30 @@
 # 开发进度与测试记录
 
+## 2026-12-16：晴空都 V2.5·引擎 1/2 打工、室友收入回报 income_summary、货币面板与 Wave 1 花房与爵士黑胶行（#1068）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4、§6、§7.3、§8、§9 V2.5 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 4 行，落地 V2.5 经济引擎第一阶段（不新增 schema 迁移，沿用 `main` 的 **v32**，`docs/city/mappings.json` 维持 **v8**）与 Wave 1 第四块扩展地点「花房与爵士黑胶行」。新增默认关开关 `city.jobs.enabled`（环境变量 `BOTGAME_CITY_JOBS`，默认 `false`），同时门控打工与新地点；货币面板无需开关随每日对账生效。
+- **打工框架与 7 个岗位（`city/job-catalog.ts` / `city/jobs.ts` / `city/activities.ts` / `city/ledger.ts` / `city/action-registry.ts` / `city/actions.ts` / `city/errors.ts` / `city/inbox.ts` / `city/views.ts` / `city/text-view.ts` / `mcp/city.ts`）**：
+  - 沿用 V2.3 持久活动（`activities` / `activity_finish` / 在场续租 / 专注态 / `departPlace` 中断）框架，`SYSTEM_ACCOUNTS` 新增 `sys:jobs`，发薪采用原因键 `work:<activity_id>`、`kind='work'`，`spendSummaryOfAccount` 明确排除 `'work'` / `'deliver'` 防与消费混淆。
+  - 新增 `work` 动作（挂 `needs: 'workplace'`，视图与执行严格共用只读 `preflightWork`）与 `world_query(what="jobs")`；支持 7 个岗位（15–30 分钟、¥340–¥750），覆盖 5 处既有地点与花房黑胶行 2 岗；全局每人每小时 2 次（滚动 60 分钟窗）、每天 3 次（按 JST 04:00 切日，仅计 `running` 与 `completed`）、每岗同时在岗上限 `maxSlots`，并校验营业时段、招工时段、天气条件与室友 `leave_by_ms` 护栏。
+  - 到点结算发薪并写入 `inbox_items`（`activity_result` 附 `earned_yen`）与 `while_away.activities`；同步补齐 `here.jobs` 4 KB / 1.5 KB 视图预算阶梯及 `stop_activity`、忙碌守卫在仅开 `jobs` 时的联动。
+- **室友打工与结构化 `Settlement.income_summary`（`city/visits.ts` / `city/jobs.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - `Settlement` 新增可选结构化 `income_summary`（按 `work:` 汇总，含 `kind` / `cause_prefix` / `what` / `yen` / `shifts` / `entries`），与 `spend_summary` 严格分离，同步更新 `docs/city/bridge-v1.schema.json`。
+  - 未迁移（`bridge_legacy`）与已迁城内账本（`city_personal`）室友均可在城里打工；已迁室友的工资保留在城内个人账本，结算单仍完整回报 `income_summary`；家用买菜差事（`bridge_house_errand` 或 `payer === 'house'`）在预检与结算双层拦截（`house_errand_work_forbidden`）。
+- **Wave 1 第四块：花房与爵士黑胶行（`city/catalog.ts` / `city/activity-catalog.ts` / `city/place-atmosphere.ts` / `city/trips.ts` / `city/residents.ts` / `city/inbox.ts` / `city/text-view.ts`）**：
+  - `CITY_CATALOG_VERSION` `toto-p3.7` → **`toto-p3.8`**，新增 `ryokogai:east-flower-jazz`（朝向 `entryFacing: '+X'`，挂 `workplace` + `shop` + `activities`），上架 4 款室内陈设品（干花束、黑胶单曲、苔藓微景瓶、黄铜花剪，¥580–¥1,480），新增 15 分钟听黑胶活动 `flower-jazz:listen-vinyl`，补齐 4 时段晴雨现场感与熟客文案。
+  - 严格支路挂接 `attachedTo: ['ryokogai:suzuran-closet', 'ryokogai:ekimae-conbini']` 与双向 `WALK_SHORTCUTS`，全城 `exits ≤ 24`、`selfView ≤ 4 KB`、`renderSelfText ≤ 1.5 KB`；关开关重启自动将滞留或前往该处的居民/在途行程安全疏散至 `ryokogai:station`；实景图白名单自动复用 `publicPlaceFilter()`。
+- **货币面板与服装店（#260 M2）现状核对（`city/currency-panel.ts` / `city/reconcile.ts` / `city/http.ts` / `server/admin.ts` / `docs/CITY.md` / `docs/city/V2-PLAN.md`）**：
+  - 新增 `currency-panel.ts`（14 类分项覆盖全部真实 `ledger_transactions.kind`，按发行与回收统计单日及近 N 天聚合），接入每日对账 `currency_panel` 与 `checkJobsReconcile()`，提供仅管理员可见路由 `GET /city/api/admin/currency?days=1..30`（默认 7）、`GET /city/api/admin/reconcile`、桥接 `GET /city/bridge/v1/reconcile` 与管理服 `GET /api/city/currency`，零居民 PII、不挂公开路由。
+  - 核对服装店（#260 M2）现状并在 `docs/city/V2-PLAN.md` 与 `docs/CITY.md` 记录缺口（铃兰衣橱、微光衣坊、绒影阁 3 店轮换陈列、`apparel_bundle` 室友带回与外来居民衣橱穿搭均已落地；缺口集中在室友穿着反向进城展示、橱窗筛选/试穿、3 店专属场景图与贴身款展示口径）。
+  - 同步更新 `docs/CITY.md`、`docs/city/V2-PLAN.md`、`packages/engine/scripts/gen-docs.ts` 及 `npm run docs` 派生的 5 份文档与 `packages/agent-kit`。
+- **验证结果**（分支 `collab/1068`，基线 `edc1a964a`）：
+  - `npm run docs`：连续两次生成 5 份派生文档 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc）与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功。
+  - 全量三包单测（`vitest run --maxWorkers=2`，开关默认关）：117 个测试文件、1,417 个测试全部通过（312.32s）。
+  - 开关开启城市全量单测（`BOTGAME_CITY_JOBS=1 vitest run packages/engine/test/city --maxWorkers=2`）：73 个测试文件、711 个测试全部通过（157.11s），含新增 `packages/engine/test/city/v2-5-jobs-economy.test.ts`（7 项测试覆盖默认关零暴露、7 岗目录与配额/名额/防抖/发薪进信箱闭环、室友未迁/已迁打工回报 `income_summary` 与家用买菜禁打工、营业/天气/花房黑胶行实走听黑胶购物及关开关疏散回退、货币面板 14 类汇总与管理/公开权限隔离、`world_query what="jobs"` 与对账一致性）。
+  - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（88.0s）。
+
 ## 2026-12-16：晴空都 V2.4b·引擎 2/2 主人管理：暂停/恢复、改名、注销 7 天冷静期（#1067）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §5.8、§6、§7、§8 与 §9，补齐 V2.4 信箱与主人页收官功能——外来 bot 主人管理（暂停/恢复、7 天冷却改名、7 天冷静期注销及期满单事务冻结）。新增默认关开关 `city.ownerPage.manage`（环境变量 `BOTGAME_CITY_OWNER_PAGE_MANAGE`，须同时开启 `city.ownerPage.enabled` 与达到 schema v32 才生效）；关闭时全部管理端点返回 404 且既有视图与接口输出保持不变。

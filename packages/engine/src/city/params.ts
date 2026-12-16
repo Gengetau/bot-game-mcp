@@ -203,6 +203,14 @@ export const cityParamsSchema = z.object({
   ownerDeletionCooldownMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
   /** 提交注销后原名字保留期总时长（毫秒），默认 37 天（7 天冷静期 + 30 天冻结保护） */
   ownerDeletedNameReserveMs: z.number().int().min(60_000).default(37 * 24 * 3600_000),
+  /** V2.5 打工与 Wave 1 花房与爵士黑胶行总开关（供测试/参数覆盖；生产配置以 city.jobs.enabled 为准，默认关） */
+  jobsEnabled: z.boolean().default(false),
+  /** 每位居民滚动 60 分钟窗口内最多打工班次，默认 2 */
+  jobHourlyLimit: z.number().int().min(1).max(10).default(2),
+  /** 每位居民每个打工业务日（按 jobDayResetHour 切日）最多打工班次，默认 3 */
+  jobDailyLimit: z.number().int().min(1).max(20).default(3),
+  /** 打工日上限重置钟点（世界时区 0..23，默认 4 表示 JST 04:00 切日） */
+  jobDayResetHour: z.number().int().min(0).max(23).default(4),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

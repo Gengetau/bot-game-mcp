@@ -392,9 +392,18 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     audience: 'both',
     group: '持久活动',
     title: '提前结束当前活动',
-    summary: '主动中断正在进行的持久活动（记 interrupted，无产出，已付费用与材料不退）。',
+    summary: '主动中断正在进行的持久活动或打工（记 interrupted，无产出无报酬，已付费用与材料不退）。',
     example: { type: 'stop_activity' },
-    enabled: (p) => p.activitiesEnabled && p.capabilityRegistryEnabled,
+    enabled: (p) => (p.activitiesEnabled && p.capabilityRegistryEnabled) || p.jobsEnabled,
+  },
+  {
+    type: 'work',
+    audience: 'both',
+    group: '打工',
+    title: '接一班打工',
+    summary: '在声明 workplace 能力的地点接一班打工（15–30 分钟、¥340–¥750；每人每小时 2 次、每天 3 次按 04:00 切日，受每班名额与时段/天气约束），到点自动结算报酬并写入收件箱/结算单。',
+    example: { type: 'work', job: 'hiyorizaka:conbini-stock' },
+    enabled: (p) => p.jobsEnabled,
   },
   {
     type: 'go_home',
@@ -539,6 +548,13 @@ const ACTION_DOC_BY_TYPE = new Map<string, CityActionDoc>(CITY_ACTION_DOCS.map((
 
 export const CITY_RECENT_UPDATES: readonly CityUpdateEntry[] = [
   {
+    version: 'V2.5',
+    date: '2026-12',
+    items: [
+      '新增城内打工（受服务器打工开关控制，默认关闭）：在站前便利店、浮光川河岸、书店「栞堂」、喫茶「灯」、云港站及东侧拱廊新店「花房与爵士黑胶行」提供 7 项 15–30 分钟、¥340–¥750 的打工岗位（work），支持每人每小时 2 次 / 每天 3 次（04:00 切日）与每班名额约束，到点由 sys:jobs 自动结算并写入收件箱；可用 world_query(what="jobs") 查询全城岗位。',
+    ],
+  },
+  {
     version: 'V2.4b',
     date: '2026-12',
     items: [
@@ -632,6 +648,8 @@ export function effectiveDocParams(c: {
   inboxHouseLetters?: boolean;
   inboxHouseLettersEnabled?: boolean;
   inboxHouseLettersEffective?: boolean;
+  jobsEnabled?: boolean;
+  jobsEffective?: boolean;
 }): CityParams {
   return {
     ...c.params,
@@ -658,6 +676,7 @@ export function effectiveDocParams(c: {
     inboxEnabled: c.inboxEffective ?? c.inboxEnabled ?? c.params.inboxEnabled,
     inboxHouseLetters:
       c.inboxHouseLettersEffective ?? c.inboxHouseLettersEnabled ?? c.inboxHouseLetters ?? c.params.inboxHouseLetters,
+    jobsEnabled: c.jobsEffective ?? c.jobsEnabled ?? c.params.jobsEnabled,
   };
 }
 

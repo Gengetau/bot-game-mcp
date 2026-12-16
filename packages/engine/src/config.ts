@@ -437,6 +437,12 @@ export const configSchema = z.object({
           houseLetters: z.boolean().default(false),
         })
         .default({ enabled: false, houseLetters: false }),
+      /** V2.5 打工与 Wave 1 花房与爵士黑胶行开关：默认关；关着时 work 动作、world_query(jobs)、Settlement.income_summary 与新地点均不出现 */
+      jobs: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -515,6 +521,7 @@ export const configSchema = z.object({
       civic: { enabled: false },
       ugc: { enabled: false },
       inbox: { enabled: false, houseLetters: false },
+      jobs: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -633,6 +640,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_UGC !== undefined ||
     env.BOTGAME_CITY_INBOX !== undefined ||
     env.BOTGAME_CITY_INBOX_HOUSE_LETTERS !== undefined ||
+    env.BOTGAME_CITY_JOBS !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -874,6 +882,12 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         raw.city.inbox.houseLetters =
           env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === '1' || env.BOTGAME_CITY_INBOX_HOUSE_LETTERS === 'true';
       }
+    }
+    if (env.BOTGAME_CITY_JOBS !== undefined) {
+      raw.city.jobs = {
+        ...(raw.city.jobs ?? {}),
+        enabled: env.BOTGAME_CITY_JOBS === '1' || env.BOTGAME_CITY_JOBS === 'true',
+      };
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {
       raw.city.finance = {
