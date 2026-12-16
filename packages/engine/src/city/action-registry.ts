@@ -189,6 +189,7 @@ import {
 import {
   MEMENTO_MAX_HELD,
   SHOPS,
+  activeAuctionPickupsAt,
   activeLockerDepositsForRecipient,
   addPlain,
   addPurchasedInstances,
@@ -201,6 +202,7 @@ import {
   driftBookToCorner,
   heldItems,
   holdAccount,
+  isAuctionPickupDepositId,
   ledger,
   lockerItems,
   mementoQuantity,
@@ -777,7 +779,7 @@ function preflightStationStoreLocker(c: ReadCtx, who: CityResident, input?: Part
       }
     }
     const activeCount = c.city.db.scalar(
-      "SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active'",
+      "SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active' AND deposit_id NOT LIKE 'dep_auc_%'",
       who.resident_id,
     );
     if (activeCount >= c.city.params.maxActiveLockerDeposits) {
@@ -985,9 +987,23 @@ function preflightStationTakeLocker(c: ReadCtx, who: CityResident, placeId: stri
       return [blocker('voucher_expired', '这笔储物柜寄存已超过租期上限。')];
     }
     if (deposit.recipient_id !== null && deposit.recipient_id !== who.resident_id && deposit.sender_id !== who.resident_id) {
-      return [blocker('not_recipient', '你不是这格储物柜指定的受托领取人。', { code: 'FORBIDDEN' })];
+      return [
+        blocker(
+          'not_recipient',
+          isAuctionPickupDepositId(deposit.deposit_id) ? '这件竞拍待领物品仅限中标者本人领取。' : '你不是这格储物柜指定的受托领取人。',
+          { code: 'FORBIDDEN' },
+        ),
+      ];
     }
     if (deposit.place_id !== placeId) {
+      if (isAuctionPickupDepositId(deposit.deposit_id)) {
+        const holdPlaceName = place(deposit.place_id)?.name ?? deposit.place_id;
+        return [
+          blocker('wrong_station', `这件竞拍待领物品暂存在${holdPlaceName}（${deposit.place_id}），请前往原店领取。`, {
+            data: { place_id: deposit.place_id },
+          }),
+        ];
+      }
       return [
         blocker('wrong_station', `这件物品寄存在其他车站的储物柜（${deposit.place_id}）。`, {
           data: { place_id: deposit.place_id },
@@ -2340,13 +2356,30 @@ const takeLockerDef: ActionDef<TakeLockerInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
-    const cap = findCapability(place(placeId), 'locker');
-    if (!cap) return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
-    return preflightLockerByScope(cap.scope, 'take', c, who, placeId, input);
+    const p = place(placeId);
+    const cap = findCapability(p, 'locker');
+    if (cap) {
+      return preflightLockerByScope(cap.scope, 'take', c, who, placeId, input);
+    }
+    if (p && placeHasCapability(p, 'auction_house')) {
+      // 竞拍柜满留店待领：原茶屋仅在有待领单（L1）或显式传 dep_auc_ 前缀 deposit_id（L2）时放行，不开放个人柜与车站凭条
+      if (!input) {
+        return activeAuctionPickupsAt(c.city, who.resident_id, placeId, 1).length > 0
+          ? []
+          : [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
+      }
+      if (input.deposit_id && !input.voucher && isAuctionPickupDepositId(input.deposit_id)) {
+        return preflightStationTakeLocker(c, who, placeId, input);
+      }
+    }
+    return [blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。')];
   },
   candidates(c, who, p) {
     const cap = findCapability(p, 'locker');
-    if (!cap) return [];
+    if (!cap) {
+      if (!placeHasCapability(p, 'auction_house')) return [];
+      return activeAuctionPickupsAt(c.city, who.resident_id, p.id, 5).map((d) => ({ deposit_id: d.deposit_id }));
+    }
     if (cap.scope === 'home') {
       if (!c.city.housingEffective) return [];
       const box = homeBoxItems(c.city, who.resident_id);
@@ -2368,8 +2401,15 @@ const takeLockerDef: ActionDef<TakeLockerInput> = {
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
-    const cap = findCapability(place(placeId), 'locker')!;
-    return executeLockerByScope(cap.scope, 'take', c, who, placeId, input);
+    const p = place(placeId);
+    const cap = findCapability(p, 'locker');
+    if (cap) {
+      return executeLockerByScope(cap.scope, 'take', c, who, placeId, input);
+    }
+    if (p && placeHasCapability(p, 'auction_house') && input.deposit_id && !input.voucher && isAuctionPickupDepositId(input.deposit_id)) {
+      return executeStationTakeLocker(c, who, placeId, input);
+    }
+    throw blockerToCityError(blocker('not_at_locker', '这里没有公共储物柜，请先去车站大厅。'));
   },
 };
 
@@ -5285,6 +5325,10 @@ export function evaluateViewCapabilities(
     }
     if (placeHasCapability(herePlace, 'auction_house')) {
       actionNames.push('auction_bid', 'auction_view');
+      // 竞拍柜满留店待领：仅当本人在当前茶屋确有活跃待领单时暴露 take_locker，无待领时保持视图不变
+      if (!actionNames.includes('take_locker') && activeAuctionPickupsAt(c, who.resident_id, herePlace.id, 1).length > 0) {
+        actionNames.push('take_locker');
+      }
     }
     if (who.origin === 'house') {
       if (visit) actionNames.push('go_home');
