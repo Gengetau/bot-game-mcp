@@ -236,6 +236,7 @@ import {
   listOpenVenueAuctionsAt,
   listVenueGameActCandidates,
   previewDailyAuctionAt,
+  previewDailyAuctionsAt,
   venueGameDef,
   type VenueAuctionRow,
 } from './venue-games.js';
@@ -243,6 +244,7 @@ import { MAX_SELF_VIEW_BYTES, cityItemsPage, resolvePublicPlaceInput } from './v
 import {
   beginReturn,
   bodyEffect,
+  effectiveVisitReturnSchedule,
   noteSpeech,
   openVisitOf,
   outboxActivityDone,
@@ -626,7 +628,7 @@ function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: s
     c.housingEffective &&
     row.owner_id === r.resident_id &&
     row.state === 'space' &&
-    !c.db.get('SELECT 1 AS x FROM venue_auctions WHERE item_id = ?', row.item_id);
+    !c.db.get("SELECT 1 AS x FROM venue_auctions WHERE item_id = ? AND status <> 'settled'", row.item_id);
   const isMine = (row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker')) || isOwnHomeSpace;
   const atHereCorner =
     Boolean(r.place_id && !r.trip_id) &&
@@ -3317,9 +3319,8 @@ function resolveAuctionReadonly(
   if (auctionId) {
     let auction = getVenueAuction(c.city, auctionId);
     if (!auction) {
-      // 只读预览每日场次：若尚未生成但恰好命中本时段固定场次，无需写库即可预检
-      const preview = previewDailyAuctionAt(c.city, defaultPlace, c.at);
-      if (preview && preview.auction_id === auctionId) auction = preview;
+      // 只读预览当天两场每日竞拍：若尚未落盘但恰好命中当天午间/晚间场，无需写库即可预检
+      auction = previewDailyAuctionsAt(c.city, defaultPlace, c.at).find((a) => a.auction_id === auctionId);
     }
     if (!auction) {
       return { ok: false, blocker: blocker('no_such_auction', '没有这场旧物竞拍会。', { code: 'NOT_FOUND' }) };
@@ -3378,6 +3379,26 @@ const auctionBidDef: ActionDef<AuctionBidInput> = {
           ...(c.at < auction.opens_at ? { until_ms: auction.opens_at } : {}),
         }),
       ];
+    }
+    if (c.visit) {
+      const sched = effectiveVisitReturnSchedule(c.city, c.visit, auction.place_id, c.at);
+      if (auction.closes_at > sched.dueMs) {
+        return [
+          blocker(
+            'exceeds_leave_by',
+            `来不及等这场竞拍截标：${c.city.clock(auction.closes_at)} 才截标，但最晚 ${c.city.clock(sched.dueMs)} 就得动身回家。`,
+            {
+              data: {
+                auction_id: auction.auction_id,
+                closes_at_ms: auction.closes_at,
+                leave_by_ms: sched.dueMs,
+                return_by_ms: c.visit.return_by_ms,
+                schedule_reason: sched.reason,
+              },
+            },
+          ),
+        ];
+      }
     }
     const bidYen = input.rawYen;
     if (typeof bidYen !== 'number' || !Number.isInteger(bidYen) || bidYen < auction.reserve_yen || bidYen <= 0) {

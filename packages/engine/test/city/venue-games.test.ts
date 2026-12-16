@@ -232,28 +232,28 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(ledgerImbalance(t.c)).toBe(0);
     expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
 
-    // 同一永久 item_id 原子转移到妮娅名下，且 instance = 1
+    // 同一永久 item_id 原子转移到妮娅个人储物柜，且 instance = 1
     const itemRow = t.c.db.get<{ owner_id: string; instance: number; state: string; visit_id: string | null }>(
       'SELECT owner_id, instance, state, visit_id FROM items WHERE item_id = ?',
       'curio:rare-book-01',
     )!;
     expect(itemRow.owner_id).toBe(t.residentOf('nia'));
     expect(itemRow.instance).toBe(1);
-    expect(itemRow.state).toBe('held');
+    expect(itemRow.state).toBe('locker');
     expect(itemRow.visit_id).toBeTruthy();
 
     // 藏家B 的 500 全额解冻退回
     expect((bot.view() as any).wallet.yen).toBe(200_000);
     expectViewUnder4KB(nia.view());
 
-    // 妮娅回家结算，paperback 在映射表内可正常带回
+    // 妮娅回家结算，竞拍品已存个人储物柜，访问干净关单
     nia.act({ type: 'go_home' });
     t.run(40 * MIN);
     const released = nia.release();
     expect(released.state).toBe('closed');
     expect(runReconcile(t.c, 'after-auction-win').ok).toBe(true);
 
-    // 流拍场景：出价后在开标前离开触发撤回 -> 到期无人有效出价 -> unsold，原 item_id 仍在拍行
+    // 离场不撤标 + 无人出价流拍场景：出价后离开茶屋不撤标，到期照常成交入个人储物柜；无人出价则流拍留在拍行
     const auc2 = t.c.commit(() =>
       createVenueAuction(t.c, {
         auctionId: 'auc:test:lamp',
@@ -264,18 +264,34 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
         closesAt: t.clock.now() + 20 * MIN,
       }),
     );
+    const aucUnsold = t.c.commit(() =>
+      createVenueAuction(t.c, {
+        auctionId: 'auc:test:unsold',
+        itemId: 'curio:unsold-01',
+        itemType: 'antique_curio',
+        itemName: '流拍测试旧怀表',
+        reserveYen: 400,
+        closesAt: t.clock.now() + 20 * MIN,
+      }),
+    );
     bot.act({ type: 'auction_bid', auction_id: auc2.auction_id, yen: 600 });
     expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(600);
     bot.act({ type: 'travel', to: 'ryokogai:station' });
-    expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
-    expect((bot.view() as any).wallet.yen).toBe(200_000);
+    // V2.6 C6-A：离开茶屋不撤标，押金继续锁在 sys:auction
+    expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(600);
 
     t.run(25 * MIN);
-    const auc2Row = t.c.db.get<{ status: string }>('SELECT status FROM venue_auctions WHERE auction_id = ?', auc2.auction_id)!;
-    expect(auc2Row.status).toBe('unsold');
+    expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
+    const auc2Row = t.c.db.get<{ status: string; winner_id: string }>('SELECT status, winner_id FROM venue_auctions WHERE auction_id = ?', auc2.auction_id)!;
+    expect(auc2Row).toEqual({ status: 'settled', winner_id: bot.id });
     const lampRow = t.c.db.get<{ owner_id: string; state: string }>('SELECT owner_id, state FROM items WHERE item_id = ?', 'curio:lamp-01')!;
-    expect(lampRow.owner_id).toBe(AUCTION_HOUSE_RESIDENT);
-    expect(lampRow.state).toBe('space');
+    expect(lampRow).toEqual({ owner_id: bot.id, state: 'locker' });
+
+    const unsoldRow = t.c.db.get<{ status: string }>('SELECT status FROM venue_auctions WHERE auction_id = ?', aucUnsold.auction_id)!;
+    expect(unsoldRow.status).toBe('unsold');
+    const unsoldItemRow = t.c.db.get<{ owner_id: string; state: string }>('SELECT owner_id, state FROM items WHERE item_id = ?', 'curio:unsold-01')!;
+    expect(unsoldItemRow.owner_id).toBe(AUCTION_HOUSE_RESIDENT);
+    expect(unsoldItemRow.state).toBe('space');
     expect(ledgerImbalance(t.c)).toBe(0);
     expect(runReconcile(t.c, 'after-auction-unsold').ok).toBe(true);
   });
@@ -421,30 +437,31 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(avStress.venue_table.todo.actions).toContain('bid');
   });
 
-  it('P2-3 回归：不手造拍卖数据，默认 15 分钟固定场次让普通短访（10:00-12:00）在离店前正常开标成交并返家关单', () => {
+  it('P2-3 回归：不手造拍卖数据，默认每日午间场（12:30 截标）让满足 leave_by_ms 的室友正常开标成交入柜并返家关单', () => {
     // 2026-11-19 10:00 JST = 2026-11-19 01:00 UTC
     const startAt = Date.UTC(2026, 10, 19, 1, 0, 0);
     const t = makeCity({ at: startAt });
     const nia = t.kernel('nia');
 
-    // 10:00 出发，计划 12:00 前到家（11:25 JST 自动触发返程）
-    nia.depart({ yen: 1000, to: BOARDGAME_CHAYA_ID, returnIn: 120 * MIN });
+    // 10:00 出发，计划 14:00 前到家（leave_by_ms ≈ 13:25 JST，不早于 12:30 午间场截标）
+    nia.depart({ yen: 1000, to: BOARDGAME_CHAYA_ID, returnIn: 240 * MIN });
     t.run(35 * MIN); // 10:35 JST 到店
 
-    // 无需手动 createVenueAuction：默认场次已可见
+    // 无需手动 createVenueAuction：当天午间场已可见
     const view = nia.view() as any;
     expect(view.here.place.id).toBe(BOARDGAME_CHAYA_ID);
     expect(Array.isArray(view.here.auctions)).toBe(true);
     expect(view.here.auctions.length).toBeGreaterThanOrEqual(1);
     const curAuction = view.here.auctions[0];
+    expect(String(curAuction.id)).toContain(':noon:');
 
     // 出价 ¥550（满足起拍价与回程预留）
     const bidRes = nia.act({ type: 'auction_bid', auction_id: curAuction.id, yen: 550 });
     expect(bidRes.payload.held_yen).toBe(550);
     expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(550);
 
-    // 推进 30 分钟到 11:05 JST（仍在 11:25 JST 自动返程前）：默认排期应已开标成交
-    t.run(30 * MIN);
+    // 推进 2 小时到 12:35 JST（仍在 13:25 JST 自动返程前）：午间场应已在 12:30 开标成交
+    t.run(120 * MIN);
     expect(accountBalance(t.c, AUCTION_ESCROW)).toBe(0);
     expect(ledgerImbalance(t.c)).toBe(0);
 
@@ -456,20 +473,24 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(aucRow.winner_id).toBe(t.residentOf('nia'));
     expect(aucRow.winning_price).toBe(550);
 
-    const itemRow = t.c.db.get<{ owner_id: string; instance: number }>('SELECT owner_id, instance FROM items WHERE item_id = ?', aucRow.item_id)!;
+    const itemRow = t.c.db.get<{ owner_id: string; instance: number; state: string }>(
+      'SELECT owner_id, instance, state FROM items WHERE item_id = ?',
+      aucRow.item_id,
+    )!;
     expect(itemRow.owner_id).toBe(t.residentOf('nia'));
     expect(itemRow.instance).toBe(1);
+    expect(itemRow.state).toBe('locker');
 
-    // 继续推进至终电自动返程回家并关单
-    t.run(60 * MIN);
+    // 继续推进至自动返程回家并关单
+    t.run(120 * MIN);
     const rel = nia.release();
     expect(rel.state).toBe('closed');
     expect(runReconcile(t.c, 'default-auction-short-visit').ok).toBe(true);
   });
 
-  it('P2 换场刷新回归：在店旁观者跨过 15 分钟换场时收到不含密封金额的私有刷新事件，SSE 无需手动刷新即可对新场出价', async () => {
-    // 2026-11-17 10:00 JST = 2026-11-17 01:00 UTC（s40: 10:00-10:15, s41: 10:15-10:30, s42: 10:30-10:45）
-    const startAt = Date.UTC(2026, 10, 17, 1, 0, 0);
+  it('P2 换场刷新回归：在店旁观者跨过 12:30 午间→晚间与 20:30 晚间截标时收到不含密封金额的私有刷新事件，SSE 无需手动刷新即可对新场出价', async () => {
+    // 2026-11-17 12:20 JST = 2026-11-17 03:20 UTC（午间场 04:00-12:30，晚间场 12:30-20:30）
+    const startAt = Date.UTC(2026, 10, 17, 3, 20, 0);
     const clock = new FakeClock();
     clock.t = startAt;
     const c = createCity({ dbPath: ':memory:', now: clock.now, rng: new SeededRng('city-rollover'), house: HOUSE, fetchWeather: null });
@@ -522,14 +543,14 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       const advanceKeepingOnline = async (totalMs: number) => {
         let left = totalMs;
         while (left > 0) {
-          const step = Math.min(left, 5 * MIN);
+          const step = Math.min(left, 8 * MIN);
           t.run(step);
           left -= step;
           await heartbeat();
         }
       };
 
-      // 网页茶客与另一位 MCP 藏家同到棱光街茶屋（10:06 JST，处于 s40）
+      // 网页茶客与另一位 MCP 藏家同到棱光街茶屋（12:26 JST，处于当天午间场）
       await humanAct('req-roll-travel', { type: 'travel', to: BOARDGAME_CHAYA_ID });
       const bidderBot = t.bot('神秘藏家', { entry: 'ryokogai:station', stay: true });
       bidderBot.act({ type: 'travel', to: BOARDGAME_CHAYA_ID });
@@ -538,8 +559,8 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       const v0 = (await (await fetch(`${baseUrl}/city/api/me?client_id=tab-roll`, { headers: { Cookie: cookie } })).json()) as any;
       expect(v0.here.place.id).toBe(BOARDGAME_CHAYA_ID);
       expect(v0.here.auctions).toHaveLength(1);
-      const s40Id = String(v0.here.auctions[0].id);
-      expect(s40Id).toContain(':s40:');
+      const noonId = String(v0.here.auctions[0].id);
+      expect(noonId).toContain(':noon:');
 
       // 打开真实 SSE 流（从当前游标监听，模拟网页停留在茶屋不手动刷新）
       const sseRes = await fetch(`${baseUrl}/city/api/stream?client_id=tab-roll&cursor=${encodeURIComponent(String(v0.cursor))}`, {
@@ -576,13 +597,13 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
         }
       };
 
-      // 1) s40 无人出价，茶客在线保活跨过 10:15 JST 自动滚到 s41
-      const cursorBeforeS41 = t.c.cursorOf(humanId);
-      await advanceKeepingOnline(10 * MIN); // 10:16 JST
+      // 1) 午间场无人出价，茶客在线保活跨过 12:30 JST 自动流拍并切到晚间场
+      const cursorBeforeEve = t.c.cursorOf(humanId);
+      await advanceKeepingOnline(10 * MIN); // 12:36 JST
 
-      const evs1 = t.c.readResidentEvents(humanId, cursorBeforeS41, 20).events;
-      expect(evs1.some((e) => e.type === 'auction_unsold' && e.data.auction_id === s40Id)).toBe(true);
-      expect(evs1.some((e) => e.type === 'auction_opened' && String(e.data.auction_id).includes(':s41:'))).toBe(true);
+      const evs1 = t.c.readResidentEvents(humanId, cursorBeforeEve, 20).events;
+      expect(evs1.some((e) => e.type === 'auction_unsold' && e.data.auction_id === noonId)).toBe(true);
+      expect(evs1.some((e) => e.type === 'auction_opened' && String(e.data.auction_id).includes(':evening:'))).toBe(true);
       for (const e of evs1) {
         expect(e.data).not.toHaveProperty('bid_yen');
         expect(e.data).not.toHaveProperty('winning_price');
@@ -592,28 +613,27 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       expect(['auction_unsold', 'auction_opened']).toContain(sseEv1.type);
       expect(sseEv1).not.toHaveProperty('bid_yen');
       expect(sseEv1).not.toHaveProperty('winning_price');
-      // 把同一批次的第二条 private 事件也消费掉，保持后续 s42 断言边界清晰
       const sseEv1b = await readNextPrivate();
       expect(['auction_unsold', 'auction_opened']).toContain(sseEv1b.type);
 
       const v1 = (await (await fetch(`${baseUrl}/city/api/me?client_id=tab-roll`, { headers: { Cookie: cookie } })).json()) as any;
       expect(v1.here.auctions).toHaveLength(1);
-      const s41Id = String(v1.here.auctions[0].id);
-      expect(s41Id).toContain(':s41:');
-      expect(s41Id).not.toBe(s40Id);
+      const eveId = String(v1.here.auctions[0].id);
+      expect(eveId).toContain(':evening:');
+      expect(eveId).not.toBe(noonId);
 
-      const oldBid = await humanAct('req-old-s40', { type: 'auction_bid', auction_id: s40Id, yen: 600 });
+      const oldBid = await humanAct('req-old-noon', { type: 'auction_bid', auction_id: noonId, yen: 600 });
       expect(oldBid.status).toBe(422);
       expect(oldBid.body.reason).toBe('auction_closed');
 
-      // 2) 他人在 s41 密封出价 ¥777，网页旁观者未出价且在线保活，跨过 10:30 JST 成交滚到 s42
-      bidderBot.act({ type: 'auction_bid', auction_id: s41Id, yen: 777 });
-      const cursorBeforeS42 = t.c.cursorOf(humanId);
-      await advanceKeepingOnline(15 * MIN); // 10:31 JST
+      // 2) 他人在晚间场密封出价 ¥777，网页旁观者未出价，先推进到 20:26 再保活跨过 20:30 截标
+      bidderBot.act({ type: 'auction_bid', auction_id: eveId, yen: 777 });
+      await advanceKeepingOnline(Date.UTC(2026, 10, 17, 11, 26, 0) - t.clock.t);
+      const cursorBeforeClose = t.c.cursorOf(humanId);
+      await advanceKeepingOnline(10 * MIN); // 20:36 JST
 
-      const evs2 = t.c.readResidentEvents(humanId, cursorBeforeS42, 20).events;
-      expect(evs2.some((e) => e.type === 'auction_closed' && e.data.auction_id === s41Id)).toBe(true);
-      expect(evs2.some((e) => e.type === 'auction_opened' && String(e.data.auction_id).includes(':s42:'))).toBe(true);
+      const evs2 = t.c.readResidentEvents(humanId, cursorBeforeClose, 20).events;
+      expect(evs2.some((e) => e.type === 'auction_closed' && e.data.auction_id === eveId)).toBe(true);
       // 旁观者事件流中严禁出现他人密封金额 777 或任何成交价字段
       expect(JSON.stringify(evs2)).not.toContain('777');
       for (const e of evs2) {
@@ -622,19 +642,23 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
         expect(e.data).not.toHaveProperty('winner');
       }
 
-      const sseEv2a = await readNextPrivate();
-      const sseEv2b = await readNextPrivate();
-      expect([sseEv2a.type, sseEv2b.type]).toEqual(['auction_closed', 'auction_opened']);
-      expect(JSON.stringify([sseEv2a, sseEv2b])).not.toContain('777');
+      const sseEv2 = await readNextPrivate();
+      expect(sseEv2.type).toBe('auction_closed');
+      expect(JSON.stringify(sseEv2)).not.toContain('777');
 
-      // 网页收到 SSE 自动拉取 /me 后按新场次 s42 直接出价成功
+      // 跨过次日 04:00 JST 切日，自动生成次日午间场并推送 auction_opened，网页直接出价成功
+      await advanceKeepingOnline(Date.UTC(2026, 10, 17, 18, 56, 0) - t.clock.t); // 2026-11-18 03:56 JST
+      await advanceKeepingOnline(10 * MIN); // 2026-11-18 04:06 JST
+      const sseEv3 = await readNextPrivate();
+      expect(sseEv3.type).toBe('auction_opened');
+
       const v2 = (await (await fetch(`${baseUrl}/city/api/me?client_id=tab-roll`, { headers: { Cookie: cookie } })).json()) as any;
-      const s42 = v2.here.auctions[0];
-      expect(String(s42.id)).toContain(':s42:');
-      const newBid = await humanAct('req-new-s42', { type: 'auction_bid', auction_id: s42.id, yen: s42.reserve_yen + 80 });
+      const nextNoon = v2.here.auctions[0];
+      expect(String(nextNoon.id)).toContain('2026-11-18:noon:');
+      const newBid = await humanAct('req-new-next-noon', { type: 'auction_bid', auction_id: nextNoon.id, yen: nextNoon.reserve_yen + 80 });
       expect(newBid.status).toBe(200);
       expect(newBid.body.ok).toBe(true);
-      expect(newBid.body.auction_id).toBe(s42.id);
+      expect(newBid.body.auction_id).toBe(nextNoon.id);
       expect(ledgerImbalance(t.c)).toBe(0);
       expect(runReconcile(t.c, 'rollover-bystander-bid').ok).toBe(true);
     } finally {

@@ -1465,6 +1465,14 @@ export function expireLockerDeposit(c: CityService, depositId: string, at: numbe
     return 'returned';
   }
 
+  // 竞拍柜满溢出留存待领单（dep_auc_ 前缀）绝不打入不可取回的 lost_found：到期仍满则自动续期继续待领
+  if (deposit.deposit_id.startsWith('dep_auc_')) {
+    const renewedExpiresAt = at + 365 * 24 * 3600_000;
+    c.db.run('UPDATE locker_deposits SET expires_at = ? WHERE deposit_id = ?', renewedExpiresAt, depositId);
+    c.reschedule('locker_expire', `locker:${depositId}`, renewedExpiresAt, { depositId });
+    return 'noop';
+  }
+
   c.db.run("UPDATE items SET state = 'lost_found', updated_at = ? WHERE item_id = ?", at, item.item_id);
   c.db.run("UPDATE locker_deposits SET status = 'expired_lost_found', resolved_at = ?, voucher_hash = NULL WHERE deposit_id = ?", at, depositId);
   c.emitTo([deposit.sender_id], 'locker_expired', { deposit_id: depositId, item_id: item.item_id, type: item.type, outcome: 'lost_found' }, at);

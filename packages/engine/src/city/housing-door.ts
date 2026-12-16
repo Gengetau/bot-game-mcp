@@ -82,13 +82,13 @@ function compactItemMeta(rawJson: string | null, instance: number): Record<strin
 
 // ───────────────────────── 家里储物箱（scope='home', state='space'） ─────────────────────────
 
-/** 查询居民家里储物箱物品（state='space'，显式排除茶屋竞拍与陈设位引用行，免费且不过期）。 */
+/** 查询居民家里储物箱物品（state='space'，显式排除未成交茶屋竞拍与陈设位引用行，免费且不过期）。 */
 export function homeBoxItems(c: CityService, residentId: string): ItemRow[] {
   if (!hasHousingTables(c)) return [];
   return c.db.all<ItemRow & Row>(
     `SELECT i.* FROM items i
      WHERE i.owner_id = ? AND i.state = 'space' AND i.quantity > 0
-       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id)
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = i.item_id AND a.status <> 'settled')
        AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = i.item_id)
      ORDER BY (i.instance = 0), i.updated_at DESC, i.item_id`,
     residentId,
@@ -295,7 +295,7 @@ export function executeHomeBoxStore(
       const existingBox = c.db.get<ItemRow & Row>(
         `SELECT * FROM items
          WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'space' AND quantity > 0
-           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id)
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id AND a.status <> 'settled')
            AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = items.item_id)
          ORDER BY item_id LIMIT 1`,
         who.resident_id,
@@ -772,7 +772,7 @@ export function executeRemoveItem(c: CityService, who: CityResident, input: Remo
       const existingBox = c.db.get<ItemRow & Row>(
         `SELECT * FROM items
          WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'space' AND quantity > 0 AND item_id <> ?
-           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id)
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id AND a.status <> 'settled')
            AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = items.item_id)
          ORDER BY item_id LIMIT 1`,
         who.resident_id,
