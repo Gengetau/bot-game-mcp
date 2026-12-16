@@ -1,5 +1,23 @@
 # 开发进度与测试记录
 
+## 2026-12-16：晴空都 V2.6·引擎 1/2 竞拍每日两场 + 去掉离场撤标（#1086）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.5，落地 V2.6 不改库部分（沿用 schema **v32**、`docs/city/mappings.json` **v8**、`CITY_CATALOG_VERSION` `toto-p3.8`，不新增开关，沿用既有茶屋/竞拍开关）：将旧物密封竞拍从每 15 分钟一场、无人不生成、离场/离线即撤标改为每天固定两场并支持离店/离线自动结算发货，同时导出纯函数 `dailyAuctionsFor(day)` 供后续城市日历模块复用。
+- **每日两场排期、去掉离场撤标与结算发货（`city/venue-games.ts` / `city/ledger.ts` / `city/service.ts` / `city/visits.ts` / `city/reconcile.ts`）**：
+  - 移除 `AUCTION_SLOT_MINUTES = 15`，改为常量 `AUCTION_DAY_RESET_HOUR = 4` 与 `DAILY_AUCTION_SLOTS`（午间 04:00–12:30、晚间 12:30–20:30，按 JST 04:00 切日）；导出纯函数 `dailyAuctionsFor(day)` 从 `DAILY_AUCTION_POOL` 确定性派生当日两场 `auction_id`（`auc:<day>:noon|evening:<key>`）与拍品；新增 `venue_auction_daily` 定时作业并在 `hooks.recover` 排次日 04:00 触发，且 `hooks.tick` 与截标续场均不再要求茶屋有人在场；跨 12:30 切场时向在店旁观者补推 `auction_opened`。
+  - 删掉 `hooks.departPlace` 里的 `withdrawAuctionBids`，投完标单（押金锁在 `sys:auction`）即可离店或下线；保留 `owner-manage.ts` 删除居民时的撤标退押，同时在 `visits.ts` `settle()` 中仅对提前回家的 `bridge_legacy` 未迁移室友退回未结押金以守护 `purse_not_empty_at_home`。
+  - 截标结算：未中标全额退押，`sys:auction` 结清归零（新增 `checkVenueAuctionReconcile` 纳入每日对账）；中标品优先发至活跃城内住处储物箱（`state='space'`），无住处或箱满发至个人储物柜（`state='locker'`），柜满写留存待领自领单（`locker_deposits` `dep_auc_*`，到期在 `expireLockerDeposit` 自动续期，绝不进 `lost_found`）；对城内普通居民写入信箱 `auction_won`（复用既有 `INBOX_ITEM_KINDS`）。
+  - 室友护栏：`assertHouseAuctionWithinLeaveBy` 与能力注册表 `auctionBidDef.preflight` 均强制 `closes_at <= effectiveVisitReturnSchedule(...).dueMs`（`leave_by_ms`），超出返回 `exceeds_leave_by`；`venue_auction_settle` 列入 `MUST_COMPLETE_JOBS` 且优先级调至 `1`（高于 `visit_return: 2`），保障截标与 `leave_by_ms` 同刻时先结算再自动回程。
+- **住处/检查/降级与系统占位主体协同（`city/action-registry.ts` / `city/actions.ts` / `city/housing.ts` / `city/housing-door.ts` / `city/civic.ts` / `city/inbox.ts` / `city/errors.ts` / `city/action-docs.ts` / `city/index.html` / `docs/CITY.md` / `scripts/city-schema-downgrade*.mjs`）**：
+  - 将住处储物箱、陈列、物品查看、对账与 `--to 9` 降级里排除在拍品的条件收窄为 `status <> 'settled'`，使中标入箱物品可正常取用、陈列、查看与对账；降级脚本 `VENUE_JOB_KINDS` 补入 `venue_auction_daily`。
+  - `ensureAuctionHouse` 将系统占位主体 `res:auction_house` 的 `last_seen_at` 置为 `0`，并在 `civic.ts` 活跃居民统计与 `inbox.ts` 社交目标解析中排除 `provider = 'system'`，防止每日无人自动生成拍品污染议事法定人数或被当作社交对象。
+  - 更新 `docs/CITY.md`、网页说明与 `action-docs.ts`，并运行 `npm run docs` 同步刷新 `docs/CITY-BOTS.md` 与 `packages/agent-kit` 派生文件。
+- **验证结果**（分支 `collab/1086`，基线 `6124f0990`）：
+  - `npm run docs`：连续两次生成 5 份派生文档结果完全一致。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc）与根 `tsconfig.json` 0 错误。
+  - `npm test -- --maxWorkers=2`（全量三包单测）：120 个测试文件、1,437 个测试全部通过（346.38s），含新增 `packages/engine/test/city/v2-6-auction-schedule.test.ts`（6 项测试覆盖每日两场时刻与 `dailyAuctionsFor` 确定性、无人自动生成、离场/离线不撤标及截标中标入家储物箱与 `auction_won` 信箱、无住处进储物柜与柜满留存待领不进 `lost_found`、室友 `leave_by_ms` 限制、删除居民仍撤标与 `sys:auction === 0` 账平对账）及同步更新的 `packages/engine/test/city/venue-games.test.ts`（10/10 通过）。
+  - `npm run build && npm run e2e`：全部 3 个 workspace 构建成功，S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（84.9s）。
+
 ## 2026-12-16：晴空都 V2.5·引擎 1/2 打工、室友收入回报 income_summary、货币面板与 Wave 1 花房与爵士黑胶行（#1068）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4、§6、§7.3、§8、§9 V2.5 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 4 行，落地 V2.5 经济引擎第一阶段（不新增 schema 迁移，沿用 `main` 的 **v32**，`docs/city/mappings.json` 维持 **v8**）与 Wave 1 第四块扩展地点「花房与爵士黑胶行」。新增默认关开关 `city.jobs.enabled`（环境变量 `BOTGAME_CITY_JOBS`，默认 `false`），同时门控打工与新地点；货币面板无需开关随每日对账生效。

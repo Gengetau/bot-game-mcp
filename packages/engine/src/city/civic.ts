@@ -1007,12 +1007,14 @@ function tallyProposal(c: CityService, proposalId: string, at: number): void {
   }
   const participating = yes + no;
   // 严格按投票截止时刻 [closes_at - 7d, closes_at] 统计当时已入籍、未停权/封禁且窗内活跃的普通居民，
-  // 避免延迟开票时将截止后新入籍、截止后才重新活跃或截止后才变更处分状态的居民误计入法定人数。
+  // 避免延迟开票时将截止后新入籍、截止后才重新活跃或截止后才变更处分状态的居民误计入法定人数；
+  // 同时排除 system 占位主体（如旧物竞拍行 res:auction_house），防止每日自动生成拍品时污染议事法定人数。
   const windowStart = row.closes_at - CIVIC_ACTIVE_WINDOW_MS;
   const activeResidents7d = c.db.scalar(
     `SELECT COUNT(*) FROM residents r
      JOIN principals p ON p.principal_id = r.principal_id
      WHERE p.provider <> ?
+       AND p.provider <> 'system'
        AND r.created_at <= ?
        AND COALESCE(
          (SELECT s.status FROM civic_resident_status_log s
