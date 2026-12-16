@@ -211,6 +211,26 @@ export const cityParamsSchema = z.object({
   jobDailyLimit: z.number().int().min(1).max(20).default(3),
   /** 打工日上限重置钟点（世界时区 0..23，默认 4 表示 JST 04:00 切日） */
   jobDayResetHour: z.number().int().min(0).max(23).default(4),
+  /** V2.5 制作、委托板与家里小厨房开关（供测试/参数覆盖；生产配置以 city.craft.enabled 为准，默认关） */
+  craftEnabled: z.boolean().default(false),
+  /** V2.5 外来居民寄售开关（供测试/参数覆盖；生产配置以 city.consignment.enabled 为准，默认关） */
+  consignmentEnabled: z.boolean().default(false),
+  /** V2.5 结构化当面交易开关（供测试/参数覆盖；生产配置以 city.trade.enabled 为准，默认关） */
+  tradeEnabled: z.boolean().default(false),
+  /** 每位居民每个业务日（按 jobDayResetHour 切日）委托板最多交付单数，默认 3 */
+  commissionDailyLimit: z.number().int().min(1).max(20).default(3),
+  /** 每位外来居民同时在架寄售件数上限（含 active 与待取件），默认 3 */
+  consignmentMaxActivePerResident: z.number().int().min(1).max(20).default(3),
+  /** 单店寄售架位容量上限，默认 20 */
+  consignmentMaxPerPlace: z.number().int().min(1).max(100).default(20),
+  /** 寄售默认展期时长（毫秒），默认 7 天 */
+  consignmentLeaseMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 同一物品寄售成交后再寄售冷却时长（毫秒），默认 24 小时 */
+  consignmentCooldownMs: z.number().int().min(60_000).default(24 * 3600_000),
+  /** 当面交易报价过期时长（毫秒），默认 5 分钟 */
+  tradeOfferTtlMs: z.number().int().min(10_000).max(3600_000).default(5 * 60_000),
+  /** 每位居民同时发出的待处理当面交易报价上限，默认 5 */
+  tradeMaxPendingPerResident: z.number().int().min(1).max(20).default(5),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

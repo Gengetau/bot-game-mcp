@@ -33,6 +33,10 @@ export interface CrossResidentTransferCheckInput {
   excludeDepositId?: string;
   /** 确认悬赏结算时排除该笔已入池的悬赏，避免与自身重复计入今日转出与同账号额度 */
   excludeBountyId?: number;
+  /** 双向交换（寄售成交、当面交易）同账号另一方向的附加折算额，防止单次双向交换拆分绕过同账号上限 */
+  extraSameAccountYen?: number;
+  /** 寄售成交与当面交易始终执行日转出 ¥20,000 / 日收 ¥30,000 防刷上限（不依赖邀请码开关） */
+  enforceDailyLimits?: boolean;
   at: number;
 }
 
@@ -229,6 +233,54 @@ export function dailyExternalOutgoingYen(
     }
   }
 
+  // 5) 当日寄售成交（买家支付现金 + 卖家转出物品原价，寄售物品不写 fate='given' 故无重复计数）与当面交易现金转出
+  if (c.economyV25SchemaReady) {
+    const boughtConsignments = c.db.all<{ price_yen: number } & Row>(
+      `SELECT price_yen FROM consignments
+       WHERE buyer_id = ? AND seller_id <> ? AND status = 'sold'
+         AND sold_at >= ? AND sold_at < ?`,
+      senderId,
+      senderId,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of boughtConsignments) {
+      total += Number(row.price_yen);
+    }
+    const soldConsignments = c.db.all<{ item_id: string; item_type: string } & Row>(
+      `SELECT item_id, item_type FROM consignments
+       WHERE seller_id = ? AND buyer_id IS NOT NULL AND buyer_id <> ? AND status = 'sold'
+         AND sold_at >= ? AND sold_at < ?`,
+      senderId,
+      senderId,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of soldConsignments) {
+      total += itemUnitOriginalPriceYen(c, String(row.item_type), String(row.item_id));
+    }
+    // 当面交易物品已由 transferItems 记入 item_events(fate='given')，此处仅补计当面交易现金净转出
+    const tradeCashOut = c.db.all<{ cash_out: number } & Row>(
+      `SELECT CASE
+         WHEN proposer_id = ? AND give_yen > want_yen THEN give_yen - want_yen
+         WHEN recipient_id = ? AND want_yen > give_yen THEN want_yen - give_yen
+         ELSE 0
+       END AS cash_out
+       FROM trade_offers
+       WHERE status = 'accepted' AND resolved_at >= ? AND resolved_at < ?
+         AND (proposer_id = ? OR recipient_id = ?)`,
+      senderId,
+      senderId,
+      dayStartMs,
+      dayEndMs,
+      senderId,
+      senderId,
+    );
+    for (const row of tradeCashOut) {
+      total += Number(row.cash_out);
+    }
+  }
+
   return total;
 }
 
@@ -296,6 +348,61 @@ export function dailyExternalIncomingYen(
     for (const b of receivedBounties) {
       if (excludeBountyId !== undefined && Number(b.id) === excludeBountyId) continue;
       total += Number(b.reward_yen);
+    }
+  }
+
+  // 4) 当日来自外来居民的寄售收款（卖家实得）与寄售买得物品原价，以及当面交易现金净收入
+  if (c.economyV25SchemaReady) {
+    const soldToExternal = c.db.all<{ seller_net_yen: number | null; price_yen: number } & Row>(
+      `SELECT g.seller_net_yen, g.price_yen
+       FROM consignments g
+       JOIN residents buyer ON buyer.resident_id = g.buyer_id
+       WHERE g.seller_id = ? AND g.buyer_id <> ? AND g.status = 'sold'
+         AND buyer.origin = 'external'
+         AND g.sold_at >= ? AND g.sold_at < ?`,
+      recipientId,
+      recipientId,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of soldToExternal) {
+      total += Number(row.seller_net_yen ?? row.price_yen);
+    }
+    const boughtFromExternal = c.db.all<{ item_id: string; item_type: string } & Row>(
+      `SELECT g.item_id, g.item_type
+       FROM consignments g
+       JOIN residents seller ON seller.resident_id = g.seller_id
+       WHERE g.buyer_id = ? AND g.seller_id <> ? AND g.status = 'sold'
+         AND seller.origin = 'external'
+         AND g.sold_at >= ? AND g.sold_at < ?`,
+      recipientId,
+      recipientId,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of boughtFromExternal) {
+      total += itemUnitOriginalPriceYen(c, String(row.item_type), String(row.item_id));
+    }
+    const tradeCashIn = c.db.all<{ cash_in: number } & Row>(
+      `SELECT CASE
+         WHEN o.proposer_id = ? AND o.want_yen > o.give_yen AND rec.origin = 'external' THEN o.want_yen - o.give_yen
+         WHEN o.recipient_id = ? AND o.give_yen > o.want_yen AND prop.origin = 'external' THEN o.give_yen - o.want_yen
+         ELSE 0
+       END AS cash_in
+       FROM trade_offers o
+       JOIN residents prop ON prop.resident_id = o.proposer_id
+       JOIN residents rec ON rec.resident_id = o.recipient_id
+       WHERE o.status = 'accepted' AND o.resolved_at >= ? AND o.resolved_at < ?
+         AND (o.proposer_id = ? OR o.recipient_id = ?)`,
+      recipientId,
+      recipientId,
+      dayStartMs,
+      dayEndMs,
+      recipientId,
+      recipientId,
+    );
+    for (const row of tradeCashIn) {
+      total += Number(row.cash_in);
     }
   }
 
@@ -449,6 +556,25 @@ export function dailySameAccountTransferYen(
     }
   }
 
+  // 6) 当日同账号两只 bot 间寄售成交的物品原价（现金侧已由第 4 项 ledgerRows 计入，此处只计物品原价不重算）
+  if (c.economyV25SchemaReady) {
+    const sameAcctConsignments = c.db.all<{ item_id: string; item_type: string } & Row>(
+      `SELECT item_id, item_type FROM consignments
+       WHERE status = 'sold'
+         AND seller_id IN (${ph})
+         AND buyer_id IN (${ph})
+         AND buyer_id <> seller_id
+         AND sold_at >= ? AND sold_at < ?`,
+      ...ids,
+      ...ids,
+      dayStartMs,
+      dayEndMs,
+    );
+    for (const row of sameAcctConsignments) {
+      total += itemUnitOriginalPriceYen(c, String(row.item_type), String(row.item_id));
+    }
+  }
+
   return total;
 }
 
@@ -526,12 +652,13 @@ export function checkCrossResidentTransfer(
       if (toAccountId && fromAccountId === toAccountId) {
         const maxSameAcctYen = c.params.sameAccountTransferDailyYen;
         const usedSameAcctYen = dailySameAccountTransferYen(c, fromAccountId, at, input.excludeDepositId, input.excludeBountyId);
-        if (usedSameAcctYen + valueYen > maxSameAcctYen) {
+        const sameAcctRequested = valueYen + Math.max(0, Math.floor(input.extraSameAccountYen ?? 0));
+        if (usedSameAcctYen + sameAcctRequested > maxSameAcctYen) {
           const remainingYen = Math.max(0, maxSameAcctYen - usedSameAcctYen);
           return {
             code: 'PRECONDITION_FAILED',
             reason: 'same_account_transfer_daily_limit',
-            say: `同一主人账号名下 bot 之间今日流转已达上限（今日已用 ${yenFmt(usedSameAcctYen)} / 上限 ${yenFmt(maxSameAcctYen)}，本次折算 ${yenFmt(valueYen)}）。`,
+            say: `同一主人账号名下 bot 之间今日流转已达上限（今日已用 ${yenFmt(usedSameAcctYen)} / 上限 ${yenFmt(maxSameAcctYen)}，本次折算 ${yenFmt(sameAcctRequested)}）。`,
             until_ms: dayEndMs,
             fix: `同账号名下 bot 今日还可互转 ${yenFmt(remainingYen)}，明天 00:00 JST（还需等待 ${waitResetText}）重置额度。`,
             data: {
@@ -540,7 +667,7 @@ export function checkCrossResidentTransfer(
               used_yen: usedSameAcctYen,
               limit_yen: maxSameAcctYen,
               remaining_yen: remainingYen,
-              requested_yen: valueYen,
+              requested_yen: sameAcctRequested,
             },
           };
         }
@@ -548,7 +675,7 @@ export function checkCrossResidentTransfer(
     }
   }
 
-  if (!c.invitesEnabled && !c.ownerAccountsEffective) return null;
+  if (!input.enforceDailyLimits && !c.invitesEnabled && !c.ownerAccountsEffective) return null;
 
   // ②-a 外来居民每日（JST）对人转出折算上限（默认 ¥20,000）
   const maxOutYen = c.params.externalTransferOutDailyYen;

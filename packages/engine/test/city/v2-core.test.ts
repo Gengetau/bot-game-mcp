@@ -69,6 +69,14 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
         'do',
         'stop_activity',
         'work',
+        'craft',
+        'deliver_order',
+        'consign',
+        'take_shelf',
+        'offer',
+        'accept_offer',
+        'decline_offer',
+        'cancel_offer',
         'unpack_bundle',
         'wear_outfit',
         'move_in',
@@ -100,6 +108,26 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect(workDoc!.audience).toBe('both');
     expect(workDoc!.enabled!(resolveCityParams({ jobsEnabled: false }))).toBe(false);
     expect(workDoc!.enabled!(resolveCityParams({ jobsEnabled: true }))).toBe(true);
+
+    expect(stopDoc!.enabled!(resolveCityParams({ craftEnabled: true }))).toBe(true);
+    for (const t of ['craft', 'deliver_order'] as const) {
+      const doc = actionDocOf(t);
+      expect(doc).toBeDefined();
+      expect(doc!.enabled!(resolveCityParams({ craftEnabled: false }))).toBe(false);
+      expect(doc!.enabled!(resolveCityParams({ craftEnabled: true }))).toBe(true);
+    }
+    for (const t of ['consign', 'take_shelf'] as const) {
+      const doc = actionDocOf(t);
+      expect(doc).toBeDefined();
+      expect(doc!.enabled!(resolveCityParams({ consignmentEnabled: false }))).toBe(false);
+      expect(doc!.enabled!(resolveCityParams({ consignmentEnabled: true }))).toBe(true);
+    }
+    for (const t of ['offer', 'accept_offer', 'decline_offer', 'cancel_offer'] as const) {
+      const doc = actionDocOf(t);
+      expect(doc).toBeDefined();
+      expect(doc!.enabled!(resolveCityParams({ tradeEnabled: false }))).toBe(false);
+      expect(doc!.enabled!(resolveCityParams({ tradeEnabled: true }))).toBe(true);
+    }
 
     const goHome = actionDocOf('go_home');
     expect(goHome).toBeDefined();

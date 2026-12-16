@@ -443,6 +443,24 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
+      /** V2.5 制作、委托板与家里小厨房开关：默认关；须达到 schema v33 才生效 */
+      craft: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
+      /** V2.5 外来居民寄售开关：默认关；须达到 schema v33 才生效 */
+      consignment: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
+      /** V2.5 结构化当面交易开关：默认关；须达到 schema v33 才生效 */
+      trade: z
+        .object({
+          enabled: z.boolean().default(false),
+        })
+        .default({ enabled: false }),
       /** 小屋的室友：actorId 是内核里的编号；qqIds 是她在 QQ 侧的 bot 身份 id（这些身份在城里只能看，不能进城） */
       house: z
         .array(
@@ -522,6 +540,9 @@ export const configSchema = z.object({
       ugc: { enabled: false },
       inbox: { enabled: false, houseLetters: false },
       jobs: { enabled: false },
+      craft: { enabled: false },
+      consignment: { enabled: false },
+      trade: { enabled: false },
       house: [],
     }),
   refereeStaleSeconds: z.number().int().min(10).default(120),
@@ -641,6 +662,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_INBOX !== undefined ||
     env.BOTGAME_CITY_INBOX_HOUSE_LETTERS !== undefined ||
     env.BOTGAME_CITY_JOBS !== undefined ||
+    env.BOTGAME_CITY_CRAFT !== undefined ||
+    env.BOTGAME_CITY_CONSIGNMENT !== undefined ||
+    env.BOTGAME_CITY_TRADE !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined
   ) {
     raw.city = { ...(raw.city ?? {}) };
@@ -887,6 +911,24 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       raw.city.jobs = {
         ...(raw.city.jobs ?? {}),
         enabled: env.BOTGAME_CITY_JOBS === '1' || env.BOTGAME_CITY_JOBS === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_CRAFT !== undefined) {
+      raw.city.craft = {
+        ...(raw.city.craft ?? {}),
+        enabled: env.BOTGAME_CITY_CRAFT === '1' || env.BOTGAME_CITY_CRAFT === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_CONSIGNMENT !== undefined) {
+      raw.city.consignment = {
+        ...(raw.city.consignment ?? {}),
+        enabled: env.BOTGAME_CITY_CONSIGNMENT === '1' || env.BOTGAME_CITY_CONSIGNMENT === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_TRADE !== undefined) {
+      raw.city.trade = {
+        ...(raw.city.trade ?? {}),
+        enabled: env.BOTGAME_CITY_TRADE === '1' || env.BOTGAME_CITY_TRADE === 'true',
       };
     }
     if (env.BOTGAME_CITY_FINANCE_HOUSE_ENABLED !== undefined) {

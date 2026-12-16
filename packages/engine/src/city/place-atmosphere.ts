@@ -262,6 +262,18 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
     ],
     regularBlurb: '常来逛的花店「川花」，每次路过看门口水桶换了什么新花枝，就能知道晴空都又换了时节。',
   },
+  {
+    placeId: 'hiyorizaka:pottery-quarter',
+    scenes: [
+      { when: { rain: true }, text: '细雨打在红砖院檐上，陶艺工坊里透着微暖窑气，陶泥与木架的味道分外安心。' },
+      { when: { timeOfDay: ['morning'] }, text: '晨光斜落进陶艺工坊宽窗，长桌上素坯茶杯排得齐整，釉料罐刚揭开木盖。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后院巷安静，偶有转盘轻转和挑釉的细响，木架上的手作陶器泛着柔和光泽。' },
+      { when: { timeOfDay: ['evening'] }, text: '黄昏暖灯映着红砖墙与陶架，刚出窑的器物余温未散，巷口飘来晚风。' },
+      { when: { timeOfDay: ['night'] }, text: '工坊已拉上木门，窗后留着一盏昏黄小灯，静静照着未干的素坯与陈列架。' },
+      { text: '红砖坡巷里的陶艺工坊静谧温润，素坯架、施釉台与手作寄售架错落有序。' },
+    ],
+    regularBlurb: '常来串门的日和陶艺工坊，推门闻见陶泥和釉料的清气，就能看出来今天陈列架上又添了哪几件手作器皿。',
+  },
 
   // ───────────────────────── 棱光街（9 处基础公开地点） ─────────────────────────
   {
@@ -387,6 +399,18 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
       { text: '东侧拱廊里的玻璃花房兼黑胶唱片行，草木清香与温润爵士乐静静交织。' },
     ],
     regularBlurb: '逛熟了东侧拱廊的花房与爵士黑胶行，推门就能分辨今天换了哪桶切花、唱机上转着哪张老唱片。',
+  },
+  {
+    placeId: 'ryokogai:ryokobou-gallery',
+    scenes: [
+      { when: { rain: true }, text: '雨声落在连廊外，画廊副馆白墙暖灯下分外安静，展台边的委托板与留言簿清晰可见。' },
+      { when: { timeOfDay: ['morning'] }, text: '晨间刚布好展厅，天光漫过白墙与长台，每日委托板贴出了新一批收购清单。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后副馆游人三两，有人细看寄售架上的明信片与独立小刊，有人在留言簿上落笔。' },
+      { when: { timeOfDay: ['evening'] }, text: '傍晚射灯打在白墙与手作器物上，透过西向连廊玻璃能望见棱光街渐渐亮起的灯影。' },
+      { when: { timeOfDay: ['night'] }, text: '闭馆后的副馆熄了主灯，临廊展窗里几册小刊与陶花器在夜灯下轮廓柔和。' },
+      { text: '连廊旁明亮雅致的画廊副馆，白墙展台、每日委托板与创作者寄售架井然陈列。' },
+    ],
+    regularBlurb: '来熟了棱光坊画廊副馆，进门先扫一眼今日委托板的新单，再去寄售架和观展留言簿前慢慢转一圈。',
   },
 
   // ───────────────────────── 云港（9 处基础公开地点） ─────────────────────────

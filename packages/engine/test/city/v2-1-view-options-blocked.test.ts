@@ -211,8 +211,8 @@ describe('V2.1 #757：双层 preflight 与四类典型阻断场景', () => {
   });
 
   it('2) 钱不够：部分买得起时 options 取首个买得起的商品、买不起的进 blocked；全买不起时 buy 移出 options；室友按 spendable() 报 return_fare_reserved', () => {
-    // 2a) 外来 bot 余额 ¥460：喫茶「灯」咖啡 ¥450 买得起，芝士蛋糕 ¥520 / 咖啡豆 ¥1200 买不起
-    const t = makeCity({ at: T0, capabilityRegistry: { enabled: true } });
+    // 2a) 外来 bot 余额 ¥460：喫茶「灯」咖啡 ¥450 买得起，芝士蛋糕 ¥520 / 咖啡豆 ¥1200 买不起（显式关 craft 以固定基线货架最低价 ¥450）
+    const t = makeCity({ at: T0, capabilityRegistry: { enabled: true }, craft: { enabled: false } });
     const b = t.bot('预算客', { entry: 'ryokogai:station' });
     b.go(KISSA);
     drainWalletTo(t, b.id, 460);

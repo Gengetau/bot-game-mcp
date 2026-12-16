@@ -69,6 +69,9 @@ export interface CityTestOpts {
   ugc?: CityOptions['ugc'];
   inbox?: CityOptions['inbox'];
   jobs?: CityOptions['jobs'];
+  craft?: CityOptions['craft'];
+  consignment?: CityOptions['consignment'];
+  trade?: CityOptions['trade'];
   treats?: CityOptions['treats'];
   chronicle?: CityOptions['chronicle'];
   finance?: CityOptions['finance'];
@@ -227,6 +230,18 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
     process.env.BOTGAME_CITY_JOBS === '1' || process.env.BOTGAME_CITY_JOBS === 'true';
   const hasExplicitJobs =
     opts.jobs !== undefined || (opts.params !== undefined && 'jobsEnabled' in opts.params);
+  const envCraft =
+    process.env.BOTGAME_CITY_CRAFT === '1' || process.env.BOTGAME_CITY_CRAFT === 'true';
+  const hasExplicitCraft =
+    opts.craft !== undefined || (opts.params !== undefined && 'craftEnabled' in opts.params);
+  const envConsignment =
+    process.env.BOTGAME_CITY_CONSIGNMENT === '1' || process.env.BOTGAME_CITY_CONSIGNMENT === 'true';
+  const hasExplicitConsignment =
+    opts.consignment !== undefined || (opts.params !== undefined && 'consignmentEnabled' in opts.params);
+  const envTrade =
+    process.env.BOTGAME_CITY_TRADE === '1' || process.env.BOTGAME_CITY_TRADE === 'true';
+  const hasExplicitTrade =
+    opts.trade !== undefined || (opts.params !== undefined && 'tradeEnabled' in opts.params);
   const resolvedOwnerDates = opts.ownerDates
     ? {
         ...opts.ownerDates,
@@ -305,6 +320,21 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       ? { jobs: opts.jobs }
       : !hasExplicitJobs && envJobs
         ? { jobs: { enabled: true } }
+        : {}),
+    ...(opts.craft
+      ? { craft: opts.craft }
+      : !hasExplicitCraft && envCraft
+        ? { craft: { enabled: true } }
+        : {}),
+    ...(opts.consignment
+      ? { consignment: opts.consignment }
+      : !hasExplicitConsignment && envConsignment
+        ? { consignment: { enabled: true } }
+        : {}),
+    ...(opts.trade
+      ? { trade: opts.trade }
+      : !hasExplicitTrade && envTrade
+        ? { trade: { enabled: true } }
         : {}),
     ...(opts.treats ? { treats: opts.treats } : {}),
     ...(opts.chronicle ? { chronicle: opts.chronicle } : {}),

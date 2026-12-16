@@ -491,6 +491,12 @@ export function enterCity(
       } else if (savedPlace?.wave1EastFlowerJazz && !c.jobsEffective) {
         // Wave 1 花房与爵士黑胶行开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
+      } else if (savedPlace?.wave1PotteryQuarter && !c.potteryQuarterEffective) {
+        // Wave 1 日和陶艺工坊开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
+        placeId = c.params.entryPlace;
+      } else if (savedPlace?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) {
+        // Wave 1 棱光坊画廊副馆开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
+        placeId = c.params.entryPlace;
       }
     }
     if (!placeId && !r.trip_id) {

@@ -97,7 +97,7 @@ function setWeatherAll(
 
 describe('晴空都 V2.3 2/2：开关门控与关开关逐字节不变', () => {
   it('复用 schema v13 place_visits，不新增 schema 版本；关闭 city.activities.enabled 时零写库且行为逐字节不变', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(32);
+    expect(CITY_SCHEMA_VERSION).toBe(33);
 
     const tOff = makeCity({
       at: jst('2026-11-17', 14, 0),
@@ -321,10 +321,10 @@ describe('晴空都 V2.3 2/2：熟客记录与视图投影', () => {
 // ───────────────────────── 3. 地点现场感（place-atmosphere / here.ambiance） ─────────────────────────
 
 describe('晴空都 V2.3 2/2：地点现场感（按时段与天气）', () => {
-  it('覆盖全部 42 处非隐藏公开地点（含 Wave 1 试点与花房黑胶行地点），每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
+  it('覆盖全部 44 处非隐藏公开地点（含 Wave 1 试点、花房黑胶行、陶艺工坊与画廊副馆），每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
     expect(validateCatalog()).toEqual([]);
     const nonHidden = PLACES.filter((p) => !p.hidden);
-    expect(nonHidden).toHaveLength(42);
+    expect(nonHidden).toHaveLength(44);
     expect(PLACE_ATMOSPHERES).toHaveLength(nonHidden.length);
 
     const covered = new Set(PLACE_ATMOSPHERES.map((d) => d.placeId));

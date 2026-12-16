@@ -37,6 +37,8 @@ import { CityError, type CityErrorCode } from './errors.js';
 import { activeResidenceOf } from './housing.js';
 import { addInboxItem } from './inbox.js';
 import { findJobDef, pickJobResultText } from './job-catalog.js';
+import { findRecipeDef } from './recipe-catalog.js';
+import { grantCraftOutputs } from './craft.js';
 import { JOBS, SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -263,9 +265,9 @@ export function projectPlaceAtmosphere(c: CityService, p: Place, at: number): st
   });
 }
 
-/** 根据活动或打工岗位编号解析可读名称（同时兼容 do / salon / job）。 */
+/** 根据活动、打工或制作配方编号解析可读名称（同时兼容 do / salon / job / craft）。 */
 export function activityOrJobName(defId: string): string {
-  return findActivityDef(defId)?.name ?? findJobDef(defId)?.name ?? defId;
+  return findActivityDef(defId)?.name ?? findJobDef(defId)?.name ?? findRecipeDef(defId)?.name ?? defId;
 }
 
 /** 查询居民当前进行中的持久活动（兼容降级库：表不存在直接返回 undefined）。 */
@@ -277,27 +279,38 @@ export function runningActivity(c: CityService, residentId: string): ActivityRow
 
 /**
  * 专注态判定（AD-2）：
- *  - 持久活动或打工开关生效时成立；
- *  - 非小屋室友（外部/人类居民）正在进行活动或打工，且当前没有挂 world_wait / SSE 实时监听，
+ *  - 持久活动、打工或制作开关生效时成立；
+ *  - 非小屋室友（外部/人类居民）正在进行活动、打工或制作，且当前没有挂 world_wait / SSE 实时监听，
  *    视为「专注某事中（未必立刻回话）」。
  */
 export function isFocusedActivityResident(c: CityService, r: CityResident): boolean {
-  if (!c.activitiesEffective && !c.jobsEffective) return false;
+  if (!c.activitiesEffective && !c.jobsEffective && !c.craftEffective) return false;
   if (r.origin === 'house') return false;
   if (r.in_city !== 1 || r.trip_id !== null) return false;
   if (c.hasRealtimeWaiter(r.resident_id)) return false;
   const act = runningActivity(c, r.resident_id);
   if (!act) return false;
-  return act.kind === 'job' ? c.jobsEffective : c.activitiesEffective;
+  if (act.kind === 'job') return c.jobsEffective;
+  if (act.kind === 'craft') return c.craftEffective;
+  return c.activitiesEffective;
 }
 
 /** 现场视图（here.people）里为专注态同行者附带的标签。 */
 export function projectFocusForScenePerson(c: CityService, r: CityResident, compact = false): FocusPersonOverlay | null {
-  if ((!c.activitiesEffective && !c.jobsEffective) || r.origin === 'house' || r.in_city !== 1 || r.trip_id !== null) return null;
+  if (
+    (!c.activitiesEffective && !c.jobsEffective && !c.craftEffective) ||
+    r.origin === 'house' ||
+    r.in_city !== 1 ||
+    r.trip_id !== null
+  ) {
+    return null;
+  }
   if (c.hasRealtimeWaiter(r.resident_id)) return null;
   const act = runningActivity(c, r.resident_id);
   if (!act) return null;
-  if (act.kind === 'job' ? !c.jobsEffective : !c.activitiesEffective) return null;
+  if (act.kind === 'job' ? !c.jobsEffective : act.kind === 'craft' ? !c.craftEffective : !c.activitiesEffective) {
+    return null;
+  }
   return {
     status: 'focused',
     activity_name: activityOrJobName(act.def_id),
@@ -353,13 +366,15 @@ export function buildActivityEvalContext(c: CityService, p: Place, evalAt: numbe
   };
 }
 
-/** 投影本人视图里的进行中活动状态（开关关闭时返回 null；仅开 UGC 或打工时各自透出对应活动）。 */
+/** 投影本人视图里的进行中活动状态（开关关闭时返回 null；仅开 UGC / 打工 / 制作时各自透出对应活动）。 */
 export function projectRunningActivityForSelf(c: CityService, residentId: string): RunningActivityView | null {
-  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective && !c.craftEffective) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
   if (act.kind === 'job') {
     if (!c.jobsEffective) return null;
+  } else if (act.kind === 'craft') {
+    if (!c.craftEffective) return null;
   } else if (act.def_id.startsWith('salon:')) {
     if (!c.activitiesEffective && !c.ugcEffective) return null;
   } else if (!c.activitiesEffective) {
@@ -376,9 +391,9 @@ export function projectRunningActivityForSelf(c: CityService, residentId: string
   };
 }
 
-/** 投影本人视图里的最新已完成活动/打工持久提示。 */
+/** 投影本人视图里的最新已完成活动/打工/制作持久提示。 */
 export function latestPendingActivityNotice(c: CityService, residentId: string): ActivityNoticeView | null {
-  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective) return null;
+  if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective && !c.craftEffective) return null;
   const row = c.db.get<Row>(
     `SELECT * FROM activities
      WHERE resident_id = ? AND status = 'completed' AND notice_pending = 1
@@ -390,6 +405,8 @@ export function latestPendingActivityNotice(c: CityService, residentId: string):
   const act = parseActivityRow(row);
   if (act.kind === 'job') {
     if (!c.jobsEffective) return null;
+  } else if (act.kind === 'craft') {
+    if (!c.craftEffective) return null;
   } else if (act.def_id.startsWith('salon:')) {
     if (!c.activitiesEffective && !c.ugcEffective) return null;
   } else if (!c.activitiesEffective) {
@@ -507,7 +524,13 @@ export function preflightPersistentDo(
 
   const p = place(who.place_id);
   if (!input) {
-    if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective) || (p.wave1EastFlowerJazz && !c.jobsEffective)) {
+    if (
+      !p ||
+      (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+      (p.wave1EastFlowerJazz && !c.jobsEffective) ||
+      (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+      (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
+    ) {
       return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
     }
     // 私有住处仅住户本人可用
@@ -564,7 +587,13 @@ export function preflightPersistentDo(
   if (!dur.ok) return dur.issue;
   const minutes = dur.minutes;
 
-  if (!p || (p.wave1SkyportPier && !c.wave1SkyportPierEffective) || (p.wave1EastFlowerJazz && !c.jobsEffective)) {
+  if (
+    !p ||
+    (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p.wave1EastFlowerJazz && !c.jobsEffective) ||
+    (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+    (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
+  ) {
     return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '当前位置没有可做的活动。' };
   }
   if (p.homeSpec) {
@@ -884,12 +913,16 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const who = c.resident(row.resident_id);
   const p = place(row.place_id);
   const isJob = row.kind === 'job';
+  const isCraft = row.kind === 'craft';
   const jobDef = isJob ? findJobDef(row.def_id) : undefined;
-  const actDef = isJob ? undefined : findActivityDef(row.def_id);
+  const recipeDef = isCraft ? findRecipeDef(row.def_id) : undefined;
+  const actDef = isJob || isCraft ? undefined : findActivityDef(row.def_id);
   const placeDisabled =
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
-    (p?.wave1EastFlowerJazz && !c.jobsEffective);
-  if (!who || !p || (isJob ? !jobDef : !actDef) || placeDisabled) {
+    (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
+    (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+    (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
+  if (!who || !p || (isJob ? !jobDef : isCraft ? !recipeDef : !actDef) || placeDisabled) {
     c.db.run(
       "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ? WHERE activity_id = ?",
       row.ends_at,
@@ -919,15 +952,17 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     }
   }
 
-  const defName = isJob ? jobDef!.name : actDef!.name;
-  const togetherText = isJob ? jobDef!.together?.text : actDef!.together?.text;
+  const defName = isJob ? jobDef!.name : isCraft ? recipeDef!.name : actDef!.name;
+  const togetherText = isJob ? jobDef!.together?.text : isCraft ? recipeDef!.togetherText : actDef!.together?.text;
 
   // 停机补跑按原定结束时刻 ends_at 取时段/季节文案
   const evalAt = row.ends_at;
   const evalCtx = buildActivityEvalContext(c, p, evalAt);
   let text = isJob
     ? pickJobResultText(jobDef!, evalCtx, c.rng)
-    : pickActivityResultText(actDef!, evalCtx, c.rng);
+    : isCraft
+      ? recipeDef!.resultText
+      : pickActivityResultText(actDef!, evalCtx, c.rng);
 
   // 同处同做且时间有重叠（started_at < row.ends_at AND ends_at > row.started_at）
   const overlapRows = c.db.all<{ resident_id: string } & Row>(
@@ -955,9 +990,11 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     text = `${text} ${togetherText}`;
   }
 
-  // 偶尔掉落无价小物品（addPlain，仅非打工活动）
+  // 制作产出（fate='crafted'）或日常活动掉落（addPlain，仅非打工活动）
   const yields: ActivityYieldResult[] = [];
-  if (!isJob && actDef!.yields && actDef!.yields.length > 0) {
+  if (isCraft && recipeDef) {
+    yields.push(...grantCraftOutputs(c, row, who, recipeDef, p, evalAt));
+  } else if (!isJob && actDef!.yields && actDef!.yields.length > 0) {
     for (const y of actDef!.yields) {
       if (c.rng.int(10_000) < Math.round(y.chance * 10_000)) {
         const itemId = addPlain(c, who.resident_id, y.type, 1, row.visit_id, 'acquired', `activity:${actDef!.id}`);

@@ -23,9 +23,12 @@ import { checkInboxReconcile } from './inbox.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import { checkActivitiesReconcile } from './activities.js';
+import { checkConsignmentReconcile } from './consignment.js';
+import { checkCraftCommissionsReconcile } from './craft.js';
 import { computeCurrencyDayPanel, type CurrencyDayPanel } from './currency-panel.js';
 import { checkHousingReconcile } from './housing.js';
 import { checkJobsReconcile } from './jobs.js';
+import { checkTradeReconcile } from './trade.js';
 import { BRIDGE, VISIT_HOUSE_ACCOUNT_PREFIX, accountBalance, ledgerImbalance, purseOf, visitHouseAccountOf } from './ledger.js';
 import { checkOwnerDatesReconcile, type OwnerDatesReconcileSummary } from './owner-dates.js';
 import { checkOwnerManageReconcile } from './owner-manage.js';
@@ -417,9 +420,12 @@ export function evaluateReconcile(c: CityService): ReconcileEvaluation {
   checkInboxReconcile(c, err);
   checkOwnerManageReconcile(c, err);
 
-  // V2.3 持久活动与 V2.5 打工：核对进行中活动/岗位名额、activity_finish 定时作业、发薪分录及居民位置一致性
+  // V2.3 持久活动与 V2.5 打工/制作委托/寄售/当面交易对账
   checkActivitiesReconcile(c, err);
   checkJobsReconcile(c, err);
+  checkCraftCommissionsReconcile(c, err);
+  checkConsignmentReconcile(c, err);
+  checkTradeReconcile(c, err);
 
   // 室友钱包迁移与零花钱发行账户对账
   const walletMigrationSummary = checkWalletMigrationReconcile(c, err);

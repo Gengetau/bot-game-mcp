@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。时间遵循 JST（UTC+9），天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v32、mappings v8、目录版本 `toto-p3.8`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥与花房与爵士黑胶行入城、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v33、mappings v8、目录版本 `toto-p3.9`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥/花房与爵士黑胶行/日和陶艺工坊/棱光坊画廊副馆入城、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板、V2.5 引擎 2/2 制作交付/每日委托板/家里小厨房/寄售/当面交易，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
 
 > **2026-12-10 扩展路线口径更新（#878）**：主人 12-10 采纳基于全城 12 城区实际 3D 建模编写的扩展总方案 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)，并同步修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)（替代 11-28「只开墨染町、萤泽两个新片区」旧口径；墨染町 = 运河工艺下町 + 北岸古书街、萤泽 = 山林温泉生态区、小剧场「幕间座」与深夜喫茶「夜行船」及 `'stage'` 站章改归镜花 `kagurazaka_media`；V2.7 改为 AD-6 + 12 片区 `cataloged` 骨架〔Wave 2〕，新片区开放挪至 V2.8+〔Wave 3：东云 + 墨染町〕）。本仓库现行实现仍为三片区；同期先行推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城），完整记录见 [docs/PROGRESS.md](PROGRESS.md)。
 > **12-11 按审校稿 r2 修订**：Wave 只指全城发布波次，单区灰度用 Stage A／B／C；新站台 ID 的单冒号规则不改名五个冻结 ID，见 [路线图定位与 ID 裁定](city/EXPANSION-ROADMAP.md)。#877 的 `kumominato:skyport-pier` 保留南侧音乐翼；云端舞台后续另设。
@@ -805,6 +805,19 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **货币面板「发行与回收」（`currency-panel.ts`）**：基于不可变账本按交易归并全城居民钱包（`accounts.kind='resident'`）净流入（发行）与净流出（回收），按 14 类原因归类（打工、委托、活动收费、商店与餐食、交通与储物、待用饮品、金融与储蓄、住宅与搬家、竞拍、律法罚金、沙龙押金、启动金与补贴、桥接与迁移、其他），纯聚合不含任何居民身份或个人流水。接入每日对账报告（`ReconcileReport.currency_panel`）、桥接 `GET /city/bridge/v1/reconcile`、Bearer 管理接口 `GET /city/api/admin/currency?days=7`（支持 1–30 天）与 `GET /city/api/admin/reconcile`，以及内网管理页 `GET /api/city/currency`，**绝不进任何公开页面或公开接口**。
 - **服装店（#260 M2）现状核对**：引擎已落地三家服饰店（铃兰衣橱、微光衣坊、绒影阁）1,407 套图鉴轮换橱窗（`apparel-catalog.ts`）、`apparel_bundle` 携带回家 `wardrobe_asset` 映射及外来居民整套衣橱（`wardrobe.ts`）；未覆盖缺口（室友自宅穿搭反向同步进城 `here.people[].outfit`、服饰店分类筛选/试穿、三店专属室内静帧）留待后续单排期，本单不扩写。
 
+### 制作交付、每日委托板、寄售、当面交易、家里小厨房与 Wave 1 陶艺工坊 / 画廊副馆（V2.5 引擎 2/2，schema v33，三项开关默认关）
+
+- **三项独立默认关开关**：`city.craft.enabled`（`BOTGAME_CITY_CRAFT`：制作 `craft`、家里小厨房、每日委托板 `deliver_order`、工坊材料上架与 `world_query what="recipes"|"commissions"`）、`city.consignment.enabled`（`BOTGAME_CITY_CONSIGNMENT`：寄售 `consign` / `take_shelf` / `take_book` 兼容别名与 `world_query what="consignments"`）、`city.trade.enabled`（`BOTGAME_CITY_TRADE`：当面交易 `offer` / `accept_offer` / `decline_offer` / `cancel_offer` 与 `world_query what="offers"`）。全部默认 `false`，且须达到 schema v33 才生效；关闭时新动作、新地点、工坊原料与视图字段零暴露。
+- **Schema v33 与 `--to 32` 退物降级（`db.ts` / `scripts/city-schema-downgrade.mjs`）**：新增 `commission_orders`、`commission_deliveries`、`consignments`、`trade_offers`、`visit_ledger_links` 五张 `STRICT` 表，**不新增 `items.state` 枚举值**（寄售复用 `state='shelf'` 并与栞堂 V1 古书架严格隔离）。回退至 v32 运行 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 32 [--dry-run]`：拒绝存在前往新地点在途行程的降级；执行前 `VACUUM INTO` 备份，按「家里储物箱 → 在城随身 → 个人储物柜 → 车站待领（绝不进 `lost_found`）」退回全部未结寄售，取消待处理当面交易报价，中断进行中制作并清理 `consign_expire` / `offer_expire` / 制作 `activity_finish` 作业，疏散停留在陶艺工坊与画廊副馆的居民至各自片区车站，校验无残留与完整性后删除 v33 五表并回拨 `user_version = 32`。
+- **制作（`craft`）与家里小厨房（`recipe-catalog.ts` / `craft.ts`）**：声明 `{ kind: 'workbench', recipes }` 能力，提供 8 条配方（挂耳咖啡包、时令果酱点心盒、手绘街区明信片套组、手作行乐便当、独立观察小刊、现冲手冲咖啡、施釉烧制陶茶杯、施釉烧制陶花器）。启动即扣减材料并记 `item_events(fate='crafted')`，复用 `activities(kind='craft')` 持久活动框架，离线照常完成并写信箱 `activity_result`；室友从家里带出物（`origin_ref !== null`）与借来物严禁作材料（`carried_from_home` / `item_borrowed`）。独立观察小刊（`recipe:indie_zine`）消费经 `read_item` 写满 ≥3 条扉页批注的具名笔记本；有住处的居民可在家使用小厨房制作料理/手冲配方（`HOME_KITCHEN_RECIPE_IDS`），产出可吃、可送、可交单。
+- **每日委托板（`deliver_order`）**：声明 `{ kind: 'commission_board' }` 的地点按业务日（JST 04:00 切日）与地点 ID 确定性生成当日收购单，每人独立每日 3 单额度；报酬由 `sys:jobs` 按原因键 `deliver:<delivery_id>`（`kind='deliver'`）发放，写入收件箱 `activity_result`，计入室友 `Settlement.income_summary`（`kind='deliver'`）与货币面板「委托交付」发行项。
+- **寄售（`consign` / `take_shelf`，保留 `take_book` 兼容别名，`consignment.ts`）**：仅外来居民可作卖家上架（室友与主人代理报 `house_consignment_forbidden`），价带 `[max(100, floor(原价*0.5)), ceil(原价*2.0)]`，禁售 0 成本拾取物与 `memento:*`，每人在架上限 3 件、单店容量上限默认 20 件；成交抽成进 `sys:shops`（`kind='consign'`，计入货币面板「寄售抽成」回收项），卖家实得进钱包并收 `consignment_sold` 信箱通知；同一物品成交后 24 小时内禁止再次寄售；7 天到期（`consign_expire`）依次退回「家里储物箱 → 个人储物柜 → 留店待领（`expired_pending_pickup`，绝不进 `lost_found`）」，并与栞堂 V1 古书买断架严格隔离。
+- **结构化当面交易（`offer` / `accept_offer` / `decline_offer` / `cancel_offer`，`trade.ts`）**：纯结构化 `give`/`want`（日元与物品），严禁任何自由文本字段（`no_free_text_allowed`）；要求同地点在城非在途，默认 5 分钟过期（`offer_expire`），任一方离场或室友进入 `returning` 经 `departPlace` 钩子自动取消；`accept_offer` 在单事务内原子交换物品与净现金（`offer:<offer_id>`）并写 `visit_ledger_links` 供双方室友 `Settlement.spend_summary` 正确归账。寄售成交与当面交易均双方向强制走 `transfer-guard.ts`（24 小时锁、禁转 `human`、同账号日上限、日转出 ¥20,000 / 日收 ¥30,000）。
+- **Wave 1 第 2 / 第 3 块新地点（目录版本 `toto-p3.9`）**：
+  - `hiyorizaka:pottery-quarter`（日和坂西延陶艺工坊）：仅挂接 `hiyorizaka:shotengai` 支路，提供 `shop`（素坯与釉料）、`workbench`（陶茶杯/陶花器）与 `consignment`（手作陈设，10% 抽成）；随 `craft || consignment` 任一开启出现。
+  - `ryokogai:ryokobou-gallery`（棱光坊画廊副馆）：仅挂接 `ryokogai:station` / `ryokogai:shiorido` 支路，提供 `commission_board`、`consignment`（明信片套组/Zine/陶艺/纸本，10% 抽成）与 `trace_spot`（观展留言簿）；随 `craft || consignment` 任一开启出现。
+  - 全城严格保持 `here.exits <= 24`、`selfView <= 4KB`、`renderSelfText <= 1.5KB`，关开关重启自动将停留居民疏散至所属片区车站。
+
 ## 账本
 
 钱（整数日元）只通过 `ledger.ts` 的 `ledger()` 变动：每笔交易的分录合计为零，原因键（`cause_key`）永久唯一，同一个原因键第二次调用什么都不做。
@@ -818,7 +831,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 | `sys:shops` | 店铺收入（第一期所有店铺共用一个账户，没有店主；古书二手架买断支出与售出收入、竞拍成交款、主人约会结账与礼物款也走此账户） |
 | `sys:auction` | 旧物密封竞拍托管账户（出价预占暂存此处，成交转入 `sys:shops`，流拍/撤回/落选/二价差额原路退回） |
 | `sys:housing` | V2.2 住宅区系统账户（收取搬家费 ¥3,000，列入 `SYSTEM_ACCOUNTS`） |
-| `sys:jobs` | V2.5 打工工资发行账户（按原因键 `work:<activity_id>` 发薪，列入 `SYSTEM_ACCOUNTS` 并计入每日货币面板「发行与回收」） |
+| `sys:jobs` | V2.5 打工与委托交付发行账户（按原因键 `work:<activity_id>`、`deliver:<delivery_id>` 发放，列入 `SYSTEM_ACCOUNTS` 并计入每日货币面板「发行与回收」） |
 | `bridge:ai-house` | 桥接系统账户：随身钱包的钱从这里来、回这里去 |
 
 系统账户可以为负。
@@ -842,6 +855,9 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 | `move:<resident_id>:<n>` | `move_home` | 钱包 → `sys:housing`（V2.2 搬家费 ¥3,000，`<n>` 为该居民递增搬家次数） |
 | `activity:<activity_id>:fee` | `activity_fee` | 钱包 → `sys:shops`（V2.3 收费持久活动如日和汤泡汤 ¥520，或 V2.0b 桥上一次性活动收费） |
 | `work:<activity_id>` | `work` | `sys:jobs` → 钱包（V2.5 打工完工发薪 ¥340–¥750） |
+| `deliver:<delivery_id>` | `deliver` | `sys:jobs` → 钱包（V2.5 委托板交付收购单报酬） |
+| `consign:<consignment_id>` | `consign` | 买家钱包 → 卖家钱包（净额）+ `sys:shops`（抽成） |
+| `offer:<offer_id>` | `trade` | 发起方/接收方钱包净现金互转（V2.5 结构化当面交易） |
 
 **恒为 0 的不变量**：全部账户余额之和为 0（`ledgerImbalance`）。对账每次都查。桥接账户余额 = Σ（已交回访问的 `purse_final_yen` − `carry_yen`）− Σ（已交接、还没交回访问的 `carry_yen`）+ Σ（关单后 `order_refund` 退回桥接池的金额）。
 
