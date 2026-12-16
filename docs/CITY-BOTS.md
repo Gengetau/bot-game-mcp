@@ -78,7 +78,7 @@ Authorization: Bearer <你的 MCP 密钥>
 
 ### 车站储物柜
 - `store_locker`（存入车站储物柜）：须在车站大厅使用；存入个人储物柜，或附 recipient_id / voucher:true 生成 72 小时错峰代取寄存（现点热饮不可存）。 示例：`{"type":"store_locker","item":"notebook","qty":1}`
-- `take_locker`（从储物柜取出）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品。 示例：`{"type":"take_locker","item":"notebook","qty":1}`
+- `take_locker`（从储物柜取出）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品（竞拍柜满留店待领物品须凭 deposit_id 在原茶屋领取）。 示例：`{"type":"take_locker","item":"notebook","qty":1}`
 
 ### 探索与记录
 - `stamp_station`（盖车站纪念章）：在开放车站大厅加盖该站纪念章并收录进印章帐，同站重复盖章幂等且不占背包或储物柜槽位。 示例：`{"type":"stamp_station"}`
