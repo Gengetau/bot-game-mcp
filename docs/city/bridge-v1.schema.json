@@ -1330,6 +1330,27 @@
           "$ref": "#/$defs/ActionWork"
         },
         {
+          "$ref": "#/$defs/ActionCraft"
+        },
+        {
+          "$ref": "#/$defs/ActionDeliverOrder"
+        },
+        {
+          "$ref": "#/$defs/ActionTakeShelf"
+        },
+        {
+          "$ref": "#/$defs/ActionOffer"
+        },
+        {
+          "$ref": "#/$defs/ActionAcceptOffer"
+        },
+        {
+          "$ref": "#/$defs/ActionDeclineOffer"
+        },
+        {
+          "$ref": "#/$defs/ActionCancelOffer"
+        },
+        {
           "$ref": "#/$defs/ActionLook"
         },
         {
@@ -2138,6 +2159,185 @@
       "required": [
         "type",
         "job"
+      ],
+      "additionalProperties": false
+    },
+    "ActionCraft": {
+      "description": "V2.5 制作（受 city.craft.enabled 控制）：在声明 workbench 能力的工坊按配方扣减材料发起制作，到点自动入包。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "craft"
+        },
+        "recipe": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "recipe"
+      ],
+      "additionalProperties": false
+    },
+    "ActionDeliverOrder": {
+      "description": "V2.5 委托交付（受 city.craft.enabled 控制）：在声明 commission_board 能力的地点按今日单号交付所需物品，由 sys:jobs 结算报酬并计入 Settlement.income_summary。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "deliver_order"
+        },
+        "order_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "order_code"
+      ],
+      "additionalProperties": false
+    },
+    "ActionTakeShelf": {
+      "description": "V2.5 淘取寄售架或二手书架物品（受 city.consignment.enabled 控制；室友仅可作为买家购买寄售件）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "take_shelf"
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consignment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "TradeSide": {
+      "description": "V2.5 当面交易单边标的（纯结构化金额与物品，禁止任何自由文本字段）。",
+      "type": "object",
+      "properties": {
+        "yen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "item": {
+                "type": "string",
+                "minLength": 1
+              },
+              "qty": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ActionOffer": {
+      "description": "V2.5 当面交易报价（受 city.trade.enabled 控制）：同地点发起结构化交易报价，5 分钟有效，禁止自由文本。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "offer"
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "give": {
+          "$ref": "#/$defs/TradeSide"
+        },
+        "want": {
+          "$ref": "#/$defs/TradeSide"
+        }
+      },
+      "required": [
+        "type",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "ActionAcceptOffer": {
+      "description": "V2.5 接受当面交易报价（受 city.trade.enabled 控制）：单事务原子交换物品与日元。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "accept_offer"
+        },
+        "offer_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "offer_id"
+      ],
+      "additionalProperties": false
+    },
+    "ActionDeclineOffer": {
+      "description": "V2.5 拒绝收到的当面交易报价（受 city.trade.enabled 控制）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "decline_offer"
+        },
+        "offer_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "offer_id"
+      ],
+      "additionalProperties": false
+    },
+    "ActionCancelOffer": {
+      "description": "V2.5 撤回自己发出的当面交易报价（受 city.trade.enabled 控制）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cancel_offer"
+        },
+        "offer_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "offer_id"
       ],
       "additionalProperties": false
     },
@@ -5004,18 +5204,22 @@
       ]
     },
     "SettlementIncomeEntry": {
-      "description": "按收入类别归并的结构化收入汇报项（如打工 work:）。",
+      "description": "按收入类别归并的结构化收入汇报项（如打工 work: 或委托交付 deliver:）。",
       "type": "object",
       "properties": {
         "kind": {
           "type": "string",
           "enum": [
-            "work"
+            "work",
+            "deliver"
           ]
         },
         "cause_prefix": {
           "type": "string",
-          "const": "work:"
+          "enum": [
+            "work:",
+            "deliver:"
+          ]
         },
         "what": {
           "type": "string",
@@ -5420,6 +5624,7 @@
                   "bathhouse",
                   "shrine",
                   "library",
+                  "gallery",
                   "entrance"
                 ]
               },

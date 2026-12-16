@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 32：仅 v33 -> v32（V2.5 经济 2/2 制作/委托板/寄售/当面交易与 Wave 1 陶艺工坊/画廊副馆回退；拒绝前往新地点的在途行程，先将未结寄售退回卖家家里储物箱/随身/个人储物柜/车站待领（绝不进 lost_found）、取消待处理当面交易报价、中断进行中制作并清理相关定时作业、疏散新地点停留居民，校验无残留后删除 v33 五表并回拨 PRAGMA user_version = 32）。
  *  - --to 31：仅 v32 -> v31（V2.4b 主人管理生命周期列回退；存在 pending_deletion / deletion_finalize 待跑作业 / 主人暂停 / 已注销冻结居民时拒绝降级，删除索引与 7 个生命周期列并清理残留 deletion_finalize 作业，重升 v32 无损衔接）。
  *  - --to 30：仅 v31 -> v30（V2.4b 收件箱、寄信、熟人与社交设置回退；仅无待投递信件与待跑 letter_deliver 作业时允许，保留历史表与 law_cases，清理残留 letter_deliver 作业）。
  *  - --to 29：仅 v30 -> v29（生态 C2 公开沙龙与风物手账回退；仅无待开场/进行中沙龙且无在押押金时允许，保留历史表，清理残留 salon_start/salon_finish 作业）。
@@ -102,6 +103,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [32, 33],
   [31, 32],
   [30, 31],
   [29, 30],
@@ -225,7 +227,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 32、--to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -308,6 +310,273 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+const V33_WAVE1_PLACES = ['hiyorizaka:pottery-quarter', 'ryokogai:ryokobou-gallery'];
+
+const V33_TABLES = [
+  'commission_orders',
+  'commission_deliveries',
+  'consignments',
+  'trade_offers',
+  'visit_ledger_links',
+];
+
+/** v33 -> v32 回退门禁：确认 v33 五表完整且无前往 Wave 1 新地点的在途行程，统计待退寄售、待取消交易与待中断制作。 */
+function inspectV33ToV32Gates(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version !== 33) throw new Error(`降级期间 schema 版本改变：${version}`);
+  const tableListSql = V33_TABLES.map(sqlString).join(',');
+  const tables = Number(
+    db
+      .prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name IN (${tableListSql})`)
+      .get()?.n ?? 0,
+  );
+  if (tables !== V33_TABLES.length) {
+    throw new Error('v33 经济表（commission_orders / commission_deliveries / consignments / trade_offers / visit_ledger_links）缺失，拒绝降级。');
+  }
+  const wave1Sql = V33_WAVE1_PLACES.map(sqlString).join(',');
+  const runningWave1Trips = Number(
+    db.prepare(`SELECT count(*) AS n FROM trips WHERE status = 'running' AND to_place IN (${wave1Sql})`).get()?.n ?? 0,
+  );
+  if (runningWave1Trips > 0) {
+    throw new Error(`存在 ${runningWave1Trips} 趟前往陶艺工坊/画廊副馆的在途行程，请先关开关并等待到站后再降级。`);
+  }
+  const openConsignments = Number(
+    db.prepare("SELECT count(*) AS n FROM consignments WHERE status IN ('active', 'expired_pending_pickup')").get()?.n ?? 0,
+  );
+  const pendingTradeOffers = Number(
+    db.prepare("SELECT count(*) AS n FROM trade_offers WHERE status = 'pending'").get()?.n ?? 0,
+  );
+  const runningCraftActivities = Number(
+    db.prepare("SELECT count(*) AS n FROM activities WHERE kind = 'craft' AND status = 'running'").get()?.n ?? 0,
+  );
+  const wave1StandingResidents = Number(
+    db.prepare(`SELECT count(*) AS n FROM residents WHERE place_id IN (${wave1Sql})`).get()?.n ?? 0,
+  );
+  const commissionDeliveriesTotal = Number(
+    db.prepare('SELECT count(*) AS n FROM commission_deliveries').get()?.n ?? 0,
+  );
+  const visitLedgerLinksTotal = Number(
+    db.prepare('SELECT count(*) AS n FROM visit_ledger_links').get()?.n ?? 0,
+  );
+  return {
+    open_consignments: openConsignments,
+    pending_trade_offers: pendingTradeOffers,
+    running_craft_activities: runningCraftActivities,
+    wave1_standing_residents: wave1StandingResidents,
+    commission_deliveries_total: commissionDeliveriesTotal,
+    visit_ledger_links_total: visitLedgerLinksTotal,
+  };
+}
+
+/**
+ * 执行 v33 -> v32 回退（须在 BEGIN IMMEDIATE 事务内调用）：
+ *  1) 将全部未结寄售（active / expired_pending_pickup）按 家里储物箱 → 在城随身 → 个人储物柜 → 车站待领（绝不进 lost_found）安全退物并写 item_events；
+ *  2) 取消全部待处理当面交易报价（trade_offers）；
+ *  3) 中断进行中的制作活动（activities.kind='craft'）并清理 consign_expire / offer_expire / craft activity_finish 定时作业；
+ *  4) 疏散停留在陶艺工坊/画廊副馆的居民至各自片区车站；
+ *  5) 校验无残留后删除 v33 五表，清理合并残留的 0 数量 shelf 物品行，回拨 PRAGMA user_version = 32。
+ */
+function executeV33ToV32Downgrade(db) {
+  const gate = inspectV33ToV32Gates(db);
+  const maxItemTs = Number(db.prepare('SELECT COALESCE(MAX(updated_at), 0) AS m FROM items').get()?.m ?? 0);
+  const maxTripTs = Number(db.prepare('SELECT COALESCE(MAX(ends_at), 0) AS m FROM trips').get()?.m ?? 0);
+  const refNow = Math.max(Date.now(), maxItemTs + 1, maxTripTs + 1);
+  const stationHoldExpiresAt = refNow + 365 * 24 * 3600_000;
+
+  const hasResidencesTable =
+    Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'residences'").get()?.n ?? 0) === 1;
+  const hasHomeDisplaysTable =
+    Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'home_displays'").get()?.n ?? 0) === 1;
+
+  const activeResStmt = hasResidencesTable
+    ? db.prepare("SELECT home_id FROM residences WHERE resident_id = ? AND status = 'active' LIMIT 1")
+    : null;
+  const homeBoxCountStmt = db.prepare(
+    `SELECT count(*) AS n FROM items
+     WHERE owner_id = ? AND state = 'space' AND quantity > 0
+       AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id)`,
+  );
+  const findHomePlainStmt = hasHomeDisplaysTable
+    ? db.prepare(
+        `SELECT item_id FROM items
+         WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'space' AND quantity > 0 AND item_id <> ?
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id)
+           AND NOT EXISTS (SELECT 1 FROM home_displays d WHERE d.item_id = items.item_id)
+         LIMIT 1`,
+      )
+    : db.prepare(
+        `SELECT item_id FROM items
+         WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'space' AND quantity > 0 AND item_id <> ?
+           AND NOT EXISTS (SELECT 1 FROM venue_auctions a WHERE a.item_id = items.item_id)
+         LIMIT 1`,
+      );
+  const findHeldPlainStmt = db.prepare(
+    "SELECT item_id FROM items WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'held' AND item_id <> ? LIMIT 1",
+  );
+  const findLockerPlainStmt = db.prepare(
+    `SELECT item_id FROM items
+     WHERE owner_id = ? AND type = ? AND origin_ref IS NULL AND instance = 0 AND state = 'locker' AND quantity > 0 AND item_id <> ?
+       AND NOT EXISTS (SELECT 1 FROM locker_deposits d WHERE d.item_id = items.item_id)
+     LIMIT 1`,
+  );
+  const lockerUsageStmt = db.prepare(
+    `SELECT COUNT(*) AS entries, COALESCE(SUM(quantity), 0) AS qty
+     FROM items
+     WHERE owner_id = ? AND state = 'locker' AND quantity > 0
+       AND NOT EXISTS (SELECT 1 FROM locker_deposits d WHERE d.item_id = items.item_id AND d.status = 'active')`,
+  );
+  const logItemEvent = db.prepare(
+    'INSERT INTO item_events(visit_id, resident_id, item_id, type, origin_ref, quantity, fate, effect_id, counterparty, at) VALUES (NULL,?,?,?,NULL,?,?,NULL,?,?)',
+  );
+  const insertDeposit = db.prepare(
+    `INSERT INTO locker_deposits(
+       deposit_id, item_id, sender_id, recipient_id, voucher_hash, place_id, type, quantity, status, created_at, expires_at, resolved_at, claimed_by
+     ) VALUES (?,?,?,?,NULL,?,?,?,'active',?,?,NULL,NULL)`,
+  );
+
+  const openConsignRows = db
+    .prepare(
+      `SELECT g.consignment_id, g.item_id, g.seller_id, g.place_id, g.item_type,
+              i.quantity, i.instance, i.state, i.origin_ref,
+              r.in_city
+       FROM consignments g
+       JOIN items i ON i.item_id = g.item_id
+       JOIN residents r ON r.resident_id = g.seller_id
+       WHERE g.status IN ('active', 'expired_pending_pickup')
+       ORDER BY g.listed_at ASC, g.consignment_id ASC`,
+    )
+    .all();
+
+  let returnedToHome = 0;
+  let returnedToHeld = 0;
+  let returnedToLocker = 0;
+  let parkedAtStation = 0;
+  const mergedShelfItemIds = [];
+  let depSeq = 0;
+
+  for (const row of openConsignRows) {
+    const qty = Number(row.quantity ?? 0);
+    if (qty > 0 && row.state === 'shelf') {
+      const hasHome = Boolean(activeResStmt?.get(row.seller_id));
+      const homeCount = hasHome ? Number(homeBoxCountStmt.get(row.seller_id)?.n ?? 0) : 999;
+      if (hasHome && homeCount < 50) {
+        const existing = Number(row.instance) === 0 && row.origin_ref === null
+          ? findHomePlainStmt.get(row.seller_id, row.item_type, row.item_id)
+          : undefined;
+        if (existing) {
+          db.prepare('UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE item_id = ?').run(qty, refNow, existing.item_id);
+          db.prepare("UPDATE items SET quantity = 0, state = 'disposed', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          mergedShelfItemIds.push(row.item_id);
+          logItemEvent.run(row.seller_id, existing.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_home', refNow);
+        } else {
+          db.prepare("UPDATE items SET state = 'space', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          logItemEvent.run(row.seller_id, row.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_home', refNow);
+        }
+        returnedToHome++;
+      } else if (Number(row.in_city) === 1) {
+        const existing = Number(row.instance) === 0 && row.origin_ref === null
+          ? findHeldPlainStmt.get(row.seller_id, row.item_type, row.item_id)
+          : undefined;
+        if (existing) {
+          db.prepare('UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE item_id = ?').run(qty, refNow, existing.item_id);
+          db.prepare("UPDATE items SET quantity = 0, state = 'disposed', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          mergedShelfItemIds.push(row.item_id);
+          logItemEvent.run(row.seller_id, existing.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_held', refNow);
+        } else {
+          db.prepare("UPDATE items SET state = 'held', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          logItemEvent.run(row.seller_id, row.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_held', refNow);
+        }
+        returnedToHeld++;
+      } else {
+        const usage = lockerUsageStmt.get(row.seller_id);
+        const entries = Number(usage?.entries ?? 0);
+        const totalQty = Number(usage?.qty ?? 0);
+        const existing = Number(row.instance) === 0 && row.origin_ref === null
+          ? findLockerPlainStmt.get(row.seller_id, row.item_type, row.item_id)
+          : undefined;
+        if (existing && totalQty + qty <= 200) {
+          db.prepare('UPDATE items SET quantity = quantity + ?, updated_at = ? WHERE item_id = ?').run(qty, refNow, existing.item_id);
+          db.prepare("UPDATE items SET quantity = 0, state = 'disposed', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          mergedShelfItemIds.push(row.item_id);
+          logItemEvent.run(row.seller_id, existing.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_locker', refNow);
+          returnedToLocker++;
+        } else if (entries < 30 && totalQty + qty <= 200) {
+          db.prepare("UPDATE items SET state = 'locker', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          logItemEvent.run(row.seller_id, row.item_id, row.item_type, qty, 'retrieved', 'consign_downgrade_locker', refNow);
+          returnedToLocker++;
+        } else {
+          const stationId = stationForPlace(row.place_id);
+          const depId = `dep_v33dg_${refNow}_${++depSeq}`;
+          db.prepare("UPDATE items SET state = 'locker', shelf_place_id = NULL, shelf_price_yen = NULL, updated_at = ? WHERE item_id = ?").run(refNow, row.item_id);
+          insertDeposit.run(depId, row.item_id, row.seller_id, row.seller_id, stationId, row.item_type, qty, refNow, stationHoldExpiresAt);
+          logItemEvent.run(row.seller_id, row.item_id, row.item_type, qty, 'retrieved', `consign_downgrade_station:${stationId}`, refNow);
+          parkedAtStation++;
+        }
+      }
+    }
+    db.prepare("UPDATE consignments SET status = 'cancelled', resolved_at = ? WHERE consignment_id = ?").run(refNow, row.consignment_id);
+  }
+
+  const cancelledOffers = Number(
+    db
+      .prepare("UPDATE trade_offers SET status = 'cancelled', cancel_reason = 'schema_downgrade', resolved_at = ? WHERE status = 'pending'")
+      .run(refNow).changes ?? 0,
+  );
+
+  const interruptedCrafts = Number(
+    db
+      .prepare("UPDATE activities SET status = 'interrupted', finished_at = ? WHERE kind = 'craft' AND status = 'running'")
+      .run(refNow).changes ?? 0,
+  );
+
+  const deletedJobs = Number(
+    db
+      .prepare(
+        `DELETE FROM scheduled_jobs
+         WHERE kind IN ('consign_expire', 'offer_expire')
+            OR (kind = 'activity_finish' AND dedupe_key IN (SELECT 'act:' || activity_id FROM activities WHERE kind = 'craft'))`,
+      )
+      .run().changes ?? 0,
+  );
+
+  const evacPottery = Number(
+    db
+      .prepare("UPDATE residents SET place_id = 'hiyorizaka:station' WHERE place_id = 'hiyorizaka:pottery-quarter'")
+      .run().changes ?? 0,
+  );
+  const evacGallery = Number(
+    db
+      .prepare("UPDATE residents SET place_id = 'ryokogai:station' WHERE place_id = 'ryokogai:ryokobou-gallery'")
+      .run().changes ?? 0,
+  );
+
+  db.exec(`
+    DROP TABLE IF EXISTS visit_ledger_links;
+    DROP TABLE IF EXISTS trade_offers;
+    DROP TABLE IF EXISTS consignments;
+    DROP TABLE IF EXISTS commission_deliveries;
+    DROP TABLE IF EXISTS commission_orders;
+    PRAGMA user_version = 32;
+  `);
+
+  for (const deadId of mergedShelfItemIds) {
+    db.prepare('DELETE FROM items WHERE item_id = ?').run(deadId);
+  }
+
+  return {
+    ...gate,
+    returned_to_home: returnedToHome,
+    returned_to_held: returnedToHeld,
+    returned_to_locker: returnedToLocker,
+    parked_at_station: parkedAtStation,
+    cancelled_trade_offers: cancelledOffers,
+    interrupted_craft_activities: interruptedCrafts,
+    deleted_jobs: deletedJobs,
+    evacuated_residents: evacPottery + evacGallery,
+    dropped_tables: [...V33_TABLES],
+  };
 }
 
 const V32_RESIDENT_COLUMNS = [
@@ -2288,8 +2557,10 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 31
-        ? inspectV32ToV31Gates(db)
+      args.to === 32
+        ? inspectV33ToV32Gates(db)
+        : args.to === 31
+          ? inspectV32ToV31Gates(db)
         : args.to === 30
           ? inspectV31ToV30Gates(db)
         : args.to === 29
@@ -2354,7 +2625,9 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 31) {
+      if (args.to === 32) {
+        extraOut = executeV33ToV32Downgrade(db);
+      } else if (args.to === 31) {
         extraOut = executeV32ToV31Downgrade(db);
       } else if (args.to === 30) {
         extraOut = executeV31ToV30Downgrade(db);

@@ -1,5 +1,27 @@
 # 开发进度与测试记录
 
+## 2026-12-16：晴空都 V2.5·引擎 2/2 制作交付、委托板、寄售、当面交易、家里小厨房与 Wave 1 陶艺工坊/画廊副馆（#1070）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4–§4.5、§6（v11 行、降级约束）、§7.3、§8 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 2–3 块，完成晴空都 V2.5 经济改库阶段（schema **v32 → v33**，`docs/city/mappings.json` 保持 **v8**，`CITY_CATALOG_VERSION` `toto-p3.8` → **`toto-p3.9`**）及 Wave 1 两处新地点。新增三项默认关开关：`city.craft.enabled`（`BOTGAME_CITY_CRAFT`）、`city.consignment.enabled`（`BOTGAME_CITY_CONSIGNMENT`）、`city.trade.enabled`（`BOTGAME_CITY_TRADE`），关闭时新动作、新地点、工坊专售材料与视图字段零暴露。
+- **Schema v33、定时作业与栈顶降级（`city/db.ts` / `city/service.ts` / `city/reconcile.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - 新增 5 张 `STRICT` 表：`commission_orders`、`commission_deliveries`、`consignments`、`trade_offers`、`visit_ledger_links`；严格遵守不新增 `items.state` 枚举值约束（寄售复用 `state='shelf'`，与 V1 栞堂古书架按 `consignments` 严格隔离）。新增 `consign_expire` 与 `offer_expire` 持久作业并纳入 `MUST_COMPLETE_JOBS`；接入 `checkCraftReconcile()` / `checkConsignmentReconcile()` / `checkTradeReconcile()` 对账。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 32`（`v33 → v32` 栈顶降级）：存在前往陶艺工坊/画廊副馆的在途行程时拦截；门禁通过后 `VACUUM INTO` 自动备份、将未结寄售按「家里储物箱 → 在城随身 → 个人储物柜 → 车站免费待领（绝不进 `lost_found`）」安全退物并规避 `items_plain_stack` 冲突、取消待处理交易报价、中断进行中制作活动、清理 `consign_expire` / `offer_expire` / 制作 `activity_finish` 作业、将新地点滞留居民疏散至对应片区车站、删除 5 张 v33 表并将 `user_version` 回拨至 `32`，校验 `foreign_key_check` 与 `integrity_check` 通过。
+- **制作（`craft`）、家里小厨房与每日委托板（`deliver_order`）（`city/recipe-catalog.ts` / `city/craft.ts` / `city/activities.ts` / `city/ledger.ts` / `city/jobs.ts` / `city/views.ts` / `city/text-view.ts` / `mcp/city.ts`）**：
+  - 声明 8 条制作配方（5 条工坊线 + 手冲咖啡 + 2 条陶艺线），私有住处挂载 `HOME_KITCHEN_RECIPE_IDS`（`recipe:homemade_bento`、`recipe:hand_drip_coffee`）作为家里小厨房，产出可食用、可赠与、可交委托单；`recipe:indie_zine` 消耗经 `read_item` 写满 ≥3 条扉页批注的笔记本并保留作者署名与原摘录。
+  - 启动 `craft` 即扣减材料记 `item_events(fate='crafted')`（禁止 `origin_ref !== null` 家里带出物与借来物），沿用 V2.3 持久活动/在场续租/离线完成/`stop_activity` 框架并写入 `inbox_items(kind='activity_result')`；`deliver_order` 按 JST 04:00 业务日与地点确定性种子派生收购单，每人每日 3 单独立额度，由 `sys:jobs` 按原因键 `deliver:<delivery_id>`（`kind='deliver'`）发款，同步进入货币面板与室友 `Settlement.income_summary`。
+- **外来居民寄售（`consign` / `take_shelf`，保留 `take_book` 兼容别名）与当面交易（`offer` / `accept_offer` / `decline_offer` / `cancel_offer`）（`city/consignment.ts` / `city/trade.ts` / `city/transfer-guard.ts` / `city/currency-panel.ts` / `city/owner-manage.ts` / `city/action-registry.ts` / `city/actions.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - 寄售仅限外来居民作为卖家（`house_consignment_forbidden`），禁止 0 成本拾取物与 `memento:*`，校验 `[max(100, floor(原价*0.5)), ceil(原价*2.0)]` 价带、每人在架 ≤3、单店上限 20、成交后 24 小时再寄售冷却；抽成进 `sys:shops`（计入货币面板 `consignment` 回收），卖家收到 `consignment_sold` 信箱通知；7 天到期 `consign_expire` 按「家里储物箱 → 个人储物柜 → 留店待领 `expired_pending_pickup`」退回，绝不进 `lost_found`。
+  - 当面交易纯结构化 `give`/`want`，严禁自由文本字段（`no_free_text_allowed`），同地点、5 分钟过期（`offer_expire`）、离场与室友 `returning` 自动取消、私有包间严守隐私红线；单事务原子交割并写入 `visit_ledger_links` 供双室友 `Settlement.spend_summary` 准确记账；寄售成交与当面交易双方向走 `transfer-guard.ts`（24h 新号锁、禁转 `human`、同账号上限、日转出 ¥20,000 / 日收 ¥30,000）。
+- **Wave 1 第 2–3 块：日和陶艺工坊与棱光坊画廊副馆（`city/catalog.ts` / `city/place-atmosphere.ts` / `city/trips.ts` / `city/residents.ts` / `city/traces.ts` / `city/inbox.ts` / `city/action-docs.ts` / `docs/CITY.md` / `packages/engine/scripts/gen-docs.ts`）**：
+  - 新增 `hiyorizaka:pottery-quarter`（`attachedTo: ['hiyorizaka:shotengai']`，挂 `shop` + `workbench` + `consignment`）与 `ryokogai:ryokobou-gallery`（`attachedTo: ['ryokogai:station', 'ryokogai:shiorido']`，挂 `commission_board` + `consignment` + `trace_spot`，`bridge-v1.schema.json` `$defs/Catalog` 同步允许 `gallery` 类型），补齐 4 时段晴雨现场感、熟客文案与关开关自动疏散；全城严守 `exits ≤ 24`、`selfView ≤ 4 KB`、`renderSelfText ≤ 1.5 KB` 及 R0/R1 零禁用词；`world_query` 新增 `recipes` / `commissions` / `consignments` / `offers`；能力注册表覆盖 69 项动作并清零 `RESERVED_V2_CAPABILITIES`。
+- **验证结果**（分支 `collab/1070`，基线 `6124f0990`）：
+  - `npm run docs`：连续两次生成 5 份派生文档与 `packages/agent-kit` 生成产物 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc）与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功；已用真实构建产物 `dist` 在 `.tmp/` 完成 `v32 → v33 → 写入寄售/报价/制作/交单/新地点停留 → --to 32 --dry-run → --to 32 降级 → PRAGMA user_version=32 & foreign_key_check=0 & integrity_check=ok & lost_found=0 → 重升 v33 + runReconcile().ok=true` 演练。
+  - 全量三包单测（`npx vitest run --maxWorkers=2`，默认开关关）：122 个测试文件、1,443 个测试全部通过（362.29s）。
+  - 开关全开城市全量单测（`BOTGAME_CITY_CRAFT=1 BOTGAME_CITY_CONSIGNMENT=1 BOTGAME_CITY_TRADE=1 npx vitest run packages/engine/test/city --maxWorkers=2`）：78 个测试文件、737 个测试全部通过（170.87s），含新增 `v2-5-craft-commissions.test.ts`（7 项）、`v2-5-consignment-trade.test.ts`（4 项）、`v2-5-economy-downgrade.test.ts`（1 项完整升降级回放）。
+  - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（87.6s）。
+
 ## 2026-12-16：晴空都 V2.5·引擎 1/2 打工、室友收入回报 income_summary、货币面板与 Wave 1 花房与爵士黑胶行（#1068）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4、§6、§7.3、§8、§9 V2.5 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 4 行，落地 V2.5 经济引擎第一阶段（不新增 schema 迁移，沿用 `main` 的 **v32**，`docs/city/mappings.json` 维持 **v8**）与 Wave 1 第四块扩展地点「花房与爵士黑胶行」。新增默认关开关 `city.jobs.enabled`（环境变量 `BOTGAME_CITY_JOBS`，默认 `false`），同时门控打工与新地点；货币面板无需开关随每日对账生效。

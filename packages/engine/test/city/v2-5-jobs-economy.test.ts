@@ -154,8 +154,8 @@ afterEach(async () => {
 
 describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
   it('1. 开关默认关：不升 schema，关闭时新动作/新查询/新字段/新地点完全不出现', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(32);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.8');
+    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(SYSTEM_ACCOUNTS).toContain(JOBS);
     expect(JOBS).toBe('sys:jobs');
 

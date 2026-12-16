@@ -49,6 +49,9 @@ describe('city 配置', () => {
       transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false, manage: false },
       law: { enabled: false, autoEnforce: false },
+      craft: { enabled: false },
+      consignment: { enabled: false },
+      trade: { enabled: false },
       house: [],
       params: {},
     });

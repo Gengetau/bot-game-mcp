@@ -556,6 +556,54 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '改名处于 7 天冷却期内，请等到 retry_at_ms 之后再修改名字。' };
     case 'recipient_deleted':
       return { fix: '对方居民已注销，无法向其寄信。' };
+    case 'craft_disabled':
+      return { fix: '制作与委托板功能（city.craft.enabled）当前未开启。' };
+    case 'craft_not_available':
+      return { fix: '当前地点没有制作工位，请前往设有工坊的店铺或回自己家的小厨房。', example: docExample('craft') };
+    case 'unknown_recipe':
+    case 'recipe_not_available':
+      return { fix: '请查看当前地点 here.recipes 或 world_query(what="recipes") 里支持的配方编号。', example: docExample('craft') };
+    case 'missing_ingredients':
+      return { fix: '先去对应商店补齐缺少的材料后再来制作。', example: docExample('buy') };
+    case 'not_enough_notes':
+      return { fix: '先用 read_item 给同一本笔记本写满至少 3 条扉页批注，再来编印独立观察小刊。', example: { type: 'read_item', item: 'notebook', note: '今日散步见闻。' } };
+    case 'not_at_commission_board':
+      return { fix: '请前往设有每日委托板的地点（如棱光坊画廊副馆 ryokogai:ryokobou-gallery）交单。', example: { type: 'travel', to: 'ryokogai:ryokobou-gallery' } };
+    case 'no_such_commission':
+      return { fix: '请查看 here.commissions 或 world_query(what="commissions") 里的今日有效单号。', example: docExample('deliver_order') };
+    case 'commission_daily_limit':
+    case 'commission_order_limit':
+      return { fix: '委托交付配额已满，请等到明天 04:00 刷新后再交单。' };
+    case 'consignment_disabled':
+      return { fix: '寄售功能（city.consignment.enabled）当前未开启。' };
+    case 'house_consignment_forbidden':
+      return { fix: '寄售仅限外来居民作为卖家上架，小屋室友与主人代理不可挂寄售。' };
+    case 'not_at_consignment_shop':
+      return { fix: '请前往设有寄售架的店铺（如日和陶艺工坊或棱光坊画廊副馆）寄售。', example: { type: 'travel', to: 'hiyorizaka:pottery-quarter' } };
+    case 'zero_cost_not_consignable':
+      return { fix: '0 成本拾取小物不能上架寄售，可以自留、摆陈设或当面赠送。' };
+    case 'price_out_of_band':
+    case 'bad_price':
+      return { fix: '请将 price_yen 调整到报错中给出的允许价带内（正整数日元）。', example: docExample('consign') };
+    case 'consignment_resident_limit':
+      return { fix: '每人同时在架最多 3 件，请等售出或用 take_shelf 取回一件后再挂新件。', example: docExample('take_shelf') };
+    case 'consignment_place_full':
+      return { fix: '本店寄售架已满，请稍后再试或换另一家寄售店。' };
+    case 'consignment_relist_cooldown':
+      return { fix: '寄售成交后同一物品需冷却 24 小时才能再次寄售，请等到 retry_at_ms 后再试。' };
+    case 'consignment_type_not_accepted':
+      return { fix: '本店寄售架不收该品类，请查看 accepted_types 或换一家寄售店。' };
+    case 'trade_disabled':
+      return { fix: '当面交易功能（city.trade.enabled）当前未开启。' };
+    case 'no_free_text_allowed':
+      return { fix: '当面交易只接受结构化 give / want 金额与物品，请去掉所有自由文本字段后重试。', example: docExample('offer') };
+    case 'no_such_offer':
+    case 'offer_expired':
+    case 'offer_not_pending':
+      return { fix: '请调用 world_view 确认仍在有效期（5 分钟）内的待处理 offer_id。', example: docExample('accept_offer') };
+    case 'not_offer_recipient':
+    case 'not_offer_proposer':
+      return { fix: '请确认你在这笔报价中的角色（接收方用 accept_offer / decline_offer，发起方用 cancel_offer）。' };
     default:
       break;
   }

@@ -121,6 +121,12 @@ export interface CityOptions {
   inbox?: { enabled?: boolean; houseLetters?: boolean };
   /** V2.5 打工与 Wave 1 花房与爵士黑胶行开关（来自配置 city.jobs；默认关） */
   jobs?: { enabled?: boolean };
+  /** V2.5 制作、委托板与家里小厨房开关（来自配置 city.craft；须达到 schema v33 才生效，默认关） */
+  craft?: { enabled?: boolean };
+  /** V2.5 外来居民寄售开关（来自配置 city.consignment；须达到 schema v33 才生效，默认关） */
+  consignment?: { enabled?: boolean };
+  /** V2.5 结构化当面交易开关（来自配置 city.trade；须达到 schema v33 才生效，默认关） */
+  trade?: { enabled?: boolean };
 }
 
 /** 邀请码奖励钩子上下文（可扩展非货币奖励，默认发「引路人」徽章，严禁动账本/货币）。 */
@@ -181,10 +187,12 @@ export const CITY_JOB_PRIORITY: Record<string, number> = {
   owner_gift_deliver: 2,
   deletion_finalize: 2,
   presence_expire: 3,
+  offer_expire: 3,
   locker_expire: 4,
   venue_table_tick: 4,
   venue_auction_settle: 4,
   letter_deliver: 5,
+  consign_expire: 5,
   salon_start: 6,
   salon_finish: 6,
   home_seal_check: 8,
@@ -243,6 +251,8 @@ const MUST_COMPLETE_JOBS = new Set([
   'salon_finish',
   'letter_deliver',
   'deletion_finalize',
+  'consign_expire',
+  'offer_expire',
 ]);
 const JOB_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
@@ -319,6 +329,10 @@ export class CityService {
   readonly inboxHouseLettersEnabled: boolean;
   readonly inboxSchemaReady: boolean;
   readonly jobsEnabled: boolean;
+  readonly craftEnabled: boolean;
+  readonly consignmentEnabled: boolean;
+  readonly tradeEnabled: boolean;
+  readonly economyV25SchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
@@ -412,6 +426,31 @@ export class CityService {
     return this.jobsEnabled && this.activitiesSchemaReady;
   }
 
+  /** V2.5 制作、委托板与家里小厨房生效态：须打开 city.craft.enabled 且数据库达到 schema v33 才生效。 */
+  get craftEffective(): boolean {
+    return this.craftEnabled && this.economyV25SchemaReady && this.activitiesSchemaReady;
+  }
+
+  /** V2.5 外来居民寄售生效态：须打开 city.consignment.enabled 且数据库达到 schema v33 才生效。 */
+  get consignmentEffective(): boolean {
+    return this.consignmentEnabled && this.economyV25SchemaReady;
+  }
+
+  /** V2.5 结构化当面交易生效态：须打开 city.trade.enabled 且数据库达到 schema v33 才生效。 */
+  get tradeEffective(): boolean {
+    return this.tradeEnabled && this.economyV25SchemaReady;
+  }
+
+  /** Wave 1 日和坂陶艺工坊生效态：制作或寄售任一开关生效时开放。 */
+  get potteryQuarterEffective(): boolean {
+    return this.craftEffective || this.consignmentEffective;
+  }
+
+  /** Wave 1 棱光坊画廊副馆生效态：制作（委托板）或寄售任一开关生效时开放。 */
+  get ryokobouGalleryEffective(): boolean {
+    return this.craftEffective || this.consignmentEffective;
+  }
+
   /** 律法 A2 四级执法与申诉生效态：须打开 city.law.enabled 且数据库达到 schema v25 才生效。 */
   get enforcementEffective(): boolean {
     return this.lawEffective && this.enforcementSchemaReady;
@@ -429,6 +468,8 @@ export class CityService {
       includeHouseDoor: this.houseDoorEffective,
       includeSkyportPier: this.wave1SkyportPierEffective,
       includeEastFlowerJazz: this.jobsEffective,
+      includePotteryQuarter: this.potteryQuarterEffective,
+      includeRyokobouGallery: this.ryokobouGalleryEffective,
     };
   }
 
@@ -537,6 +578,9 @@ export class CityService {
     this.inboxEnabled = Boolean(opts.inbox?.enabled ?? this.params.inboxEnabled);
     this.inboxHouseLettersEnabled = Boolean(opts.inbox?.houseLetters ?? this.params.inboxHouseLetters);
     this.jobsEnabled = Boolean(opts.jobs?.enabled ?? this.params.jobsEnabled);
+    this.craftEnabled = Boolean(opts.craft?.enabled ?? this.params.craftEnabled);
+    this.consignmentEnabled = Boolean(opts.consignment?.enabled ?? this.params.consignmentEnabled);
+    this.tradeEnabled = Boolean(opts.trade?.enabled ?? this.params.tradeEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {
       if (!/^[a-z][a-z0-9_-]{0,31}$/.test(m.actorId)) throw new Error(`小屋室友的 actorId 不合法：${m.actorId}`);
@@ -632,6 +676,11 @@ export class CityService {
       this.db.scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('enforcement_log', 'law_appeals', 'law_auto_signals')",
       ) === 3;
+    this.economyV25SchemaReady =
+      this.db.userVersion() >= 33 &&
+      this.db.scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('commission_orders','commission_deliveries','consignments','trade_offers','visit_ledger_links')",
+      ) === 5;
     try {
       this.secret = this.db.tx(() => {
         let secret = this.db.getMeta('stream_secret');
@@ -674,6 +723,7 @@ export class CityService {
       dateStr,
       jstMonth: Number(dateStr.slice(5, 7)),
       minuteOfDay: this.minuteOfDay(at),
+      includeCraftGoods: this.craftEffective,
     };
   }
 

@@ -81,7 +81,14 @@ function areaLabel(id: string): string {
 function placeLabel(id: string): string {
   if (!id) return '';
   return (
-    publicPlace(id, { includeHousing: true, includeHouseDoor: true, includeSkyportPier: true, includeEastFlowerJazz: true })
+    publicPlace(id, {
+      includeHousing: true,
+      includeHouseDoor: true,
+      includeSkyportPier: true,
+      includePotteryQuarter: true,
+      includeRyokobouGallery: true,
+      includeEastFlowerJazz: true,
+    })
       ?.name ??
     homePlace(id)?.homeSpec?.doorplate ??
     id
@@ -458,7 +465,8 @@ function buildActivityLines(view: Record<string, unknown>): string[] {
   if (act) {
     const name = sanitizeSingleLineText(act.name ?? act.def_id);
     const eta = fmtClockMs(asNum(act.ends_at_ms));
-    const kindLabel = act.kind === 'job' ? '进行中打工' : '进行中活动';
+    const kindLabel =
+      act.kind === 'job' ? '进行中打工' : act.kind === 'craft' ? '进行中制作' : '进行中活动';
     if (name) {
       lines.push(`${kindLabel}：${name}${eta ? `（预计 ${eta} 结束）` : ''}`);
     }
@@ -551,12 +559,17 @@ const OPTION_TEXT_PRIORITY: Record<string, number> = {
   buy: 1,
   do: 2,
   work: 2,
+  craft: 2,
+  deliver_order: 2,
+  accept_offer: 3,
   stop_activity: 3,
   game_act: 4,
   start_table: 4,
   join_table: 5,
   open_table: 6,
   auction_bid: 7,
+  take_shelf: 8,
+  consign: 8,
   take_book: 8,
   look: 8,
   drift_book: 9,
@@ -568,8 +581,11 @@ const OPTION_TEXT_PRIORITY: Record<string, number> = {
   remove_item: 11,
   stamp_station: 12,
   set_doorplate: 12,
+  decline_offer: 12,
+  cancel_offer: 12,
   leave_trace: 13,
   write_letter: 13,
+  offer: 13,
   claim_treat: 13,
   leave_treat: 13,
   host_salon: 13,
@@ -597,6 +613,14 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   say: '说话',
   do: '活动',
   work: '打工',
+  craft: '制作',
+  deliver_order: '交委托单',
+  consign: '寄售上架',
+  take_shelf: '淘取架上物',
+  offer: '当面交易',
+  accept_offer: '接受交易',
+  decline_offer: '拒绝交易',
+  cancel_offer: '撤回报价',
   stop_activity: '结束活动',
   consume: '吃/喝',
   give: '送人',
@@ -760,6 +784,41 @@ function buildOptionCanLines(
       }
     }
 
+    if (type === 'craft') {
+      const targetRecipe = asStr(example?.recipe);
+      const hereRecipes = asArr(here?.recipes)
+        .map((r) => asRec(r))
+        .filter((r): r is Record<string, unknown> => Boolean(r));
+      const matched = targetRecipe ? hereRecipes.find((r) => asStr(r.id) === targetRecipe) : hereRecipes[0];
+      if (matched) {
+        const name = sanitizeSingleLineText(matched.name ?? targetRecipe);
+        const mins = asNum(matched.minutes);
+        lines.push(`- 制作：${name}${mins !== null ? `（${mins}分）` : ''}  ${exJson}`);
+        continue;
+      }
+    }
+
+    if (type === 'deliver_order') {
+      const targetOrder = asStr(example?.order_code);
+      const hereComms = asArr(here?.commissions)
+        .map((o) => asRec(o))
+        .filter((o): o is Record<string, unknown> => Boolean(o));
+      const matched = targetOrder ? hereComms.find((o) => asStr(o.order_code) === targetOrder) : hereComms[0];
+      if (matched) {
+        const title = sanitizeSingleLineText(matched.title ?? targetOrder);
+        const reward = asNum(matched.reward_yen);
+        lines.push(`- 交委托单：${title}${reward !== null ? `（${yen(reward)}）` : ''}  ${exJson}`);
+        continue;
+      }
+    }
+
+    if (type === 'take_shelf') {
+      const hereConsign = asArr(here?.consignments);
+      const label = hereConsign.length > 0 ? `淘取架上物（${hereConsign.length} 件寄售）` : '淘取架上物';
+      lines.push(`- ${label}  ${exJson}`);
+      continue;
+    }
+
     const label = OPTION_TEXT_LABELS[type] ?? (summary || type);
     lines.push(`- ${label}  ${exJson}`);
   }
@@ -859,7 +918,11 @@ export function renderSelfText(
     coreLines.push(...buildLoanLines(view));
     coreLines.push(...buildResidenceLines(view));
     coreLines.push(...buildActivityLines(view), ...buildBuffLines(view));
-    if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
+    const tradeOffers = asArr(view.trade_offers);
+  if (tradeOffers.length > 0) {
+    coreLines.push(`待处理当面交易：${tradeOffers.length} 笔（world_query what="offers" 查看详情）`);
+  }
+  if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
     const missed = buildMissedWakesLine(view);
     if (missed) coreLines.push(missed);
 
@@ -1005,6 +1068,10 @@ export function renderSelfText(
     );
   }
 
+  const tradeOffers = asArr(view.trade_offers);
+  if (tradeOffers.length > 0) {
+    coreLines.push(`待处理当面交易：${tradeOffers.length} 笔（world_query what="offers" 查看详情）`);
+  }
   if (control && control.mine === false) coreLines.push('注意：当前由另一个客户端持有控制权，请停止写入。');
   const missed = buildMissedWakesLine(view);
   if (missed) coreLines.push(missed);
