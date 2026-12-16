@@ -67,7 +67,7 @@ describe('bridge-v1.schema.json 本身', () => {
       'PrepareRequest', 'CommitRequest', 'AbortRequest', 'ReturnRequest', 'ReleaseRequest', 'ActRequest', 'Action', 'Receipt',
       'PreparePayload', 'CommitPayload', 'AbortPayload', 'ReturnRequestPayload', 'ReleasePayload', 'ActPayload', 'VisitState',
       'VisitDescription', 'OutboxPage', 'OutboxRecord', 'Settlement', 'WeatherResponse', 'WeatherSnapshot', 'ReconcileResponse', 'Catalog', 'Error',
-      'ActionLeaveTrace', 'ActionDo', 'ActionStopActivity', 'OutboxActivityDone', 'OutboxActivityFinish', 'ActivityFinishPayload', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseResponse',
+      'ActionLeaveTrace', 'ActionDo', 'ActionStopActivity', 'OutboxActivityDone', 'OutboxActivityFinish', 'ActivityFinishPayload', 'OutboxErrandCompleted', 'VisitErrand', 'TraceSummaryItem', 'TraceReplyItem', 'TraceRepliesResponse', 'CityPulseTraceItem', 'CityPulseCalendarItem', 'CityPulseCalendar', 'CityPulseResponse',
       'TakeoutMenuResponse', 'TakeoutShopMenu', 'TakeoutMenuItem', 'TakeoutOrderRequest', 'TakeoutOrderReceipt', 'TakeoutOrderDetail', 'HouseInboxResponse', 'HouseInboxItem', 'TakeoutReconcileSummary',
       'OwnerPrincipalRequest', 'OwnerPrincipalResponse', 'OwnerWalletResponse', 'OwnerWalletTopupRequest', 'OwnerWalletTopupResponse',
       'OwnerVenueCourse', 'OwnerVenueSlot', 'OwnerVenue', 'OwnerVenuesResponse',
@@ -75,8 +75,8 @@ describe('bridge-v1.schema.json 本身', () => {
       'OwnerReservationOrderLine', 'OwnerReservationOrderCreateRequest', 'OwnerReservationOrderResponse',
       'OwnerGiftCreateRequest', 'OwnerGiftReceipt', 'OwnerDatesReconcileSummary',
       'HousePresenceMemberInput', 'HousePresenceMemberState', 'HousePresenceUpdateRequest', 'HousePresenceResponse',
-      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload', 'HouseInboxLetterPayload', 'HouseInboxCommissionDeliveredPayload',
-      'ActionLook', 'ActionKnock', 'ActionLeaveNote', 'ActionWriteLetter',
+      'HouseInboxDoorKnockPayload', 'HouseInboxDoorNotePayload', 'HouseInboxLetterPayload', 'HouseInboxCommissionDeliveredPayload', 'HouseInboxAppointmentPayload',
+      'ActionLook', 'ActionKnock', 'ActionLeaveNote', 'ActionWriteLetter', 'ActionProposeMeet', 'ActionAcceptMeet', 'ActionDeclineMeet', 'ActionCancelMeet',
       'FundingMode', 'FundingPayer', 'WalletProjection',
       'WalletMigrationCreditRequest', 'WalletMigrationRevokeRequest', 'WalletMigrationRollbackRequest', 'WalletMigrationReceipt',
       'HouseAllowanceRequest', 'HouseAllowanceReceipt',
@@ -1179,6 +1179,39 @@ describe('反例：schema 不是什么都放过', () => {
     expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, principal_id: 'pr_secret' });
     expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, untrusted: true });
     expectInvalid('HouseInboxCommissionDeliveredPayload', { ...commissionDeliveredPayload, reward_yen: 0 });
+
+    // V2.6 室友邀约 house_inbox 载荷与桥接邀约动作正反例（严禁带 resident_id / principal_id，固定 untrusted: true）
+    const appointmentPayload = {
+      appointment_id: 'apt_001',
+      event: 'proposed',
+      status: 'proposed',
+      actor_id: 'nia',
+      recipient_actor_id: 'nia',
+      role: 'invitee',
+      counterpart_name: '外来友邻',
+      counterpart_origin: 'external',
+      counterpart_handle: 'acq_abc12345',
+      place_id: 'ryokogai:boardgame-chaya',
+      place_name: '桌游茶屋「路地裏」',
+      scheduled_at_ms: 1765882800000,
+      window_start_at_ms: 1765881900000,
+      window_end_at_ms: 1765884600000,
+      at_ms: 1765875600000,
+      untrusted: true,
+    };
+    expectValid('HouseInboxAppointmentPayload', appointmentPayload);
+    expectValid('HouseInboxAppointmentPayload', { ...appointmentPayload, event: 'cancelled', status: 'cancelled', cancel_reason: 'resident_deleted' });
+    expectInvalid('HouseInboxAppointmentPayload', { ...appointmentPayload, resident_id: 'res_secret' });
+    expectInvalid('HouseInboxAppointmentPayload', { ...appointmentPayload, principal_id: 'pr_secret' });
+    expectInvalid('HouseInboxAppointmentPayload', { ...appointmentPayload, untrusted: false });
+    expectInvalid('HouseInboxAppointmentPayload', { ...appointmentPayload, counterpart_handle: 'res_bad' });
+
+    expectValid('Action', { type: 'propose_meet', to: 'acq_abc12345', place: 'ryokogai:boardgame-chaya', at_ms: 1765882800000 });
+    expectInvalid('Action', { type: 'propose_meet', to: 'acq_abc12345', place: 'ryokogai:boardgame-chaya', at_ms: 1765882800000, note: '附言' });
+    expectValid('Action', { type: 'accept_meet', appointment_id: 'apt_001' });
+    expectValid('Action', { type: 'decline_meet', appointment_id: 'apt_001' });
+    expectValid('Action', { type: 'cancel_meet', appointment_id: 'apt_001' });
+    expectInvalid('Action', { type: 'accept_meet' });
 
     // ActionLook / ActionKnock / ActionLeaveNote / ActionFileReport 正反例
     expectValid('Action', { type: 'look', home: 'ryokogai:home:tomoshibi-201' });

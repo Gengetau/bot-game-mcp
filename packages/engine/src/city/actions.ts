@@ -43,8 +43,17 @@ import {
   preflightDeliverOrder,
 } from './craft.js';
 import {
+  executeAcceptMeet,
+  executeCancelMeet,
+  executeDeclineMeet,
+  executeProposeMeet,
+  parseAppointmentIdInput,
+  parseProposeMeetInput,
+} from './appointments.js';
+import {
   executeConsign,
   executeConsignmentTake,
+  hasConsignmentOrOpenShelfAtPlace,
   listConsignmentsAtPlace,
   openConsignmentByItemId,
   preflightConsign,
@@ -695,7 +704,7 @@ function doInspectItem(c: CityService, r: CityResident, a: Action): Record<strin
     const cornerMode = p?.id === 'ryokogai:shiorido' ? 'shelf' : p?.type === 'station' ? 'drift' : null;
     const corner = cornerMode && p ? cornerBooksAt(c, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
     const consignAtHere =
-      c.consignmentEffective && p && placeHasCapability(p, 'consignment')
+      c.consignmentEffective && p && hasConsignmentOrOpenShelfAtPlace(c, p, c.now())
         ? listConsignmentsAtPlace(c, p.id, r.resident_id, 20).filter((g) => g.type === raw)
         : [];
     const pick =
@@ -780,8 +789,8 @@ function doTakeBook(
   const raw = str(a.consignment_id).trim() || str(a.item_id).trim() || str(a.item).trim();
   if (!raw) throw cityBadRequest(`${actionName} 需要传 item_id。`, 'no_such_item');
 
-  // V2.5 寄售分流：在声明 consignment 的地点，若命中未结寄售或当前地没有 book_corner，则交由寄售系统处理
-  if (c.consignmentEffective && placeHasCapability(p, 'consignment')) {
+  // V2.5 寄售分流：在声明 consignment 的地点或跳蚤市临时寄售点，若命中未结寄售或当前地没有 book_corner，则交由寄售系统处理
+  if (c.consignmentEffective && hasConsignmentOrOpenShelfAtPlace(c, p, at)) {
     const hasBookCorner = placeHasCapability(p, 'book_corner');
     if (!hasBookCorner) {
       return executeConsignmentTake(c, r, visit, at, raw);
@@ -1113,13 +1122,29 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return { ...executeWriteLetter(c, r, input, at, visit) };
     }
     case 'set_social': {
-      if (!c.inboxEffective) throw unknownAction(c, visit !== null);
+      if (!c.inboxEffective && !c.appointmentsEffective) throw unknownAction(c, visit !== null);
       const input: SetSocialInput = {
         ...(a.mail_policy !== undefined ? { mail_policy: a.mail_policy as SetSocialInput['mail_policy'] } : {}),
         ...(a.block !== undefined ? { block: a.block as string } : {}),
         ...(a.unblock !== undefined ? { unblock: a.unblock as string } : {}),
       };
       return { ...executeSetSocial(c, r, input, at) };
+    }
+    case 'propose_meet': {
+      if (!c.appointmentsEffective) throw unknownAction(c, visit !== null);
+      return executeProposeMeet(c, r, parseProposeMeetInput(a), at);
+    }
+    case 'accept_meet': {
+      if (!c.appointmentsEffective) throw unknownAction(c, visit !== null);
+      return executeAcceptMeet(c, r, parseAppointmentIdInput(a), at);
+    }
+    case 'decline_meet': {
+      if (!c.appointmentsEffective) throw unknownAction(c, visit !== null);
+      return executeDeclineMeet(c, r, parseAppointmentIdInput(a), at);
+    }
+    case 'cancel_meet': {
+      if (!c.appointmentsEffective) throw unknownAction(c, visit !== null);
+      return executeCancelMeet(c, r, parseAppointmentIdInput(a), at);
     }
     case 'work': {
       if (!c.jobsEffective) throw unknownAction(c, visit !== null);
@@ -1259,7 +1284,8 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     if (x === 'appeal_case' && !c.enforcementEffective) return false;
     if ((x === 'propose_civic' || x === 'vote_civic') && !c.civicEffective) return false;
     if ((x === 'host_salon' || x === 'join_salon' || x === 'leave_salon' || x === 'bind_booklet') && !c.ugcEffective) return false;
-    if ((x === 'write_letter' || x === 'set_social') && !c.inboxEffective) return false;
+    if (x === 'write_letter' && !c.inboxEffective) return false;
+    if (x === 'set_social' && !c.inboxEffective && !c.appointmentsEffective) return false;
     if (house && x === 'set_social') return false;
     if (house && x === 'write_letter' && !c.inboxHouseLettersEffective) return false;
     return true;
@@ -1274,6 +1300,9 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
   }
   if (c.tradeEffective) {
     allowed.push('offer', 'accept_offer', 'decline_offer', 'cancel_offer');
+  }
+  if (c.appointmentsEffective) {
+    allowed.push('propose_meet', 'accept_meet', 'decline_meet', 'cancel_meet');
   }
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
 };

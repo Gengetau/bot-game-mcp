@@ -265,6 +265,7 @@ it('v20 回退门禁拒绝仍生效的处置，正常回退和重升保留审计
     const bot = t.bot('处置回退验收');
     moderateResident(t.c, bot.id, 'suspend', null);
     expect(() => downgrade('18', '--dry-run')).toThrow(/栈顶门禁/);
+    expect(JSON.parse(downgrade('33'))).toMatchObject({ from_version: 34, to_version: 33 });
     expect(JSON.parse(downgrade('32'))).toMatchObject({ from_version: 33, to_version: 32 });
     expect(JSON.parse(downgrade('31'))).toMatchObject({ from_version: 32, to_version: 31 });
     expect(JSON.parse(downgrade('30'))).toMatchObject({ from_version: 31, to_version: 30, inbox_history_preserved: true });

@@ -129,7 +129,7 @@ describe('Wave 2 · AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings
   }
 
   it('1. 开关默认关闭、环境变量生效、不升 schema（v33 随主线）、目录与映射表升级至 toto-p3.9 / mappings v9', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_SCHEMA_VERSION).toBe(34);
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(MAPPINGS.version).toBe(9);
 

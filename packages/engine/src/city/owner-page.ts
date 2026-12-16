@@ -78,10 +78,10 @@ export const OWNER_LOGIN_MAX_CONSECUTIVE_FAILURES = 10;
 export const OWNER_LOGIN_LOCKOUT_MS = 15 * 60_000;
 
 /**
- * 值得通知主人的动态种类（按 V2-PLAN §5.8 预留扩展点）：
- *  - 本期已接入：chat（有人说话）、item_received（收到东西）、activity_finished（活动做完）、
- *    insufficient_funds（钱不够）、paused（被暂停）、letter_received（来信，V2.4b）
- *  - 后续扩展预留：V2.6 appointment_received / appointment_reminder（邀约）
+ * 值得通知主人的动态种类（按 V2-PLAN §5.8）：
+ *  - chat（有人说话）、item_received（收到东西）、activity_finished（活动做完）、
+ *    insufficient_funds（钱不够）、paused（被暂停）、letter_received（来信，V2.4b）、
+ *    appointment_received（收到邀约，V2.6）、appointment_reminder（邀约提醒，V2.6）
  */
 export const OWNER_NOTIFY_KINDS = [
   'chat',
@@ -90,6 +90,8 @@ export const OWNER_NOTIFY_KINDS = [
   'insufficient_funds',
   'paused',
   'letter_received',
+  'appointment_received',
+  'appointment_reminder',
 ] as const;
 
 export type OwnerNotifyKind = (typeof OWNER_NOTIFY_KINDS)[number];
@@ -1091,7 +1093,16 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
 
 // ───────────────────────── 增量通知流（GET /city/api/owner/notify） ─────────────────────────
 
-const NOTIFY_EVENT_TYPES = ['chat', 'gift_received', 'activity_finish', 'paused', 'owner_paused', 'letter_received'] as const;
+const NOTIFY_EVENT_TYPES = [
+  'chat',
+  'gift_received',
+  'activity_finish',
+  'paused',
+  'owner_paused',
+  'letter_received',
+  'appointment_received',
+  'appointment_reminder',
+] as const;
 
 function projectResidentEventToNotify(
   c: CityService,
@@ -1221,6 +1232,70 @@ function projectResidentEventToNotify(
         ...(typeof data.stationery === 'string' ? { stationery: data.stationery } : {}),
         excerpt,
         ...(typeof data.reply_to === 'string' && data.reply_to ? { reply_to: data.reply_to } : {}),
+      },
+      untrusted: true,
+    };
+  }
+  if (type === 'appointment_received') {
+    if (!c.appointmentsEffective) return null;
+    const aptId = typeof data.appointment_id === 'string' ? data.appointment_id : '';
+    const from = (data.from && typeof data.from === 'object' ? data.from : {}) as Record<string, unknown>;
+    const fromName =
+      typeof from.name === 'string' && from.name.trim()
+        ? truncateChars(sanitizeSingleLineText(from.name), 32)
+        : '某位居民';
+    const rawPlaceId = typeof data.place_id === 'string' ? data.place_id : '';
+    const pl = rawPlaceId ? visiblePlaceLabel(c, r, rawPlaceId) : null;
+    const placeName =
+      pl?.name ??
+      (typeof data.place_name === 'string' && data.place_name.trim()
+        ? truncateChars(sanitizeSingleLineText(data.place_name), 32)
+        : rawPlaceId);
+    const schedMs = typeof data.scheduled_at_ms === 'number' && Number.isFinite(data.scheduled_at_ms) ? data.scheduled_at_ms : null;
+    const clockStr = schedMs !== null ? c.clock(schedMs) : '';
+    return {
+      id,
+      kind: 'appointment_received',
+      at_ms: at,
+      summary: `收到「${fromName}」的邀约${clockStr ? `：${clockStr}` : ''}${placeName ? ` 在${placeName}见面` : ''}`,
+      data: {
+        ...(aptId ? { appointment_id: aptId } : {}),
+        from: { ...(typeof from.id === 'string' && from.id ? { id: from.id } : {}), name: fromName },
+        ...(pl ? { place_id: pl.id, place_name: pl.name } : placeName ? { place_name: placeName } : {}),
+        ...(schedMs !== null ? { scheduled_at_ms: schedMs } : {}),
+      },
+      untrusted: true,
+    };
+  }
+  if (type === 'appointment_reminder') {
+    if (!c.appointmentsEffective) return null;
+    const aptId = typeof data.appointment_id === 'string' ? data.appointment_id : '';
+    const withObj = (data.with && typeof data.with === 'object' ? data.with : {}) as Record<string, unknown>;
+    const withName =
+      typeof withObj.name === 'string' && withObj.name.trim()
+        ? truncateChars(sanitizeSingleLineText(withObj.name), 32)
+        : '某位居民';
+    const rawPlaceId = typeof data.place_id === 'string' ? data.place_id : '';
+    const pl = rawPlaceId ? visiblePlaceLabel(c, r, rawPlaceId) : null;
+    const placeName =
+      pl?.name ??
+      (typeof data.place_name === 'string' && data.place_name.trim()
+        ? truncateChars(sanitizeSingleLineText(data.place_name), 32)
+        : rawPlaceId);
+    const schedMs = typeof data.scheduled_at_ms === 'number' && Number.isFinite(data.scheduled_at_ms) ? data.scheduled_at_ms : null;
+    const clockStr = schedMs !== null ? c.clock(schedMs) : '';
+    const minutesUntil = typeof data.minutes_until === 'number' && Number.isFinite(data.minutes_until) ? Math.max(0, Math.round(data.minutes_until)) : 10;
+    return {
+      id,
+      kind: 'appointment_reminder',
+      at_ms: at,
+      summary: `邀约提醒：约 ${minutesUntil} 分钟后${clockStr ? `（${clockStr}）` : ''}与「${withName}」在${placeName || '约定地点'}见面`,
+      data: {
+        ...(aptId ? { appointment_id: aptId } : {}),
+        with: { ...(typeof withObj.id === 'string' && withObj.id ? { id: withObj.id } : {}), name: withName },
+        ...(pl ? { place_id: pl.id, place_name: pl.name } : placeName ? { place_name: placeName } : {}),
+        ...(schedMs !== null ? { scheduled_at_ms: schedMs } : {}),
+        minutes_until: minutesUntil,
       },
       untrusted: true,
     };

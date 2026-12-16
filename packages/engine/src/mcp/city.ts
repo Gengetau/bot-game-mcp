@@ -56,6 +56,8 @@ import {
   publicCityView,
   publicPlace,
   queryAcquaintances,
+  queryAppointments,
+  queryCalendar,
   queryCommissions,
   queryConsignments,
   queryEnforcementNoticesOnly,
@@ -1094,6 +1096,8 @@ function query(
       ...(c.craftEffective ? ['recipes', 'commissions'] : []),
       ...(c.consignmentEffective ? ['consignments'] : []),
       ...(c.tradeEffective ? ['offers'] : []),
+      ...(c.calendarEffective ? ['calendar'] : []),
+      ...(c.appointmentsEffective ? ['appointments'] : []),
       'guide',
       'laws',
     ].join(' / ');
@@ -1103,8 +1107,13 @@ function query(
         example: { what: 'public' },
       });
     }
-    // 公开视图、编年史、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
+    // 公开视图、编年史、城市日历、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
     if (what === 'public') return publicCityView(c);
+    if (what === 'calendar' && c.calendarEffective) {
+      const days = parseOptionalInt(rawArgs.days, 'days', 1, 14, { what: 'calendar', days: 7 }, { allowNumericString: true });
+      const date = typeof rawArgs.date === 'string' && rawArgs.date.trim() ? rawArgs.date.trim() : undefined;
+      return queryCalendar(c, { ...(days !== undefined ? { days } : {}), ...(date ? { date } : {}) });
+    }
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'bounties' && c.financeCreditEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'bounties', limit: 20 }, { allowNumericString: true });
@@ -1293,6 +1302,14 @@ function query(
       return {
         offers: pendingTradeOffersFor(c, r.resident_id, c.now()),
       };
+    }
+    if (what === 'appointments' && c.appointmentsEffective) {
+      const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'appointments', limit: 20 }, { allowNumericString: true });
+      const status = typeof rawArgs.status === 'string' && rawArgs.status.trim() ? rawArgs.status.trim() : undefined;
+      return queryAppointments(c, r, {
+        ...(status ? { status } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
     }
     if (what === 'inbox' && c.inboxEffective) {
       const itemId = parseOptionalString(rawArgs.item_id, 'item_id', 80, { what: 'inbox', item_id: 'inb_xxx' }, 'bad_item_id');
@@ -1675,6 +1692,8 @@ export function registerCityTools(
     ...(deps.city.craftEffective ? ['recipes', 'commissions'] : []),
     ...(deps.city.consignmentEffective ? ['consignments'] : []),
     ...(deps.city.tradeEffective ? ['offers'] : []),
+    ...(deps.city.calendarEffective ? ['calendar'] : []),
+    ...(deps.city.appointmentsEffective ? ['appointments'] : []),
     'guide',
     'laws',
   ].join(' / ');
@@ -1722,6 +1741,12 @@ export function registerCityTools(
           : '') +
         (deps.city.tradeEffective
           ? 'offers=查看本人当前待处理的当面交易报价。'
+          : '') +
+        (deps.city.calendarEffective
+          ? 'calendar=查看城市日历（今日起未来 1~7 天公共日程、限定货品与活动加成，可选 date、days，不用进城也能看）。'
+          : '') +
+        (deps.city.appointmentsEffective
+          ? 'appointments=查看本人的跨时间见面邀约列表（可选 status、limit，不在城里也可看）。'
           : ''),
       inputSchema: {
         what: z
@@ -1783,8 +1808,21 @@ export function registerCityTools(
               category: z.any().optional().describe('salons：可选按沙龙主题筛选（reading / boardgame / walk / tea / craft_swap）'),
             }
           : {}),
-        ...(deps.city.chronicleEffective
-          ? { date: z.any().optional().describe('chronicle：JST 日期 YYYY-MM-DD，省略取最新一期') }
+        ...(deps.city.chronicleEffective || deps.city.calendarEffective
+          ? {
+              date: z
+                .any()
+                .optional()
+                .describe(
+                  [
+                    ...(deps.city.chronicleEffective ? ['chronicle：JST 日期 YYYY-MM-DD，省略取最新一期'] : []),
+                    ...(deps.city.calendarEffective ? ['calendar：起始 JST 日期 YYYY-MM-DD，默认今日'] : []),
+                  ].join('；'),
+                ),
+            }
+          : {}),
+        ...(deps.city.calendarEffective
+          ? { days: z.any().optional().describe('calendar：查询天数（1~7，默认 7）') }
           : {}),
         ...(deps.city.chronicleEffective || deps.city.noticesEffective || deps.city.civicEffective
           ? {
@@ -1804,7 +1842,10 @@ export function registerCityTools(
                 ),
             }
           : {}),
-        ...(deps.city.financeCreditEffective || deps.city.civicEffective || deps.city.ugcEffective
+        ...(deps.city.financeCreditEffective ||
+        deps.city.civicEffective ||
+        deps.city.ugcEffective ||
+        deps.city.appointmentsEffective
           ? {
               status: z
                 .any()
@@ -1817,6 +1858,9 @@ export function registerCityTools(
                     ...(deps.city.civicEffective ? ['civic：可选状态筛选（all / open / closed，默认 all）'] : []),
                     ...(deps.city.ugcEffective
                       ? ['salons：可选沙龙状态筛选（active / scheduled / running / completed / no_show / cancelled / all，默认 active）']
+                      : []),
+                    ...(deps.city.appointmentsEffective
+                      ? ['appointments：可选邀约状态筛选（open / proposed / accepted / kept / missed / cancelled / declined / expired / all，默认 open）']
                       : []),
                   ].join('；'),
                 ),

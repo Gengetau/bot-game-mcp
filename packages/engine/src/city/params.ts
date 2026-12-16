@@ -243,6 +243,24 @@ export const cityParamsSchema = z.object({
   expansionCatalogedWards: z.boolean().default(false),
   /** Wave 2（AD-6）多式联运寻路开关（供测试/参数覆盖；生产配置以 city.transit.multimodal 为准，默认关） */
   transitMultimodal: z.boolean().default(false),
+  /** V2.6 城市日历开关（供测试/参数覆盖；生产配置以 city.calendar.enabled 为准，须达到 schema v34 才生效，默认关） */
+  calendarEnabled: z.boolean().default(false),
+  /** V2.6 跨时间邀约开关（供测试/参数覆盖；生产配置以 city.appointments.enabled 为准，须达到 schema v34 才生效，默认关） */
+  appointmentsEnabled: z.boolean().default(false),
+  /** 邀约提前提醒时长（毫秒），默认 10 分钟（V2-PLAN §4.6） */
+  appointmentRemindBeforeMs: z.number().int().min(60_000).max(2 * 3600_000).default(10 * 60_000),
+  /** 邀约履约宽容窗：约定时刻前多少毫秒起算（默认 15 分钟） */
+  appointmentEarlyWindowMs: z.number().int().min(60_000).max(2 * 3600_000).default(15 * 60_000),
+  /** 邀约履约宽容窗：约定时刻后多少毫秒截止（默认 30 分钟） */
+  appointmentLateWindowMs: z.number().int().min(60_000).max(4 * 3600_000).default(30 * 60_000),
+  /** 发起邀约最小提前量（毫秒），默认 1 分钟 */
+  appointmentMinLeadMs: z.number().int().min(10_000).max(24 * 3600_000).default(60_000),
+  /** 发起邀约最大提前天数，默认 14 天 */
+  appointmentMaxLeadDays: z.number().int().min(1).max(60).default(14),
+  /** 每位居民同时持有的未结邀约上限（proposed + accepted），默认 10 */
+  appointmentMaxActivePerResident: z.number().int().min(1).max(50).default(10),
+  /** 每位居民每天（世界时区自然日）发起邀约上限，默认 10 */
+  appointmentDailyProposeLimit: z.number().int().min(1).max(50).default(10),
 });
 
 export type CityParams = z.infer<typeof cityParamsSchema>;

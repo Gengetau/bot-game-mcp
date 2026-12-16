@@ -152,7 +152,7 @@ describe('V2.5 开关默认关、目录自检与 Wave 1 陶艺工坊/画廊副�
   });
 
   it('目录与配方自检零错误、Wave 1 支路挂接守 exits<=24、零 R0/R1 禁用词', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(33);
+    expect(CITY_SCHEMA_VERSION).toBe(34);
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
     expect(validateCatalog()).toEqual([]);
     expect(validateRecipesCatalog(PLACES, (t) => Boolean(itemType(t)))).toEqual([]);

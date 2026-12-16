@@ -1359,6 +1359,18 @@
         },
         {
           "$ref": "#/$defs/ActionWriteLetter"
+        },
+        {
+          "$ref": "#/$defs/ActionProposeMeet"
+        },
+        {
+          "$ref": "#/$defs/ActionAcceptMeet"
+        },
+        {
+          "$ref": "#/$defs/ActionDeclineMeet"
+        },
+        {
+          "$ref": "#/$defs/ActionCancelMeet"
         }
       ]
     },
@@ -2437,6 +2449,167 @@
         {
           "required": [
             "reply_to"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ActionProposeMeet": {
+      "description": "V2.6 发起结构化跨时间见面邀约（受 city.appointments.enabled 控制）：仅接收对象（熟人句柄 acq_…、同屋室友 actor_id 或唯一显示名）、公开地点与结构化时刻，不允许附带自由文本。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "propose_meet"
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "at_ms": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TimeMs"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "scheduled_at_ms": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TimeMs"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "time": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TimeMs"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "ActionAcceptMeet": {
+      "description": "V2.6 接受一条收到的见面邀约（受 city.appointments.enabled 控制）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "accept_meet"
+        },
+        "appointment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "appointment_id"
+          ]
+        },
+        {
+          "required": [
+            "id"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ActionDeclineMeet": {
+      "description": "V2.6 婉拒一条收到的待回复见面邀约（受 city.appointments.enabled 控制）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "decline_meet"
+        },
+        "appointment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "appointment_id"
+          ]
+        },
+        {
+          "required": [
+            "id"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ActionCancelMeet": {
+      "description": "V2.6 取消本人参与且尚未完结的见面邀约（受 city.appointments.enabled 控制）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cancel_meet"
+        },
+        "appointment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "appointment_id"
+          ]
+        },
+        {
+          "required": [
+            "id"
           ]
         }
       ],
@@ -6193,6 +6366,89 @@
       ],
       "additionalProperties": false
     },
+    "CityPulseCalendarItem": {
+      "description": "V2.6 GET /city/bridge/v1/pulse 携带的单条城市日历场次（供小屋侧读今明两天日程，不含任何外部 resident_id / principal_id）。",
+      "type": "object",
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "def_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "business_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "area": {
+          "type": "string",
+          "minLength": 1
+        },
+        "starts_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "ends_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instance_id",
+        "def_id",
+        "business_date",
+        "title",
+        "summary",
+        "place_id",
+        "place_name",
+        "area",
+        "starts_at_ms",
+        "ends_at_ms",
+        "active"
+      ],
+      "additionalProperties": false
+    },
+    "CityPulseCalendar": {
+      "description": "V2.6 GET /city/bridge/v1/pulse 可选字段 calendar（受 city.calendar.enabled 控制）：今天与明天两天日历场次。",
+      "type": "object",
+      "properties": {
+        "today": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CityPulseCalendarItem"
+          }
+        },
+        "tomorrow": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CityPulseCalendarItem"
+          }
+        }
+      },
+      "required": [
+        "today",
+        "tomorrow"
+      ],
+      "additionalProperties": false
+    },
     "CityPulseResponse": {
       "type": "object",
       "properties": {
@@ -6219,6 +6475,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "calendar": {
+          "$ref": "#/$defs/CityPulseCalendar"
         }
       },
       "required": [
@@ -6632,7 +6891,7 @@
       "additionalProperties": false
     },
     "HouseInboxItem": {
-      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆；V2.4b 扩展 letter（HouseInboxLetterPayload），承载外人寄给室友的整点投递信件，仅带显示名、地点与不透明句柄（ltr_… / acq_…），绝不带 sender_id / resident_id / principal_id；V2.5 扩展 commission_delivered（HouseInboxCommissionDeliveredPayload），承载室友交付城内委托板的幂等回执（按 delivery_id 去重），仅带 actor_id / recipient_actor_id 与委托结算字段，绝不带 resident_id / principal_id，固定标 untrusted: false。",
+      "description": "house_inbox 单条记录：按自增 seq 只追加，绝不写 bridge_outbox；V2.0c 承载 takeout_delivered / takeout_failed，V2.0d 扩展 owner_date_kept / owner_date_missed / owner_date_settled / owner_date_void / owner_gift_delivered，V2.0e 在开启点菜子开关或 mode=menu 时为 owner_date_settled 追加 mode / per_head_yen / dish_list，V2.0f 扩展到店点菜对方加点汇总通知 owner_date_ordered（一轮一条），V2.2 扩展栖光馆门前 house_door_knock（HouseInboxDoorKnockPayload）与 house_door_note（HouseInboxDoorNotePayload），外人仅带显示名、地点与不透明句柄；律法 A3 扩展 official_notice（HouseInboxOfficialNoticePayload），携带 authority='municipal'、notice_id、revoked 与 superseded_by 供内核同步作废旧公告记忆；V2.4b 扩展 letter（HouseInboxLetterPayload），承载外人寄给室友的整点投递信件，仅带显示名、地点与不透明句柄（ltr_… / acq_…），绝不带 sender_id / resident_id / principal_id；V2.5 扩展 commission_delivered（HouseInboxCommissionDeliveredPayload），承载室友交付城内委托板的幂等回执（按 delivery_id 去重），仅带 actor_id / recipient_actor_id 与委托结算字段，绝不带 resident_id / principal_id，固定标 untrusted: false；V2.6 扩展 appointment（HouseInboxAppointmentPayload），承载涉及室友的跨时间邀约状态变化（提出、接受、婉拒、取消、履约、爽约、过期），仅带不透明 appointment_id、熟人句柄、对方显示名、地点与约定/宽容窗时间戳，绝不带外部 resident_id / principal_id，固定标 untrusted: true。",
       "type": "object",
       "properties": {
         "seq": {
@@ -7056,6 +7315,116 @@
         "reward_yen",
         "summary",
         "delivered_at_ms",
+        "untrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HouseInboxAppointmentPayload": {
+      "description": "house_inbox kind='appointment' 载荷（V2.6）：涉及室友的跨时间见面邀约状态变化（proposed / accepted / declined / cancelled / kept / missed / expired），仅带不透明 appointment_id、熟人句柄、对方显示名、地点与时间窗，绝不带外部 resident_id / principal_id，固定标 untrusted: true。",
+      "type": "object",
+      "properties": {
+        "appointment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event": {
+          "type": "string",
+          "enum": [
+            "proposed",
+            "accepted",
+            "kept",
+            "missed",
+            "cancelled",
+            "declined",
+            "expired"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "proposed",
+            "accepted",
+            "kept",
+            "missed",
+            "cancelled",
+            "declined",
+            "expired"
+          ]
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_actor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "proposer",
+            "invitee"
+          ]
+        },
+        "counterpart_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "counterpart_origin": {
+          "type": "string",
+          "enum": [
+            "house",
+            "external",
+            "human"
+          ]
+        },
+        "counterpart_handle": {
+          "type": "string",
+          "pattern": "^acq_[A-Za-z0-9_-]+$"
+        },
+        "place_id": {
+          "$ref": "#/$defs/PlaceId"
+        },
+        "place_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scheduled_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "window_start_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "window_end_at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "at_ms": {
+          "$ref": "#/$defs/TimeMs"
+        },
+        "cancel_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "untrusted": {
+          "const": true
+        }
+      },
+      "required": [
+        "appointment_id",
+        "event",
+        "status",
+        "actor_id",
+        "recipient_actor_id",
+        "role",
+        "counterpart_name",
+        "counterpart_origin",
+        "counterpart_handle",
+        "place_id",
+        "place_name",
+        "scheduled_at_ms",
+        "window_start_at_ms",
+        "window_end_at_ms",
+        "at_ms",
         "untrusted"
       ],
       "additionalProperties": false

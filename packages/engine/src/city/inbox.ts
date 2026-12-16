@@ -358,7 +358,8 @@ function publicPlaceNameOf(placeId: string | null | undefined): string | null {
   return p?.hidden ? '某处' : placeId;
 }
 
-function takeWakeToken(
+/** 共享叫醒令牌桶：消耗 1 枚 wake 令牌，超限时返回 false（交由调用方递增 missed_wakes）。 */
+export function takeWakeToken(
   c: CityService,
   subject: string,
   bucket: string,
@@ -582,7 +583,7 @@ export function recordResidentEnter(
 }
 
 /** 解析外来/真人居民的目标参数：支持 acq_… 句柄、resident_id 或唯一显示名（排除主人桥接主体）。 */
-function resolveExternalTargetResident(
+export function resolveExternalTargetResident(
   c: CityService,
   viewerId: string,
   raw: string,
@@ -664,7 +665,7 @@ export function preflightSetSocial(
   who: CityResident,
   input?: Partial<SetSocialInput>,
 ): InboxIssue | null {
-  if (!c.inboxEffective) {
+  if ((!c.inboxEffective && !c.appointmentsEffective) || !c.inboxSchemaReady) {
     return { code: 'PRECONDITION_FAILED', reason: 'inbox_disabled', say: '收件箱与社交设置功能暂未开启。' };
   }
   if (who.origin === 'house') {
@@ -842,7 +843,8 @@ export function recordAcquaintanceOnSay(
   presentIds: readonly string[],
   at: number = c.now(),
 ): void {
-  if (!c.inboxEffective) return;
+  if (!c.inboxEffective && !c.appointmentsEffective) return;
+  if (!c.inboxSchemaReady) return;
   const speaker = c.resident(speakerId);
   if (!speaker || isOwnerBridge(c, speaker)) return;
   const p = place(placeId);
