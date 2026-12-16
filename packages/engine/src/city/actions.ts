@@ -36,7 +36,38 @@ import {
   runningActivity,
 } from './activities.js';
 import { executeWork, preflightWork } from './jobs.js';
-import { BOOK_SHELF_BUYBACK_YEN, BOOK_SHELF_RESALE_YEN, findBridgeActivity, findCatalogedAreaTarget, findGoodAtPlace, isCarryHome, itemName, itemType, place } from './catalog.js';
+import {
+  executeCraft,
+  executeDeliverOrder,
+  preflightCraft,
+  preflightDeliverOrder,
+} from './craft.js';
+import {
+  executeConsign,
+  executeConsignmentTake,
+  listConsignmentsAtPlace,
+  openConsignmentByItemId,
+  preflightConsign,
+  resolveConsignmentAtPlace,
+} from './consignment.js';
+import {
+  executeAcceptOffer,
+  executeCancelOffer,
+  executeDeclineOffer,
+  executeOffer,
+} from './trade.js';
+import {
+  BOOK_SHELF_BUYBACK_YEN,
+  BOOK_SHELF_RESALE_YEN,
+  findBridgeActivity,
+  findCatalogedAreaTarget,
+  findGoodAtPlace,
+  isCarryHome,
+  itemName,
+  itemType,
+  place,
+  placeHasCapability,
+} from './catalog.js';
 import { CityError, areaNotOpenError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
@@ -602,10 +633,15 @@ export function inspectSingleItem(c: CityService, r: CityResident, rawItemId: st
     row.state === 'space' &&
     !c.db.get("SELECT 1 AS x FROM venue_auctions WHERE item_id = ? AND status <> 'settled'", row.item_id);
   const isMine = (row.owner_id === r.resident_id && (row.state === 'held' || row.state === 'locker')) || isOwnHomeSpace;
+  const openConsign =
+    c.economyV25SchemaReady && row.state === 'shelf' && r.place_id
+      ? openConsignmentByItemId(c, row.item_id, r.place_id)
+      : undefined;
   const atHereCorner =
     Boolean(r.place_id && !r.trip_id) &&
     (row.state === 'shelf' || row.state === 'drift') &&
-    row.shelf_place_id === r.place_id;
+    row.shelf_place_id === r.place_id &&
+    (!openConsign || openConsign.status === 'active' || openConsign.seller_id === r.resident_id);
   const forMyPickup =
     Boolean(r.place_id && !r.trip_id && row.state === 'locker') &&
     Boolean(
@@ -658,12 +694,17 @@ function doInspectItem(c: CityService, r: CityResident, a: Action): Record<strin
     const p = r.place_id && !r.trip_id ? place(r.place_id) : undefined;
     const cornerMode = p?.id === 'ryokogai:shiorido' ? 'shelf' : p?.type === 'station' ? 'drift' : null;
     const corner = cornerMode && p ? cornerBooksAt(c, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
+    const consignAtHere =
+      c.consignmentEffective && p && placeHasCapability(p, 'consignment')
+        ? listConsignmentsAtPlace(c, p.id, r.resident_id, 20).filter((g) => g.type === raw)
+        : [];
     const pick =
       held.find((i) => i.instance === 1) ??
       held[0] ??
       locker.find((i) => i.instance === 1) ??
       locker[0] ??
-      corner[0];
+      corner[0] ??
+      (consignAtHere[0] ? { item_id: consignAtHere[0].item_id } : undefined);
     if (!pick) throw new CityError('NOT_FOUND', '找不到这件物品，或你无权查看详情。', 'no_such_item');
     return { status: 'completed', ...inspectSingleItem(c, r, pick.item_id) };
   }
@@ -726,11 +767,35 @@ function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, vis
   throw cityPrecondition('只有书店「栞堂」的古书二手架或车站大厅的图书漂流角可以放入文库本。', 'not_at_book_corner');
 }
 
-function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
+function doTakeBook(
+  c: CityService,
+  r: CityResident,
+  a: Action,
+  at: number,
+  visit: VisitRow | null,
+  actionName: 'take_book' | 'take_shelf' = 'take_book',
+): Record<string, unknown> {
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
-  const raw = str(a.item_id).trim() || str(a.item).trim();
-  if (!raw) throw cityBadRequest('take_book 需要传 item_id。', 'no_such_item');
+  const raw = str(a.consignment_id).trim() || str(a.item_id).trim() || str(a.item).trim();
+  if (!raw) throw cityBadRequest(`${actionName} 需要传 item_id。`, 'no_such_item');
+
+  // V2.5 寄售分流：在声明 consignment 的地点，若命中未结寄售或当前地没有 book_corner，则交由寄售系统处理
+  if (c.consignmentEffective && placeHasCapability(p, 'consignment')) {
+    const hasBookCorner = placeHasCapability(p, 'book_corner');
+    if (!hasBookCorner) {
+      return executeConsignmentTake(c, r, visit, at, raw);
+    }
+    const directConsign = openConsignmentByItemId(c, raw, placeId);
+    if (directConsign || raw.startsWith('csg_')) {
+      return executeConsignmentTake(c, r, visit, at, raw);
+    }
+    const resolvedConsign = resolveConsignmentAtPlace(c, placeId, r.resident_id, raw);
+    if (resolvedConsign.ok || resolvedConsign.issue.reason === 'ambiguous_item') {
+      return executeConsignmentTake(c, r, visit, at, raw);
+    }
+  }
+
   const resolveBookId = (mode: 'shelf' | 'drift'): string => {
     if (!itemType(raw)) return raw;
     const matches = cornerBooksAt(c, mode, placeId, 5).filter((b) => b.type === raw);
@@ -738,7 +803,7 @@ function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visi
     if (matches.length > 1) {
       throw cityBadRequest(`架上有 ${matches.length} 本${itemName(raw)}，请指定具体的 item_id。`, 'ambiguous_item', {
         candidates: matches.map((b) => b.item_id),
-        example: { type: 'take_book', item_id: matches[0]!.item_id },
+        example: { type: actionName, item_id: matches[0]!.item_id },
       });
     }
     return raw;
@@ -747,11 +812,18 @@ function doTakeBook(c: CityService, r: CityResident, a: Action, at: number, visi
     assertNotHouseErrandPersonalAction(c, visit, '家用差事访问中禁止购买二手架图书。');
     if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
     const itemId = resolveBookId('shelf');
-    const row = c.db.get<ItemRow & Row>(
-      "SELECT * FROM items WHERE item_id = ? AND state = 'shelf' AND shelf_place_id = ? AND quantity = 1",
-      itemId,
-      placeId,
-    );
+    // 与 V2.5 寄售严格隔离：栞堂古书架只匹配非 open consignment 的 shelf 物品
+    const row = c.economyV25SchemaReady
+      ? c.db.get<ItemRow & Row>(
+          "SELECT * FROM items WHERE item_id = ? AND state = 'shelf' AND shelf_place_id = ? AND quantity = 1 AND NOT EXISTS (SELECT 1 FROM consignments g WHERE g.item_id = items.item_id AND g.status IN ('active','expired_pending_pickup'))",
+          itemId,
+          placeId,
+        )
+      : c.db.get<ItemRow & Row>(
+          "SELECT * FROM items WHERE item_id = ? AND state = 'shelf' AND shelf_place_id = ? AND quantity = 1",
+          itemId,
+          placeId,
+        );
     if (!row) throw new CityError('NOT_FOUND', '二手架上已经没有这本书了。', 'no_such_item');
     const price = Number(row.shelf_price_yen ?? BOOK_SHELF_RESALE_YEN);
     const can = spendable(c, r);
@@ -889,8 +961,8 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
   }
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
-  // 旧 switch 分支下开启 city.jobs.enabled 时，同样遵守进行中班次的忙碌守卫
-  if (c.jobsEffective && typeof a.type === 'string' && !ACTIVITIES_ALLOWED_WHILE_BUSY.has(a.type)) {
+  // 旧 switch 分支下开启 city.jobs.enabled 或 city.craft.enabled 时，同样遵守进行中班次/制作的忙碌守卫
+  if ((c.jobsEffective || c.craftEffective) && typeof a.type === 'string' && !ACTIVITIES_ALLOWED_WHILE_BUSY.has(a.type)) {
     const active = runningActivity(c, r.resident_id);
     if (active) {
       const actName = activityOrJobName(active.def_id);
@@ -1062,7 +1134,7 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
       return executeWork(c, r, visit, at, { job });
     }
     case 'stop_activity': {
-      if (!c.activitiesEffective && !c.jobsEffective) throw unknownAction(c, visit !== null);
+      if (!c.activitiesEffective && !c.jobsEffective && !c.craftEffective) throw unknownAction(c, visit !== null);
       const issue = preflightStopActivity(c, r);
       if (issue) {
         throw new CityError(issue.code, issue.say, issue.reason, {
@@ -1071,6 +1143,74 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
         });
       }
       return executeStopActivity(c, r, at);
+    }
+    case 'craft': {
+      if (!c.craftEffective) throw unknownAction(c, visit !== null);
+      const recipe = str(a.recipe).trim();
+      const itemId = str(a.item_id).trim();
+      const issue = preflightCraft(c, r, visit, at, { recipe, ...(itemId ? { item_id: itemId } : {}) });
+      if (issue) {
+        throw new CityError(issue.code, issue.say, issue.reason, {
+          ...(issue.data ?? {}),
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        });
+      }
+      return executeCraft(c, r, visit, at, { recipe, ...(itemId ? { item_id: itemId } : {}) });
+    }
+    case 'deliver_order': {
+      if (!c.craftEffective) throw unknownAction(c, visit !== null);
+      const orderCode = str(a.order_code).trim() || str(a.order).trim();
+      const itemId = str(a.item_id).trim();
+      const issue = preflightDeliverOrder(c, r, visit, at, { order_code: orderCode, ...(itemId ? { item_id: itemId } : {}) });
+      if (issue) {
+        throw new CityError(issue.code, issue.say, issue.reason, {
+          ...(issue.data ?? {}),
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        });
+      }
+      return executeDeliverOrder(c, r, visit, at, { order_code: orderCode, ...(itemId ? { item_id: itemId } : {}) });
+    }
+    case 'consign': {
+      if (!c.consignmentEffective) throw unknownAction(c, visit !== null);
+      const itemId = str(a.item_id).trim();
+      const item = str(a.item).trim();
+      const priceYen = a.price_yen !== undefined ? a.price_yen : a.price;
+      const issue = preflightConsign(c, r, at, {
+        ...(itemId ? { item_id: itemId } : {}),
+        ...(item ? { item } : {}),
+        price_yen: priceYen,
+      });
+      if (issue) {
+        throw new CityError(issue.code, issue.say, issue.reason, {
+          ...(issue.data ?? {}),
+          ...(issue.until_ms !== undefined ? { until_ms: issue.until_ms } : {}),
+        });
+      }
+      return executeConsign(c, r, at, {
+        ...(itemId ? { item_id: itemId } : {}),
+        ...(item ? { item } : {}),
+        price_yen: Number(priceYen),
+      });
+    }
+    case 'take_shelf': {
+      if (!c.consignmentEffective) throw unknownAction(c, visit !== null);
+      return doTakeBook(c, r, a, at, visit, 'take_shelf');
+    }
+    case 'offer': {
+      if (!c.tradeEffective) throw unknownAction(c, visit !== null);
+      return executeOffer(c, r, visit, at, a);
+    }
+    case 'accept_offer': {
+      if (!c.tradeEffective) throw unknownAction(c, visit !== null);
+      return executeAcceptOffer(c, r, visit, at, a);
+    }
+    case 'decline_offer': {
+      if (!c.tradeEffective) throw unknownAction(c, visit !== null);
+      return executeDeclineOffer(c, r, at, a);
+    }
+    case 'cancel_offer': {
+      if (!c.tradeEffective) throw unknownAction(c, visit !== null);
+      return executeCancelOffer(c, r, at, a);
     }
     case 'do':
       // 外部 bot 没有这个动作，也不该从报错里知道有它
@@ -1125,7 +1265,16 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
     return true;
   });
   if (house) allowed.push('do');
-  if (c.jobsEffective) allowed.push('work', 'stop_activity');
+  if (c.jobsEffective) allowed.push('work');
+  if (c.craftEffective) allowed.push('craft', 'deliver_order');
+  if (c.jobsEffective || c.craftEffective) allowed.push('stop_activity');
+  if (c.consignmentEffective) {
+    if (!house) allowed.push('consign');
+    allowed.push('take_shelf');
+  }
+  if (c.tradeEffective) {
+    allowed.push('offer', 'accept_offer', 'decline_offer', 'cancel_offer');
+  }
   return cityBadRequest(`不认识的动作。能做的有：${allowed.join(' / ')}。`, 'unknown_action');
 };
 

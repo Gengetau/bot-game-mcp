@@ -2122,6 +2122,121 @@ const MIGRATIONS: readonly string[] = [
     ON residents(lifecycle_status, deletion_scheduled_at)
     WHERE lifecycle_status <> 'active';
   `,
+  // v33（V2.5 经济 2/2）：委托板收购单与交付记录、外来居民寄售、结构化当面交易、多访问账本关联表。
+  // 严格不新增 items.state 枚举值：寄售复用 state='shelf'，家里储物箱复用 state='space'。
+  `
+  CREATE TABLE IF NOT EXISTS commission_orders (
+    order_id TEXT PRIMARY KEY,
+    business_date TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    order_code TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    reward_yen INTEGER NOT NULL CHECK (reward_yen > 0),
+    max_per_resident INTEGER NOT NULL DEFAULT 1 CHECK (max_per_resident > 0),
+    created_at INTEGER NOT NULL,
+    UNIQUE(business_date, place_id, order_code)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_commission_orders_date_place
+    ON commission_orders(business_date, place_id);
+
+  CREATE TABLE IF NOT EXISTS commission_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES commission_orders(order_id),
+    business_date TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    order_code TEXT NOT NULL,
+    resident_id TEXT NOT NULL REFERENCES residents(resident_id),
+    visit_id TEXT REFERENCES visits(visit_id),
+    item_type TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    reward_yen INTEGER NOT NULL CHECK (reward_yen > 0),
+    cause_key TEXT NOT NULL UNIQUE,
+    delivered_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_commission_deliveries_res_date
+    ON commission_deliveries(resident_id, business_date);
+  CREATE INDEX IF NOT EXISTS idx_commission_deliveries_order_res
+    ON commission_deliveries(order_id, resident_id);
+
+  CREATE TABLE IF NOT EXISTS consignments (
+    consignment_id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(item_id),
+    seller_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    price_yen INTEGER NOT NULL CHECK (price_yen > 0),
+    fee_pct INTEGER NOT NULL CHECK (fee_pct >= 0 AND fee_pct <= 50),
+    status TEXT NOT NULL CHECK (status IN (
+      'active',
+      'sold',
+      'expired_returned_home',
+      'expired_returned_locker',
+      'expired_pending_pickup',
+      'picked_up',
+      'cancelled'
+    )),
+    listed_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    buyer_id TEXT REFERENCES residents(resident_id),
+    fee_yen INTEGER,
+    seller_net_yen INTEGER,
+    sold_at INTEGER,
+    resolved_at INTEGER,
+    cause_key TEXT UNIQUE
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_consignments_place_status
+    ON consignments(place_id, status, listed_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_consignments_seller_status
+    ON consignments(seller_id, status);
+  CREATE INDEX IF NOT EXISTS idx_consignments_item_status
+    ON consignments(item_id, status);
+  CREATE INDEX IF NOT EXISTS idx_consignments_buyer_sold
+    ON consignments(buyer_id, item_type, sold_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_consignments_open_item
+    ON consignments(item_id)
+    WHERE status IN ('active', 'expired_pending_pickup');
+
+  CREATE TABLE IF NOT EXISTS trade_offers (
+    offer_id TEXT PRIMARY KEY,
+    proposer_id TEXT NOT NULL REFERENCES residents(resident_id),
+    recipient_id TEXT NOT NULL REFERENCES residents(resident_id),
+    place_id TEXT NOT NULL,
+    give_yen INTEGER NOT NULL DEFAULT 0 CHECK (give_yen >= 0),
+    give_items_json TEXT NOT NULL DEFAULT '[]',
+    want_yen INTEGER NOT NULL DEFAULT 0 CHECK (want_yen >= 0),
+    want_items_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL CHECK (status IN (
+      'pending',
+      'accepted',
+      'declined',
+      'cancelled',
+      'expired'
+    )),
+    cancel_reason TEXT,
+    cause_key TEXT UNIQUE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_trade_offers_recipient_status
+    ON trade_offers(recipient_id, status, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_trade_offers_proposer_status
+    ON trade_offers(proposer_id, status, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_trade_offers_place_status
+    ON trade_offers(place_id, status);
+
+  CREATE TABLE IF NOT EXISTS visit_ledger_links (
+    visit_id TEXT NOT NULL REFERENCES visits(visit_id),
+    transaction_id INTEGER NOT NULL REFERENCES ledger_transactions(transaction_id),
+    account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    role TEXT NOT NULL DEFAULT 'participant',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (visit_id, transaction_id, account_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_visit_ledger_links_tx
+    ON visit_ledger_links(transaction_id);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

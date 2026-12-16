@@ -16,6 +16,8 @@ import {
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
+  POTTERY_QUARTER,
+  RYOKOBOU_GALLERY,
   SKYPORT_PIER,
   TRANSIT_DEFAULT_HOURS,
   area,
@@ -759,11 +761,13 @@ function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, re
   }
 }
 
-/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 云港飞艇栈桥或花房与爵士黑胶行关闸后）。 */
+/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 扩展地点关闸后）。 */
 function isDisabledDestination(c: CityService, p: Place | undefined): boolean {
   return Boolean(
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
-      (p?.wave1EastFlowerJazz && !c.jobsEffective),
+      (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
+      (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
+      (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective),
   );
 }
 
@@ -779,6 +783,8 @@ export function installTrips(c: CityService): void {
     const disabledIds: string[] = [];
     if (!c.wave1SkyportPierEffective) disabledIds.push(SKYPORT_PIER);
     if (!c.jobsEffective) disabledIds.push(EAST_FLOWER_JAZZ);
+    if (!c.potteryQuarterEffective) disabledIds.push(POTTERY_QUARTER);
+    if (!c.ryokobouGalleryEffective) disabledIds.push(RYOKOBOU_GALLERY);
     for (const disabledId of disabledIds) {
       const disabledPlace = place(disabledId);
       if (!disabledPlace) continue;

@@ -170,7 +170,9 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
         (t.c.housingEffective ? 4 : 0) +
         (t.c.houseDoorEffective ? 1 : 0) +
         (t.c.wave1SkyportPierEffective ? 1 : 0) +
-        (t.c.jobsEffective ? 1 : 0),
+        (t.c.jobsEffective ? 1 : 0) +
+        (t.c.potteryQuarterEffective ? 1 : 0) +
+        (t.c.ryokobouGalleryEffective ? 1 : 0),
       stamps: 3,
     });
   });

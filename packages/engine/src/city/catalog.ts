@@ -2,6 +2,7 @@ import { HOME_ACTIVITY_IDS, validateActivitiesCatalog } from './activity-catalog
 import { APPAREL_SHOP_PLACES, apparelWindowForPlace, shopApparelBySku } from './apparel-catalog.js';
 import { validateJobsCatalog } from './job-catalog.js';
 import { validatePlaceAtmospheres } from './place-atmosphere.js';
+import { CRAFTED_ITEM_REF_PRICES, HOME_KITCHEN_RECIPE_IDS, validateRecipesCatalog } from './recipe-catalog.js';
 import {
   ALL_CONTENT_PACKS,
   CATALOGED_WARD_PACKS,
@@ -61,6 +62,10 @@ export const HOUSE_DOOR = 'hiyorizaka:seikokan-door';
 export const HOUSE_STATION = 'hiyorizaka:station';
 /** Wave 1 第一块扩展地点：云港飞艇栈桥（合并南侧音乐翼，受独立开关 city.wave1.skyportPier.enabled 控制，默认关）。 */
 export const SKYPORT_PIER = 'kumominato:skyport-pier';
+/** Wave 1 第二块扩展地点：日和坂西延陶艺工坊（随 V2.5 制作/寄售开关启用，默认关）。 */
+export const POTTERY_QUARTER = 'hiyorizaka:pottery-quarter';
+/** Wave 1 第三块扩展地点：棱光坊画廊副馆（随 V2.5 制作/寄售开关启用，默认关）。 */
+export const RYOKOBOU_GALLERY = 'ryokogai:ryokobou-gallery';
 /** Wave 1 第四块扩展地点：棱光街东侧花房与爵士黑胶行（随 V2.5 打工开关 city.jobs.enabled 启用，默认关）。 */
 export const EAST_FLOWER_JAZZ = 'ryokogai:east-flower-jazz';
 
@@ -672,6 +677,21 @@ const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'mini_potted_plant', name: '窗台小盆栽', kind: 'thing', carry_home: true },
   { type: 'jazz_vinyl_ep', name: '爵士七寸黑胶', kind: 'thing', carry_home: true },
   { type: 'vinyl_coaster_set', name: '黑胶纹杯垫', kind: 'thing', carry_home: true },
+  // ── v2.5 制作原料与手作/料理成品（M2 §3.2、§4.1 与陶艺工坊；不升 mappings.json） ──
+  { type: 'drip_filter', name: '滤纸组', kind: 'thing', carry_home: true },
+  { type: 'seasonal_fruit_jam', name: '时令果酱', kind: 'food', carry_home: true },
+  { type: 'fountain_ink_vial', name: '分装彩墨', kind: 'thing', carry_home: true },
+  { type: 'clay_bisque_cup', name: '素坯茶杯', kind: 'thing', carry_home: true },
+  { type: 'clay_bisque_vase', name: '素坯花器', kind: 'thing', carry_home: true },
+  { type: 'glaze_pigment', name: '釉料包', kind: 'thing', carry_home: true },
+  { type: 'drip_bag_pack', name: '挂耳咖啡包', kind: 'drink', carry_home: true },
+  { type: 'seasonal_pastry_box', name: '时令果酱点心盒', kind: 'food', carry_home: true },
+  { type: 'handpainted_postcard_set', name: '手绘街区明信片套组', kind: 'thing', carry_home: true },
+  { type: 'homemade_bento', name: '手作行乐便当', kind: 'food', carry_home: true },
+  { type: 'indie_zine', name: '独立观察小刊', kind: 'thing', carry_home: true },
+  { type: 'hand_drip_coffee', name: '手冲咖啡', kind: 'drink', carry_home: false },
+  { type: 'ceramic_tea_cup', name: '手作釉陶茶杯', kind: 'thing', carry_home: true },
+  { type: 'ceramic_vase', name: '手作釉陶花器', kind: 'thing', carry_home: true },
   // ── LC-E1：个人微事件纪念小物（无价、可赠与、可存箱或陈设，禁寄售/回收/拍卖/悬赏） ──
   { type: 'memento:city-ticket', name: '晴空纪念票根', kind: 'thing' },
   { type: 'memento:station-stub', name: '站台旧车票', kind: 'thing' },
@@ -716,6 +736,8 @@ export interface Good {
   /** 服饰礼盒绑定的可信图鉴资产 ID（仅服务端目录持有） */
   assetId?: string;
   contentTier?: 'sfw' | 'intimate';
+  /** 仅在 city.craft.enabled 生效时陈列与可购的制作耗材（关开关时原货架逐字节不变） */
+  craftOnly?: boolean;
 }
 
 export interface CatalogTimeContext {
@@ -725,6 +747,8 @@ export interface CatalogTimeContext {
   jstMonth?: number;
   /** 当天第几分钟 0..1439 */
   minuteOfDay?: number;
+  /** 是否包含制作耗材（city.craft.enabled 生效时由 c.catalogTime 自动置 true） */
+  includeCraftGoods?: boolean;
 }
 
 const CONBINI_GOODS: Good[] = [
@@ -783,6 +807,7 @@ export type PlaceType =
   | 'bathhouse'
   | 'shrine'
   | 'library'
+  | 'gallery'
   | 'entrance'
   | 'residence';
 
@@ -943,6 +968,10 @@ export interface Place {
   houseDoor?: boolean;
   /** 若为 Wave 1 云港飞艇栈桥试点地点，受独立开关 city.wave1.skyportPier.enabled 控制（默认关） */
   wave1SkyportPier?: boolean;
+  /** 若为 Wave 1 日和坂西延陶艺工坊扩展地点，随 V2.5 制作/寄售开关启用（默认关） */
+  wave1PotteryQuarter?: boolean;
+  /** 若为 Wave 1 棱光坊画廊副馆扩展地点，随 V2.5 制作/寄售开关启用（默认关） */
+  wave1RyokobouGallery?: boolean;
   /** 若为 Wave 1 花房与爵士黑胶行扩展地点，随 V2.5 打工开关 city.jobs.enabled 启用（默认关） */
   wave1EastFlowerJazz?: boolean;
   /** 建筑/立面主入口朝向（EXPANSION-ROADMAP 决定 ④-c：东侧花房与爵士黑胶行固定朝向 +X） */
@@ -1030,7 +1059,10 @@ const BASE_PLACES: readonly Place[] = [
     station: 'st:hiyorizaka',
     walkMinutes: 3,
     rain: 'none',
-    goods: CONBINI_GOODS,
+    goods: [
+      ...CONBINI_GOODS,
+      { sku: 'seasonal_fruit_jam', type: 'seasonal_fruit_jam', name: '时令果酱', priceYen: 420, craftOnly: true },
+    ],
     capabilities: [
       { kind: 'shop' },
       { kind: 'workplace', jobs: ['hiyorizaka:conbini-stock'] },
@@ -1123,7 +1155,10 @@ const BASE_PLACES: readonly Place[] = [
       etaMinutes: { min: 20, max: 30 },
       rainDelayMinutes: 10,
     },
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'workbench', recipes: ['recipe:homemade_bento'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '从站前一路延伸到坡脚的老商店街，八百屋、鲜鱼摊、炸物铺和小食堂挨在一起，傍晚最有烟火气。',
     source: 'fictional',
@@ -1148,7 +1183,10 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cream_bun', type: 'cream_bun', name: '奶油面包', priceYen: 240 },
       { sku: 'bakery_set', type: 'bakery_set', name: '堂食面包套餐', priceYen: 600 },
     ],
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'workbench', recipes: ['recipe:seasonal_pastry_box'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '坡道半腰的木框小面包房，早上刚出炉时整条巷子都是黄油香，靠窗留着两张可以堂食的小桌。',
     source: 'fictional',
@@ -1343,7 +1381,10 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'cake_set', type: 'cake_set', name: '蛋糕套餐', priceYen: 950 },
       { sku: 'coffee_beans', type: 'coffee_beans', name: '咖啡豆', priceYen: 520 },
     ],
-    capabilities: [{ kind: 'shop' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'workbench', recipes: ['recipe:drip_bag_pack', 'recipe:hand_drip_coffee'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '通往浮光川巷口的安静小咖啡店，木桌配手冲咖啡和现切蛋糕，适合带本书坐一个下午。',
     source: 'fictional',
@@ -1510,12 +1551,14 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'milk_tea', type: 'milk_tea', name: '皇家奶茶', priceYen: 500 },
       { sku: 'cheesecake', type: 'cheesecake', name: '烤芝士蛋糕', priceYen: 520 },
       { sku: 'coffee_beans', type: 'coffee_beans', name: '店里的咖啡豆（100 克）', priceYen: 900 },
+      { sku: 'drip_filter', type: 'drip_filter', name: '滤纸组', priceYen: 240, craftOnly: true },
     ],
     capabilities: [
       { kind: 'shop' },
       { kind: 'trace_spot', label: '吧台留言簿' },
       { kind: 'activities', ids: ['kissa:read', 'kissa:watch-street'] },
       { kind: 'workplace', jobs: ['ryokogai:kissa-prep'] },
+      { kind: 'workbench', recipes: ['recipe:drip_bag_pack', 'recipe:hand_drip_coffee'] },
     ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '一楼只有吧台和四张小桌，墙上挂着一盏老煤油灯。',
@@ -1546,6 +1589,7 @@ const BASE_PLACES: readonly Place[] = [
       { kind: 'activities', ids: ['shiorido:browse'] },
       { kind: 'postbox' },
       { kind: 'workplace', jobs: ['ryokogai:shiorido-shelve'] },
+      { kind: 'workbench', recipes: ['recipe:indie_zine'] },
     ],
     actions: [...BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '两层的小书店，楼梯转角摆着店员手写的推荐卡，一角还设着古书二手架。',
@@ -1564,7 +1608,10 @@ const BASE_PLACES: readonly Place[] = [
     station: 'st:ryokogai',
     walkMinutes: 3,
     rain: 'none',
-    goods: CONBINI_GOODS,
+    goods: [
+      ...CONBINI_GOODS,
+      { sku: 'drip_filter', type: 'drip_filter', name: '滤纸组', priceYen: 240, craftOnly: true },
+    ],
     capabilities: [{ kind: 'shop' }],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '二十四小时亮着灯的街角便利店，深夜也能买到透明雨伞与热简餐。',
@@ -1787,8 +1834,13 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'melon_pan', type: 'melon_pan', name: '菠萝包', priceYen: 230 },
       { sku: 'cream_bun', type: 'cream_bun', name: '奶油面包', priceYen: 260 },
       { sku: 'cookie', type: 'cookie', name: '手工曲奇', priceYen: 280 },
+      { sku: 'seasonal_fruit_jam', type: 'seasonal_fruit_jam', name: '时令果酱', priceYen: 420, craftOnly: true },
     ],
-    capabilities: [{ kind: 'shop' }, { kind: 'trace_spot', label: '食客便签墙' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'trace_spot', label: '食客便签墙' },
+      { kind: 'workbench', recipes: ['recipe:seasonal_pastry_box'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '出炉的时间写在门口的小黑板上。',
     source: 'fictional',
@@ -1810,8 +1862,13 @@ const BASE_PLACES: readonly Place[] = [
       { sku: 'notebook', type: 'notebook', name: '线装笔记本', priceYen: 600 },
       { sku: 'postcard', type: 'postcard', name: '明信片', priceYen: 150 },
       { sku: 'letter_paper', type: 'letter_paper', name: '信纸', priceYen: 180 },
+      { sku: 'fountain_ink_vial', type: 'fountain_ink_vial', name: '分装彩墨', priceYen: 480, craftOnly: true },
     ],
-    capabilities: [{ kind: 'shop' }, { kind: 'postbox' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'postbox' },
+      { kind: 'workbench', recipes: ['recipe:handpainted_postcards'] },
+    ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '试写台上放着几十种墨水，纸是随便用的。',
     source: 'fictional',
@@ -1989,6 +2046,85 @@ const BASE_PLACES: readonly Place[] = [
     ],
     actions: [...BASE_ACTIONS, 'buy'],
     blurb: '棱光街东侧拱廊里的玻璃花房兼黑胶唱片行，门口朝向东侧拱廊，花架与木质唱片箱挨在一起，飘着淡花香与低缓的爵士乐。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: POTTERY_QUARTER,
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:ekimae',
+    name: '日和陶艺工坊',
+    type: 'shop',
+    indoor: true,
+    hours: { open: '10:00', close: '19:00' },
+    capacity: 20,
+    station: 'st:hiyorizaka',
+    walkMinutes: 7,
+    rain: 'none',
+    goods: [
+      { sku: 'clay_bisque_cup', type: 'clay_bisque_cup', name: '素坯茶杯', priceYen: 420 },
+      { sku: 'clay_bisque_vase', type: 'clay_bisque_vase', name: '素坯花器', priceYen: 680 },
+      { sku: 'glaze_pigment', type: 'glaze_pigment', name: '釉料包', priceYen: 260 },
+    ],
+    wave1PotteryQuarter: true,
+    attachedTo: ['hiyorizaka:shotengai'],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'workbench', recipes: ['recipe:ceramic_tea_cup', 'recipe:ceramic_vase'] },
+      {
+        kind: 'consignment',
+        types: [
+          'ceramic_tea_cup',
+          'ceramic_vase',
+          'handpainted_postcard_set',
+          'indie_zine',
+          'mini_bouquet',
+          'mini_potted_plant',
+          'jazz_vinyl_ep',
+          'vinyl_coaster_set',
+        ],
+        feePct: 10,
+      },
+    ],
+    actions: [...BASE_ACTIONS, 'buy'],
+    blurb: '日和通商店街西延坡巷里的红砖陶艺工坊，院里摆着素坯架、施釉工作台和一方手作陈设寄售木架。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: RYOKOBOU_GALLERY,
+    area: 'ryokogai',
+    neighborhood: 'ryokogai:east',
+    name: '棱光坊画廊副馆',
+    type: 'gallery',
+    indoor: true,
+    hours: { open: '10:00', close: '20:00' },
+    capacity: 28,
+    station: 'st:ryokogai',
+    walkMinutes: 5,
+    rain: 'none',
+    goods: [],
+    wave1RyokobouGallery: true,
+    attachedTo: ['ryokogai:station', 'ryokogai:shiorido'],
+    capabilities: [
+      { kind: 'commission_board' },
+      {
+        kind: 'consignment',
+        types: [
+          'handpainted_postcard_set',
+          'indie_zine',
+          'ceramic_tea_cup',
+          'ceramic_vase',
+          'paperback',
+          'booklet',
+          'notebook',
+        ],
+        feePct: 10,
+      },
+      { kind: 'trace_spot', label: '观展留言簿' },
+    ],
+    actions: BASE_ACTIONS,
+    blurb: '棱光街西向连廊旁的小巧画廊副馆，白墙展台边立着每日收购委托板、创作者寄售架与一本观展留言簿。',
     source: 'fictional',
     fictional: true,
   },
@@ -2266,6 +2402,7 @@ function buildResidentialPlaces(): { hubs: Place[]; homes: Place[] } {
         capabilities: [
           { kind: 'locker', scope: 'home' },
           { kind: 'activities', ids: HOME_ACTIVITY_IDS },
+          { kind: 'workbench', recipes: HOME_KITCHEN_RECIPE_IDS },
         ],
         actions: ['travel', 'store_locker', 'take_locker', 'place_item', 'remove_item', 'set_doorplate', 'consume', 'read_item', 'inspect_item'],
         blurb: `${u.doorplate}（${u.floor} 楼），窗外可见${u.windowView}。`,
@@ -2427,6 +2564,11 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   // ── Wave 1 花房与爵士黑胶行支路步行连接（仅双向接铃兰衣橱与站前便利店，避免主干扇出膨胀） ──
   { a: EAST_FLOWER_JAZZ, b: 'ryokogai:suzuran-closet', minutes: 2 },
   { a: EAST_FLOWER_JAZZ, b: 'ryokogai:ekimae-conbini', minutes: 3 },
+  // ── Wave 1 日和陶艺工坊支路步行连接（仅双向接日和通商店街） ──
+  { a: POTTERY_QUARTER, b: 'hiyorizaka:shotengai', minutes: 3 },
+  // ── Wave 1 棱光坊画廊副馆支路步行连接（仅双向接棱光街站与书店「栞堂」） ──
+  { a: RYOKOBOU_GALLERY, b: 'ryokogai:station', minutes: 3 },
+  { a: RYOKOBOU_GALLERY, b: 'ryokogai:shiorido', minutes: 2 },
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -2560,6 +2702,8 @@ export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpe
 export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
 export const isHouseDoor = (p: Place | undefined): boolean => Boolean(p?.houseDoor);
 export const isWave1SkyportPier = (p: Place | undefined): boolean => Boolean(p?.wave1SkyportPier);
+export const isWave1PotteryQuarter = (p: Place | undefined): boolean => Boolean(p?.wave1PotteryQuarter);
+export const isWave1RyokobouGallery = (p: Place | undefined): boolean => Boolean(p?.wave1RyokobouGallery);
 export const isWave1EastFlowerJazz = (p: Place | undefined): boolean => Boolean(p?.wave1EastFlowerJazz);
 
 /** 按开关状态决定地图与公开目录是否暴露 cataloged 规划片区/站点/边。 */
@@ -2668,6 +2812,8 @@ export interface PublicPlaceFilterOpts {
   includeHousing?: boolean;
   includeHouseDoor?: boolean;
   includeSkyportPier?: boolean;
+  includePotteryQuarter?: boolean;
+  includeRyokobouGallery?: boolean;
   includeEastFlowerJazz?: boolean;
 }
 
@@ -2678,6 +2824,8 @@ export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | u
   if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
   if (p.houseDoor && opts?.includeHouseDoor !== true) return undefined;
   if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) return undefined;
+  if (p.wave1PotteryQuarter && opts?.includePotteryQuarter !== true) return undefined;
+  if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) return undefined;
   if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) return undefined;
   return p;
 };
@@ -2688,6 +2836,8 @@ export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
       (opts?.includeHousing === true || !p.residentialDistrict) &&
       (opts?.includeHouseDoor === true || !p.houseDoor) &&
       (opts?.includeSkyportPier === true || !p.wave1SkyportPier) &&
+      (opts?.includePotteryQuarter === true || !p.wave1PotteryQuarter) &&
+      (opts?.includeRyokobouGallery === true || !p.wave1RyokobouGallery) &&
       (opts?.includeEastFlowerJazz === true || !p.wave1EastFlowerJazz),
   );
 
@@ -2743,6 +2893,8 @@ export function placesWithCapability<K extends CapabilityKind>(
     if ((p.residentialDistrict || p.homeSpec) && opts?.includeHousing !== true) continue;
     if (p.houseDoor && opts?.includeHouseDoor !== true) continue;
     if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) continue;
+    if (p.wave1PotteryQuarter && opts?.includePotteryQuarter !== true) continue;
+    if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) continue;
     if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) continue;
     const cap = findCapability(p, kind);
     if (cap) out.push({ place: p, capability: cap });
@@ -3395,6 +3547,18 @@ export function validateCatalog(): string[] {
             break;
           case 'postbox':
             break;
+          case 'consignment':
+            if (!Array.isArray(cap.types) || cap.types.length === 0) {
+              problems.push(`地点 ${p.id} 的 consignment.types 不能为空`);
+            } else {
+              for (const t of cap.types) {
+                if (!ITEM_BY_TYPE.has(t)) problems.push(`地点 ${p.id} 的 consignment 物品类型 ${t} 不存在`);
+              }
+            }
+            if (!Number.isInteger(cap.feePct) || cap.feePct < 0 || cap.feePct > 50) {
+              problems.push(`地点 ${p.id} 的 consignment.feePct 不合法：${String(cap.feePct)}`);
+            }
+            break;
           default:
             break;
         }
@@ -3447,6 +3611,7 @@ export function validateCatalog(): string[] {
   }
   problems.push(...validateActivitiesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
   problems.push(...validateJobsCatalog(PLACES));
+  problems.push(...validateRecipesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
   problems.push(...validatePlaceAtmospheres(PLACES));
   for (const st of STATION_STAMPS) {
     const sp = PLACE_BY_ID.get(st.placeId);
@@ -3492,6 +3657,35 @@ export function validateCatalog(): string[] {
     !flowerJazz.attachedTo.includes('ryokogai:ekimae-conbini')
   ) {
     problems.push('花房与爵士黑胶行节点缺失或能力/挂接/朝向不合 Wave 1 规范');
+  }
+  const pottery = PLACE_BY_ID.get(POTTERY_QUARTER);
+  if (
+    !pottery ||
+    pottery.hidden ||
+    !pottery.wave1PotteryQuarter ||
+    !placeHasCapability(pottery, 'shop') ||
+    !placeHasCapability(pottery, 'workbench') ||
+    !placeHasCapability(pottery, 'consignment') ||
+    !pottery.attachedTo ||
+    pottery.attachedTo.length !== 1 ||
+    !pottery.attachedTo.includes('hiyorizaka:shotengai')
+  ) {
+    problems.push('日和陶艺工坊节点缺失或能力/挂接不合 Wave 1 规范');
+  }
+  const gallery = PLACE_BY_ID.get(RYOKOBOU_GALLERY);
+  if (
+    !gallery ||
+    gallery.hidden ||
+    !gallery.wave1RyokobouGallery ||
+    !placeHasCapability(gallery, 'commission_board') ||
+    !placeHasCapability(gallery, 'consignment') ||
+    !placeHasCapability(gallery, 'trace_spot') ||
+    !gallery.attachedTo ||
+    gallery.attachedTo.length !== 2 ||
+    !gallery.attachedTo.includes('ryokogai:station') ||
+    !gallery.attachedTo.includes('ryokogai:shiorido')
+  ) {
+    problems.push('棱光坊画廊副馆节点缺失或能力/挂接不合 Wave 1 规范');
   }
   // 住宅区与私有住处目录自检：四片区、唯一门牌、楼层与上下楼耗时、街口寻路可达
   dup(RESIDENTIAL_DISTRICTS.map((d) => d.id), '住宅区');
@@ -3551,13 +3745,18 @@ export function validateCatalog(): string[] {
 function normalizeCatalogTime(ctx?: string | CatalogTimeContext): Required<CatalogTimeContext> {
   if (typeof ctx === 'string') {
     const m = Number(ctx.slice(5, 7));
-    return { dateStr: ctx, jstMonth: Number.isInteger(m) && m >= 1 && m <= 12 ? m : 11, minuteOfDay: 10 * 60 };
+    return {
+      dateStr: ctx,
+      jstMonth: Number.isInteger(m) && m >= 1 && m <= 12 ? m : 11,
+      minuteOfDay: 10 * 60,
+      includeCraftGoods: false,
+    };
   }
   const dateStr = ctx?.dateStr ?? '2026-11-18';
   const parsedMonth = Number(dateStr.slice(5, 7));
   const jstMonth = ctx?.jstMonth ?? (Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : 11);
   const minuteOfDay = ctx?.minuteOfDay ?? 10 * 60;
-  return { dateStr, jstMonth, minuteOfDay };
+  return { dateStr, jstMonth, minuteOfDay, includeCraftGoods: ctx?.includeCraftGoods === true };
 }
 
 /** 按晴空都世界日与时段返回地点当前陈列商品（纯函数，无随机与外部状态）。 */
@@ -3576,15 +3775,16 @@ export function goodsForPlace(p: Place, ctx?: string | CatalogTimeContext): read
   if (placeHasCapability(p, 'vending')) {
     return vendingGoodsForMonth(t.jstMonth);
   }
+  const visibleGoods = t.includeCraftGoods ? p.goods : p.goods.filter((g) => !g.craftOnly);
   if (p.id === 'kumominato:muginohi' && isMuginohiEveningDiscount(t.minuteOfDay)) {
-    return p.goods.map((g) => ({
+    return visibleGoods.map((g) => ({
       ...g,
       priceYen: Math.floor((g.priceYen * 8) / 10),
       originalPriceYen: g.priceYen,
       discountLabel: '晚间八折',
     }));
   }
-  return p.goods;
+  return visibleGoods;
 }
 
 /** 查找地点可售或历史已下单商品（allowOffWindow=true 供跨日未决订单结算查找全池）。 */
@@ -3629,6 +3829,10 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
     if (p.delivery) {
       for (const g of p.delivery.goods) record(g);
     }
+  }
+  for (const [type, refYen] of Object.entries(CRAFTED_ITEM_REF_PRICES)) {
+    const prev = prices.get(type) ?? 0;
+    if (refYen > prev) prices.set(type, refYen);
   }
   return prices;
 })();

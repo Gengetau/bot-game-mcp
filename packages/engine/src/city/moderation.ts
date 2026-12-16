@@ -247,10 +247,10 @@ function contentField(c: CityService, kind: string, id: string, now: number) {
   } else if (kind === 'flyleaf' || kind === 'book_title' || kind === 'booklet') {
     const typeClause =
       kind === 'flyleaf'
-        ? "type = 'paperback'"
+        ? "type IN ('paperback', 'notebook', 'indie_zine')"
         : kind === 'booklet'
           ? "type = 'booklet'"
-          : "type IN ('paperback', 'booklet')";
+          : "type IN ('paperback', 'booklet', 'notebook', 'indie_zine')";
     const row = c.db.get<{ owner_id: string; meta_json: string | null }>(
       `SELECT owner_id, meta_json FROM items WHERE item_id = ? AND ${typeClause}`,
       id,

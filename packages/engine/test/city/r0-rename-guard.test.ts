@@ -179,6 +179,8 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
         includeHousing: true,
         includeHouseDoor: true,
         includeSkyportPier: true,
+        includePotteryQuarter: true,
+        includeRyokobouGallery: true,
         includeEastFlowerJazz: true,
       }),
     });

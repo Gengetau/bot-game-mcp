@@ -199,8 +199,61 @@ export function unhold(c: CityService, residentId: string, yen: number): void {
   unholdAccount(c, purseOf(residentId), yen);
 }
 
+/**
+ * 将已落盘的一笔账本交易关联到多条室友访问（v33 visit_ledger_links）：
+ * 用于双室友当面交易等单笔账本涉及两位访问中室友的场景，使双方 spend_summary 各自准确计入本人分录。
+ */
+export function linkVisitLedger(
+  c: CityService,
+  causeKey: string,
+  links: readonly { visitId: string; accountId: string; role?: string }[],
+  at: number = c.now(),
+): void {
+  if (!c.economyV25SchemaReady || links.length === 0) return;
+  const tx = c.db.get<{ transaction_id: number }>(
+    'SELECT transaction_id FROM ledger_transactions WHERE cause_key = ?',
+    causeKey,
+  );
+  if (!tx) return;
+  for (const link of links) {
+    c.db.run(
+      `INSERT OR IGNORE INTO visit_ledger_links(visit_id, transaction_id, account_id, role, created_at)
+       VALUES (?,?,?,?,?)`,
+      link.visitId,
+      tx.transaction_id,
+      link.accountId,
+      link.role ?? 'participant',
+      at,
+    );
+  }
+}
+
 /** 某次访问在指定资金账户上的花销汇总（结算清单的 spend_summary）。不含出门入账、回家扣回、未决订单退款以及单独汇报的打工/委托收入。 */
 export function spendSummaryOfAccount(c: CityService, visitId: string, accountId: string): { what: string; yen: number }[] {
+  if (c.economyV25SchemaReady) {
+    return c.db
+      .all<{ label: string; yen: number } & Row>(
+        `SELECT t.label AS label, SUM(e.delta) AS yen
+         FROM ledger_entries e
+         JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
+         WHERE (
+           t.visit_id = ?
+           OR EXISTS (
+             SELECT 1 FROM visit_ledger_links l
+             WHERE l.transaction_id = t.transaction_id AND l.visit_id = ? AND l.account_id = e.account_id
+           )
+         )
+         AND e.account_id = ?
+         AND t.kind NOT IN ('visit_in','visit_out','order_refund','work','deliver')
+         GROUP BY t.label
+         ORDER BY MIN(e.entry_id)`,
+        visitId,
+        visitId,
+        accountId,
+      )
+      .filter((r) => Number(r.yen) !== 0)
+      .map((r) => ({ what: String(r.label), yen: Number(r.yen) }));
+  }
   return c.db
     .all<{ label: string; yen: number } & Row>(
       `SELECT t.label AS label, SUM(e.delta) AS yen FROM ledger_entries e JOIN ledger_transactions t ON t.transaction_id = e.transaction_id
@@ -407,8 +460,8 @@ function assertMementoSpace(c: CityService, residentId: string, type: string, qu
   }
 }
 
-/** 城里得到的物品（买的、别人送的）：并进身上那一堆。返回物品行编号。 */
-export function addPlain(c: CityService, residentId: string, type: string, qty: number, visitId: string | null, fate: 'acquired' | 'received', counterparty?: string): string {
+/** 城里得到的物品（买的、别人送的、制作的）：并进身上那一堆。返回物品行编号。 */
+export function addPlain(c: CityService, residentId: string, type: string, qty: number, visitId: string | null, fate: 'acquired' | 'received' | 'crafted', counterparty?: string): string {
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('物品数量必须是正整数');
   assertMementoSpace(c, residentId, type, qty);
   const now = c.now();
@@ -586,7 +639,7 @@ export function takeItems(
   what: { itemId?: string; type?: string },
   qty: number,
   visitId: string | null,
-  fate: 'consumed' | 'given' | 'sold',
+  fate: 'consumed' | 'given' | 'sold' | 'crafted',
   extra: { effectId?: string; counterparty?: string } = {},
 ): { type: string; taken: { itemId: string; originRef: string | null; qty: number }[] } {
   if (!Number.isInteger(qty) || qty <= 0 || qty > 99) throw cityPrecondition('数量不对。', 'bad_quantity');
@@ -598,8 +651,11 @@ export function takeItems(
   const taken: { itemId: string; originRef: string | null; qty: number }[] = [];
   for (const row of rows) {
     if (left <= 0) break;
-    if ((fate === 'given' || fate === 'sold') && row.borrowed_from !== null) {
-      throw cityPrecondition('借来的东西不能转送或出售。', 'item_borrowed');
+    if ((fate === 'given' || fate === 'sold' || fate === 'crafted') && row.borrowed_from !== null) {
+      throw cityPrecondition('借来的东西不能转送、出售或作制作材料。', 'item_borrowed');
+    }
+    if (fate === 'crafted' && row.origin_ref !== null) {
+      throw cityPrecondition('从家里带出来的物品不能当作制作材料。', 'carried_from_home');
     }
     if (fate === 'sold' && isMementoType(row.type)) {
       throw cityPrecondition('纪念小物不能寄售或回收。', 'memento_not_marketable');
@@ -955,8 +1011,14 @@ export function annotatePaperback(
     row = held.find((i) => i.type === t && i.instance === 0) ?? held.find((i) => i.type === t);
     if (!row) throw cityPrecondition('你身上没有文库本。', 'not_enough_items');
   }
-  if (row.type !== 'paperback') {
-    throw cityPrecondition(`${itemName(row.type)}不支持写读书扉页批注，当前仅支持文库本。`, 'not_readable');
+  const allowNotebook = c.craftEffective;
+  if (row.type !== 'paperback' && !(allowNotebook && row.type === 'notebook')) {
+    throw cityPrecondition(
+      allowNotebook
+        ? `${itemName(row.type)}不支持写扉页批注，当前仅支持文库本与笔记本。`
+        : `${itemName(row.type)}不支持写读书扉页批注，当前仅支持文库本。`,
+      'not_readable',
+    );
   }
   const cleanNote = cleanFlyleafInput(opts.note);
   const cleanTitle = opts.title !== undefined ? cleanBookTitleInput(opts.title) : '';
@@ -1085,7 +1147,7 @@ export function driftBookToCorner(
   };
 }
 
-/** 从当前地点的古书二手架或漂流角淘走同一本 instance=1 文库本（保持同一 item_id）。 */
+/** 从当前地点的古书二手架或漂流角淘走同一本 instance=1 文库本（保持同一 item_id）；严格排除寄售在架物品。 */
 export function takeBookFromCorner(
   c: CityService,
   residentId: string,
@@ -1095,8 +1157,12 @@ export function takeBookFromCorner(
   visitId: string | null,
   at: number,
 ): { row: ItemRow; priceYen: number } {
+  const excludeConsignment =
+    mode === 'shelf' && c.economyV25SchemaReady
+      ? " AND NOT EXISTS (SELECT 1 FROM consignments g WHERE g.item_id = items.item_id AND g.status IN ('active','expired_pending_pickup'))"
+      : '';
   const row = c.db.get<ItemRow & Row>(
-    'SELECT * FROM items WHERE item_id = ? AND state = ? AND shelf_place_id = ? AND quantity = 1',
+    `SELECT * FROM items WHERE item_id = ? AND state = ? AND shelf_place_id = ? AND quantity = 1${excludeConsignment}`,
     itemId,
     mode,
     placeId,
@@ -1117,8 +1183,12 @@ export function takeBookFromCorner(
 }
 
 export function cornerBooksAt(c: CityService, mode: 'shelf' | 'drift', placeId: string, limit = 5): ItemRow[] {
+  const excludeConsignment =
+    mode === 'shelf' && c.economyV25SchemaReady
+      ? " AND NOT EXISTS (SELECT 1 FROM consignments g WHERE g.item_id = items.item_id AND g.status IN ('active','expired_pending_pickup'))"
+      : '';
   return c.db.all<ItemRow & Row>(
-    'SELECT * FROM items WHERE state = ? AND shelf_place_id = ? AND quantity > 0 ORDER BY updated_at DESC, item_id LIMIT ?',
+    `SELECT * FROM items WHERE state = ? AND shelf_place_id = ? AND quantity > 0${excludeConsignment} ORDER BY updated_at DESC, item_id LIMIT ?`,
     mode,
     placeId,
     limit,
