@@ -395,12 +395,14 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
           /** LC-O1 外部主人只读状态卡（GET /city/api/owner/residents/:id/status-card）开关：默认关；须同时开启 ownerPage.enabled 才生效 */
           statusCard: z.boolean().default(false),
+          /** V2.4b 主人管理（暂停/恢复、改名、注销 7 天冷静期）开关：默认关；须同时开启 ownerPage.enabled 且达到 schema v32 才生效 */
+          manage: z.boolean().default(false),
           /** 可选：公开场景静帧目录（含 manifest.json 与公开地点 .webp），仅服务公开地点，绝不挂载私有静帧卷 */
           scenesDir: z.string().nullable().optional(),
           /** 可选：公开场景静帧 URL 前缀（设置 scenesDir 且未填此项时默认 /city/scenes） */
           scenesBaseUrl: z.string().nullable().optional(),
         })
-        .default({ enabled: false, statusCard: false }),
+        .default({ enabled: false, statusCard: false, manage: false }),
       /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邀请码奖励）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
       ownerAccounts: cityOwnerAccountsSchema,
       /** 律法 A3 官方签名市政公告开关（默认关；关着时管理公告接口返回 409 disabled，视图与 world_query 行为逐字节不变） */
@@ -495,7 +497,7 @@ export const configSchema = z.object({
       publicPortal: { enabled: false },
       publicMedia: { enabled: false },
       transferGuard: { sameAccount: false },
-      ownerPage: { enabled: false, statusCard: false },
+      ownerPage: { enabled: false, statusCard: false, manage: false },
       ownerAccounts: {
         enabled: false,
         maxBotsPerAccount: 3,
@@ -627,6 +629,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
+    env.BOTGAME_CITY_OWNER_PAGE_MANAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined ||
     env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined ||
     env.BOTGAME_CITY_OWNER_ACCOUNTS !== undefined ||
@@ -813,6 +816,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (
       env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
       env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
+      env.BOTGAME_CITY_OWNER_PAGE_MANAGE !== undefined ||
       env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined ||
       env.BOTGAME_CITY_OWNER_SCENES_BASE_URL !== undefined
     ) {
@@ -823,6 +827,10 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
       if (env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined) {
         raw.city.ownerPage.statusCard =
           env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === '1' || env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD === 'true';
+      }
+      if (env.BOTGAME_CITY_OWNER_PAGE_MANAGE !== undefined) {
+        raw.city.ownerPage.manage =
+          env.BOTGAME_CITY_OWNER_PAGE_MANAGE === '1' || env.BOTGAME_CITY_OWNER_PAGE_MANAGE === 'true';
       }
       if (env.BOTGAME_CITY_OWNER_SCENES_DIR !== undefined) {
         raw.city.ownerPage.scenesDir = env.BOTGAME_CITY_OWNER_SCENES_DIR || null;

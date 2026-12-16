@@ -58,6 +58,7 @@ import {
   isIntimateReceiptResponse,
 } from './owner-privacy.js';
 import { resolvePublicPlaceStill } from './owner-scenes.js';
+import { projectOwnerManagementState } from './owner-manage.js';
 import { isHouseIdentity, type CityPrincipal } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampBookView } from './stamps.js';
@@ -110,6 +111,9 @@ export interface OwnerKeyVerifier {
     issuedBy: string;
     issuedAt: number;
   } | null;
+  allIdentityNames?(): string[];
+  allIdentityEntries?(): { id: string; name: string }[];
+  updateIssuedName?(identityId: string, newName: string): boolean;
 }
 
 export interface OwnerAuthContext {
@@ -311,6 +315,9 @@ export function loginOwnerWithKey(
     throw new CityError('UNAUTHENTICATED', '密钥无效，请核对后重试。', 'invalid_key');
   }
   const target = resolveOwnerExternalTarget(c, verified);
+  if (target.resident?.lifecycle_status === 'deleted') {
+    throw new CityError('FORBIDDEN', '这位居民已完成注销并永久冻结。', 'resident_deleted');
+  }
   const keyFingerprint = c.ownerKeyFingerprint(rawKey);
   const sessionToken = randomBytes(24).toString('base64url');
   const tokenHash = sha256(sessionToken);
@@ -420,6 +427,9 @@ export function createOrRotateOwnerToken(
   }
   if (authCtx.kind !== 'session') {
     throw new CityError('FORBIDDEN', '只有主人页登录会话可以管理只读令牌。', 'session_required');
+  }
+  if (authCtx.resident && c.resident(authCtx.resident.resident_id)?.lifecycle_status === 'deleted') {
+    throw new CityError('CONFLICT', '这位居民已完成注销并永久冻结，无法生成只读令牌。', 'resident_deleted');
   }
   const rawToken = `${OWNER_TOKEN_PREFIX}${randomBytes(24).toString('base64url')}`;
   const tokenHash = sha256(rawToken);
@@ -688,6 +698,15 @@ function buildStatusLine(
     return `${identityName} 尚未进入晴空都（首次调用 enter_world 后建立居民档案）`;
   }
   const name = r.name;
+  if (r.lifecycle_status === 'deleted') {
+    return `${name} 已注销（已冻结）`;
+  }
+  if (r.lifecycle_status === 'pending_deletion') {
+    return `${name} 注销冷静期 · 已暂停`;
+  }
+  if (r.owner_paused_at !== null && r.owner_paused_at !== undefined) {
+    return loc.in_city && loc.place ? `${name} 已暂停 · ${loc.place.name}` : `${name} 已暂停 · 当前不在城里`;
+  }
   if (loc.in_transit && loc.trip) {
     const destName = typeof loc.trip.to_name === 'string' ? loc.trip.to_name : String(loc.trip.to ?? '目的地');
     const eta = typeof loc.trip.ends_at_ms === 'number' ? `（预计 ${c.clock(loc.trip.ends_at_ms)} 到站）` : '';
@@ -732,6 +751,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
       activity: null,
       wallet: null,
       notify_cursor: '0',
+      ...(c.ownerPageManageEffective ? { manage_enabled: true, management: null } : {}),
     };
   }
   const loc = buildLocationSnapshot(c, r, now);
@@ -762,6 +782,9 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
       spendable_yen: can.yen,
     },
     notify_cursor: latestOwnerNotifyCursor(c, r.resident_id),
+    ...(c.ownerPageManageEffective
+      ? { manage_enabled: true, management: projectOwnerManagementState(c, r, now) }
+      : {}),
   };
 }
 

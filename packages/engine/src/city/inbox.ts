@@ -18,6 +18,7 @@ import { yesterdayChronicle } from './chronicle.js';
 import { CityError, cityConflict, type CityErrorCode } from './errors.js';
 import { findJobDef } from './job-catalog.js';
 import { heldItems, takeItems, type ItemRow } from './ledger.js';
+import { assertResidentAction } from './moderation.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { escapeOfficialNoticeMarkup, hasForbiddenPlayerText } from './text-guard.js';
@@ -519,6 +520,17 @@ export function recordResidentDepart(c: CityService, residentId: string, at: num
 /** 收口已回归居民的离线摘要窗口（清空 last_away_from，避免长会话 world_view 持续携带旧 while_away）。 */
 export function ackWhileAway(c: CityService, residentId: string, at: number = c.now()): void {
   if (!c.inboxEffective) return;
+  const r = c.resident(residentId);
+  if (
+    r &&
+    (r.status === 'suspended' ||
+      r.status === 'banned' ||
+      r.lifecycle_status === 'pending_deletion' ||
+      r.lifecycle_status === 'deleted' ||
+      (r.owner_paused_at !== null && r.owner_paused_at !== undefined))
+  ) {
+    return;
+  }
   const row = c.db.get<{ last_away_from: number | null }>(
     'SELECT last_away_from FROM social_settings WHERE resident_id = ?',
     residentId,
@@ -1282,6 +1294,9 @@ export function queryInbox(c: CityService, residentId: string, opts: QueryInboxO
 
   if (opts.mark_read === true) {
     c.commit(() => {
+      const who = c.resident(residentId);
+      // 标记已读属于写状态变更，被主人暂停或已注销的居民应被拦截返回 PAUSED_BY_OWNER / FORBIDDEN
+      if (who) assertResidentAction(c, who, { type: 'inbox_mark_read' });
       const now = c.now();
       if (Array.isArray(opts.ids) && opts.ids.length > 0) {
         const cleaned = opts.ids
@@ -1752,6 +1767,12 @@ function checkWriteLetter(
     return {
       ok: false,
       issue: { code: 'BAD_REQUEST', reason: 'cannot_letter_self', say: '不能给自己寄信。' },
+    };
+  }
+  if (recipient.lifecycle_status === 'deleted') {
+    return {
+      ok: false,
+      issue: { code: 'PRECONDITION_FAILED', reason: 'recipient_deleted', say: '对方居民已注销，无法寄信。' },
     };
   }
   if (recipient.origin === 'house' && !c.inboxHouseLettersEffective) {

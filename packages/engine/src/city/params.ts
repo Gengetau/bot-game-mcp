@@ -195,6 +195,14 @@ export const cityParamsSchema = z.object({
   inboxTagSalonHostMin: z.number().int().min(1).max(100).default(1),
   /** 正向熟人标签「热心帮手」所需具名待用饮品与已完成悬赏合计次数阈值，默认 1 */
   inboxTagHelpfulMin: z.number().int().min(1).max(100).default(1),
+  /** V2.4b 主人管理（暂停/恢复、改名、注销冷静期）开关（供测试/参数覆盖；生产配置以 city.ownerPage.manage 为准，默认关） */
+  ownerPageManageEnabled: z.boolean().default(false),
+  /** 主人改名冷却时长（毫秒），默认 7 天 */
+  ownerRenameCooldownMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 主人申请注销冷静期时长（毫秒），默认 7 天 */
+  ownerDeletionCooldownMs: z.number().int().min(60_000).default(7 * 24 * 3600_000),
+  /** 提交注销后原名字保留期总时长（毫秒），默认 37 天（7 天冷静期 + 30 天冻结保护） */
+  ownerDeletedNameReserveMs: z.number().int().min(60_000).default(37 * 24 * 3600_000),
   /** V2.5 打工与 Wave 1 花房与爵士黑胶行总开关（供测试/参数覆盖；生产配置以 city.jobs.enabled 为准，默认关） */
   jobsEnabled: z.boolean().default(false),
   /** 每位居民滚动 60 分钟窗口内最多打工班次，默认 2 */

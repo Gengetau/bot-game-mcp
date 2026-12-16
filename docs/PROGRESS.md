@@ -2,7 +2,7 @@
 
 ## 2026-12-16：晴空都 V2.5·引擎 1/2 打工、室友收入回报 income_summary、货币面板与 Wave 1 花房与爵士黑胶行（#1068）
 
-- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4、§6、§7.3、§8、§9 V2.5 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 4 行，落地 V2.5 经济引擎第一阶段（不升 schema，数据库维持 **v31**，`docs/city/mappings.json` 维持 **v8**）与 Wave 1 第四块扩展地点「花房与爵士黑胶行」。新增默认关开关 `city.jobs.enabled`（环境变量 `BOTGAME_CITY_JOBS`，默认 `false`），同时门控打工与新地点；货币面板无需开关随每日对账生效。
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.4、§6、§7.3、§8、§9 V2.5 与 `docs/city/EXPANSION-ROADMAP.md` §3.4 第 4 行，落地 V2.5 经济引擎第一阶段（不新增 schema 迁移，沿用 `main` 的 **v32**，`docs/city/mappings.json` 维持 **v8**）与 Wave 1 第四块扩展地点「花房与爵士黑胶行」。新增默认关开关 `city.jobs.enabled`（环境变量 `BOTGAME_CITY_JOBS`，默认 `false`），同时门控打工与新地点；货币面板无需开关随每日对账生效。
 - **打工框架与 7 个岗位（`city/job-catalog.ts` / `city/jobs.ts` / `city/activities.ts` / `city/ledger.ts` / `city/action-registry.ts` / `city/actions.ts` / `city/errors.ts` / `city/inbox.ts` / `city/views.ts` / `city/text-view.ts` / `mcp/city.ts`）**：
   - 沿用 V2.3 持久活动（`activities` / `activity_finish` / 在场续租 / 专注态 / `departPlace` 中断）框架，`SYSTEM_ACCOUNTS` 新增 `sys:jobs`，发薪采用原因键 `work:<activity_id>`、`kind='work'`，`spendSummaryOfAccount` 明确排除 `'work'` / `'deliver'` 防与消费混淆。
   - 新增 `work` 动作（挂 `needs: 'workplace'`，视图与执行严格共用只读 `preflightWork`）与 `world_query(what="jobs")`；支持 7 个岗位（15–30 分钟、¥340–¥750），覆盖 5 处既有地点与花房黑胶行 2 岗；全局每人每小时 2 次（滚动 60 分钟窗）、每天 3 次（按 JST 04:00 切日，仅计 `running` 与 `completed`）、每岗同时在岗上限 `maxSlots`，并校验营业时段、招工时段、天气条件与室友 `leave_by_ms` 护栏。
@@ -24,6 +24,27 @@
   - 全量三包单测（`vitest run --maxWorkers=2`，开关默认关）：117 个测试文件、1,417 个测试全部通过（312.32s）。
   - 开关开启城市全量单测（`BOTGAME_CITY_JOBS=1 vitest run packages/engine/test/city --maxWorkers=2`）：73 个测试文件、711 个测试全部通过（157.11s），含新增 `packages/engine/test/city/v2-5-jobs-economy.test.ts`（7 项测试覆盖默认关零暴露、7 岗目录与配额/名额/防抖/发薪进信箱闭环、室友未迁/已迁打工回报 `income_summary` 与家用买菜禁打工、营业/天气/花房黑胶行实走听黑胶购物及关开关疏散回退、货币面板 14 类汇总与管理/公开权限隔离、`world_query what="jobs"` 与对账一致性）。
   - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（88.0s）。
+
+## 2026-12-16：晴空都 V2.4b·引擎 2/2 主人管理：暂停/恢复、改名、注销 7 天冷静期（#1067）
+
+- **背景与范围**：依据 `docs/city/V2-PLAN.md` §5.8、§6、§7、§8 与 §9，补齐 V2.4 信箱与主人页收官功能——外来 bot 主人管理（暂停/恢复、7 天冷却改名、7 天冷静期注销及期满单事务冻结）。新增默认关开关 `city.ownerPage.manage`（环境变量 `BOTGAME_CITY_OWNER_PAGE_MANAGE`，须同时开启 `city.ownerPage.enabled` 与达到 schema v32 才生效）；关闭时全部管理端点返回 404 且既有视图与接口输出保持不变。
+- **Schema v32、对账与离线栈顶降级（`city/db.ts` / `city/service.ts` / `city/owner-manage.ts` / `city/reconcile.ts` / `scripts/city-schema-downgrade.mjs`）**：
+  - `CITY_SCHEMA_VERSION` 31 → **32**：`residents` 表新增 7 个生命周期列（`owner_paused_at`、`renamed_at`、`lifecycle_status`、`deletion_requested_at`、`deletion_scheduled_at`、`deleted_at`、`name_release_at`）及部分索引 `residents_lifecycle_pending`；`CityService` 新增 `deletion_finalize` 持久作业（优先级 2，列入 `MUST_COMPLETE_JOBS`）、`deferPostCommit()` 提交后回调队列与 `hooks.residentDeleted`（事务提交后联动吊销运行时 MCP 密钥并断连）；接入 `checkOwnerManageReconcile()` 对账。
+  - `scripts/city-schema-downgrade.mjs` 新增 `--to 31`（`v32 → v31` 栈顶降级）：存在 `pending_deletion`、待跑 `deletion_finalize` 作业、`deleted` 冻结或主人暂停居民时先拦；门禁通过后 `VACUUM INTO` 自动备份、清理 `deletion_finalize` 作业、删索引与 7 个新增列并回拨 `user_version = 31`，校验 `foreign_key_check` 与 `integrity_check` 通过，重升 v32 无损衔接。
+- **暂停/恢复、改名与注销 7 天冷静期（`city/owner-manage.ts` / `city/moderation.ts` / `city/residents.ts` / `city/inbox.ts` / `city/venue-games.ts` / `city/errors.ts` / `core/errors.ts` / `mcp/auth.ts` / `server/runtime.ts` / `docs/city/bridge-v1.schema.json`）**：
+  - **暂停/恢复**：新增失败码 `PAUSED_BY_OWNER`（HTTP 403）；暂停立即中断进行中活动、取消 `activity_finish` 作业并向居民事件流写入 `paused` 事件（`GET /city/api/owner/notify` 推送 `kind: 'paused'`）；阻断居民写动作（`world_act`、`enter_world`、`heartbeat`、`claim_control`、`leave`、`city_feedback`、收件箱 `mark_read`），只读视图照常可读且跳过 `touchPresence` 与 `ackWhileAway`；恢复仅解除主人暂停，绝不解除管理员执法的 `muted`/`suspended`/`banned`。
+  - **改名**：沿用 `validateInviteBotName` 规则（2–16 字、拒绝保留名/室友名/公告伪造/重名），强制 7 天冷却（`429 RATE_LIMITED / rename_cooldown` 附 `retry_at_ms`），同步更新 `residents.name`、`principals.display_name` 与 `Authenticator.updateIssuedName()` 并即时释放旧名。
+  - **注销 7 天冷静期与 `deletion_finalize` 单事务冻结**：申请注销进入 `pending_deletion` 并自动暂停、中断活动、推 `paused`、排期 `deletion_finalize`（重启由 `hooks.recover` 自动补排），满 7 天前可随时撤销；期满单事务冻结：撤回未结旧物竞拍出价并全额退押（零和）、退出牌桌、中断进行中活动与 `activity_finish`、取消在途行程与 `trip_leg`、腾出住处（清理 `home_displays` 并将活跃住处置为 `sealed` 清空 `home_id`，他人立即可入住）、撤销网页/主人页会话与只读令牌，提交后吊销运行时 MCP 密钥；账本保留、聊天按现有 7 天 `prune` 规则清理、名字自提交注销起 37 天后自动释放；给已注销居民寄信被拒（`recipient_deleted`）且零扣文具。
+- **双入口与前端安全红线（`city/http.ts` / `city/owner-page.ts` / `city/owner-accounts.ts` / `city/owner.html` / `city/owner-accounts.html` / `city/owner.js` / `city/owner.css`）**：
+  - 同时挂载主人页（`POST /city/api/owner/manage/{pause,resume,rename,delete,delete/cancel}`）与主人账号页（`POST /city/api/owner/account/bots/:identityId/manage/{pause,resume,rename,delete,delete/cancel}`），强制同源 + JSON，拒绝只读 `owner_token`（403）、拒绝跨账号越权（404）、未入城拒 422 且不建档；主人会话仍禁调 `/city/api/act`，零新增 MCP 工具；两份 HTML 共用 `#manage-section` 卡片，`owner.js` 通过 `// @ts-check` 且严格零 `innerHTML`/`localStorage`/`eval`。
+  - 同步更新 `docs/CITY.md` 与 `docs/city/bridge-v1.schema.json`。
+- **验证结果**（分支 `collab/1067`，基线 `edc1a964a`）：
+  - `npm run docs`：连续两次生成 5 份派生文档 SHA-256 逐字节一致。
+  - `npm run typecheck`：全部 3 个 workspace（含 `web` / `admin` / `city` 前端 JSDoc）与根 `tsconfig.json` 0 错误。
+  - `npm run build`：全部 3 个 workspace 构建成功；已用构建产物 `dist` 在 `.tmp/` 完成 `v31 → v32 → 暂停/冷静期门禁拦截 → 撤销 → --to 31 降级 → PRAGMA 完整性核对 → 重升 v32 + runReconcile()` 演练通过。
+  - 全量三包单测（`npx vitest run --maxWorkers=2`，默认开关关）：118 个测试文件、1,419 个测试全部通过（379.55s）。
+  - 主人页/主人管理/主人账号全开城市全量单测（`BOTGAME_CITY_OWNER_PAGE=1 BOTGAME_CITY_OWNER_PAGE_MANAGE=1 BOTGAME_CITY_OWNER_ACCOUNTS=1 npx vitest run packages/engine/test/city --maxWorkers=2`）：74 个测试文件、713 个测试全部通过（246.84s），含新增 `v2-4b-owner-manage.test.ts`（9 项测试）与 `v2-4b-owner-manage-downgrade.test.ts`（真实 v31 ↔ v32 升降级闭环）。
+  - `npm run e2e`：S1–S6 共 7 个黑盒场景、102 项检查全部通过、0 失败（87.5s）。
 
 ## 2026-12-15：晴空都 V2.4b·引擎 收件箱、邮筒寄信、熟人（仅正向标签）、while_away 与收信偏好/屏蔽（#1065）
 

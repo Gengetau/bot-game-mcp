@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { mountCity } from '../../src/city/http.js';
-import { MIN, makeCity } from './helpers.js';
+import { MIN, makeCity, rejects } from './helpers.js';
 import type { AreaId } from '../../src/city/catalog.js';
 
 const day = '2026-12-20';
@@ -104,10 +104,23 @@ for (const registry of [false,true]) it('取消按原价一次退款，正常结
     if (registry) expect(a.view().can).toContain('region_join');
     const before=t.balance(purseOf(a.id));
     const shopBefore=accountBalance(t.c,'sys:shops');
-    const tx=a.act({type:'region_join',event_id:e.event_id,goods:true});
+    const tx=a.act({type:'region_join',event_id:e.event_id,goods:true},'region-goods-1');
     expect(tx.paid_yen).toBe(800);
-    expect(a.act({type:'region_join',event_id:e.event_id,goods:true}).contribution_id).toBe(tx.contribution_id);
+    // 同一 request_id 重试由外层回执幂等重放，不重复扣款
+    const replayed=a.act({type:'region_join',event_id:e.event_id,goods:true},'region-goods-1');
+    expect(replayed.contribution_id).toBe(tx.contribution_id);
+    expect(replayed.replayed).toBe(true);
+    // 换新 request_id 重复参加必须明确拒绝，不返回旧参与号冒充成功
+    const dupErr=rejects(() => a.act({type:'region_join',event_id:e.event_id,goods:true}),'PRECONDITION_FAILED','region_already_joined');
+    expect(dupErr.message).toContain('你已参加本场');
     expect(t.balance(purseOf(a.id))).toBe(before-800);
+    // 已参加后，现场视图不再显示预订报价与参加入口
+    const afterView=a.view({maxBytes:8192});
+    expect(afterView.event_here).toMatchObject({event_id:e.event_id,slug:'shiorido-bag'});
+    expect(afterView.event_here.price_yen).toBeUndefined();
+    expect(afterView.event_here.act).toBeUndefined();
+    expect(afterView.can).not.toContain('region_join');
+    if (registry) expect(afterView.options.some((o: { type: string }) => o.type === 'region_join')).toBe(false);
     if(cancel) {
       expect(cancelRegionEvent(t.c,e.event_id).refunded_yen).toBe(800);
       expect(cancelRegionEvent(t.c,e.event_id).refunded_yen).toBe(0);
@@ -126,6 +139,71 @@ for (const registry of [false,true]) it('取消按原价一次退款，正常结
   run(false);
 });
 
+for (const registry of [false,true]) it('栞堂免费参加后报价不再出现在视图与 options，换请求号硬选预订明确拒绝 registry='+registry, () => {
+  const t=makeCity({at:when(18,59),params,capabilityRegistry:{enabled:registry}});
+  writeWeather(t.c,['ryokogai'],true);
+  const a=t.bot('免费书客',{entry:'ryokogai:station'});
+  const b=t.bot('另订书客',{entry:'ryokogai:station'});
+  t.c.db.run("UPDATE residents SET place_id='ryokogai:shiorido' WHERE resident_id IN (?,?)",a.id,b.id);
+  t.run(2*MIN);
+  const e=listRegionEvents(t.c).events[0]!;
+  expect(e).toMatchObject({slug:'shiorido-bag',status:'active'});
+
+  // 参加前：两位外来 bot 均能看到 ¥800 报价与 region_join 入口
+  const beforeView=a.view({maxBytes:8192});
+  expect(beforeView.event_here).toMatchObject({event_id:e.event_id,price_yen:800});
+  expect(beforeView.event_here.act).toBeTruthy();
+  expect(beforeView.can).toContain('region_join');
+  if (registry) expect(beforeView.options.some((o: { type: string }) => o.type === 'region_join')).toBe(true);
+
+  const aBefore=t.balance(purseOf(a.id));
+  const shopBefore=accountBalance(t.c,'sys:shops');
+  const freeTx=a.act({type:'region_join',event_id:e.event_id},'free-join-1');
+  expect(freeTx.paid_yen).toBe(0);
+  expect(t.balance(purseOf(a.id))).toBe(aBefore);
+  expect(accountBalance(t.c,'sys:shops')).toBe(shopBefore);
+
+  // 免费参加后：本人视图不再出现 ¥800 报价与 region_join（options/can）
+  const afterView=a.view({maxBytes:8192});
+  expect(afterView.event_here).toMatchObject({event_id:e.event_id,title:'雨夜栞堂旧书盲袋'});
+  expect(afterView.event_here.price_yen).toBeUndefined();
+  expect(afterView.event_here.act).toBeUndefined();
+  expect(afterView.can).not.toContain('region_join');
+  if (registry) expect(afterView.options.some((o: { type: string }) => o.type === 'region_join')).toBe(false);
+
+  // 同场未参加的另一位外来 bot 仍正常看到 ¥800 报价与参加入口
+  const bView=b.view({maxBytes:8192});
+  expect(bView.event_here).toMatchObject({event_id:e.event_id,price_yen:800});
+  expect(bView.can).toContain('region_join');
+  if (registry) expect(bView.options.some((o: { type: string }) => o.type === 'region_join')).toBe(true);
+
+  // 同请求号重试仍幂等返回原 ¥0 回执
+  const replayed=a.act({type:'region_join',event_id:e.event_id},'free-join-1');
+  expect(replayed.contribution_id).toBe(freeTx.contribution_id);
+  expect(replayed.paid_yen).toBe(0);
+  expect(replayed.replayed).toBe(true);
+
+  // 换新请求号硬选预订（goods=true）与再次免费参加均明确拒绝「你已参加本场」，不返回旧参与号、不扣钱
+  const reserveErr=rejects(() => a.act({type:'region_join',event_id:e.event_id,goods:true}),'PRECONDITION_FAILED','region_already_joined');
+  expect(reserveErr.message).toContain('你已参加本场');
+  const repeatFreeErr=rejects(() => a.act({type:'region_join',event_id:e.event_id,goods:false}),'PRECONDITION_FAILED','region_already_joined');
+  expect(repeatFreeErr.message).toContain('你已参加本场');
+  expect(t.balance(purseOf(a.id))).toBe(aBefore);
+  expect(accountBalance(t.c,'sys:shops')).toBe(shopBefore);
+  expect(t.c.db.scalar('SELECT COUNT(*) FROM event_contributions WHERE event_id=? AND resident_id=?',e.event_id,a.id)).toBe(1);
+
+  // 未参加的 b 仍可正常预订 ¥800；结束后 a 不得书，b 得 1 本，账平
+  const bBefore=t.balance(purseOf(b.id));
+  expect(b.act({type:'region_join',event_id:e.event_id,goods:true}).paid_yen).toBe(800);
+  t.run(35*MIN);
+  expect(t.c.db.scalar("SELECT COUNT(*) FROM items WHERE owner_id=? AND type='paperback'",a.id)).toBe(0);
+  expect(t.c.db.scalar("SELECT SUM(quantity) FROM items WHERE owner_id=? AND type='paperback'",b.id)).toBe(1);
+  expect(t.balance(purseOf(a.id))).toBe(aBefore);
+  expect(t.balance(purseOf(b.id))).toBe(bBefore-800);
+  expect(ledgerImbalance(t.c)).toBe(0);
+  t.c.close();
+});
+
 it('恢复不补开错过的场次；降级保留历史并清除定时作业', () => {
   const dir=mkdtempSync(join(process.env.TMPDIR ?? '.tmp','region-'));
   const dbPath=join(dir,'city.sqlite');
@@ -140,6 +218,7 @@ it('恢复不补开错过的场次；降级保留历史并清除定时作业', (
   expect(c.db.scalar("SELECT COUNT(*) FROM city_events WHERE def_id LIKE 'region:%'")).toBe(0);
   c.close();
   const script=new URL('../../../../scripts/city-schema-downgrade.mjs',import.meta.url);
+  expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','31'],{encoding:'utf8'}))).toMatchObject({from_version:32,to_version:31});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','30'],{encoding:'utf8'}))).toMatchObject({inbox_history_preserved:true});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','29'],{encoding:'utf8'}))).toMatchObject({ugc_history_preserved:true});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','28'],{encoding:'utf8'}))).toMatchObject({micro_history_preserved:true});
@@ -204,7 +283,8 @@ it('v28 栈顶门禁拒绝未结活动，退款后逐层回退且历史保留', 
   const script = new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url);
   const downgradeTo = (to: string, ...args: string[]) => execFileSync(process.execPath,
     [script.pathname, '--db', dbPath, '--to', to, ...args], { encoding:'utf8', stdio:['ignore','pipe','pipe'] });
-  expect(t.c.db.userVersion()).toBe(31);
+  expect(t.c.db.userVersion()).toBe(32);
+  expect(JSON.parse(downgradeTo('31'))).toMatchObject({ from_version:32, to_version:31 });
   expect(JSON.parse(downgradeTo('30'))).toMatchObject({ from_version:31, to_version:30, inbox_history_preserved:true });
   expect(JSON.parse(downgradeTo('29'))).toMatchObject({ from_version:30, to_version:29, ugc_history_preserved:true });
   expect(JSON.parse(downgradeTo('28'))).toMatchObject({ from_version:29, to_version:28, micro_history_preserved:true });
@@ -217,7 +297,7 @@ it('v28 栈顶门禁拒绝未结活动，退款后逐层回退且历史保留', 
   expect(JSON.parse(downgradeTo('27'))).toMatchObject({ from_version:28, to_version:27, region_history_preserved:true });
   const re = createCity({ dbPath, fetchWeather:async()=>[], now:()=>when(19,4), params });
   re.startSync();
-  expect(re.db.userVersion()).toBe(31);
+  expect(re.db.userVersion()).toBe(32);
   expect(listRegionEvents(re).events[0]?.status).toBe('cancelled');
   expect(accountBalance(re, purseOf(a.id))).toBe(balance);
   expect(ledgerImbalance(re)).toBe(0);
