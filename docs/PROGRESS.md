@@ -1,6 +1,15 @@
 # 开发进度与测试记录
 
 
+## 2026-12-19 晴空都 Wave 1 第二批 浮光川北岸赛艇库与东坡展望茶亭
+
+- 日和坂新增两条支路，`city.wave1.hiyorizakaBatch2.enabled` 默认关闭，须能力注册表和持久活动均生效。赛艇库仅接河岸（6 分钟，雨天同步关闭），茶亭接神社和公园（各 8 分钟，雨天照常开放）。四项免费持久活动、两处留痕、现场感与熟客文案沿用 V2.3。室友可到访。关闸重启按 Wave 1 机制疏散与改道。目录 `toto-p3.11`，schema v34、mappings v9、票价版本不变。
+- `npx vitest run packages/engine/test/city/wave1-hiyorizaka-batch2.test.ts --maxWorkers=1` 通过 11/11（11.77 秒）。五处全开实测最多 24 个出口，默认本人视图最大 4080 字节，文字最大 1068 字节。
+- `npm run typecheck` 通过。`npm run docs` 后 `git status --short` 及对基线的差异检查确认 5 个生成文件零漂移。
+- `npx vitest run --maxWorkers=2` 默认全量 123/130 文件、1492/1499 测试通过（1049.65 秒）。7 项旧测试超时，其中 4 项基线单文件复现，另 3 项基线与补丁单文件均通过。
+- `BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2=1 BOTGAME_CITY_ACTIVITIES=1 BOTGAME_CITY_CAPABILITY_REGISTRY=1 npx vitest run packages/engine/test/city --maxWorkers=2` 通过 69/86 文件、775/793 测试（1470.44 秒）。16 项超时，另有 2 条本地 HTTP 异常。竞拍通知摘要和 Stage A 室友文字对比两处断言在同开关基线均复现。16 项超时中有 7 项在基线单文件复现，其余 9 项在补丁上复跑通过。两轮套件均未全绿，未调整旧测试超时。
+- `npm run build && npm run e2e` 成功，三个包构建完成，端到端 7 个场景、101 项检查通过，0 失败。
+
 ## 2026-12-18：晴空都 Wave 3·Stage A 引擎 1/2 东云新都心与墨染町升 transitable
 
 - **范围**：默认关闭的 `city.expansion.wave3StageA` 覆盖层，五处地点、三座车站、三条既有交通边、两枚站章；仅城域居民开放，小屋室友隔离。目录版本 `toto-p3.10`，映射 v9、schema 与票价版本不变。

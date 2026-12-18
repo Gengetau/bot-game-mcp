@@ -102,6 +102,28 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
     regularBlurb: '走熟了的浮光川河堤，连哪一段石阶坐着最看得到铁桥、几点风会转凉都记得清清楚楚。',
   },
   {
+    placeId: 'hiyorizaka:north-boathouse',
+    scenes: [
+      { when: { rain: true }, text: '雨点打湿了伸进浮光川的木栈桥，岸边和艇库都挂起了暂停开放的木牌。' },
+      { when: { timeOfDay: ['morning'] }, text: '艇库的卷门升到顶，桨架旁传来晨练队员抬艇时短促的口令。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '河面反光晃过木桩，几支刚洗好的长桨斜靠在石砌驳岸旁。' },
+      { when: { timeOfDay: ['evening'] }, text: '收艇的哨声从桥洞下传回来，余晖只照亮了桨叶的尖端。' },
+      { text: '水波拍着驳岸下沿，系在栈桥边的赛艇轻轻碰着软垫。' },
+    ],
+    regularBlurb: '你知道哪块栈板踩上去会响，也记得驳岸尽头那片最适合打水漂的静水。',
+  },
+  {
+    placeId: 'hiyorizaka:east-teahouse',
+    scenes: [
+      { when: { rain: true }, text: '雨水从宽檐垂成细帘，亭里的茶座依然干爽，壶嘴冒着热气。' },
+      { when: { timeOfDay: ['morning'] }, text: '山坡上的薄雾渐渐散开，望远镜的铜镜筒映出一线晨光。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '竹帘把午后的阳光筛成细条，正落在摊开的茶亭芳名帖上。' },
+      { when: { timeOfDay: ['evening'] }, text: '山影爬上东坡，亭下的人转着望远镜寻找第一盏桥灯。' },
+      { text: '檐下茶香很淡，从栏边望去，层层屋顶一直铺到浮光川。' },
+    ],
+    regularBlurb: '靠栏那把竹椅还在老地方，你熟门熟路地落座，伸手就能摸到茶壶的藤把。',
+  },
+  {
     placeId: 'hiyorizaka:bookshop',
     scenes: [
       { when: { rain: true }, text: '玻璃门外雨丝细密，店里纸墨味和暖黄灯光让人忍不住多翻两页。' },

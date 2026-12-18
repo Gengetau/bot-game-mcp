@@ -100,6 +100,8 @@ export const cityParamsSchema = z.object({
   housingHouseDoorEnabled: z.boolean().default(false),
   /** Wave 1 云港飞艇栈桥开关（供测试/参数覆盖；生产配置以 city.wave1.skyportPier.enabled 为准，默认关） */
   wave1SkyportPierEnabled: z.boolean().default(false),
+  /** Wave 1 日和坂第二批（默认关，须持久活动生效） */
+  wave1HiyorizakaBatch2Enabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
   /** LC-O1 外部主人只读状态卡开关（供测试/参数覆盖；生产配置以 city.ownerPage.statusCard 为准，须同时开启 ownerPageEnabled 才生效，默认关） */

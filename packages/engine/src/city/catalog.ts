@@ -56,7 +56,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.10';
+export const CITY_CATALOG_VERSION = 'toto-p3.11';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -79,6 +79,9 @@ export const POTTERY_QUARTER = 'hiyorizaka:pottery-quarter';
 export const RYOKOBOU_GALLERY = 'ryokogai:ryokobou-gallery';
 /** Wave 1 第四块扩展地点：棱光街东侧花房与爵士黑胶行（随 V2.5 打工开关 city.jobs.enabled 启用，默认关）。 */
 export const EAST_FLOWER_JAZZ = 'ryokogai:east-flower-jazz';
+/** Wave 1 第二批：日和坂两条支路，共用开关，须持久活动生效。 */
+export const NORTH_BOATHOUSE = 'hiyorizaka:north-boathouse';
+export const EAST_TEAHOUSE = 'hiyorizaka:east-teahouse';
 
 export type {
   AreaClimateSpec,
@@ -1005,6 +1008,8 @@ export interface Place {
   houseDoor?: boolean;
   /** 若为 Wave 1 云港飞艇栈桥试点地点，受独立开关 city.wave1.skyportPier.enabled 控制（默认关） */
   wave1SkyportPier?: boolean;
+  /** 日和坂第二批支路，受 city.wave1.hiyorizakaBatch2.enabled 与持久活动共同控制 */
+  wave1HiyorizakaBatch2?: boolean;
   /** 若为 Wave 1 日和坂西延陶艺工坊扩展地点，随 V2.5 制作/寄售开关启用（默认关） */
   wave1PotteryQuarter?: boolean;
   /** 若为 Wave 1 棱光坊画廊副馆扩展地点，随 V2.5 制作/寄售开关启用（默认关） */
@@ -2058,6 +2063,54 @@ const BASE_PLACES: readonly Place[] = [
     fictional: true,
   },
   {
+    id: NORTH_BOATHOUSE,
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:fukogawa',
+    name: '浮光川北岸赛艇库',
+    type: 'riverside',
+    indoor: false,
+    hours: { open: '06:00', close: '19:00' },
+    capacity: 40,
+    station: 'st:hiyorizaka',
+    walkMinutes: 24,
+    rain: 'closed',
+    goods: [],
+    wave1HiyorizakaBatch2: true,
+    attachedTo: ['hiyorizaka:fukogawa-riverbank'],
+    capabilities: [
+      { kind: 'trace_spot', label: '艇库留言板' },
+      { kind: 'activities', ids: ['boathouse:watch-rowing', 'boathouse:skip-stones'] },
+    ],
+    actions: BASE_ACTIONS,
+    blurb: '沿河堤下到水中的石砌驳岸，木桩栈桥一直伸到艇库门前。清早能看见赛艇出库，雨天随河岸关闭。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
+    id: EAST_TEAHOUSE,
+    area: 'hiyorizaka',
+    neighborhood: 'hiyorizaka:residential',
+    name: '东坡展望茶亭',
+    type: 'cafe',
+    indoor: true,
+    hours: { open: '09:00', close: '18:00' },
+    capacity: 24,
+    station: 'st:hiyorizaka',
+    walkMinutes: 27,
+    rain: 'none',
+    goods: [],
+    wave1HiyorizakaBatch2: true,
+    attachedTo: ['hiyorizaka:shrine', 'hiyorizaka:park'],
+    capabilities: [
+      { kind: 'trace_spot', label: '茶亭芳名帖' },
+      { kind: 'activities', ids: ['teahouse:telescope', 'teahouse:tea-rest'] },
+    ],
+    actions: BASE_ACTIONS,
+    blurb: '神社与公园的小径在东坡亭下会合。宽檐遮着一排茶座，栏边的望远镜正对坡下的铁桥。',
+    source: 'fictional',
+    fictional: true,
+  },
+  {
     id: EAST_FLOWER_JAZZ,
     area: 'ryokogai',
     neighborhood: 'ryokogai:east',
@@ -2603,6 +2656,10 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   // ── Wave 1 云港飞艇栈桥支路步行连接（仅双向接云港站与云港南口露台步道） ──
   { a: SKYPORT_PIER, b: 'kumominato:station', minutes: 4 },
   { a: SKYPORT_PIER, b: 'kumominato:southern-terrace', minutes: 3 },
+  // Wave 1 第二批：赛艇库只接河岸，茶亭只接神社与公园
+  { a: NORTH_BOATHOUSE, b: 'hiyorizaka:fukogawa-riverbank', minutes: 6 },
+  { a: EAST_TEAHOUSE, b: 'hiyorizaka:shrine', minutes: 8 },
+  { a: EAST_TEAHOUSE, b: 'hiyorizaka:park', minutes: 8 },
   // ── Wave 1 花房与爵士黑胶行支路步行连接（仅双向接铃兰衣橱与站前便利店，避免主干扇出膨胀） ──
   { a: EAST_FLOWER_JAZZ, b: 'ryokogai:suzuran-closet', minutes: 2 },
   { a: EAST_FLOWER_JAZZ, b: 'ryokogai:ekimae-conbini', minutes: 3 },
@@ -2865,6 +2922,7 @@ export const isHomePlace = (p: Place | undefined): boolean => Boolean(p?.homeSpe
 export const isResidentialHub = (p: Place | undefined): boolean => Boolean(p?.residentialDistrict);
 export const isHouseDoor = (p: Place | undefined): boolean => Boolean(p?.houseDoor);
 export const isWave1SkyportPier = (p: Place | undefined): boolean => Boolean(p?.wave1SkyportPier);
+export const isWave1HiyorizakaBatch2 = (p: Place | undefined): boolean => Boolean(p?.wave1HiyorizakaBatch2);
 export const isWave1PotteryQuarter = (p: Place | undefined): boolean => Boolean(p?.wave1PotteryQuarter);
 export const isWave1RyokobouGallery = (p: Place | undefined): boolean => Boolean(p?.wave1RyokobouGallery);
 export const isWave1EastFlowerJazz = (p: Place | undefined): boolean => Boolean(p?.wave1EastFlowerJazz);
@@ -3004,6 +3062,7 @@ export interface PublicPlaceFilterOpts {
   includeHousing?: boolean;
   includeHouseDoor?: boolean;
   includeSkyportPier?: boolean;
+  includeHiyorizakaBatch2?: boolean;
   includePotteryQuarter?: boolean;
   includeRyokobouGallery?: boolean;
   includeEastFlowerJazz?: boolean;
@@ -3017,6 +3076,7 @@ export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | u
   if (p.residentialDistrict && opts?.includeHousing !== true) return undefined;
   if (p.houseDoor && opts?.includeHouseDoor !== true) return undefined;
   if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) return undefined;
+  if (p.wave1HiyorizakaBatch2 && opts?.includeHiyorizakaBatch2 !== true) return undefined;
   if (p.wave1PotteryQuarter && opts?.includePotteryQuarter !== true) return undefined;
   if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) return undefined;
   if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) return undefined;
@@ -3030,6 +3090,7 @@ export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
       (opts?.includeHousing === true || !p.residentialDistrict) &&
       (opts?.includeHouseDoor === true || !p.houseDoor) &&
       (opts?.includeSkyportPier === true || !p.wave1SkyportPier) &&
+      (opts?.includeHiyorizakaBatch2 === true || !p.wave1HiyorizakaBatch2) &&
       (opts?.includePotteryQuarter === true || !p.wave1PotteryQuarter) &&
       (opts?.includeRyokobouGallery === true || !p.wave1RyokobouGallery) &&
       (opts?.includeEastFlowerJazz === true || !p.wave1EastFlowerJazz) &&
@@ -3088,6 +3149,7 @@ export function placesWithCapability<K extends CapabilityKind>(
     if ((p.residentialDistrict || p.homeSpec) && opts?.includeHousing !== true) continue;
     if (p.houseDoor && opts?.includeHouseDoor !== true) continue;
     if (p.wave1SkyportPier && opts?.includeSkyportPier !== true) continue;
+    if (p.wave1HiyorizakaBatch2 && opts?.includeHiyorizakaBatch2 !== true) continue;
     if (p.wave1PotteryQuarter && opts?.includePotteryQuarter !== true) continue;
     if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) continue;
     if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) continue;
@@ -3983,6 +4045,16 @@ export function validateCatalog(): string[] {
     placeHasAnyCapability(pier, ['stamp_desk', 'shop', 'vending', 'workplace', 'workbench', 'commission_board', 'consignment'])
   ) {
     problems.push('云港飞艇栈桥节点缺失或能力声明不合 Wave 1 规范');
+  }
+  for (const id of [NORTH_BOATHOUSE, EAST_TEAHOUSE]) {
+    const branch = PLACE_BY_ID.get(id);
+    if (
+      !branch?.wave1HiyorizakaBatch2 || branch.hidden || !branch.attachedTo ||
+      branch.goods.length || branch.capabilities.length !== 2 ||
+      !placeHasCapability(branch, 'activities') || !placeHasCapability(branch, 'trace_spot')
+    ) {
+      problems.push(`日和坂第二批支路 ${id} 缺失或能力声明不合 Wave 1 规范`);
+    }
   }
   const flowerJazz = PLACE_BY_ID.get(EAST_FLOWER_JAZZ);
   if (

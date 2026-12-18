@@ -689,6 +689,53 @@ export const ACTIVITIES: readonly ActivityDef[] = [
     yields: [{ type: 'pressed_flower', chance: 0.15 }],
     together: { text: '隔壁试听位也有人戴着耳机轻轻打拍子，翻面时彼此冲手里的唱片封套会心一笑。' },
   },
+
+  // ── Wave 1 第二批：浮光川北岸赛艇库（随河岸雨天关闭）与东坡展望茶亭 ──
+  {
+    id: 'boathouse:watch-rowing',
+    name: '看晨练划艇',
+    minutes: 15,
+    when: { rain: false },
+    results: [
+      { when: { timeOfDay: ['morning'] }, text: '一声短哨，八支桨同时没入晨雾下的河水，艇尾拖出两道笔直的银线。' },
+      { when: { breezy: true }, text: '逆风的一段，艇上的口令隔几拍才飘到耳边，桨叶却始终起落得整齐。' },
+      { text: '你倚着栈桥看赛艇绕过浮标。艇影钻到桥下好一会儿，余波才拍上脚边的石阶。' },
+    ],
+    together: { text: '旁边的人也在默数桨声，数到转弯那一下，你们同时停了下来。' },
+  },
+  {
+    id: 'boathouse:skip-stones',
+    name: '打水漂',
+    minutes: 10,
+    when: { rain: false },
+    results: [
+      { when: { timeOfDay: ['evening'] }, text: '你挑了片薄石子沿晚霞的倒影打出去，一连跳了几下，水花都染成了橘红色。' },
+      { when: { breezy: true }, text: '等一阵风过去，你贴着刚平下来的水面甩出石片，最后一跳落在了涟漪上。' },
+      { text: '你在背水的石阶上蹲低身子，手腕一抖，扁石子在浅湾里点出一串小圆圈。' },
+    ],
+    together: { text: '两串水漂在浅湾里交错，你们各自报了个数，又笑着替对方挑了块薄石片。' },
+  },
+  {
+    id: 'teahouse:telescope',
+    name: '望远镜眺望',
+    minutes: 10,
+    results: [
+      { when: { rain: true }, text: '远处的桥隐进雨幕，你把镜头调近，正好看清坡道上两把花伞擦肩而过。' },
+      { when: { timeOfDay: ['morning'] }, text: '早班车驶过铁桥，你跟着最后一节车厢转动镜筒，一直看到它消失在树梢后。' },
+      { text: '你慢慢拧动调焦轮，铁桥的铆钉一颗颗清晰起来，横梁上还站着一只白鸟。' },
+    ],
+  },
+  {
+    id: 'teahouse:tea-rest',
+    name: '茶座小憩',
+    minutes: 20,
+    results: [
+      { when: { rain: true }, text: '你把茶盏拢在掌心，听着檐角的雨水一滴滴落进石钵，直到茶温刚好。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '你靠着竹椅闭了会儿眼，再睁眼时，茶盏的影子已经越过桌上的木节。' },
+      { text: '你在靠栏的茶座歇了歇，慢慢喝完一盏清茶，坡下的屋顶一层层铺到河边。' },
+    ],
+    together: { text: '同桌的人把茶壶轻轻推到中间，两个人轮流添茶，一起看云影移过坡顶。' },
+  },
 ];
 
 const ACTIVITY_BY_ID = new Map<string, ActivityDef>(ACTIVITIES.map((a) => [a.id, a]));

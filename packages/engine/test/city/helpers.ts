@@ -189,6 +189,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitWave1SkyportPier =
     opts.wave1?.skyportPier !== undefined ||
     (opts.params !== undefined && 'wave1SkyportPierEnabled' in opts.params);
+  const envWave1HiyorizakaBatch2 =
+    process.env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === '1' || process.env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === 'true';
+  const hasExplicitWave1HiyorizakaBatch2 =
+    opts.wave1?.hiyorizakaBatch2 !== undefined ||
+    (opts.params !== undefined && 'wave1HiyorizakaBatch2Enabled' in opts.params);
   const envOwnerPage =
     process.env.BOTGAME_CITY_OWNER_PAGE === '1' || process.env.BOTGAME_CITY_OWNER_PAGE === 'true';
   const envOwnerPageStatusCard =
@@ -316,11 +321,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitHousing && (envHousing || envHouseDoor)
         ? { housing: { enabled: envHousing, ...(envHouseDoor ? { houseDoor: { enabled: true } } : {}) } }
         : {}),
-    ...(opts.wave1
-      ? { wave1: opts.wave1 }
-      : !hasExplicitWave1SkyportPier && envWave1SkyportPier
-        ? { wave1: { skyportPier: { enabled: true } } }
-        : {}),
+    wave1: {
+      ...opts.wave1,
+      ...(!hasExplicitWave1SkyportPier && envWave1SkyportPier ? { skyportPier: { enabled: true } } : {}),
+      ...(!hasExplicitWave1HiyorizakaBatch2 && envWave1HiyorizakaBatch2 ? { hiyorizakaBatch2: { enabled: true } } : {}),
+    },
     ...(resolvedExpansion ? { expansion: resolvedExpansion } : {}),
     ...(opts.transit
       ? { transit: opts.transit }

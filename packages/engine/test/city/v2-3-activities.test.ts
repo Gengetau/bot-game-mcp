@@ -188,8 +188,8 @@ describe('晴空都 V2.3：开关门控与关开关逐字节不变', () => {
 describe('晴空都 V2.3：首批 12 条活动目录、条件文案、c.rng 与小产出', () => {
   it('目录自检通过、挂齐 §4.3 全部 12 条活动与 42 间私有住处且零旧词', () => {
     expect(validateCatalog()).toEqual([]);
-    // V2.3 首批 12 条 + Wave 1 云港飞艇栈桥 3 条 + Wave 1 花房与爵士黑胶行 1 条
-    expect(ACTIVITIES).toHaveLength(16);
+    // V2.3 首批 12 条 + Wave 1 云港飞艇栈桥 3 条 + Wave 1 花房与爵士黑胶行 1 条 + 日和坂第二批 4 条
+    expect(ACTIVITIES).toHaveLength(20);
     expect(ACTIVITY_YIELD_ITEM_TYPES).toEqual(['river_stone', 'pressed_flower', 'sea_glass', 'bookmark_leaf']);
 
     const expectedPlaces: Record<string, string[]> = {
