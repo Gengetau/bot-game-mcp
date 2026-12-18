@@ -1,15 +1,19 @@
 /**
  * 物品、效果、预约餐厅菜单与 12 片区/站点/交通边映射表（规格 3.5.1，依赖点 D1；v8 新增 restaurant_menus，v9 新增 AD-6 12 片区/站/边映射）。
  *
- * 权威文本是仓库里的 docs/city/mappings.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
- * 所以这里放一份逐字相同的常量，test/city/mappings.test.ts 保证两边一致。改映射时两处一起改，并且 version 加一。
+ * 权威文本是仓库里的 docs/city/mappings.json 与 mappings-v10.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
+ * 所以这里放一份逐字相同的常量，由 mappings 和 wave3-stage-a-roommates 测试保证两边一致。改映射时两处一起改，并且 version 加一。
  */
 import {
   ALL_AREAS,
   ALL_STATIONS,
   ALL_TRANSIT_EDGES,
+  effectiveAreaOpenness,
+  effectiveEdgeOpenness,
+  effectiveStationOpenness,
   reservationPlaces,
   transitModeOf,
+  type EffectiveOpennessOpts,
   type OpennessLevel,
   type ReservationMenuCategory,
   type TransitMode,
@@ -105,36 +109,36 @@ function buildRestaurantMenus(): Record<string, RestaurantMenuItemMapping[]> {
   return out;
 }
 
-function buildWardMappings(): WardMapping[] {
+function buildWardMappings(scope?: EffectiveOpennessOpts): WardMapping[] {
   return ALL_AREAS.map((a) => ({
     area_slug: a.id,
     ward_id: a.masterplanWardId ?? a.id,
     name: a.name,
-    openness: a.openness ?? 'livable',
+    openness: effectiveAreaOpenness(a, scope),
     hub_station_id: a.hubStationId ?? `st:${a.id}`,
   }));
 }
 
-function buildStationMappings(): StationMapping[] {
+function buildStationMappings(scope?: EffectiveOpennessOpts): StationMapping[] {
   return ALL_STATIONS.map((s) => ({
     station_id: s.id,
     masterplan_id: s.masterplanStationId ?? s.id,
     area_slug: s.area,
     name: s.name,
-    openness: s.openness ?? 'livable',
+    openness: effectiveStationOpenness(s, scope),
     is_sub_station: Boolean(s.isSubStation),
     ...(s.parentStationId ? { parent_station_id: s.parentStationId } : {}),
   }));
 }
 
-function buildTransitEdgeMappings(): TransitEdgeMapping[] {
+function buildTransitEdgeMappings(scope?: EffectiveOpennessOpts): TransitEdgeMapping[] {
   return ALL_TRANSIT_EDGES.map((e) => ({
     edge_id: e.id,
     line_id: e.lineId ?? e.line,
     mode: transitModeOf(e),
     from_station_id: e.a,
     to_station_id: e.b,
-    openness: e.openness ?? 'livable',
+    openness: effectiveEdgeOpenness(e, scope),
     weather_exposed: Boolean(e.weatherExposed),
     ...(e.emergencyOnly ? { emergency_only: true } : {}),
   }));
@@ -235,6 +239,16 @@ export const MAPPINGS: Mappings = {
   transit_edges: buildTransitEdgeMappings(),
 };
 
+// v10 只改变三张扩展表的开放级别。作用域固定，不能让不同城市实例互相改写版本内容。
+const V10_SCOPE = { includeWave3StageA: true, includeMultimodal: true };
+export const MAPPINGS_V10: Mappings = {
+  ...MAPPINGS,
+  version: 10,
+  wards: buildWardMappings(V10_SCOPE),
+  stations: buildStationMappings(V10_SCOPE),
+  transit_edges: buildTransitEdgeMappings(V10_SCOPE),
+};
+
 /**
  * 构造桥接 GET /catalog 下发的 mappings 对象：
  *  - 当 city.ownerDates.menu.enabled（或 atTable）开启时附带 restaurant_menus；
@@ -244,17 +258,18 @@ export const MAPPINGS: Mappings = {
 export function mappingsForBridge(
   includeRestaurantMenus: boolean,
   includeExpansionMappings = false,
+  table: Mappings = MAPPINGS,
 ): Mappings {
   return {
-    version: MAPPINGS.version,
-    items: MAPPINGS.items,
-    effects: MAPPINGS.effects,
-    ...(includeRestaurantMenus && MAPPINGS.restaurant_menus ? { restaurant_menus: MAPPINGS.restaurant_menus } : {}),
+    version: table.version,
+    items: table.items,
+    effects: table.effects,
+    ...(includeRestaurantMenus && table.restaurant_menus ? { restaurant_menus: table.restaurant_menus } : {}),
     ...(includeExpansionMappings
       ? {
-          ...(MAPPINGS.wards ? { wards: MAPPINGS.wards } : {}),
-          ...(MAPPINGS.stations ? { stations: MAPPINGS.stations } : {}),
-          ...(MAPPINGS.transit_edges ? { transit_edges: MAPPINGS.transit_edges } : {}),
+          ...(table.wards ? { wards: table.wards } : {}),
+          ...(table.stations ? { stations: table.stations } : {}),
+          ...(table.transit_edges ? { transit_edges: table.transit_edges } : {}),
         }
       : {}),
   };

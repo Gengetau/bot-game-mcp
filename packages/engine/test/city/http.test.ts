@@ -134,7 +134,7 @@ describe('就绪探针 /city/api/ready（第 1 闸 P8）', () => {
 
 describe('桥接接口', () => {
   it('没配密钥就不存在；配了要带对', async () => {
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageARoommates: false } });
     const off = await serve(t, null);
     expect((await off.api('GET', '/weather')).status).toBe(404);
     const on = await serve(t);
@@ -149,7 +149,7 @@ describe('桥接接口', () => {
   });
 
   it('经 HTTP 走一遍：catalog → prepare → commit → 代行 → outbox → release', async () => {
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageARoommates: false } });
     const { api } = await serve(t);
     const k = t.kernel('nia');
 

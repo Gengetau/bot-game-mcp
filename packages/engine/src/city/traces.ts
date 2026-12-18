@@ -541,7 +541,7 @@ export interface WakeTraceSummaryItem {
 }
 
 export function wakeTracesSummary(c: CityService, placeId: string, at: number): WakeTraceSummaryItem[] | undefined {
-  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective, includeRyokobouGallery: c.ryokobouGalleryEffective, includeWave3StageA: false })) return undefined;
+  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, c.publicPlaceFilter({ origin: 'house' }))) return undefined;
   const cut = at - c.params.eventRetentionMs;
   const rows = c.db.all<Row>(
     `SELECT trace_id, author_name, author_origin, body, created_at_ms
@@ -641,8 +641,8 @@ export interface CityPulseResponse {
 
 export function cityPulseView(c: CityService): CityPulseResponse {
   const at = c.now();
-  // D5：桥接 /pulse 仅面向小屋内核，绝不暴露 Wave 3 Stage A 片区的天气、事件或留痕
-  const snaps = allWeather(c, { includeWave3StageA: false });
+  const houseSpotFilter = c.publicPlaceFilter({ origin: 'house' });
+  const snaps = allWeather(c, houseSpotFilter);
   const weather_summary =
     snaps.length > 0
       ? snaps
@@ -650,17 +650,11 @@ export function cityPulseView(c: CityService): CityPulseResponse {
           .join('；')
       : '晴空都气象同步中';
   const highlights = eventsToday(c, at)
-    .filter((ev) => ev.ends_at_ms > at && !WAVE3_STAGE_A_AREA_IDS.has(ev.area))
+    .filter((ev) => ev.ends_at_ms > at && (houseSpotFilter.includeWave3StageA || !WAVE3_STAGE_A_AREA_IDS.has(ev.area)))
     .slice(0, 3)
     .map((ev) => excerptOf(`${areaOf(ev.area as any)?.name ?? ev.area}·${ev.title}`, 48));
 
   const houseTracesOpen = areHouseTracesEnabled(c);
-  const houseSpotFilter = {
-    includeHousing: c.housingEffective,
-    includeSkyportPier: c.wave1SkyportPierEffective,
-    includeRyokobouGallery: c.ryokobouGalleryEffective,
-    includeWave3StageA: false,
-  };
   const recent_traces: CityPulseTraceItem[] = houseTracesOpen
     ? c.db
         .all<Row>(

@@ -1,0 +1,1506 @@
+{
+  "version": 10,
+  "items": [
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "cookie"
+      },
+      "engine_type": "cookie",
+      "stack": true,
+      "edible": true
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "onigiri"
+      },
+      "engine_type": "onigiri",
+      "stack": true,
+      "edible": true
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "bottled_tea"
+      },
+      "engine_type": "green_tea",
+      "stack": true,
+      "edible": true
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "coffee"
+      },
+      "engine_type": "coffee_beans",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "bread"
+      },
+      "engine_type": "melon_pan",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "bread"
+      },
+      "engine_type": "cream_bun",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "food",
+        "item": "dessert"
+      },
+      "engine_type": "cheesecake",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "wardrobe_asset",
+        "item": "*"
+      },
+      "engine_type": "apparel_bundle",
+      "stack": false,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "garment",
+        "item": "umbrella"
+      },
+      "engine_type": "umbrella",
+      "stack": false,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "rice"
+      },
+      "engine_type": "rice",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "egg"
+      },
+      "engine_type": "egg",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pork"
+      },
+      "engine_type": "pork",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chicken"
+      },
+      "engine_type": "chicken",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "beef"
+      },
+      "engine_type": "beef",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "fish"
+      },
+      "engine_type": "fish",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "potato"
+      },
+      "engine_type": "potato",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "carrot"
+      },
+      "engine_type": "carrot",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "onion"
+      },
+      "engine_type": "onion",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cabbage"
+      },
+      "engine_type": "cabbage",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "tofu"
+      },
+      "engine_type": "tofu",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "miso"
+      },
+      "engine_type": "miso",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "curry_roux"
+      },
+      "engine_type": "curry_roux",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "flour"
+      },
+      "engine_type": "flour",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pasta"
+      },
+      "engine_type": "pasta",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "noodle"
+      },
+      "engine_type": "noodle",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "milk"
+      },
+      "engine_type": "milk",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cheese"
+      },
+      "engine_type": "cheese",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "butter"
+      },
+      "engine_type": "butter",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pumpkin"
+      },
+      "engine_type": "pumpkin",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "bitter_melon"
+      },
+      "engine_type": "bitter_melon",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "natto"
+      },
+      "engine_type": "natto",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "green_pepper"
+      },
+      "engine_type": "green_pepper",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "black_tea"
+      },
+      "engine_type": "black_tea",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "bread"
+      },
+      "engine_type": "bread",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "fruit"
+      },
+      "engine_type": "fruit",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "pudding_cup"
+      },
+      "engine_type": "pudding_cup",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chocolate"
+      },
+      "engine_type": "chocolate",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "chips"
+      },
+      "engine_type": "chips",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "cola"
+      },
+      "engine_type": "cola",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "ingredient",
+        "item": "melon_soda"
+      },
+      "engine_type": "melon_soda",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_ramen"
+      },
+      "engine_type": "takeout_ramen",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_ramen_set"
+      },
+      "engine_type": "takeout_ramen_set",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "takeout_gyoza"
+      },
+      "engine_type": "takeout_gyoza",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_grilled_fish"
+      },
+      "engine_type": "bento_grilled_fish",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_karaage"
+      },
+      "engine_type": "bento_karaage",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "dish",
+        "item": "bento_hamburg"
+      },
+      "engine_type": "bento_hamburg",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bouquet_small"
+      },
+      "engine_type": "gift_bouquet_small",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bouquet"
+      },
+      "engine_type": "gift_bouquet",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_flower_basket"
+      },
+      "engine_type": "gift_flower_basket",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_macaron_box"
+      },
+      "engine_type": "gift_macaron_box",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_whole_cake"
+      },
+      "engine_type": "gift_whole_cake",
+      "stack": true,
+      "edible": true,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_aroma_candle"
+      },
+      "engine_type": "gift_aroma_candle",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_hair_ornament"
+      },
+      "engine_type": "gift_hair_ornament",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    },
+    {
+      "kernel": {
+        "kind": "gift",
+        "item": "gift_bracelet"
+      },
+      "engine_type": "gift_bracelet",
+      "stack": true,
+      "edible": false,
+      "direction": "home"
+    }
+  ],
+  "effects": [
+    {
+      "engine_kind": "ate",
+      "engine_type": "cookie",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "onigiri",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "melon_pan",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "cream_bun",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "cheesecake",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "drank",
+      "engine_type": "coffee",
+      "kernel_effect": "drink_coffee"
+    },
+    {
+      "engine_kind": "drank",
+      "engine_type": "milk_tea",
+      "kernel_effect": "drink_tea"
+    },
+    {
+      "engine_kind": "drank",
+      "engine_type": "green_tea",
+      "kernel_effect": "drink_tea"
+    },
+    {
+      "engine_kind": "walked",
+      "min_minutes": 15,
+      "kernel_effect": "walk_15m"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "bread",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "fruit",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "pudding_cup",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "chocolate",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "chips",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "korokke",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "grilled_fish_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "bakery_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "ramen",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "ramen_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "cake_set",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "gift_macaron_box",
+      "kernel_effect": "snack"
+    },
+    {
+      "engine_kind": "ate",
+      "engine_type": "gift_whole_cake",
+      "kernel_effect": "snack"
+    }
+  ],
+  "restaurant_menus": {
+    "hiyorizaka:kappo-mizune": [
+      {
+        "id": "mizune_app_chawanmushi",
+        "name": "海胆松叶蟹茶碗蒸",
+        "category": "appetizer",
+        "price_yen": 1800,
+        "limited": false
+      },
+      {
+        "id": "mizune_app_sashimi",
+        "name": "旬鱼刺身五点盛",
+        "category": "appetizer",
+        "price_yen": 3600,
+        "limited": false
+      },
+      {
+        "id": "mizune_app_ankimo",
+        "name": "柚子醋蒸鮟鱇鱼肝",
+        "category": "appetizer",
+        "price_yen": 2200,
+        "limited": true
+      },
+      {
+        "id": "mizune_main_nodoguro",
+        "name": "炭火盐烤喉黑鱼",
+        "category": "main",
+        "price_yen": 4800,
+        "limited": true
+      },
+      {
+        "id": "mizune_main_wagyu",
+        "name": "黑毛和牛西京烧",
+        "category": "main",
+        "price_yen": 5800,
+        "limited": false
+      },
+      {
+        "id": "mizune_main_tempura",
+        "name": "当季野菜与车虾天妇罗",
+        "category": "main",
+        "price_yen": 3400,
+        "limited": false
+      },
+      {
+        "id": "mizune_main_taimeshi",
+        "name": "土锅鲷鱼炊饭",
+        "category": "main",
+        "price_yen": 3800,
+        "limited": false
+      },
+      {
+        "id": "mizune_des_warabi",
+        "name": "本蕨饼配黑蜜焙茶冰淇淋",
+        "category": "dessert",
+        "price_yen": 1200,
+        "limited": false
+      },
+      {
+        "id": "mizune_des_yuzu_monaka",
+        "name": "柚子白豆沙最中",
+        "category": "dessert",
+        "price_yen": 1400,
+        "limited": true
+      },
+      {
+        "id": "mizune_drk_junmai",
+        "name": "纯米大吟酿（一合）",
+        "category": "drink",
+        "price_yen": 1800,
+        "limited": false
+      },
+      {
+        "id": "mizune_drk_yuzu_soda",
+        "name": "鲜榨柚子气泡饮",
+        "category": "drink",
+        "price_yen": 900,
+        "limited": false
+      },
+      {
+        "id": "mizune_drk_gyokuro",
+        "name": "冰滴宇治玉露茶",
+        "category": "drink",
+        "price_yen": 1200,
+        "limited": true
+      }
+    ],
+    "ryokogai:seiryo": [
+      {
+        "id": "seiryo_app_burrata",
+        "name": "水牛布拉塔奶酪配无花果火腿",
+        "category": "appetizer",
+        "price_yen": 2400,
+        "limited": false
+      },
+      {
+        "id": "seiryo_app_carpaccio",
+        "name": "真鲷薄切配柑橘橄榄油",
+        "category": "appetizer",
+        "price_yen": 2800,
+        "limited": false
+      },
+      {
+        "id": "seiryo_app_uni_bruschetta",
+        "name": "海胆黑松露意式烤面包",
+        "category": "appetizer",
+        "price_yen": 3200,
+        "limited": true
+      },
+      {
+        "id": "seiryo_main_truffle_tagliolini",
+        "name": "手工细面配黑松露黄油酱",
+        "category": "main",
+        "price_yen": 4600,
+        "limited": true
+      },
+      {
+        "id": "seiryo_main_lobster_risotto",
+        "name": "龙虾高汤藏红花烩饭",
+        "category": "main",
+        "price_yen": 5400,
+        "limited": false
+      },
+      {
+        "id": "seiryo_main_bistecca",
+        "name": "炭烤熟成和牛里脊配迷迭香",
+        "category": "main",
+        "price_yen": 7200,
+        "limited": false
+      },
+      {
+        "id": "seiryo_main_acqua_pazza",
+        "name": "意式海鲜白葡萄酒煮金目鲷",
+        "category": "main",
+        "price_yen": 5600,
+        "limited": false
+      },
+      {
+        "id": "seiryo_des_tiramisu",
+        "name": "星棱手打马斯卡彭提拉米苏",
+        "category": "dessert",
+        "price_yen": 1600,
+        "limited": false
+      },
+      {
+        "id": "seiryo_des_pistachio_gelato",
+        "name": "西西里开心果意式冰淇淋",
+        "category": "dessert",
+        "price_yen": 1500,
+        "limited": true
+      },
+      {
+        "id": "seiryo_drk_barolo",
+        "name": "皮埃蒙特红葡萄酒（杯）",
+        "category": "drink",
+        "price_yen": 2200,
+        "limited": false
+      },
+      {
+        "id": "seiryo_drk_blood_orange",
+        "name": "西西里血橙苏打",
+        "category": "drink",
+        "price_yen": 1000,
+        "limited": false
+      },
+      {
+        "id": "seiryo_drk_espresso_tonic",
+        "name": "冷萃浓缩汤力特调",
+        "category": "drink",
+        "price_yen": 1100,
+        "limited": false
+      }
+    ],
+    "kumominato:kumokaidan": [
+      {
+        "id": "kumokaidan_app_consomme",
+        "name": "法式澄清牛尾清汤冻配鱼子酱",
+        "category": "appetizer",
+        "price_yen": 4200,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_app_foie_gras",
+        "name": "香煎鹅肝配焦糖苹果酱",
+        "category": "appetizer",
+        "price_yen": 4600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_app_scallop",
+        "name": "北海道帆立贝塔塔配香槟冻",
+        "category": "appetizer",
+        "price_yen": 3600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_lobster",
+        "name": "布列塔尼蓝龙虾配白兰地奶油汁",
+        "category": "main",
+        "price_yen": 8800,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_main_rossini",
+        "name": "罗西尼风格菲力牛排",
+        "category": "main",
+        "price_yen": 9600,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_duck",
+        "name": "低温慢烤油封鸭腿配黑樱桃汁",
+        "category": "main",
+        "price_yen": 6400,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_main_turbot",
+        "name": "香草黄油煎多宝鱼配白葡萄酒汁",
+        "category": "main",
+        "price_yen": 7400,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_des_millefeuille",
+        "name": "焦糖香草千层酥",
+        "category": "dessert",
+        "price_yen": 2200,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_des_souffle",
+        "name": "现烤大溪地香草舒芙蕾",
+        "category": "dessert",
+        "price_yen": 2600,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_drk_champagne",
+        "name": "年份香槟（杯）",
+        "category": "drink",
+        "price_yen": 3200,
+        "limited": true
+      },
+      {
+        "id": "kumokaidan_drk_burgundy",
+        "name": "勃艮第黑皮诺（杯）",
+        "category": "drink",
+        "price_yen": 2800,
+        "limited": false
+      },
+      {
+        "id": "kumokaidan_drk_white_grape",
+        "name": "霞多丽无酒精起泡葡萄汁",
+        "category": "drink",
+        "price_yen": 1500,
+        "limited": false
+      }
+    ]
+  },
+  "wards": [
+    {
+      "area_slug": "hiyorizaka",
+      "ward_id": "hiyorizaka",
+      "name": "日和坂",
+      "openness": "livable",
+      "hub_station_id": "st:hiyorizaka"
+    },
+    {
+      "area_slug": "ryokogai",
+      "ward_id": "ryokogai",
+      "name": "棱光街",
+      "openness": "livable",
+      "hub_station_id": "st:ryokogai"
+    },
+    {
+      "area_slug": "kumominato",
+      "ward_id": "kumominato",
+      "name": "云港",
+      "openness": "livable",
+      "hub_station_id": "st:kumominato"
+    },
+    {
+      "area_slug": "shinonome",
+      "ward_id": "shinonome_cbd",
+      "name": "东云新都心",
+      "openness": "transitable",
+      "hub_station_id": "st:shinonome"
+    },
+    {
+      "area_slug": "sumizomecho",
+      "ward_id": "sumizomecho",
+      "name": "墨染町",
+      "openness": "transitable",
+      "hub_station_id": "st:sumizomecho"
+    },
+    {
+      "area_slug": "hotaruzawa",
+      "ward_id": "hotaruzawa",
+      "name": "萤泽",
+      "openness": "cataloged",
+      "hub_station_id": "st:hotaruzawa"
+    },
+    {
+      "area_slug": "aoiumi",
+      "ward_id": "aoiumi_bayfront",
+      "name": "碧海湾岸",
+      "openness": "cataloged",
+      "hub_station_id": "st:aoiumi"
+    },
+    {
+      "area_slug": "tsukimi",
+      "ward_id": "tsukimi_island",
+      "name": "月见花园岛",
+      "openness": "cataloged",
+      "hub_station_id": "st:tsukimi"
+    },
+    {
+      "area_slug": "hoshioka",
+      "ward_id": "hoshioka_campus",
+      "name": "星冈",
+      "openness": "cataloged",
+      "hub_station_id": "st:hoshioka"
+    },
+    {
+      "area_slug": "kagurazaka",
+      "ward_id": "kagurazaka_media",
+      "name": "镜花",
+      "openness": "cataloged",
+      "hub_station_id": "st:kagurazaka"
+    },
+    {
+      "area_slug": "shirakawa",
+      "ward_id": "shirakawa_civic",
+      "name": "白川",
+      "openness": "cataloged",
+      "hub_station_id": "st:shirakawa"
+    },
+    {
+      "area_slug": "tenku",
+      "ward_id": "tenku_skyhub",
+      "name": "天穹",
+      "openness": "cataloged",
+      "hub_station_id": "st:tenku"
+    }
+  ],
+  "stations": [
+    {
+      "station_id": "st:hiyorizaka",
+      "masterplan_id": "ST_HIY_STA",
+      "area_slug": "hiyorizaka",
+      "name": "日和坂站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:ryokogai",
+      "masterplan_id": "ST_RYK_CEN",
+      "area_slug": "ryokogai",
+      "name": "棱光街站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:kumominato",
+      "masterplan_id": "ST_KMN_TRM",
+      "area_slug": "kumominato",
+      "name": "云港站",
+      "openness": "livable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:hiyorizaka-river",
+      "masterplan_id": "ST_HIY_RIV",
+      "area_slug": "hiyorizaka",
+      "name": "浮光川水运站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hiyorizaka"
+    },
+    {
+      "station_id": "st:hiyorizaka-shrine",
+      "masterplan_id": "ST_HIY_SHR",
+      "area_slug": "hiyorizaka",
+      "name": "日和神社前站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hiyorizaka"
+    },
+    {
+      "station_id": "st:kumominato-shiomidai",
+      "masterplan_id": "ST_KMN_SHM",
+      "area_slug": "kumominato",
+      "name": "汐见台站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:kumominato"
+    },
+    {
+      "station_id": "st:shinonome",
+      "masterplan_id": "ST_SHN_CBD",
+      "area_slug": "shinonome",
+      "name": "东云新都心站",
+      "openness": "transitable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:shinonome-north",
+      "masterplan_id": "ST_SHN_NTH",
+      "area_slug": "shinonome",
+      "name": "东云北站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:shinonome"
+    },
+    {
+      "station_id": "st:sumizomecho",
+      "masterplan_id": "ST_SMZ_OLD",
+      "area_slug": "sumizomecho",
+      "name": "墨染町本町站",
+      "openness": "transitable",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:sumizomecho-canal",
+      "masterplan_id": "ST_SMZ_CNL",
+      "area_slug": "sumizomecho",
+      "name": "墨染运河码头站",
+      "openness": "transitable",
+      "is_sub_station": true,
+      "parent_station_id": "st:sumizomecho"
+    },
+    {
+      "station_id": "st:hotaruzawa",
+      "masterplan_id": "ST_HTR_ECO",
+      "area_slug": "hotaruzawa",
+      "name": "萤泽生态公园站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:hotaruzawa-gate",
+      "masterplan_id": "ST_HTR_GTW",
+      "area_slug": "hotaruzawa",
+      "name": "萤泽南门溪谷站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:hotaruzawa"
+    },
+    {
+      "station_id": "st:aoiumi",
+      "masterplan_id": "ST_AOI_BAY",
+      "area_slug": "aoiumi",
+      "name": "碧海湾岸站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:aoiumi-port",
+      "masterplan_id": "ST_AOI_PRT",
+      "area_slug": "aoiumi",
+      "name": "碧海水上总站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:aoiumi"
+    },
+    {
+      "station_id": "st:tsukimi",
+      "masterplan_id": "ST_TSK_ISL",
+      "area_slug": "tsukimi",
+      "name": "月见花园岛站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:tsukimi-beach",
+      "masterplan_id": "ST_TSK_BCH",
+      "area_slug": "tsukimi",
+      "name": "月见东滩站",
+      "openness": "cataloged",
+      "is_sub_station": true,
+      "parent_station_id": "st:tsukimi"
+    },
+    {
+      "station_id": "st:hoshioka",
+      "masterplan_id": "ST_HSK_CAM",
+      "area_slug": "hoshioka",
+      "name": "星冈学园站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:kagurazaka",
+      "masterplan_id": "ST_KGR_ART",
+      "area_slug": "kagurazaka",
+      "name": "镜花艺文站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:shirakawa",
+      "masterplan_id": "ST_SRK_MED",
+      "area_slug": "shirakawa",
+      "name": "白川民生站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    },
+    {
+      "station_id": "st:tenku",
+      "masterplan_id": "ST_TNK_AIR",
+      "area_slug": "tenku",
+      "name": "天穹航空枢纽站",
+      "openness": "cataloged",
+      "is_sub_station": false
+    }
+  ],
+  "transit_edges": [
+    {
+      "edge_id": "te:hiyorizaka-ryokogai",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:ryokogai",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:hiyorizaka-kumominato",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:kumominato",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:ryokogai-kumominato",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:kumominato",
+      "openness": "livable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-ryokogai-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:shinonome",
+      "openness": "transitable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-hiyorizaka-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-kumominato-shinonome",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-kumominato-shinonome",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-shinonome-shirakawa",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l1-shinonome-shirakawa",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l1-hoshioka-shinonome",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:hoshioka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hoshioka-shinonome",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hoshioka",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l3-shinonome-shirakawa",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:shinonome",
+      "to_station_id": "st:shirakawa",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-shinonome-north-shinonome",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:shinonome-north",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:shuttle-shinonome-north-cbd",
+      "line_id": "S1_shinonome_shuttle",
+      "mode": "train",
+      "from_station_id": "st:shinonome-north",
+      "to_station_id": "st:shinonome",
+      "openness": "cataloged",
+      "weather_exposed": false,
+      "emergency_only": true
+    },
+    {
+      "edge_id": "te:l1-kumominato-sumizomecho",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:sumizomecho",
+      "openness": "transitable",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l5-ryokogai-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:ryokogai",
+      "to_station_id": "st:sumizomecho",
+      "openness": "transitable",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-kumominato-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:kumominato",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l3-aoiumi-sumizomecho",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-aoiumi-sumizomecho",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-kagurazaka-sumizomecho",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:kagurazaka",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-kagurazaka-sumizomecho",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:kagurazaka",
+      "to_station_id": "st:sumizomecho",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l2-hiyorizaka-hotaruzawa",
+      "line_id": "L2_north_express",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l4-hiyorizaka-hotaruzawa",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hiyorizaka-hotaruzawa",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hiyorizaka",
+      "to_station_id": "st:hotaruzawa",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l1-hotaruzawa-kagurazaka",
+      "line_id": "L1_seikan_loop",
+      "mode": "train",
+      "from_station_id": "st:hotaruzawa",
+      "to_station_id": "st:kagurazaka",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a1-hotaruzawa-kagurazaka",
+      "line_id": "A1_skyport_ring",
+      "mode": "airship",
+      "from_station_id": "st:hotaruzawa",
+      "to_station_id": "st:kagurazaka",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-aoiumi-kumominato",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l6-aoiumi-ryokogai",
+      "line_id": "L6_qingkong_express",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:ryokogai",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l6-aoiumi-kumominato",
+      "line_id": "L6_qingkong_express",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:a2-aoiumi-kumominato",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:kumominato",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-aoiumi-tsukimi",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-aoiumi-tsukimi",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l5-aoiumi-tsukimi",
+      "line_id": "L5_fukogawa_ferry",
+      "mode": "ferry",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:a2-aoiumi-tsukimi",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:aoiumi",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:l4-tenku-tsukimi",
+      "line_id": "L4_shisei_metro",
+      "mode": "train",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": false
+    },
+    {
+      "edge_id": "te:l3-tenku-tsukimi",
+      "line_id": "L3_bayfront_line",
+      "mode": "train",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    },
+    {
+      "edge_id": "te:a2-tenku-tsukimi",
+      "line_id": "A2_bay_airship",
+      "mode": "airship",
+      "from_station_id": "st:tenku",
+      "to_station_id": "st:tsukimi",
+      "openness": "cataloged",
+      "weather_exposed": true
+    }
+  ]
+}

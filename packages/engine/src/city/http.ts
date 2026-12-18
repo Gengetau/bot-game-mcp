@@ -74,14 +74,12 @@ import {
   FARE_RULE_VERSION,
   HOUSE_ENTRANCE,
   ITEM_TYPES,
-  TRANSIT_EDGES,
   TRANSIT_LINES,
   area,
   deriveLoopOperationalState,
   effectiveAreaOpenness,
   effectiveStationOpenness,
   goodsForPlace,
-  homeward,
   isCarryHome,
   isStorable,
   place,
@@ -107,7 +105,6 @@ import {
   type PublicMediaConfig,
   type PublicMediaStore,
 } from './public-media.js';
-import { mappingsForBridge } from './mappings.js';
 import {
   addOwnerReservationOrder,
   arriveOwnerReservation,
@@ -190,6 +187,7 @@ import {
 } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampBookView } from './stamps.js';
+import { visitHomeward } from './trips.js';
 import {
   createTakeoutOrder,
   getTakeoutOrder,
@@ -2968,6 +2966,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/catalog',
     sync(() => {
       const ct = c.catalogTime(c.now());
+      const homeward = (id: string) => {
+        const { fareYen, minutes } = visitHomeward(c, id);
+        return { fare_yen: fareYen, minutes };
+      };
       return {
       protocol: BRIDGE_PROTOCOL,
       city_catalog_version: CITY_CATALOG_VERSION,
@@ -2978,10 +2980,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         wallet_migration_version: 1,
         finance_house_enabled: c.financeHouseEnabled,
       },
-      mappings: mappingsForBridge(
-        c.ownerDatesMenuEffective || c.ownerDatesAtTableEffective,
-        c.expansionCatalogedWardsEnabled,
-      ),
+      mappings: c.bridgeMappings,
       handover_node: HOUSE_ENTRANCE,
       item_types: ITEM_TYPES.map((i) => ({
         type: i.type,
@@ -2990,7 +2989,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         carry_home: isCarryHome(i.type),
         storable: isStorable(i.type),
       })),
-      // D5：桥接 GET /catalog 仅面向小屋内核，绝不暴露 Wave 3 Stage A 新地点
+      // 桥接只展示室友可达的地点与交通边，规划中的边仅在映射表中出现。
       places: publicPlaces(c.publicPlaceFilter({ origin: 'house' })).map((p) => ({
         id: p.id,
         name: p.name,
@@ -3000,10 +2999,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         ...(p.hourWindows && p.hourWindows.length > 0 ? { hour_windows: p.hourWindows } : {}),
         ...(p.closedWeekdays && p.closedWeekdays.length > 0 ? { closed_weekdays: p.closedWeekdays } : {}),
         rain: p.rain,
-        homeward: { fare_yen: homeward(p.id).fareYen, minutes: homeward(p.id).minutes },
+        homeward: homeward(p.id),
         goods: goodsForPlace(p, ct).map((g) => ({ sku: g.sku, type: g.type, name: g.name, price_yen: g.priceYen })),
       })),
-      transit: TRANSIT_EDGES.map((e) => ({
+      transit: visibleTransitEdges({ ...c.catalogScope({ origin: 'house' }), includeCataloged: false }).map((e) => ({
         from: station(e.a)!.placeId,
         to: station(e.b)!.placeId,
         line: e.line,
@@ -3024,7 +3023,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/visits/:id/return-request', sync((req) => requestReturn(c, visitId(req), body(req))));
   bridge.post('/visits/:id/release', sync((req) => releaseVisit(c, visitId(req), body(req))));
   bridge.get('/visits/:id', sync((req) => describeVisit(c, visitId(req))));
-  bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c, { includeWave3StageA: false }) })));
+  bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c, c.catalogScope({ origin: 'house' })) })));
   bridge.get(
     '/reconcile',
     sync(() => ({
