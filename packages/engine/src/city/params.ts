@@ -246,6 +246,8 @@ export const cityParamsSchema = z.object({
   expansionCatalogedWards: z.boolean().default(false),
   /** Wave 3 Stage A（引擎 1/2）东云新都心与墨染町 transitable 开放开关（供测试/参数覆盖；生产配置以 city.expansion.wave3StageA 为准，默认关） */
   expansionWave3StageA: z.boolean().default(false),
+  /** Wave 3 Stage A 室友桥接准入（mappings v10，默认关） */
+  expansionWave3StageARoommates: z.boolean().default(false),
   /** Wave 2（AD-6）多式联运寻路开关（供测试/参数覆盖；生产配置以 city.transit.multimodal 为准，默认关） */
   transitMultimodal: z.boolean().default(false),
   /** V2.6 城市日历开关（供测试/参数覆盖；生产配置以 city.calendar.enabled 为准，须达到 schema v34 才生效，默认关） */

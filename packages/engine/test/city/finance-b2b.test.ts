@@ -22,7 +22,6 @@ import {
 } from '../../src/city/ledger.js';
 import { cityCommand, visitAct } from '../../src/city/actions.js';
 import { citySessionAuth, exchangeCityTicket, issueCityTicket } from '../../src/city/index.js';
-import { MAPPINGS } from '../../src/city/mappings.js';
 import { moderateResident } from '../../src/city/moderation.js';
 import { enterCity } from '../../src/city/residents.js';
 import { runReconcile } from '../../src/city/reconcile.js';
@@ -528,7 +527,7 @@ describe('晴空金库 B2b：微型周转贷与生活悬赏托管', () => {
     prepareVisit(on.c, {
       request_id: 'v-b2b-errand:prep',
       protocol: 'city-bridge/1',
-      mappings_version: MAPPINGS.version,
+      mappings_version: on.c.bridgeMappings.version,
       visit_id: 'v-b2b-errand',
       actor_id: 'mika',
       carry: { yen: 2_000, items: [] },

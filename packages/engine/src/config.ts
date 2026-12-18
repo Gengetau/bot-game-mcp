@@ -473,8 +473,9 @@ export const configSchema = z.object({
         .object({
           catalogedWards: z.boolean().default(false),
           wave3StageA: z.boolean().default(false),
+          wave3StageARoommates: z.boolean().default(false),
         })
-        .default({ catalogedWards: false, wave3StageA: false }),
+        .default({ catalogedWards: false, wave3StageA: false, wave3StageARoommates: false }),
       /** Wave 2（AD-6）多式联运寻路开关：默认关；关着时仅铁路边参与寻路，开启后允许 ferry / airship 边按开放级别与天气规则参与寻路 */
       transit: z
         .object({
@@ -575,7 +576,7 @@ export const configSchema = z.object({
       craft: { enabled: false },
       consignment: { enabled: false },
       trade: { enabled: false },
-      expansion: { catalogedWards: false, wave3StageA: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false },
       transit: { multimodal: false },
       calendar: { enabled: false },
       appointments: { enabled: false },
@@ -704,6 +705,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_TRADE !== undefined ||
     env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined ||
     env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES !== undefined ||
     env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined ||
     env.BOTGAME_CITY_CALENDAR !== undefined ||
     env.BOTGAME_CITY_APPOINTMENTS !== undefined ||
@@ -996,6 +998,14 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         wave3StageA:
           env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === '1' ||
           env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageARoommates:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === 'true',
       };
     }
     if (env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined) {

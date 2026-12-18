@@ -93,6 +93,15 @@ export function planRouteOptionsFor(
   };
 }
 
+/** 小屋回程统一走铁道，水巴收班或停航不影响返程预留、终电与实际扣费。 */
+export function houseReturnOptions(c: CityService): PlanRouteOptions {
+  return { includeWave3StageA: wave3StageAOpenFor(c, { origin: 'house' }), allowMultimodal: false };
+}
+
+export function visitHomeward(c: CityService, fromId: string): { fareYen: number; minutes: number } {
+  return homeward(fromId, houseReturnOptions(c));
+}
+
 /** 按当前城市开关与天气子图规划路线。 */
 export function planRouteFor(
   c: CityService,
@@ -101,7 +110,8 @@ export function planRouteFor(
   extra?: PlanRouteOptions,
   resident?: Pick<CityResident, 'origin'> | null,
 ): RoutePlan | null {
-  return planRoute(fromId, toId, planRouteOptionsFor(c, extra, resident));
+  const opts = toId === HOUSE_ENTRANCE ? { ...extra, ...houseReturnOptions(c) } : extra;
+  return planRoute(fromId, toId, planRouteOptionsFor(c, opts, resident));
 }
 
 /**
@@ -217,7 +227,7 @@ export function spendable(c: CityService, r: CityResident, visit?: VisitRow | nu
   const fundingAccount = v ? visitFundingOf(c, v).funding_account : purseOf(r.resident_id);
   const w = walletOfAccount(c, fundingAccount);
   if (r.origin === 'house' && v) {
-    const reserve = homeward(contextPlace(c, r)).fareYen;
+    const reserve = visitHomeward(c, contextPlace(c, r)).fareYen;
     return { yen: Math.max(0, w.available - reserve), returnReserveYen: reserve };
   }
   return { yen: Math.max(0, w.available), returnReserveYen: 0 };
@@ -558,7 +568,7 @@ export function preflightStartTrip(
   }
   const fundingAccount = activeFundingAccount(c, r, visit);
   const w = walletOfAccount(c, fundingAccount);
-  const reserve = purpose === 'travel' && visit ? homeward(toId).fareYen : 0;
+  const reserve = purpose === 'travel' && visit ? visitHomeward(c, toId).fareYen : 0;
   if (w.available < route.fareYen) {
     return {
       code: 'PRECONDITION_FAILED',
@@ -649,7 +659,7 @@ export function startTrip(
     }
     const fundingAccount = activeFundingAccount(c, r, visit);
     const w = walletOfAccount(c, fundingAccount);
-    const reserve = visit ? homeward(toId).fareYen : 0;
+    const reserve = visit ? visitHomeward(c, toId).fareYen : 0;
     if (w.available < route.fareYen) throw cityPrecondition(`车费不够：去${dest.name}要 ${formatKongbi(route.fareYen)}，你手上能动的只有 ${formatKongbi(w.available)}。`, 'insufficient_funds', { fare_yen: route.fareYen });
     if (w.available - route.fareYen < reserve) {
       throw cityPrecondition(`去了就回不了家：去${dest.name}要 ${formatKongbi(route.fareYen)}，从那里回家还要留 ${formatKongbi(reserve)}。`, 'return_fare_reserved', { fare_yen: route.fareYen, return_reserve_yen: reserve });
@@ -773,7 +783,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
         c.log(`[city] 回程车费不足：${trip.trip_id} 第 ${n} 段要 ${formatKongbi(pay)}，只有 ${formatKongbi(w.available)}`);
         pay = Math.max(0, w.available);
       }
-    } else if (w.available < pay || (visit && w.available - pay < homeward(leg.to).fareYen)) {
+    } else if (w.available < pay || (visit && w.available - pay < visitHomeward(c, leg.to).fareYen)) {
       // 上车前再确认一次（出发时已经查过，这里只是兜底）：钱不够就不能上车，停在这一站
       stopTrip(c, trip, leg.from, leg.depart_at_ms, 'insufficient_fare', visit);
       return;
@@ -809,6 +819,11 @@ function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, re
   c.emitTo([r.resident_id], 'trip_stopped', { trip_id: trip.trip_id, place: placeId, reason }, at);
   if (visit) {
     progress(c, visit, 'stopped', at, { place: placeId, reason });
+    // 返程步行到站时关闸：从撤离站续走，returning 已没有自动返程作业。
+    if (trip.purpose === 'return' && reason === 'place_disabled') {
+      startReturnTrip(c, r, visit, Math.max(at, c.now()), at);
+      return;
+    }
     wake(c, visit, 'trip_stopped', at, { place: placeId, reason });
     afterMove(c, visit, placeId);
   }
@@ -863,7 +878,7 @@ export function installTrips(c: CityService): void {
     if (!c.jobsEffective) disabledIds.push(EAST_FLOWER_JAZZ);
     if (!c.potteryQuarterEffective) disabledIds.push(POTTERY_QUARTER);
     if (!c.ryokobouGalleryEffective) disabledIds.push(RYOKOBOU_GALLERY);
-    if (!c.expansionWave3StageAEnabled) disabledIds.push(...WAVE3_STAGE_A_PLACE_IDS);
+    if (!wave3StageAOpenFor(c, { origin: 'house' })) disabledIds.push(...WAVE3_STAGE_A_PLACE_IDS);
     for (const disabledId of disabledIds) {
       const disabledPlace = place(disabledId);
       if (!disabledPlace) continue;
@@ -874,6 +889,7 @@ export function installTrips(c: CityService): void {
       if (stranded.length === 0) continue;
       const fallback = disabledFallbackStation(c, disabledPlace);
       for (const r of stranded) {
+        if (!isDisabledDestination(c, disabledPlace, r)) continue;
         // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
         for (const fn of c.hooks.departPlace) fn(r.resident_id, disabledId, 'place_disabled', now);
         c.db.run(

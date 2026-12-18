@@ -63,7 +63,6 @@ import {
   formatPlaceHours,
   goodsForPlace,
   homePlace,
-  homeward,
   isCarryHome,
   isExitVisible,
   isStorable,
@@ -134,6 +133,7 @@ import {
   runningTrip,
   spendable,
   tripView,
+  visitHomeward,
   type TripRow,
 } from './trips.js';
 import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
@@ -1152,7 +1152,7 @@ export function sceneView(
 
 function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<string, unknown> {
   const here = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? HOUSE_ENTRANCE;
-  const home = homeward(here);
+  const home = visitHomeward(c, here);
   const sched = effectiveVisitReturnSchedule(c, visit, here, c.now());
   return {
     visit_id: visit.visit_id,
@@ -1801,7 +1801,7 @@ export function selfView(
       ...(r.origin === 'external'
         ? {}
         : {
-            mappings_version: MAPPINGS.version,
+            mappings_version: visit?.mappings_version ?? MAPPINGS.version,
             action_window: CITY_ACTION_WINDOW,
             context: { version: 0 },
           }),

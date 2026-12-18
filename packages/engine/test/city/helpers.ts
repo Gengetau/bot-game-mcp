@@ -12,7 +12,6 @@ import { SeededRng } from '../../src/core/rng.js';
 import {
   CityError,
   HOUSE_ENTRANCE,
-  MAPPINGS,
   cityCommand,
   cityPrincipal,
   commitVisit,
@@ -271,10 +270,15 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitExpansionWave3StageA =
     opts.expansion?.wave3StageA !== undefined ||
     (opts.params !== undefined && 'expansionWave3StageA' in opts.params);
+  const envRoommates =
+    opts.expansion?.wave3StageARoommates === undefined &&
+    opts.params?.expansionWave3StageARoommates === undefined &&
+    ['1', 'true'].includes(process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES ?? '');
   const resolvedExpansion =
-    opts.expansion || (!hasExplicitExpansionCataloged && envExpansionCataloged) || (!hasExplicitExpansionWave3StageA && envExpansionWave3StageA)
+    opts.expansion || envRoommates || (!hasExplicitExpansionCataloged && envExpansionCataloged) || (!hasExplicitExpansionWave3StageA && envExpansionWave3StageA)
       ? {
           ...(opts.expansion ?? {}),
+          ...(envRoommates ? { wave3StageARoommates: true } : {}),
           ...(!hasExplicitExpansionCataloged && envExpansionCataloged ? { catalogedWards: true } : {}),
           ...(!hasExplicitExpansionWave3StageA && envExpansionWave3StageA ? { wave3StageA: true } : {}),
         }
@@ -483,7 +487,7 @@ export class FakeKernel {
       request_id: `${this.visitId}:prepare`,
       protocol: 'city-bridge/1',
       vocab_version: 'vocab-test',
-      mappings_version: MAPPINGS.version,
+      mappings_version: this.c.bridgeMappings.version,
       visit_id: this.visitId,
       actor_id: this.actorId,
       carry: { yen: o.yen, items: o.items ?? [] },
