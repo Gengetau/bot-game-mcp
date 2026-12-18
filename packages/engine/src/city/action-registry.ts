@@ -259,6 +259,7 @@ import {
   nextPlaceOpenMs,
   nextRainClearMs,
   placeOpen,
+  planRouteAt,
   planRouteFor,
   preflightStartTrip,
   runningTrip,
@@ -1196,10 +1197,10 @@ const travelDef: ActionDef<TravelInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
-    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
+    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter(who));
     if (!resolved) {
       if (c.city.expansionCatalogedWardsEnabled) {
-        const catArea = findCatalogedAreaTarget(input.to);
+        const catArea = findCatalogedAreaTarget(input.to, c.city.catalogScope(who));
         if (catArea) {
           return [
             blocker('area_not_open', `${catArea.name}这片区还在建，暂时去不了。`, {
@@ -1251,12 +1252,13 @@ const travelDef: ActionDef<TravelInput> = {
     }
     return [];
   },
-  candidates(c, _who, p) {
+  candidates(c, who, p) {
     // 与 sceneView 出口口径一致：同片区公开地点 + 其他开放街区代表车站，支路地点只与 attachedTo 双向互现（共用 selectBoundedExits 保跨区主站）
-    const sorted = publicPlaces(c.city.publicPlaceFilter())
-      .filter((x) => isExitVisible(p, x))
+    const scope = c.city.catalogScope(who);
+    const sorted = publicPlaces(c.city.publicPlaceFilter(who))
+      .filter((x) => isExitVisible(p, x, scope))
       .map((x) => {
-        const route = planRouteFor(c.city, p.id, x.id);
+        const route = planRouteAt(c.city, p.id, x.id, c.at, undefined, who);
         return route ? { id: x.id, area: x.area, type: x.type, sameArea: x.area === p.area, minutes: route.minutes } : null;
       })
       .filter((x): x is { id: string; area: string; type: Place['type']; sameArea: boolean; minutes: number } => Boolean(x))
@@ -1264,10 +1266,10 @@ const travelDef: ActionDef<TravelInput> = {
     return selectBoundedExits(sorted, 24, p.area).map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
-    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter());
+    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter(who));
     if (!resolved || 'ambiguous' in resolved) {
       if (!resolved && c.city.expansionCatalogedWardsEnabled) {
-        const catArea = findCatalogedAreaTarget(input.to);
+        const catArea = findCatalogedAreaTarget(input.to, c.city.catalogScope(who));
         if (catArea) throw areaNotOpenError(catArea);
       }
       throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
@@ -2455,7 +2457,7 @@ const stampStationDef: ActionDef<EmptyInput> = {
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId);
-    if (!placeHasCapability(p, 'stamp_desk') || !stationStampAtPlace(placeId)) {
+    if (!placeHasCapability(p, 'stamp_desk') || !stationStampAtPlace(placeId, c.city.catalogScope(who))) {
       return [blocker('not_at_stamp_desk', '这里没有车站印章台，请先前往开放车站的大厅。')];
     }
     return [];
@@ -5100,6 +5102,7 @@ function targetOfCandidate(type: string, cand: Record<string, unknown>): string 
 
 function formatCandidateBlockerSay(
   c: CityService,
+  who: CityResident,
   herePlace: Place,
   type: string,
   cand: Record<string, unknown>,
@@ -5107,7 +5110,7 @@ function formatCandidateBlockerSay(
   at: number,
 ): string {
   if (type === 'travel' && typeof cand.to === 'string') {
-    const dest = publicPlace(cand.to, c.publicPlaceFilter());
+    const dest = publicPlace(cand.to, c.publicPlaceFilter(who));
     if (dest && !b.say.includes(dest.name)) {
       return `去${dest.name}：${b.say}`;
     }
@@ -5385,14 +5388,14 @@ export function evaluateViewCapabilities(
         : {
             type: 'travel',
             to:
-              publicPlaces(c.publicPlaceFilter())[0]?.id ??
+              publicPlaces(c.publicPlaceFilter(who))[0]?.id ??
               'ryokogai:station',
           };
     const bList = probeDef.preflight(ctx, who);
     const blocked: ViewBlocked[] = [];
     if (bList.length > 0) {
       const destName =
-        publicPlace(trip.to_place, c.publicPlaceFilter())?.name ??
+        publicPlace(trip.to_place, c.publicPlaceFilter(who))?.name ??
         homePlace(trip.to_place)?.homeSpec?.doorplate ??
         '目的地';
       const say = `正在前往${destName}（预计 ${c.clock(trip.ends_at)} 抵达），到达后再执行地点动作。`;
@@ -5607,7 +5610,7 @@ export function evaluateViewCapabilities(
         } else {
           const b = l2[0]!;
           const target = targetOfCandidate(def.type, cand);
-          const say = formatCandidateBlockerSay(c, herePlace, def.type, cand, b, at);
+          const say = formatCandidateBlockerSay(c, who, herePlace, def.type, cand, b, at);
           const vb = buildViewBlocked(def.type, target, example, b, say);
           rawBlocked.push(classifyBlocked(vb, herePlace, cand));
         }

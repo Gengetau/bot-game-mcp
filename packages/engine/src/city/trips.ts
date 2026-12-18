@@ -16,14 +16,17 @@ import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
   EAST_FLOWER_JAZZ,
   FARE_RULE_VERSION,
+  FROZEN_TRANSIT_EDGE_IDS,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
   POTTERY_QUARTER,
   RYOKOBOU_GALLERY,
   SKYPORT_PIER,
   TRANSIT_DEFAULT_HOURS,
+  WAVE3_STAGE_A_PLACE_IDS,
   area,
   clockMinutes,
+  effectiveEdgeOpenness,
   hasParallelTransitEdges,
   homeward,
   isTransitLegMode,
@@ -34,6 +37,7 @@ import {
   transitEdgeBetween,
   transitEdgeById,
   transitEdgeOpenAt,
+  wave3StageAEvacuationPlace,
   type AreaId,
   type LegMode,
   type LegPlan,
@@ -48,7 +52,7 @@ import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door
 import { TRANSIT, ledger, purseOf, walletOfAccount } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
-import type { CityResident, CityService } from './service.js';
+import { wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
 import { wakeTracesSummary } from './traces.js';
 import {
   addWalk,
@@ -71,13 +75,18 @@ import { isRainCode, isRaining, isTransitWeatherSuspended, weatherOf } from './w
 
 const MISSED_LAST_TRAIN_NOTE = '错过终电（铁道夜间停运），已按夜间无列车兜底归家，未搭乘停运列车、未扣回程车费。';
 
-/** 按当前城市实例的功能开关与气象态构建动态子图寻路选项（AD-6 / 合同 C-03 §3.4）。 */
-export function planRouteOptionsFor(c: CityService, extra?: PlanRouteOptions): PlanRouteOptions {
+/** 按当前城市实例的功能开关、居民准入（D4）与气象态构建动态子图寻路选项（AD-6 / 合同 C-03 §3.4 / Wave 3 Stage A）。 */
+export function planRouteOptionsFor(
+  c: CityService,
+  extra?: PlanRouteOptions,
+  resident?: Pick<CityResident, 'origin'> | null,
+): PlanRouteOptions {
   const extraCanUse = extra?.canUseEdge;
   return {
     ...extra,
     allowMultimodal: extra?.allowMultimodal ?? c.transitMultimodalEnabled,
     allowCataloged: extra?.allowCataloged ?? false,
+    includeWave3StageA: extra?.includeWave3StageA ?? wave3StageAOpenFor(c, resident),
     canUseEdge: (edge) => !isTransitWeatherSuspended(c, edge) && (extraCanUse ? extraCanUse(edge) : true),
   };
 }
@@ -88,8 +97,30 @@ export function planRouteFor(
   fromId: string,
   toId: string,
   extra?: PlanRouteOptions,
+  resident?: Pick<CityResident, 'origin'> | null,
 ): RoutePlan | null {
-  return planRoute(fromId, toId, planRouteOptionsFor(c, extra));
+  return planRoute(fromId, toId, planRouteOptionsFor(c, extra, resident));
+}
+
+/**
+ * 按具体出发时刻规划路线：若启用多式联运后首选路线含非铁道段（如 07:00–20:00 水上巴士）且此刻不在运营窗内，
+ * 自动回退纯铁道路线，避免水巴收班时段误拒仍有铁道可走的跨区行程。
+ */
+export function planRouteAt(
+  c: CityService,
+  fromId: string,
+  toId: string,
+  at: number,
+  extra?: PlanRouteOptions,
+  resident?: Pick<CityResident, 'origin'> | null,
+): RoutePlan | null {
+  const primary = planRouteFor(c, fromId, toId, extra, resident);
+  if (!primary) return null;
+  if (primary.legs.some((l) => l.mode !== 'walk' && l.mode !== 'train') && !routeTransitCheck(c, primary, at).ok) {
+    const railAlt = planRouteFor(c, fromId, toId, { ...extra, allowMultimodal: false }, resident);
+    if (railAlt) return railAlt;
+  }
+  return primary;
 }
 
 export interface Leg {
@@ -449,9 +480,9 @@ export function preflightStartTrip(
       say: purpose === 'go_home' ? '你已经在自己家里了。' : '你已经在这里了。',
     };
   }
-  const route = planRouteFor(c, fromId, toId);
+  const route = planRouteAt(c, fromId, toId, at, undefined, r);
   const dest = place(toId);
-  if (!route || !dest || isDisabledDestination(c, dest)) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
+  if (!route || !dest || isDisabledDestination(c, dest, r)) return { code: 'NOT_FOUND', say: '没有这个地方，或者现在去不了。' };
   const transitCheck = routeTransitCheck(c, route, at);
   if (!transitCheck.ok) {
     const until = nextTransitOpenMs(c, transitCheck.hours, at);
@@ -497,7 +528,7 @@ export function preflightStartTrip(
     if (visit) {
       const guard = lastTrainSafeDepartMs(c, toId, at, eta);
       if (guard && eta > guard.departByMs) {
-        const returnTrain = planRouteFor(c, toId, HOUSE_ENTRANCE)?.legs.find((l) => isTransitLegMode(l.mode));
+        const returnTrain = planRouteFor(c, toId, HOUSE_ENTRANCE, undefined, r)?.legs.find((l) => isTransitLegMode(l.mode));
         const returnEdge = returnTrain?.edgeId
           ? transitEdgeById(returnTrain.edgeId)
           : returnTrain
@@ -566,9 +597,9 @@ export function startTrip(
   if (fromId === toId) {
     throw cityPrecondition(purpose === 'go_home' ? '你已经在自己家里了。' : '你已经在这里了。', 'already_here');
   }
-  const route = planRouteFor(c, fromId, toId);
+  const route = planRouteAt(c, fromId, toId, at, undefined, r);
   const dest = place(toId);
-  if (!route || !dest || isDisabledDestination(c, dest)) throw new CityError('NOT_FOUND', '没有这个地方，或者现在去不了。');
+  if (!route || !dest || isDisabledDestination(c, dest, r)) throw new CityError('NOT_FOUND', '没有这个地方，或者现在去不了。');
   const transitCheck = routeTransitCheck(c, route, at);
   if (!transitCheck.ok) {
     throw cityPrecondition(
@@ -634,10 +665,16 @@ export function startTrip(
     }
   }
   let t = at;
+  const scope = c.catalogScope(r);
   const legs: Leg[] = route.legs.map((l, n) => {
     const depart = t;
     t += l.minutes * 60_000;
-    const includeEdgeId = Boolean(l.edgeId && (l.mode !== 'train' || hasParallelTransitEdges(l.from, l.to)));
+    const includeEdgeId = Boolean(
+      l.edgeId &&
+        (!FROZEN_TRANSIT_EDGE_IDS.has(l.edgeId) ||
+          l.mode !== 'train' ||
+          hasParallelTransitEdges(l.from, l.to, scope)),
+    );
     return {
       n,
       mode: l.mode,
@@ -697,6 +734,16 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
   const leg = legs[n]!;
   const r = c.mustResident(trip.resident_id);
   const isTransit = isTransitLegMode(leg.mode);
+  if (isTransit && isDisabledTransitLeg(c, leg, r)) {
+    const actualAt = Math.max(leg.depart_at_ms, c.now());
+    const fromP = place(leg.from);
+    const stopPlace =
+      fromP && fromP.type === 'station' && !isDisabledDestination(c, fromP, r)
+        ? leg.from
+        : disabledFallbackStation(c, fromP ?? place(trip.to_place)!);
+    stopTrip(c, trip, stopPlace, actualAt, 'place_disabled', visit);
+    return;
+  }
   if (isTransit && !canBoardTrainLegNow(c, leg, c.now())) {
     const actualAt = Math.max(leg.depart_at_ms, c.now());
     if (trip.purpose === 'return' || (visit && visit.state === 'returning')) {
@@ -765,23 +812,46 @@ function stopTrip(c: CityService, trip: TripRow, placeId: string, at: number, re
   }
 }
 
-/** 判断地点是否因当前功能开关关闭而不可进入（如 Wave 1 扩展地点关闸后）。 */
-function isDisabledDestination(c: CityService, p: Place | undefined): boolean {
+/** 判断地点是否因当前功能开关关闭（或居民准入规则）而不可进入（如 Wave 1 / Wave 3 Stage A 关闸后）。 */
+function isDisabledDestination(
+  c: CityService,
+  p: Place | undefined,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
   return Boolean(
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
       (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
       (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
-      (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective),
+      (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) ||
+      (p?.wave3StageA && !wave3StageAOpenFor(c, resident)),
   );
 }
 
-/** 目的地因开关关闭无法进入时的约定回退车站（优先取该地点所属片区车站，兜底默认入口站）。 */
+/** 判断尚未上车的跨区乘车段是否依赖当前已关闭的交通边（如关闸重启后剩余 Stage A 边）。 */
+function isDisabledTransitLeg(
+  c: CityService,
+  leg: Pick<Leg, 'mode' | 'from' | 'to' | 'edge_id'>,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
+  if (!isTransitLegMode(leg.mode)) return false;
+  const edge =
+    (leg.edge_id ? transitEdgeById(leg.edge_id) : undefined) ??
+    transitEdgeBetween(leg.from, leg.to, { includeWave3StageA: true, includeMultimodal: true });
+  if (!edge) return false;
+  const scope = c.catalogScope(resident);
+  return effectiveEdgeOpenness(edge, scope) === 'cataloged';
+}
+
+/** 目的地因开关关闭无法进入时的约定回退车站（Stage A 片区回退至约定核心主站，其余优先取所属片区车站，兜底默认入口站）。 */
 function disabledFallbackStation(c: CityService, p: Place): string {
+  if (p.wave3StageA) {
+    return wave3StageAEvacuationPlace(p.area) ?? c.params.entryPlace;
+  }
   return PLACE_OF_STATION(p) ?? c.params.entryPlace;
 }
 
 export function installTrips(c: CityService): void {
-  // 关闸重启疏散：对仍在线且停留在已关停支路地点的居民（含访问中室友），在恢复追赶到期作业前迁回约定回退车站；
+  // 关闸重启疏散：对仍在线且停留在已关停地点的居民（含访问中室友），在恢复追赶到期作业前迁回约定回退车站；
   // 离线居民（in_city = 0）不动，继续由 residents.ts::enterCity 在重新进城时回退。
   c.hooks.recover.push((now) => {
     const disabledIds: string[] = [];
@@ -789,6 +859,7 @@ export function installTrips(c: CityService): void {
     if (!c.jobsEffective) disabledIds.push(EAST_FLOWER_JAZZ);
     if (!c.potteryQuarterEffective) disabledIds.push(POTTERY_QUARTER);
     if (!c.ryokobouGalleryEffective) disabledIds.push(RYOKOBOU_GALLERY);
+    if (!c.expansionWave3StageAEnabled) disabledIds.push(...WAVE3_STAGE_A_PLACE_IDS);
     for (const disabledId of disabledIds) {
       const disabledPlace = place(disabledId);
       if (!disabledPlace) continue;
@@ -848,9 +919,10 @@ export function installTrips(c: CityService): void {
     const last = n === legs.length - 1;
 
     // 路上被叫回家（到点、内核要求、她自己决定）：这一段照常走完，到了就改走回程；若本段终点已被关闸则改在回退车站折返
+    const curRes = c.mustResident(trip.resident_id);
     if (visit && visit.state === 'returning' && trip.purpose !== 'return') {
       const legDest = place(leg.to);
-      const turnaround = isDisabledDestination(c, legDest) ? disabledFallbackStation(c, legDest!) : leg.to;
+      const turnaround = isDisabledDestination(c, legDest, curRes) ? disabledFallbackStation(c, legDest!) : leg.to;
       const r = finishTrip(c, trip, 'cancelled', at, turnaround, 'returning');
       progress(c, visit, last ? 'arrived_place' : 'arrived_station', at, { place: turnaround });
       const plannedTurnaround = Math.max(at, visit.returning_at ?? at);
@@ -859,20 +931,28 @@ export function installTrips(c: CityService): void {
     }
 
     if (!last) {
-      // 关闸重启后，在途多腿行程在进入下一腿前按当前开关校验目的地；已关停则直接在当前车站/回退车站停靠，不再继续开往已关停地点
+      // 关闸重启后，在途多腿行程在进入下一腿前按当前开关校验目的地与剩余乘车段；已关停则直接在当前开放车站或约定回退车站停靠
       const plannedDest = place(trip.to_place);
-      if (trip.purpose === 'travel' && isDisabledDestination(c, plannedDest)) {
-        const stopPlace = place(leg.to)?.type === 'station' ? leg.to : disabledFallbackStation(c, plannedDest!);
+      const nextLeg = legs[n + 1];
+      const legToPlace = place(leg.to);
+      const nextLegDisabled = Boolean(nextLeg && isDisabledTransitLeg(c, nextLeg, curRes));
+      const destDisabled = trip.purpose === 'travel' && isDisabledDestination(c, plannedDest, curRes);
+      if (destDisabled || nextLegDisabled || isDisabledDestination(c, legToPlace, curRes)) {
+        const fallbackSource =
+          legToPlace && isDisabledDestination(c, legToPlace, curRes) ? legToPlace : (plannedDest ?? legToPlace)!;
+        const stopPlace =
+          legToPlace && legToPlace.type === 'station' && !isDisabledDestination(c, legToPlace, curRes)
+            ? leg.to
+            : disabledFallbackStation(c, fallbackSource);
         stopTrip(c, trip, stopPlace, at, 'place_disabled', visit);
         return;
       }
       if (visit) progress(c, visit, 'arrived_station', at, { place: leg.to });
-      const nextLeg = legs[n + 1];
       // 非匿名住户途经所属住宅区街口（回自己家或刚下楼出门）：仅向此刻在街口的人投一行，不进全城公开事件
       if (nextLeg && place(nextLeg.to)?.homeSpec?.hubPlaceId === leg.to) {
-        notifyNeighborHubPassage(c, c.mustResident(trip.resident_id), leg.to, 'home', at);
+        notifyNeighborHubPassage(c, curRes, leg.to, 'home', at);
       } else if (place(leg.from)?.homeSpec?.hubPlaceId === leg.to) {
-        notifyNeighborHubPassage(c, c.mustResident(trip.resident_id), leg.to, 'out', at);
+        notifyNeighborHubPassage(c, curRes, leg.to, 'out', at);
       }
       c.emitTo([trip.resident_id], 'trip_progress', { trip_id: trip.trip_id, at_place: leg.to, next: nextLeg }, at);
       beginLeg(c, trip, legs, n + 1, visit);
@@ -885,32 +965,30 @@ export function installTrips(c: CityService): void {
     let status: TripRow['status'] = 'arrived';
     let diverted: string | null = null;
     let matchedOwnerDateReservationId: string | null = null;
-    if (trip.purpose === 'travel' && dest.type !== 'station') {
-      if (isDisabledDestination(c, dest)) {
-        // 关闸重启后在途行程到达前校验：目的地开关已关，走既有改道回执将居民引到约定回退车站
-        arriveAt = disabledFallbackStation(c, dest);
-        status = 'diverted';
-        diverted = 'place_disabled';
+    if (trip.purpose === 'travel' && isDisabledDestination(c, dest, curRes)) {
+      // 关闸重启后在途行程到达前校验（含已关停车站与观光点）：走既有改道回执将居民引到约定回退车站
+      arriveAt = disabledFallbackStation(c, dest);
+      status = 'diverted';
+      diverted = 'place_disabled';
+    } else if (trip.purpose === 'travel' && dest.type !== 'station') {
+      const currentResident = curRes;
+      const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
+      const openCheck = placeOpen(c, dest, at);
+      const dateArrival = openCheck.open
+        ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
+        : null;
+      if (dateArrival) {
+        // 命中已确认/进行中的主人邀约且餐厅营业中：直接入隐藏包间（不受大厅满员容量影响，且 hidden=true 自动屏蔽大厅公开播报）
+        arriveAt = dateArrival.roomPlaceId;
+        matchedOwnerDateReservationId = dateArrival.reservationId;
       } else {
-        const currentResident = c.mustResident(trip.resident_id);
-        const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-        const openCheck = placeOpen(c, dest, at);
-        const dateArrival = openCheck.open
-          ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
-          : null;
-        if (dateArrival) {
-          // 命中已确认/进行中的主人邀约且餐厅营业中：直接入隐藏包间（不受大厅满员容量影响，且 hidden=true 自动屏蔽大厅公开播报）
-          arriveAt = dateArrival.roomPlaceId;
-          matchedOwnerDateReservationId = dateArrival.reservationId;
-        } else {
-          const enter = canEnter(c, dest, at);
-          if (!enter.ok) {
-            // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
-            const sp = place(leg.to === dest.id ? leg.from : leg.to);
-            arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
-            status = 'diverted';
-            diverted = enter.reason;
-          }
+        const enter = canEnter(c, dest, at);
+        if (!enter.ok) {
+          // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
+          const sp = place(leg.to === dest.id ? leg.from : leg.to);
+          arriveAt = sp && sp.type === 'station' ? sp.id : (PLACE_OF_STATION(dest) ?? dest.id);
+          status = 'diverted';
+          diverted = enter.reason;
         }
       }
     }
@@ -1024,7 +1102,7 @@ export function startReturnTrip(c: CityService, r: CityResident, visit: VisitRow
     settle(c, visit, effectiveAt);
     return;
   }
-  const route = planRouteFor(c, fromId, HOUSE_ENTRANCE);
+  const route = planRouteFor(c, fromId, HOUSE_ENTRANCE, undefined, r);
   if (route && routeReturnMissedLastTrain(c, route, effectiveAt, scheduledAt)) {
     completeMissedLastTrainReturn(c, r, visit, fromId, effectiveAt, {
       emitLeftFromPlace: true,

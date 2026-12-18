@@ -284,7 +284,7 @@ function parseHostSalonInput(
   } else {
     return issue('BAD_REQUEST', 'bad_salon_place', 'place_id 须为公开地点编号。');
   }
-  const targetPlace = placeId ? publicPlace(placeId, c.publicPlaceFilter()) : undefined;
+  const targetPlace = placeId ? publicPlace(placeId, c.publicPlaceFilter(who)) : undefined;
   if (!targetPlace) {
     return issue('BAD_REQUEST', 'bad_salon_place', '沙龙必须开设在已开放的公开地点，不能选私有住处、入口或未开放地点。');
   }

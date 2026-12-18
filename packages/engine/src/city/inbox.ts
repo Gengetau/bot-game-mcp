@@ -352,6 +352,7 @@ function publicPlaceNameOf(placeId: string | null | undefined): string | null {
     includePotteryQuarter: true,
     includeRyokobouGallery: true,
     includeEastFlowerJazz: true,
+    includeWave3StageA: true,
   });
   if (pub) return pub.name;
   const p = place(placeId);

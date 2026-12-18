@@ -1,5 +1,19 @@
 # 开发进度与测试记录
 
+
+## 2026-12-18：晴空都 Wave 3·Stage A 引擎 1/2 东云新都心与墨染町升 transitable
+
+- **范围**：默认关闭的 `city.expansion.wave3StageA` 覆盖层，五处地点、三座车站、三条既有交通边、两枚站章；仅城域居民开放，小屋室友隔离。目录版本 `toto-p3.10`，映射 v9、schema 与票价版本不变。
+- **关闭恢复**：静止居民免费迁回核心站，在途已出发段完成后停止关闭路线；个人储物柜在核心站可取，站章留库隐藏。
+- **验证状态（尚未完成全部门禁，不可据此发布）**：
+  - `npm ci`：成功，152 packages added。
+  - `npx vitest run packages/engine/test/city/wave3-stage-a.test.ts --maxWorkers=2`：1 文件、9 测试通过，93.29s。首次 8 通过、1 四组合集成测试超时；仅将该新增测试预算调整为 60 秒后重跑。
+  - `npm run build && npm run e2e`：构建成功；7 场景、101 检查通过，0 失败。
+  - `npm run docs`：成功，默认生成文件零漂移。
+  - `git apply --check`：在干净输入副本通过。
+  - `npm run typecheck`、默认全量 `npx vitest run --maxWorkers=2`：已启动后主动中断，未取得完成结果。
+  - 三开关全开城市套件：已运行，出现旧测试超时/失败，主动中断时尚无完整汇总；详见交付报告，不计通过。
+
 ## 2026-12-16：晴空都 V2.6·引擎 2/2 城市日历 + 跨时间结构化邀约（#1087）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.6、§4.7、§6（v12 行）与 §9 V2.6 行，完成晴空都 V2.6 改库阶段（schema **v33 → v34**，沿用 `mappings` **v9** 与 `CITY_CATALOG_VERSION` **`toto-p3.9`**）。新增两项独立默认关开关：`city.calendar.enabled`（`BOTGAME_CITY_CALENDAR`）与 `city.appointments.enabled`（`BOTGAME_CITY_APPOINTMENTS`），代码默认关闭，关闭时新动作、视图字段、限定货品/活动/加成与 `/pulse` 日历字段零暴露。

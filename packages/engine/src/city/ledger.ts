@@ -12,7 +12,7 @@ import { sha256 } from '../core/ids.js';
 import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isMementoType, isStorable, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { addInboxItem } from './inbox.js';
-import type { CityService } from './service.js';
+import { wave3StageAOpenFor, type CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import {
@@ -1215,7 +1215,12 @@ export function createLockerDeposit(
 ): { deposit: LockerDepositRow; voucherCode?: string } {
   if (!Number.isInteger(qty) || qty <= 0 || qty > 99) throw cityBadRequest('qty 要是 1 到 99 的整数。', 'bad_quantity');
   if (opts.recipientId !== undefined) {
-    if (!c.resident(opts.recipientId)) throw new CityError('NOT_FOUND', '找不到这位受托居民。', 'no_such_resident');
+    const recipient = c.resident(opts.recipientId);
+    if (!recipient) throw new CityError('NOT_FOUND', '找不到这位受托居民。', 'no_such_resident');
+    // D4 / D5：室友在引擎 1/2 阶段不可进入或收到指向 Stage A 地点的代取单
+    if (place(placeId)?.wave3StageA && !wave3StageAOpenFor(c, recipient)) {
+      throw cityPrecondition('对方目前无法前往这处车站领取储物柜代取物品。', 'area_not_open');
+    }
   }
   const activeCount = c.db.scalar(
     "SELECT COUNT(*) FROM locker_deposits WHERE sender_id = ? AND status = 'active' AND deposit_id NOT LIKE 'dep_auc_%'",

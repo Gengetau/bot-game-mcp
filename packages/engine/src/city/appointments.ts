@@ -41,7 +41,7 @@ import {
   takeWakeToken,
 } from './inbox.js';
 import { assertResidentAction } from './moderation.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -241,6 +241,7 @@ function placeNameOf(placeId: string): string {
       includePotteryQuarter: true,
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,
+      includeWave3StageA: true,
     })?.name ??
     place(placeId)?.name ??
     placeId
@@ -425,6 +426,8 @@ function resolveMeetTarget(
 
 function resolveMeetPlace(
   c: CityService,
+  who: CityResident,
+  invitee: CityResident,
   rawPlace: string | undefined,
 ): { ok: true; place: Place } | { ok: false; issue: AppointmentIssue } {
   const trimmed = typeof rawPlace === 'string' ? rawPlace.trim() : '';
@@ -434,10 +437,10 @@ function resolveMeetPlace(
       issue: { code: 'BAD_REQUEST', reason: 'missing_appointment_place', say: 'propose_meet 需要指定公开见面地点 place。' },
     };
   }
-  const resolved = resolvePublicPlaceInput(trimmed, c.publicPlaceFilter());
+  const resolved = resolvePublicPlaceInput(trimmed, c.publicPlaceFilter(who));
   if (!resolved) {
     if (c.expansionCatalogedWardsEnabled) {
-      const catArea = findCatalogedAreaTarget(trimmed);
+      const catArea = findCatalogedAreaTarget(trimmed, c.catalogScope(who));
       if (catArea) {
         const err = areaNotOpenError(catArea);
         return {
@@ -468,6 +471,16 @@ function resolveMeetPlace(
     };
   }
   const p = resolved.place;
+  if (p.wave3StageA && !wave3StageAOpenFor(c, invitee)) {
+    return {
+      ok: false,
+      issue: {
+        code: 'PRECONDITION_FAILED',
+        reason: 'area_not_open',
+        say: '对方目前无法前往这处片区，暂不能约在这里见面。',
+      },
+    };
+  }
   if (p.hidden || p.reservation?.reservationOnly) {
     return {
       ok: false,
@@ -696,7 +709,7 @@ function checkProposeMeet(
     }
   }
 
-  const placeRes = resolveMeetPlace(c, input.place ?? input.place_id);
+  const placeRes = resolveMeetPlace(c, who, invitee, input.place ?? input.place_id);
   if (!placeRes.ok) return placeRes;
   const targetPlace = placeRes.place;
 

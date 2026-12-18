@@ -78,6 +78,8 @@ import {
   TRANSIT_LINES,
   area,
   deriveLoopOperationalState,
+  effectiveAreaOpenness,
+  effectiveStationOpenness,
   goodsForPlace,
   homeward,
   isCarryHome,
@@ -1140,7 +1142,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           id: a.id,
           name: a.name,
           blurb: a.blurb,
-          openness: a.openness ?? 'livable',
+          openness: effectiveAreaOpenness(a, scope),
           ...(a.masterplanWardId ? { ward_id: a.masterplanWardId } : {}),
           ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
           ...(a.stationCode ? { station_code: a.stationCode } : {}),
@@ -1153,7 +1155,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
             place_id: s.placeId,
             name: s.name,
             area: s.area,
-            openness: s.openness ?? a?.openness ?? 'livable',
+            openness: effectiveStationOpenness(s, scope),
             ...(s.code ? { code: s.code } : {}),
             ...(s.isSubStation ? { is_sub_station: true, parent_station_id: s.parentStationId } : {}),
             ...(a?.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
@@ -1165,11 +1167,12 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           name: l.name,
           mode: l.mode,
           color: l.color,
-          is_loop: deriveLoopOperationalState(l.id),
+          is_loop: deriveLoopOperationalState(l.id, scope),
         })),
         flags: {
           cataloged_wards: c.expansionCatalogedWardsEnabled,
           multimodal_transit: c.transitMultimodalEnabled,
+          ...(c.expansionWave3StageAEnabled ? { wave3_stage_a: true } : {}),
         },
         limits: { chat_max_chars: c.params.chatMaxChars, name_max_chars: 16, bio_max_chars: 80 },
         heartbeat_ms: Math.max(10_000, Math.min(60_000, Math.floor(c.params.presenceLeaseMs / 3))),
@@ -2987,7 +2990,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         carry_home: isCarryHome(i.type),
         storable: isStorable(i.type),
       })),
-      places: publicPlaces(c.publicPlaceFilter()).map((p) => ({
+      // D5：桥接 GET /catalog 仅面向小屋内核，绝不暴露 Wave 3 Stage A 新地点
+      places: publicPlaces(c.publicPlaceFilter({ origin: 'house' })).map((p) => ({
         id: p.id,
         name: p.name,
         area: p.area,
@@ -3020,7 +3024,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.post('/visits/:id/return-request', sync((req) => requestReturn(c, visitId(req), body(req))));
   bridge.post('/visits/:id/release', sync((req) => releaseVisit(c, visitId(req), body(req))));
   bridge.get('/visits/:id', sync((req) => describeVisit(c, visitId(req))));
-  bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c) })));
+  bridge.get('/weather', sync(() => ({ at_ms: c.now(), attribution: weatherAttribution(c), areas: allWeather(c, { includeWave3StageA: false }) })));
   bridge.get(
     '/reconcile',
     sync(() => ({
