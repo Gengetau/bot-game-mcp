@@ -1238,7 +1238,7 @@ function query(
         // 未登录时按城内默认视角返回指南
       }
       const docParams = effectiveDocParams(c);
-      if (isHouse) docParams.expansionWave3StageA = false;
+      if (isHouse) docParams.expansionWave3StageA = c.catalogScope({ origin: 'house' }).includeWave3StageA === true;
       const sections = cityGuideSections(docParams, guideOpts);
       const secRaw = rawArgs.section;
       if (secRaw !== undefined && secRaw !== null && String(secRaw).trim() !== '') {

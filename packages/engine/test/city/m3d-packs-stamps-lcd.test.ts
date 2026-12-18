@@ -157,7 +157,7 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
       }).length,
     ).toBeGreaterThan(0);
 
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageA: false } });
     const verRow = t.c.db.get<{ catalog_version: string; fare_rule_version: string; summary_json: string }>(
       'SELECT catalog_version, fare_rule_version, summary_json FROM catalog_versions WHERE catalog_version = ?',
       'toto-p3.10',
@@ -191,7 +191,7 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
     expect(homeward('kumominato:kamitsuki')).toEqual({ minutes: 37, fareYen: 260 });
 
     // 真雨天气下：三片街区同步实时降水，云港露台步道保持开放并给出淋雨提示，日和坂浮光川河岸按 rain 关闭
-    const t = makeCity({ at: Date.UTC(2026, 10, 17, 3, 0, 0) }); // 12:00 JST
+    const t = makeCity({ at: Date.UTC(2026, 10, 17, 3, 0, 0), expansion: { wave3StageA: false } }); // 12:00 JST
     const rainyReadings: WeatherReading[] = AREAS.map((a) => ({
       area: a.id,
       observed_at_ms: t.clock.t,
@@ -218,7 +218,7 @@ describe('M3-D 标准 ContentPack：R0 暂卸隔离与架空契约校验 (#265 /
   });
 
   it('零改 ledger/visits 下，室友赴棱光街喫茶饮咖、逛书店并盖站章，返家结算与复式账本零误差', () => {
-    const t = makeCity({ at: Date.UTC(2026, 10, 17, 3, 0, 0) }); // 12:00 JST
+    const t = makeCity({ at: Date.UTC(2026, 10, 17, 3, 0, 0), expansion: { wave3StageA: false } }); // 12:00 JST
     const nia = t.kernel('nia');
 
     nia.depart({ yen: 15_000, items: [], to: 'ryokogai:kissa-tomoshibi' });
@@ -265,7 +265,7 @@ describe('车站印章帐（Eki-Stamp）幂等、零占包与按需查询 (#265)
     expect(STATION_STAMPS).toHaveLength(3);
     expect(new Set(STATION_STAMPS.map((s) => s.stampId)).size).toBe(3);
 
-    const t = makeCity({ at: T0 });
+    const t = makeCity({ at: T0, expansion: { wave3StageA: false } });
     const traveler = t.bot('集章旅人', { entry: 'kumominato:station', stay: true });
 
     // 先把随身背包买满 12 件手账本，证明满包状态下依然可以在全部车站自由盖章，零占槽位

@@ -11,7 +11,6 @@ import { BANK_VAULT, CIVIC_ESCROW, CIVIC_FUND, MINT, ledger, ledgerImbalance, pu
 import { runReconcile } from '../../src/city/reconcile.js';
 import { creditWalletMigration, freezeHouseWallet, unfreezeHouseWallet } from '../../src/city/wallet-migration.js';
 import { commitVisit, prepareVisit } from '../../src/city/visits.js';
-import { MAPPINGS } from '../../src/city/mappings.js';
 import { HOUR, MIN, makeCity, rejects, type CityTestOpts } from './helpers.js';
 
 const DAY = 86_400_000;
@@ -209,7 +208,7 @@ describe('晴空金库', () => {
     prepareVisit(t.c, {
       request_id: 'v-fin-errand:prep',
       protocol: 'city-bridge/1',
-      mappings_version: MAPPINGS.version,
+      mappings_version: t.c.bridgeMappings.version,
       visit_id: 'v-fin-errand',
       actor_id: 'mika',
       carry: { yen: 2_000, items: [] },

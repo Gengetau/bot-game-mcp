@@ -55,7 +55,7 @@ describe('M3-A 1：模拟首末班运营时间窗（05:00–00:20 JST，source=s
   });
 
   it('00:19 末班车正常发车并在跨过 00:20 后到站落账；00:20–04:59 停运拒载，同片区步行与 24h 店照常；05:00 首班恢复', () => {
-    const t = makeCity({ at: jst('2026-11-18', 0, 0) });
+    const t = makeCity({ at: jst('2026-11-18', 0, 0), expansion: { wave3StageA: false } });
     const rider = t.bot('夜归客', { entry: 'ryokogai:station' });
     const nightBot = t.bot('深夜旅人', { entry: 'ryokogai:station' });
     const lateWalker = t.bot('散步客', { entry: 'kumominato:station' });

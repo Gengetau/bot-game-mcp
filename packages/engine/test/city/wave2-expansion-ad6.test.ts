@@ -284,13 +284,13 @@ describe('Wave 2 · AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings
     const offSrv = await startHttp({
       at: T0,
       seed: 'snap-eq',
-      expansion: { catalogedWards: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false },
       transit: { multimodal: false },
     });
     const onSrv = await startHttp({
       at: T0,
       seed: 'snap-eq',
-      expansion: { catalogedWards: true },
+      expansion: { catalogedWards: true, wave3StageA: false, wave3StageARoommates: false },
       transit: { multimodal: true },
     });
 
@@ -364,19 +364,19 @@ describe('Wave 2 · AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings
   it('4. cataloged 片区在开关开时统一返回 422 area_not_open（中文原因+修法），开关关时返回 404 no_such_place', async () => {
     const tOn = makeCity({
       at: T0,
-      expansion: { catalogedWards: true },
+      expansion: { catalogedWards: true, wave3StageA: false, wave3StageARoommates: false },
       capabilityRegistry: { enabled: true },
       housing: { enabled: true },
     });
     const tOnLegacy = makeCity({
       at: T0,
-      expansion: { catalogedWards: true },
+      expansion: { catalogedWards: true, wave3StageA: false, wave3StageARoommates: false },
       capabilityRegistry: { enabled: false },
       housing: { enabled: true },
     });
     const tOff = makeCity({
       at: T0,
-      expansion: { catalogedWards: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false },
       transit: { multimodal: false },
       capabilityRegistry: { enabled: true },
       housing: { enabled: true },
@@ -712,10 +712,10 @@ describe('Wave 2 · AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings
   it('9. HTTP (/config、/public、/city/、/bridge/v1/catalog) 与 /city/play/ 前端去硬编码 + C-04 印泥色表与纹章', async () => {
     const offSrv = await startHttp({
       at: T0,
-      expansion: { catalogedWards: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false },
       transit: { multimodal: false },
     });
-    const onSrv = await startHttp({ at: T0, expansion: { catalogedWards: true }, transit: { multimodal: true } });
+    const onSrv = await startHttp({ at: T0, expansion: { catalogedWards: true, wave3StageA: false, wave3StageARoommates: false }, transit: { multimodal: true } });
 
     // /city/api/config
     const cfgOff = (await (await fetch(`${offSrv.base}/city/api/config`)).json()) as any;

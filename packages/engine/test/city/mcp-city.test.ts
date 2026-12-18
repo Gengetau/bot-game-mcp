@@ -25,8 +25,8 @@ const B: Identity = { id: '7001', name: '小B' };
 const C: Identity = { id: '7002', name: '小C' };
 const NIA_QQ: Identity = { id: '3001', name: '妮娅' };
 
-function makeEnv(opts: { allowed?: string[] } = {}): { t: CityTest; connect: (who: Identity, fixed?: boolean) => Promise<Client> } {
-  const t = makeCity();
+function makeEnv(opts: { allowed?: string[]; wave3StageA?: boolean } = {}): { t: CityTest; connect: (who: Identity, fixed?: boolean) => Promise<Client> } {
+  const t = makeCity({ expansion: { wave3StageA: opts.wave3StageA } });
   const manager = new GameManager({ registry: createRegistry(), rng: new SeededRng('mcp-city') });
   const auth = new Authenticator({ mode: 'keys', adminKeys: [], agents: AGENTS }, manager);
   const deps = { manager, auth, version: 'test', city: { city: t.c, ...(opts.allowed ? { allowedAgents: opts.allowed } : {}) } };
@@ -69,7 +69,7 @@ const act = async (client: Client, action: Record<string, unknown>): Promise<any
 
 describe('晴空都 MCP 入口', () => {
   it('外部 bot：进城、看、走、买、说、等、查、离开', async () => {
-    const { t, connect } = makeEnv();
+    const { t, connect } = makeEnv({ wave3StageA: false });
     const b = await connect(B);
     // 没进城之前：公开视图可以看，别的不行
     expect((await call(b, 'world_query', { what: 'public', world_id: 'city' })).world_id).toBe('city');

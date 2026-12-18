@@ -3,7 +3,7 @@
  *
  * 严格遵循 D2 / D3 / D8 契约：
  *  - 静态基线（cataloged-wards.ts、MAPPINGS v9、AREAS/STATIONS/TRANSIT_EDGES/PLACES）保持不动；
- *  - 仅在 city.expansion.wave3StageA 开启且居民属于城市域（wave3StageAOpenFor）时，
+ *  - 仅在 city.expansion.wave3StageA 开启且当前居民获准进入（wave3StageAOpenFor）时，
  *    将东云新都心与墨染町及其指定主/支站、指定交通边、站章与 5 处公开地点按 `transitable` 态激活；
  *  - 5 处地点仅声明本阶段白名单能力（stamp_desk、locker、可选 vending、trace_spot），
  *    零商品、零打工、零活动、零配方、零日历、零 NPC、零住房、零新物品类型；

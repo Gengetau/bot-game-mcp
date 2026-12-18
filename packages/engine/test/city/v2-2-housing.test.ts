@@ -156,8 +156,8 @@ describe('V2.2 住宅区与住处（1/2）：开关、目录与寻路', () => {
     expect(loadConfig(undefined, { BOTGAME_CITY_HOUSING: '1' }).city.housing.enabled).toBe(true);
 
     // 1) 两个开关都关 vs 只开 housing 不开 capabilityRegistry：输出必须逐字节完全一致
-    const tBothOff = makeCity({ at: T0, capabilityRegistry: { enabled: false }, housing: { enabled: false } });
-    const tOnlyHousing = makeCity({ at: T0, capabilityRegistry: { enabled: false }, housing: { enabled: true } });
+    const tBothOff = makeCity({ at: T0, expansion: { wave3StageA: false }, capabilityRegistry: { enabled: false }, housing: { enabled: false } });
+    const tOnlyHousing = makeCity({ at: T0, expansion: { wave3StageA: false }, capabilityRegistry: { enabled: false }, housing: { enabled: true } });
     expect(tBothOff.c.housingEffective).toBe(false);
     expect(tOnlyHousing.c.housingEffective).toBe(false);
     expect(JSON.stringify(publicCityView(tOnlyHousing.c))).toBe(JSON.stringify(publicCityView(tBothOff.c)));

@@ -1217,7 +1217,7 @@ export function createLockerDeposit(
   if (opts.recipientId !== undefined) {
     const recipient = c.resident(opts.recipientId);
     if (!recipient) throw new CityError('NOT_FOUND', '找不到这位受托居民。', 'no_such_resident');
-    // D4 / D5：室友在引擎 1/2 阶段不可进入或收到指向 Stage A 地点的代取单
+    // D4 / D5：收件人必须能进入代取单指向的 Stage A 车站
     if (place(placeId)?.wave3StageA && !wave3StageAOpenFor(c, recipient)) {
       throw cityPrecondition('对方目前无法前往这处车站领取储物柜代取物品。', 'area_not_open');
     }
