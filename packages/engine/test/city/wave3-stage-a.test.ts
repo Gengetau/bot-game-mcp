@@ -124,7 +124,11 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
   });
 
   async function startHttp(opts: Parameters<typeof makeCity>[0] = {}) {
-    const t = makeCity(opts);
+    const t = makeCity({
+      ...opts,
+      expansion: { catalogedWards: false, wave3StageA: false, ...opts.expansion },
+      transit: { multimodal: false, ...opts.transit },
+    });
     const app = express();
     app.use(express.json());
     mountCity(app, t.c, () => {}, {
@@ -168,9 +172,9 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
     const cfgZero = loadConfig(undefined, { BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A: '0' });
     expect(cfgZero.city.expansion.wave3StageA).toBe(false);
 
-    const tDefault = makeCity({ expansion: { catalogedWards: false, wave3StageA: false } });
+    const tDefault = makeCity({ expansion: { catalogedWards: false, wave3StageA: false }, transit: { multimodal: false } });
     expect(tDefault.c.expansionWave3StageAEnabled).toBe(false);
-    const tOn = makeCity({ expansion: { catalogedWards: false, wave3StageA: true } });
+    const tOn = makeCity({ expansion: { catalogedWards: false, wave3StageA: true }, transit: { multimodal: false } });
     expect(tOn.c.expansionWave3StageAEnabled).toBe(true);
   });
 
@@ -335,7 +339,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
   }, 60_000);
 
   it('3. 核心三区路线、票价、末班车在 Stage A 开关前后完全不变；关开关态两组合快照一致', () => {
-    const tOff = makeCity({ at: jst('2026-11-17', 11, 0), expansion: { catalogedWards: false, wave3StageA: false } });
+    const tOff = makeCity({ at: jst('2026-11-17', 11, 0), expansion: { catalogedWards: false, wave3StageA: false }, transit: { multimodal: false } });
     const tOn = makeCity({
       at: jst('2026-11-17', 11, 0),
       expansion: { catalogedWards: true, wave3StageA: true },
@@ -366,8 +370,12 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
     }
 
     // 开关关闭时在 catalogedWards 关/开下分别与基线一致
-    const tCatOffA = makeCity({ at: T0, expansion: { catalogedWards: false, wave3StageA: false } });
-    const tCatOffB = makeCity({ at: T0 });
+    const tCatOffA = makeCity({ at: T0, expansion: { catalogedWards: false, wave3StageA: false }, transit: { multimodal: false } });
+    const tCatOffB = makeCity({
+      at: T0,
+      expansion: { catalogedWards: false, wave3StageA: false },
+      transit: { multimodal: false },
+    });
     expect(publicCityView(tCatOffA.c)).toEqual(publicCityView(tCatOffB.c));
     expect(
       renderConnectText(effectiveDocParams(tCatOffA.c), { mcpPublicUrl: 'https://example.invalid/mcp', requestsPerMinute: 120 }),
@@ -881,6 +889,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
       house: HOUSE,
       fetchWeather: null,
       expansion: { catalogedWards: false, wave3StageA: true },
+      transit: { multimodal: false },
     });
     c3.startSync();
     expect(stampBookView(c3, stand0.id)).toMatchObject({ collected: 1, total: 5 });
