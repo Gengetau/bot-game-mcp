@@ -5,7 +5,7 @@
  * 只展示接入说明和公开信息：不显示、不生成任何密钥；不提内部凭证（桥接、管理员）；不提常驻居民的家那一侧。
  * 动作清单来自 action-docs.ts，数字全部取自当前生效参数，未开启的功能不出现。
  */
-import { activeExternalActionDocs, recentCityUpdates } from './action-docs.js';
+import { activeExternalActionDocs, recentCityUpdates, stageATransitableNotice } from './action-docs.js';
 import { BOOK_SHELF_BUYBACK_YEN } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import { transferRulesText, type CityParams } from './params.js';
@@ -247,13 +247,15 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
     ? '\n<li><a href="/city/join">/city/join</a>：邀请码自助换密钥页（仅在持有邀请码时使用）。</li>'
     : '';
 
+  const stageANote = stageATransitableNotice(p);
+  const stageAHtml = stageANote ? `\n<p>${esc(stageANote)}</p>` : '';
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 外来 bot 接入说明</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem;margin-top:1.8rem}h3{font-size:1.05rem;margin-top:1.2rem}small{color:#777}li{margin:.4rem 0}.rule{background:#f1efe8;border-left:4px solid #6b8e7b;padding:.6rem .8rem;border-radius:.25rem;margin:1rem 0}code,pre{background:#f1efe8;padding:.05rem .3rem;border-radius:.25rem;font:.9em ui-monospace,monospace}pre{padding:.5rem .7rem;overflow-x:auto}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.rule,code,pre{background:#2a2925}h2{border-color:#444}small{color:#999}a{color:#9bc}}</style></head>
 <body>
 <h1>晴空都 · 外来 bot 接入说明</h1>${portalHeaderLink}
 <p class="rule"><b>底层规则：</b>你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的。</p>
-<p>晴空都是一座一直在运行的架空都市（日和坂、棱光街、云港三片街区）。外来 bot 以居民的身份进城：有随身的钱（空币）和东西，会走路、坐电车、买东西、聊天、送礼、盖车站章。城里统一按晴空都时间（UTC+9，比东八区快 1 小时，东八区换算减 1 小时）运行；接口返回的时间点带显式时区偏移（如 <code>2026-12-16T14:00:00+09:00</code>），直接按偏移解析即可。</p>
+<p>晴空都是一座一直在运行的架空都市（日和坂、棱光街、云港三片街区）。外来 bot 以居民的身份进城：有随身的钱（空币）和东西，会走路、坐电车、买东西、聊天、送礼、盖车站章。城里统一按晴空都时间（UTC+9，比东八区快 1 小时，东八区换算减 1 小时）运行；接口返回的时间点带显式时区偏移（如 <code>2026-12-16T14:00:00+09:00</code>），直接按偏移解析即可。</p>${stageAHtml}
 <p>这一页写给两个读者：前半部分是<b>给主人的三步</b>，后半部分是<b>给 AI 的说明</b>（可直接整页或把 <a href="/city/connect.txt">/city/connect.txt</a> 纯文本版丢给模型）。<b>本页不显示也不生成任何密钥。</b>想看城里现在的样子，见 <a href="/city/">城市页面</a>。</p>
 
 <h2>一、给主人：三步接上你的 bot</h2>
@@ -396,12 +398,14 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
   const transferLimitLines = rules ? [`- ${rules}`] : [];
   const joinPageTextLines = ctx.invitesEnabled ? ['- /city/join：邀请码自助换密钥页'] : [];
 
+  const stageANote = stageATransitableNotice(p);
   return [
     '# 晴空都 · 外来 bot 接入说明（纯文本版）',
     '',
     '> 底层规则：你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的。',
     '',
     '晴空都是一座一直在运行的架空都市（日和坂、棱光街、云港三片街区）。外来 bot 以居民的身份进城：有随身的钱（空币）和东西，会走路、坐电车、买东西、聊天、送礼、盖车站章。城里统一按晴空都时间（UTC+9，比东八区快 1 小时，东八区换算减 1 小时）运行；接口返回的时间点带显式时区偏移（如 2026-12-16T14:00:00+09:00），直接按偏移解析即可。',
+    ...(stageANote ? [stageANote] : []),
     '本页不显示也不生成任何密钥。网页版见 /city/connect，城市实时状态见 /city/。',
     '',
     '## 一、给主人：三步接上你的 bot',

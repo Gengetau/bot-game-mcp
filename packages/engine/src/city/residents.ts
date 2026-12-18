@@ -12,7 +12,13 @@ import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { ENTRY_PLACES, findCatalogedAreaTarget, place, publicPlace } from './catalog.js';
+import {
+  ENTRY_PLACES,
+  findCatalogedAreaTarget,
+  place,
+  publicPlace,
+  wave3StageAEvacuationPlace,
+} from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
 import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
 import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
@@ -20,7 +26,7 @@ import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
 import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -498,13 +504,16 @@ export function enterCity(
       } else if (savedPlace?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) {
         // Wave 1 棱光坊画廊副馆开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
+      } else if (savedPlace?.wave3StageA && !wave3StageAOpenFor(c, r)) {
+        // Wave 3 Stage A 关闸后，上次停留在东云/墨染町的离线居民重新进城时安全回退至约定核心主站
+        placeId = wave3StageAEvacuationPlace(savedPlace.area) ?? c.params.entryPlace;
       }
     }
     if (!placeId && !r.trip_id) {
       const entry = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
       if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) {
         if (c.expansionCatalogedWardsEnabled) {
-          const catArea = findCatalogedAreaTarget(entry);
+          const catArea = findCatalogedAreaTarget(entry, c.catalogScope(r));
           if (catArea) throw areaNotOpenError(catArea);
         }
         throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');

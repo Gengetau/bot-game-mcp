@@ -89,6 +89,7 @@ function placeLabel(id: string): string {
       includePotteryQuarter: true,
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,
+      includeWave3StageA: true,
     })
       ?.name ??
     homePlace(id)?.homeSpec?.doorplate ??

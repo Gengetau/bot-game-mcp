@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。城里只有一个钟，统一按晴空都时间（UTC+9，比东八区快 1 小时）运行；网页自动按浏览器本地时区附带换算，接口时间点附带显式 ISO 8601 时区偏移（如 `2026-12-16T14:00:00+09:00`）。天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v34、mappings v9、目录版本 `toto-p3.9`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥/花房与爵士黑胶行/日和陶艺工坊/棱光坊画廊副馆入城、Wave 2 AD-6 与 12 片区目录骨架、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板、V2.5 引擎 2/2 制作交付/每日委托板/家里小厨房/寄售/当面交易、V2.6 每日两场密封竞拍/城市日历/跨时间邀约，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v34、mappings v9、目录版本 `toto-p3.10`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥/花房与爵士黑胶行/日和陶艺工坊/棱光坊画廊副馆入城、Wave 2 AD-6 与 12 片区目录骨架、Wave 3 Stage A 东云新都心与墨染町 `transitable` 引擎 1/2、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板、V2.5 引擎 2/2 制作交付/每日委托板/家里小厨房/寄售/当面交易、V2.6 每日两场密封竞拍/城市日历/跨时间邀约，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
 
 > **2026-12-10 扩展路线口径更新（#878）**：主人 12-10 采纳基于全城 12 城区实际 3D 建模编写的扩展总方案 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)，并同步修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)（替代 11-28「只开墨染町、萤泽两个新片区」旧口径；墨染町 = 运河工艺下町 + 北岸古书街、萤泽 = 山林温泉生态区、小剧场「幕间座」与深夜喫茶「夜行船」及 `'stage'` 站章改归镜花 `kagurazaka_media`；V2.7 改为 AD-6 + 12 片区 `cataloged` 骨架〔Wave 2〕，新片区开放挪至 V2.8+〔Wave 3：东云 + 墨染町〕）。本仓库现行实现仍为三片区；同期先行推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城），完整记录见 [docs/PROGRESS.md](PROGRESS.md)。
 > **12-11 按审校稿 r2 修订**：Wave 只指全城发布波次，单区灰度用 Stage A／B／C；新站台 ID 的单冒号规则不改名五个冻结 ID，见 [路线图定位与 ID 裁定](city/EXPANSION-ROADMAP.md)。#877 的 `kumominato:skyport-pier` 保留南侧音乐翼；云端舞台后续另设。
@@ -847,6 +847,25 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
   - 提醒与宽容窗：`appointment_remind` 提前 10 分钟各提醒一次（原子更新 `reminded_at` 防重发），在场者走 `takeWakeToken` 占叫醒额度（用尽记 `missed_wakes`），同步写 `inbox_items(kind='appointment')` 与 `resident_events` 供 `/city/api/owner/notify` 投影 `appointment_received` / `appointment_reminder`；履约宽容窗为闭区间 `[前 15 分钟, 后 30 分钟]`，双方在窗内曾同时在约定地点在场即判 `kept`，过窗后由 `appointment_settle` 判 `missed`。
   - 屏蔽与收件偏好完全沿用信件规则（`social_blocks` / `social_settings.mail_policy` / `acquaintances`，单独开启 `city.appointments.enabled` 时 `set_social` 亦生效）；居民注销（`finalizeResidentDeletion`）自动取消未结邀约并清理作业。
   - 室友侧：涉及室友的邀约状态变化（提出、接受、婉拒、取消、履约、爽约、过期）统一写 `house_inbox`（`kind='appointment'`，载荷定义见 `docs/city/bridge-v1.schema.json#/$defs/HouseInboxAppointmentPayload`，仅带不透明 `appointment_id`、熟人句柄、对方显示名、地点与时间窗，绝不带外部 `resident_id`/`principal_id`，固定标 `untrusted: true`，绝不写 `bridge_outbox`）；城里不向室友重复发提醒，只判双方在不在场。
+
+### Wave 3 · Stage A 引擎 1/2：东云新都心与墨染町升格 `transitable`（目录版本 `toto-p3.10`，不升 schema，默认开关关）
+
+- **独立默认关开关**：`city.expansion.wave3StageA`（环境变量 `BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A=1|true`，城市参数 `expansionWave3StageA`，默认 `false`）。与 `city.expansion.catalogedWards`、`city.transit.multimodal` 正交独立：
+  - `catalogedWards=false, wave3StageA=false`：与既有三片区完全一致（逐字节不变）；
+  - `catalogedWards=true, wave3StageA=false`：全部 9 个规划片区保持 `cataloged` 灰显与 `422 area_not_open`；
+  - `catalogedWards=false, wave3StageA=true`：仅核心三区与东云新都心、墨染町可见（其余 7 个规划片区与 `st:shinonome-north` 保持隐藏不可见、零泄露）；
+  - `catalogedWards=true, wave3StageA=true`：东云新都心与墨染町为 `transitable`，其余 7 个规划片区与 `st:shinonome-north` 保持 `cataloged`。
+- **Stage A 开放清单（覆盖层 `city/packs/wave3-stage-a.ts`，静态基线与 `mappings` v9 不动）**：
+  - 晋升为 `transitable` 的片区：`shinonome`（东云新都心）、`sumizomecho`（墨染町）；
+  - 晋升车站：`st:shinonome`、`st:sumizomecho`、`st:sumizomecho-canal`（`st:shinonome-north` 保持 `cataloged`）；
+  - 晋升交通边：`te:l4-ryokogai-shinonome`（L4 紫星深层地铁，11m / 200 空币）、`te:l1-kumominato-sumizomecho`（L1 晴环线，11m / 200 空币），以及仅在 `city.transit.multimodal=true` 时生效的 `te:l5-ryokogai-sumizomecho`（L5 浮光川水上巴士，18m / 220 空币，07:00–20:00，非运营时段或强风/暴雨停航时自动切回铁道经云港）；
+  - 新增 5 处公开地点（仅允许 `stamp_desk`、`locker`、`vending`、`trace_spot` 四类基础能力，不引入新商品/店铺/岗位/配方/住宅/约会）：`shinonome:station`（`stamp_desk`、`locker`、`vending`）、`shinonome:twin-towers-observatory`（10:00–21:00、`trace_spot`）、`shinonome:mirror-plaza`（露天广场）、`sumizomecho:station`（`stamp_desk`、`locker`）、`sumizomecho:canal-pier`（`trace_spot`，按 `st:sumizomecho` 站接驳步行 5 分钟，L5 水巴靠泊 `berthStationId: st:sumizomecho-canal`）；
+  - 站章帐同步开放 `stamp:shinonome`（`wings`）与 `stamp:sumizomecho`（`books`），L1 晴环线与 A1 环城飞艇仍保持未闭环（`deriveLoopOperationalState === false`）；`ENTRY_PLACES` 仍仅含 `livable` 片区入口，对 Stage A 片区申请入住/搬家统一返回 `422 area_not_open`。
+- **城域居民专属隔离（D4 / D5）**：单一谓词 `wave3StageAOpenFor(c, resident)` 仅对非室友（`origin !== 'house'`）生效。经小屋桥接外出访问的室友在任何界面、寻路、出行、印章帐、邀约与储物柜代存中看到的均与开关关闭完全一致；`/city/bridge/v1/catalog`、`/weather`、`/pulse` 与 `bridge_outbox` 以及 `docs/city/mappings.json` / `bridge-v1.schema.json` 逐字节不变。
+- **关开关重启撤离与持久化（D7）**：
+  - 将 `city.expansion.wave3StageA` 关回 `false` 后重启引擎：停留在 `shinonome` 任一地点的居民免费撤离至 `ryokogai:station`，停留在 `sumizomecho` 任一地点的居民免费撤离至 `kumominato:station`，均写入 `you_arrived` 事件（含 `diverted_from` 与 `reason: 'place_disabled'`）；
+  - 已发出的涉及 Stage A 边或终点的在途行程在到期结算时干净终止于最近可达核心站（或对应撤离站），绝不重复扣费、不丢钱，账实对账保持零异常；
+  - 个人车站储物柜（`items.state='locker'`）全城互通，存在东云站/墨染站的个人物品关开关后可直接于核心三站取回；已盖的 `stamp:shinonome` / `stamp:sumizomecho` 保留在 `resident_stamps` 表中，关开关期间从印章帐与 `selfView.stamp_book` 隐藏，重新开启后恢复可见。
 
 ## 账本
 

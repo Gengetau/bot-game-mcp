@@ -257,9 +257,23 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const envExpansionCataloged =
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true';
-  const hasExplicitExpansion =
-    opts.expansion !== undefined ||
+  const envExpansionWave3StageA =
+    process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === '1' ||
+    process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === 'true';
+  const hasExplicitExpansionCataloged =
+    opts.expansion?.catalogedWards !== undefined ||
     (opts.params !== undefined && 'expansionCatalogedWards' in opts.params);
+  const hasExplicitExpansionWave3StageA =
+    opts.expansion?.wave3StageA !== undefined ||
+    (opts.params !== undefined && 'expansionWave3StageA' in opts.params);
+  const resolvedExpansion =
+    opts.expansion || (!hasExplicitExpansionCataloged && envExpansionCataloged) || (!hasExplicitExpansionWave3StageA && envExpansionWave3StageA)
+      ? {
+          ...(opts.expansion ?? {}),
+          ...(!hasExplicitExpansionCataloged && envExpansionCataloged ? { catalogedWards: true } : {}),
+          ...(!hasExplicitExpansionWave3StageA && envExpansionWave3StageA ? { wave3StageA: true } : {}),
+        }
+      : undefined;
   const envTransitMultimodal =
     process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === '1' ||
     process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === 'true';
@@ -307,11 +321,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitWave1SkyportPier && envWave1SkyportPier
         ? { wave1: { skyportPier: { enabled: true } } }
         : {}),
-    ...(opts.expansion
-      ? { expansion: opts.expansion }
-      : !hasExplicitExpansion && envExpansionCataloged
-        ? { expansion: { catalogedWards: true } }
-        : {}),
+    ...(resolvedExpansion ? { expansion: resolvedExpansion } : {}),
     ...(opts.transit
       ? { transit: opts.transit }
       : !hasExplicitTransit && envTransitMultimodal

@@ -1231,7 +1231,14 @@ function query(
     }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
+      let isHouse = false;
+      try {
+        isHouse = isHouseIdentity(c, me().id);
+      } catch {
+        // 未登录时按城内默认视角返回指南
+      }
       const docParams = effectiveDocParams(c);
+      if (isHouse) docParams.expansionWave3StageA = false;
       const sections = cityGuideSections(docParams, guideOpts);
       const secRaw = rawArgs.section;
       if (secRaw !== undefined && secRaw !== null && String(secRaw).trim() !== '') {
@@ -1267,7 +1274,7 @@ function query(
       };
     }
     if (what === 'route') {
-      me();
+      const id = me();
       const from = typeof rawArgs.from === 'string' ? rawArgs.from.trim() : '';
       const to = typeof rawArgs.to === 'string' ? rawArgs.to.trim() : '';
       if (!from || !to) {
@@ -1276,7 +1283,8 @@ function query(
           example: { what: 'route', from: 'kumominato:station', to: 'ryokogai:kissa-tomoshibi' },
         });
       }
-      return routePreview(c, from, to);
+      const viewer = isHouseIdentity(c, id.id) ? ({ origin: 'house' } as const) : undefined;
+      return routePreview(c, from, to, viewer);
     }
     const r = residentOf(deps, ctx, me());
     if (what === 'residents') return { residents: cityDirectory(c) };

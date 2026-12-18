@@ -499,9 +499,10 @@ export function lastTrainSafeDepartToMs(
   refMs: number = c.now(),
   arrivalAtMs?: number,
   routeOpts?: PlanRouteOptions,
+  resident?: Pick<CityResident, 'origin'> | null,
 ): { departByMs: number; closeMs: number } | null {
   if (fromPlaceId === targetPlaceId) return null;
-  const baseOpts = planRouteOptionsFor(c, routeOpts);
+  const baseOpts = planRouteOptionsFor(c, routeOpts, resident);
   const initialRoute = planRoute(fromPlaceId, targetPlaceId, baseOpts);
   if (!initialRoute) return null;
   const marginMs = Math.max(60_000, c.params.returnMarginMs);
@@ -574,7 +575,7 @@ export function lastTrainSafeDepartMs(
   refMs: number = c.now(),
   arrivalAtMs?: number,
 ): { departByMs: number; closeMs: number } | null {
-  return lastTrainSafeDepartToMs(c, fromPlaceId, HOUSE_ENTRANCE, refMs, arrivalAtMs);
+  return lastTrainSafeDepartToMs(c, fromPlaceId, HOUSE_ENTRANCE, refMs, arrivalAtMs, undefined, { origin: 'house' });
 }
 
 /** 室友访问的实际自动返程截止时刻：min(原访问到期时刻回推, 当日终电前安全返程最晚动身时刻)。 */
@@ -1286,13 +1287,14 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       items.push({ ref, kernel: { kind: String(kernel.kind), item: String(kernel.item) }, qty: raw.qty, engine_type: engineType, ...(meta ? { meta } : {}) });
     }
     const plan = (body.plan ?? {}) as Record<string, unknown>;
+    const houseScope = c.catalogScope({ origin: 'house' });
     const dest =
       typeof plan.destination === 'string'
-        ? publicPlace(plan.destination, c.publicPlaceFilter())
+        ? publicPlace(plan.destination, c.publicPlaceFilter({ origin: 'house' }))
         : undefined;
     if (!dest) {
       if (c.expansionCatalogedWardsEnabled && typeof plan.destination === 'string') {
-        const catArea = findCatalogedAreaTarget(plan.destination);
+        const catArea = findCatalogedAreaTarget(plan.destination, houseScope);
         if (catArea) throw areaNotOpenError(catArea);
       }
       throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');

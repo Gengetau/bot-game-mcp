@@ -128,8 +128,8 @@ export interface CityOptions {
   consignment?: { enabled?: boolean };
   /** V2.5 结构化当面交易开关（来自配置 city.trade；须达到 schema v33 才生效，默认关） */
   trade?: { enabled?: boolean };
-  /** Wave 2（AD-6）片区骨架扩展开关（来自配置 city.expansion；未设时回退 params.expansionCatalogedWards，默认关） */
-  expansion?: { catalogedWards?: boolean };
+  /** Wave 2（AD-6）片区骨架扩展与 Wave 3 Stage A 开关（来自配置 city.expansion；未设时回退 params，均默认关） */
+  expansion?: { catalogedWards?: boolean; wave3StageA?: boolean };
   /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
   transit?: { multimodal?: boolean };
   /** V2.6 城市日历开关（来自配置 city.calendar；须达到 schema v34 才生效，默认关） */
@@ -355,6 +355,7 @@ export class CityService {
   readonly tradeEnabled: boolean;
   readonly economyV25SchemaReady: boolean;
   readonly expansionCatalogedWardsEnabled: boolean;
+  readonly expansionWave3StageAEnabled: boolean;
   readonly transitMultimodalEnabled: boolean;
   readonly calendarEnabled: boolean;
   readonly appointmentsEnabled: boolean;
@@ -500,15 +501,17 @@ export class CityService {
     return this.appointmentsEnabled && this.appointmentsSchemaReady;
   }
 
-  /** 当前实例生效的目录范围参数（控制地图与公开目录是否展示 cataloged 规划片区）。 */
-  catalogScope(): CatalogScopeOpts {
+  /** 当前实例生效的目录范围参数（控制地图、公开目录与居民视角的片区/站/边/站章可见性）。 */
+  catalogScope(resident?: Pick<CityResident, 'origin'> | null): CatalogScopeOpts {
     return {
       includeCataloged: this.expansionCatalogedWardsEnabled,
+      includeWave3StageA: wave3StageAOpenFor(this, resident),
+      includeMultimodal: this.transitMultimodalEnabled,
     };
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
-  publicPlaceFilter(): PublicPlaceFilterOpts {
+  publicPlaceFilter(resident?: Pick<CityResident, 'origin'> | null): PublicPlaceFilterOpts {
     return {
       includeHousing: this.housingEffective,
       includeHouseDoor: this.houseDoorEffective,
@@ -516,6 +519,7 @@ export class CityService {
       includeEastFlowerJazz: this.jobsEffective,
       includePotteryQuarter: this.potteryQuarterEffective,
       includeRyokobouGallery: this.ryokobouGalleryEffective,
+      includeWave3StageA: wave3StageAOpenFor(this, resident),
     };
   }
 
@@ -629,6 +633,9 @@ export class CityService {
     this.tradeEnabled = Boolean(opts.trade?.enabled ?? this.params.tradeEnabled);
     this.expansionCatalogedWardsEnabled = Boolean(
       opts.expansion?.catalogedWards ?? this.params.expansionCatalogedWards,
+    );
+    this.expansionWave3StageAEnabled = Boolean(
+      opts.expansion?.wave3StageA ?? this.params.expansionWave3StageA,
     );
     this.transitMultimodalEnabled = Boolean(opts.transit?.multimodal ?? this.params.transitMultimodal);
     this.calendarEnabled = Boolean(opts.calendar?.enabled ?? this.params.calendarEnabled);
@@ -1354,4 +1361,20 @@ export class CityService {
     const target = dest ?? join(dirname(this.db.path), 'backups', `city-${this.today()}.db`);
     return this.db.backup(target, dest ? 0 : this.params.backupKeep);
   }
+}
+
+/**
+ * Wave 3 Stage A（D4 唯一准入谓词）：判断东云新都心与墨染町对当前主体是否处于开放（`transitable`）态。
+ *
+ * 引擎 1/2 阶段仅向城市域居民（外来 bot、网页访客及无居民上下文的公开查询）开放；
+ * 小屋室友（origin === 'house'）经内核桥接以 visit_id 行动，内核尚未感知 Stage A 新地点，
+ * 故此处一律返回 false。后续内核配对单（Wave 3 Stage A 2/2）落地时只需修改此唯一函数即可对室友放开。
+ */
+export function wave3StageAOpenFor(
+  c: Pick<CityService, 'expansionWave3StageAEnabled'>,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
+  if (!c.expansionWave3StageAEnabled) return false;
+  if (resident?.origin === 'house') return false;
+  return true;
 }

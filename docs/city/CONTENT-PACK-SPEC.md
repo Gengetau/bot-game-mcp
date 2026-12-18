@@ -32,8 +32,10 @@
 | 开放状态 | 界面展示标签 | 晴空都总览 / 目录可见 | 电车换乘经过 | `travel` 驻留与街区生活 | 典型代表 |
 |---|---|---|---|---|---|
 | `cataloged` | **规划在建 · 暂未开放** | 仅在 `city.expansion.catalogedWards` 打开时于公开地图/目录灰显（片区名、站名、规划线路、简介；不进 `connect.txt`、文档、提示词、`exits`、`options`、站章帐、住房列表） | 不可作为换乘段 | **拒绝**（`422 PRECONDITION_FAILED / area_not_open`：「这片区还在建，暂时去不了」+ 中文修法；关开关时按未知地点返回 `404 no_such_place`） | Wave 2 已登记的 9 个规划片区骨架（东云新都心、墨染町、萤泽、碧海、月见岬、星冈、镜花、白川、天穹，均 `places: []`） |
-| `transitable` | **可经过** | 可见 | **允许**作为多段行程的途经站或换乘站，可停靠站内大厅 | 仅车站大厅可达，无街区内部店铺/活动 | 跨线联络换乘枢纽节点 |
-| `livable` | **可生活** | 可见（含天气、营业、在场人数、街区事件） | **允许** | **完整开放**（商店、餐饮、工坊、公园、委托、活动与共建） | 当前开放三片区：**日和坂、棱光街、云港**（共 18 处公开地点；后续内容包经主人定名后挂载） |
+| `transitable` | **可经过** | 在对应开关（如 `city.expansion.wave3StageA`）对城域居民生效时可见（含天气、在场人数与站内/地标基础信息）；对小屋室友（`origin === 'house'`）在桥接配套上线前按开关关闭态隔离 | **允许**作为多段行程的途经站或换乘站，可停靠站内大厅与少量轻地标 | 开放车站基础能力（`stamp_desk` / `locker` / 既有 `vending`）与经核准的轻地标（`trace_spot` / 露天广场），不开放住宅、新商铺、岗位、配方、约会与进城入口（`move_in`/`move_home` 报 `422 area_not_open`） | Wave 3 Stage A：**东云新都心（`shinonome`）**与**墨染町（`sumizomecho`）**（共 5 处地点、2 枚站章、L4/L1/L5 三条晋升边，默认开关关） |
+| `livable` | **可生活** | 可见（含天气、营业、在场人数、街区事件） | **允许** | **完整开放**（商店、餐饮、工坊、公园、委托、活动与共建） | 当前开放三片区：**日和坂、棱光街、云港**（共 18 处基线公开地点，另含按开关开放的扩展地点） |
+
+> **运行期有效开放态（Effective Openness，Wave 3 Stage A 起）**：`cataloged-wards.ts` 中的静态基线数据与 `MAPPINGS` v9 保持不变；`city/packs/wave3-stage-a.ts` 以只读覆盖层声明受开关提升的片区、车站、交通边与 5 处轻地标，所有目录查询、寻路、视图、网页、文档与撤离逻辑一律经 `catalog.ts` 的 `effectiveAreaOpenness` / `effectiveStationOpenness` / `effectiveEdgeOpenness` 等有效开放态辅助函数读取当前作用域（`CatalogScopeOpts`）下的真实开放级别，从而确保关闭开关时与既有基线逐字节一致，且可按居民域（`wave3StageAOpenFor`）对城域居民与室友分别判定。
 
 ---
 
