@@ -174,7 +174,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
 
     const tDefault = makeCity({ expansion: { catalogedWards: false, wave3StageA: false }, transit: { multimodal: false } });
     expect(tDefault.c.expansionWave3StageAEnabled).toBe(false);
-    const tOn = makeCity({ expansion: { catalogedWards: false, wave3StageA: true }, transit: { multimodal: false } });
+    const tOn = makeCity({ expansion: { catalogedWards: false, wave3StageA: true, wave3StageARoommates: false }, transit: { multimodal: false } });
     expect(tOn.c.expansionWave3StageAEnabled).toBe(true);
   });
 
@@ -191,7 +191,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
         at: jst('2026-11-17', 11, 0),
         housing: { enabled: true },
         capabilityRegistry: { enabled: true },
-        expansion: { catalogedWards: row.catalogedWards, wave3StageA: row.wave3StageA },
+        expansion: { catalogedWards: row.catalogedWards, wave3StageA: row.wave3StageA, wave3StageARoommates: false },
         transit: { multimodal: false },
       });
       const b = t.bot('旅人', { entry: 'ryokogai:station' });
@@ -199,7 +199,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
         at: jst('2026-11-17', 11, 0),
         housing: { enabled: true },
         capabilityRegistry: { enabled: false },
-        expansion: { catalogedWards: row.catalogedWards, wave3StageA: row.wave3StageA },
+        expansion: { catalogedWards: row.catalogedWards, wave3StageA: row.wave3StageA, wave3StageARoommates: false },
         transit: { multimodal: false },
       });
       const bLegacy = bLegacyTest.bot('旧链旅人', { entry: 'ryokogai:station' });
@@ -371,11 +371,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
 
     // 开关关闭时在 catalogedWards 关/开下分别与基线一致
     const tCatOffA = makeCity({ at: T0, expansion: { catalogedWards: false, wave3StageA: false }, transit: { multimodal: false } });
-    const tCatOffB = makeCity({
-      at: T0,
-      expansion: { catalogedWards: false, wave3StageA: false },
-      transit: { multimodal: false },
-    });
+    const tCatOffB = makeCity({ at: T0, params: { expansionCatalogedWards: false, expansionWave3StageA: false }, transit: { multimodal: false } });
     expect(publicCityView(tCatOffA.c)).toEqual(publicCityView(tCatOffB.c));
     expect(
       renderConnectText(effectiveDocParams(tCatOffA.c), { mcpPublicUrl: 'https://example.invalid/mcp', requestsPerMinute: 120 }),
@@ -387,7 +383,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
   it('4. 城域居民端到端：L4/L1/L5 出行、幂等单段扣费、双站印章、留痕、储物柜、贩卖机、水巴夜间/强风降级铁道与展望台闭馆', () => {
     const t = makeCity({
       at: jst('2026-11-17', 11, 0),
-      expansion: { catalogedWards: false, wave3StageA: true },
+      expansion: { catalogedWards: false, wave3StageA: true, wave3StageARoommates: false },
       transit: { multimodal: true },
       params: { tracesEnabled: true },
     });
@@ -497,7 +493,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
     // 4g. 21:00 JST（水巴 07:00–20:00 收航之后 + 展望台 10:00–21:00 闭馆之后）
     const tNight = makeCity({
       at: jst('2026-11-17', 21, 30),
-      expansion: { catalogedWards: false, wave3StageA: true },
+      expansion: { catalogedWards: false, wave3StageA: true, wave3StageARoommates: false },
       transit: { multimodal: true },
     });
     const bNight = tNight.bot('夜行客', { entry: 'ryokogai:station' });
@@ -520,14 +516,14 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
     for (const catalogedWards of [false, true]) {
       const sOff = await startHttp({
         at: jst('2026-11-17', 11, 0),
-        expansion: { catalogedWards, wave3StageA: false },
+        expansion: { catalogedWards, wave3StageA: false, wave3StageARoommates: false },
         transit: { multimodal: true },
         appointments: { enabled: true },
         params: { tracesEnabled: true },
       });
       const sOn = await startHttp({
         at: jst('2026-11-17', 11, 0),
-        expansion: { catalogedWards, wave3StageA: true },
+        expansion: { catalogedWards, wave3StageA: true, wave3StageARoommates: false },
         transit: { multimodal: true },
         appointments: { enabled: true },
         params: { tracesEnabled: true },
@@ -745,7 +741,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
       house: HOUSE,
       fetchWeather: null,
       params: { presenceLeaseMs: 4 * HOUR },
-      expansion: { catalogedWards: false, wave3StageA: true },
+      expansion: { catalogedWards: false, wave3StageA: true, wave3StageARoommates: false },
       transit: { multimodal: true },
     });
     c1.startSync();
@@ -888,7 +884,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
       rng: new SeededRng('d7-3'),
       house: HOUSE,
       fetchWeather: null,
-      expansion: { catalogedWards: false, wave3StageA: true },
+      expansion: { catalogedWards: false, wave3StageA: true, wave3StageARoommates: false },
       transit: { multimodal: false },
     });
     c3.startSync();

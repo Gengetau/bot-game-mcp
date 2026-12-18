@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BRIDGE,
-  MAPPINGS,
   SHOPS,
   abortVisit,
   cityPrincipal,
@@ -597,7 +596,7 @@ describe('出门前的检查', () => {
     const k = t.kernel('nia');
     const base = k.prepareBody({ yen: 1000, to: KISSA });
     rejects(() => prepareVisit(t.c, { ...base, protocol: 'city-bridge/2' }), 'VERSION_MISMATCH', 'protocol');
-    rejects(() => prepareVisit(t.c, { ...base, mappings_version: MAPPINGS.version + 1 }), 'VERSION_MISMATCH', 'mappings_version');
+    rejects(() => prepareVisit(t.c, { ...base, mappings_version: t.c.bridgeMappings.version + 1 }), 'VERSION_MISMATCH', 'mappings_version');
     rejects(() => prepareVisit(t.c, { ...base, actor_id: 'nobody' }), 'NOT_FOUND', 'unknown_actor');
     rejects(() => prepareVisit(t.c, { ...base, carry: { yen: 1000, items: [{ ref: 'res:sword:1', kernel: { kind: 'tool', item: 'sword' }, qty: 1 }] } }), 'PRECONDITION_FAILED', 'item_not_mapped');
     rejects(() => prepareVisit(t.c, { ...base, plan: { ...(base.plan as object), destination: 'mars:base' } }), 'PRECONDITION_FAILED', 'no_such_place');

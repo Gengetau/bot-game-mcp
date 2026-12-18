@@ -99,7 +99,7 @@ describe('bridge-v1.schema.json 本身', () => {
 });
 
 describe('协议产物和 schema 对得上', () => {
-  const t = makeCity();
+  const t = makeCity({ expansion: { wave3StageARoommates: false } });
   const c = t.c;
   const k = t.kernel('nia');
   const nia = t.residentOf('nia');
@@ -312,7 +312,7 @@ describe('协议产物和 schema 对得上', () => {
       hourly: [{ at_ms: t.clock.t, code: 1, temp_c: 14.5, precip_mm: 0 }],
     }));
     c.commit(() => applyWeather(c, readings, t.clock.t));
-    const wrap = () => ({ at_ms: c.now(), attribution: 'Weather data by Open-Meteo.com (CC BY 4.0)', areas: allWeather(c) });
+    const wrap = () => ({ at_ms: c.now(), attribution: 'Weather data by Open-Meteo.com (CC BY 4.0)', areas: allWeather(c, c.catalogScope({ origin: 'house' })) });
     const live = wrap();
     expect(live.areas).toHaveLength(AREAS.length);
     expectValid('WeatherResponse', live, 'weather(ok)');

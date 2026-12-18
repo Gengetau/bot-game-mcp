@@ -21,7 +21,6 @@ import {
   clockMinutes,
   findCatalogedAreaTarget,
   goodsForPlace,
-  homeward,
   isCarryHome,
   isTransitLegMode,
   itemName,
@@ -57,11 +56,11 @@ import {
   walletOfAccount,
   type ItemRow,
 } from './ledger.js';
-import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
+import { engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
 import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { announceArrival, placeOpen, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
+import { announceArrival, houseReturnOptions, placeOpen, planRouteFor, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip, visitHomeward } from './trips.js';
 import { withdrawAuctionBids } from './venue-games.js';
 import {
   isHouseWalletFrozen,
@@ -502,7 +501,8 @@ export function lastTrainSafeDepartToMs(
   resident?: Pick<CityResident, 'origin'> | null,
 ): { departByMs: number; closeMs: number } | null {
   if (fromPlaceId === targetPlaceId) return null;
-  const baseOpts = planRouteOptionsFor(c, routeOpts, resident);
+  const opts = targetPlaceId === HOUSE_ENTRANCE ? { ...routeOpts, ...houseReturnOptions(c) } : routeOpts;
+  const baseOpts = planRouteOptionsFor(c, opts, resident);
   const initialRoute = planRoute(fromPlaceId, targetPlaceId, baseOpts);
   if (!initialRoute) return null;
   const marginMs = Math.max(60_000, c.params.returnMarginMs);
@@ -585,7 +585,7 @@ export function effectiveVisitReturnSchedule(
   contextPlaceId: string,
   refMs: number = c.now(),
 ): { dueMs: number; reason: 'return_by' | 'last_train'; lastTrainCloseMs: number | null } {
-  const normalDue = visit.return_by_ms - homeward(contextPlaceId).minutes * 60_000 - c.params.returnMarginMs;
+  const normalDue = visit.return_by_ms - visitHomeward(c, contextPlaceId).minutes * 60_000 - c.params.returnMarginMs;
   const trip = runningTrip(c, visit.resident_id);
   const arrivalAtMs = trip && trip.purpose === 'travel' && trip.to_place === contextPlaceId ? trip.ends_at : undefined;
   const guard = lastTrainSafeDepartMs(c, contextPlaceId, refMs, arrivalAtMs);
@@ -624,7 +624,7 @@ export function beginReturn(c: CityService, visit: VisitRow, reason: string, at:
   const fromPlace = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? null;
   let effectiveReason = reason;
   if (fromPlace && fromPlace !== HOUSE_ENTRANCE && reason === 'last_train') {
-    const route = planRoute(fromPlace, HOUSE_ENTRANCE);
+    const route = planRouteFor(c, fromPlace, HOUSE_ENTRANCE, undefined, r);
     if (route && routeReturnMissedLastTrain(c, route, departAt, scheduledAt)) {
       effectiveReason = 'missed_last_train';
     }
@@ -1263,8 +1263,9 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     if (c.db.get('SELECT 1 AS x FROM business_keys WHERE key = ?', `visit-aborted:${visitId}`)) throw cityConflict('这次访问已经取消了。', 'visit_aborted');
     if (visitById(c, visitId)) throw cityConflict('这个 visit_id 已经用过了。', 'visit_exists');
     if (body.protocol !== BRIDGE_PROTOCOL) throw new CityError('VERSION_MISMATCH', `协议版本不对，这里是 ${BRIDGE_PROTOCOL}。`, 'protocol', { protocol: BRIDGE_PROTOCOL });
-    if (body.mappings_version !== MAPPINGS.version) {
-      throw new CityError('VERSION_MISMATCH', '物品与效果映射表的版本不一致。', 'mappings_version', { mappings_version: MAPPINGS.version, city_catalog_version: CITY_CATALOG_VERSION });
+    const mappingsVersion = c.bridgeMappings.version;
+    if (body.mappings_version !== mappingsVersion) {
+      throw new CityError('VERSION_MISMATCH', '物品与效果映射表的版本不一致。', 'mappings_version', { mappings_version: mappingsVersion, city_catalog_version: CITY_CATALOG_VERSION });
     }
     const member = memberOf(c, body.actor_id);
     assertResidentAction(c, c.mustResident(member.resident_id));
@@ -1498,7 +1499,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       BRIDGE_PROTOCOL,
       typeof body.vocab_version === 'string' ? body.vocab_version.slice(0, 80) : null,
       CITY_CATALOG_VERSION,
-      MAPPINGS.version,
+      mappingsVersion,
       carry.yen,
       JSON.stringify(items),
       JSON.stringify(storedPlan),
@@ -1520,7 +1521,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       state: 'prepared',
       payload: {
         city_catalog_version: CITY_CATALOG_VERSION,
-        mappings_version: MAPPINGS.version,
+        mappings_version: mappingsVersion,
         carry_yen: carry.yen,
         funding_mode: fundingMode,
         payer: fundingPayer,
@@ -1638,7 +1639,7 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
         payer: fb.payer,
         funding_account: fb.funding_account,
         ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, r.resident_id, now) } : {}),
-        return_reserve_yen: homeward(trip ? plan.destination : HOUSE_ENTRANCE).fareYen,
+        return_reserve_yen: visitHomeward(c, trip ? plan.destination : HOUSE_ENTRANCE).fareYen,
         items: carried,
         trip,
         ...(planBlocked ? { plan_blocked: planBlocked } : {}),
