@@ -5,14 +5,16 @@
 
 - **范围**：默认关闭的 `city.expansion.wave3StageA` 覆盖层，五处地点、三座车站、三条既有交通边、两枚站章；仅城域居民开放，小屋室友隔离。目录版本 `toto-p3.10`，映射 v9、schema 与票价版本不变。
 - **关闭恢复**：静止居民免费迁回核心站，在途已出发段完成后停止关闭路线；个人储物柜在核心站可取，站章留库隐藏。
-- **验证状态（尚未完成全部门禁，不可据此发布）**：
-  - `npm ci`：成功，152 packages added。
-  - `npx vitest run packages/engine/test/city/wave3-stage-a.test.ts --maxWorkers=2`：1 文件、9 测试通过，93.29s。首次 8 通过、1 四组合集成测试超时；仅将该新增测试预算调整为 60 秒后重跑。
-  - `npm run build && npm run e2e`：构建成功；7 场景、101 检查通过，0 失败。
-  - `npm run docs`：成功，默认生成文件零漂移。
-  - `git apply --check`：在干净输入副本通过。
-  - `npm run typecheck`、默认全量 `npx vitest run --maxWorkers=2`：已启动后主动中断，未取得完成结果。
-  - 三开关全开城市套件：已运行，出现旧测试超时/失败，主动中断时尚无完整汇总；详见交付报告，不计通过。
+- **验证结果（复核宿主：2 vCPU，各套件串行运行；以下为宿主已核实结果）**：
+  - `npm run typecheck`：通过。
+  - `npm run docs`：零漂移。
+  - `npm run build && npm run e2e`：通过。
+  - `wave3-stage-a.test.ts`：9/9 通过。
+  - 默认全量：1,488 项中 1,479 通过、9 失败。失败属于重启 / 降级 / CLI 时序测试；其中 `m0-contracts`、`owner-dates-at-table`、`takeout`、`wallet-migration`、`mcp/session-revive` 单独重跑在未打补丁的 `0cadc1c` 上同样失败，其余四项在补丁树上单独重跑通过，不归因于本次改动。
+  - fix1 显式固定测试实例的三个扩展 / 交通开关，避免测试 3 的关闭态比较继承宿主环境；不改变任何断言。三种环境的专项复验结果见下。
+  - fix1 变量全未设置：`Test Files 1 passed (1); Tests 9 passed (9)`（19.84s）。
+  - fix1 仅 `BOTGAME_CITY_EXPANSION_CATALOGED_WARDS=1 BOTGAME_CITY_TRANSIT_MULTIMODAL=1`，Stage A 变量未设置：`Test Files 1 passed (1); Tests 9 passed (9)`（8.01s）。
+  - fix1 三个变量均为 `1`：`Test Files 1 passed (1); Tests 9 passed (9)`（65.92s）。
 
 ## 2026-12-16：晴空都 V2.6·引擎 2/2 城市日历 + 跨时间结构化邀约（#1087）
 
