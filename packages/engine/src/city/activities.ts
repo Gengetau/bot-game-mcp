@@ -559,6 +559,7 @@ export function preflightPersistentDo(
     if (
       !p ||
       (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+      (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
       (p.wave1EastFlowerJazz && !c.jobsEffective) ||
       (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
       (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
@@ -622,6 +623,7 @@ export function preflightPersistentDo(
   if (
     !p ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
@@ -951,6 +953,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const actDef = isJob || isCraft ? undefined : resolveActivityDef(row.def_id);
   const placeDisabled =
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p?.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective);

@@ -335,8 +335,14 @@ export const configSchema = z.object({
               enabled: z.boolean().default(false),
             })
             .default({ enabled: false }),
+          /** 日和坂第二批（北岸赛艇库与东坡茶亭），默认关，须持久活动生效 */
+          hiyorizakaBatch2: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
         })
-        .default({ skyportPier: { enabled: false } }),
+        .default({ skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } }),
       /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
       /** 跨居民流转防套利补强开关（LC-S4）：默认关；开启 sameAccount 后对同主人账号名下 bot 互转施加每日总额上限 */
@@ -524,7 +530,7 @@ export const configSchema = z.object({
         openHighTierDistricts: [],
         houseDoor: { enabled: false },
       },
-      wave1: { skyportPier: { enabled: false } },
+      wave1: { skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } },
       invites: {
         enabled: false,
         defaultDays: 14,
@@ -660,6 +666,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 !== undefined ||
     env.BOTGAME_CITY_INVITES !== undefined ||
     env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
@@ -781,6 +788,15 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         skyportPier: {
           ...(raw.city.wave1?.skyportPier ?? {}),
           enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
+        },
+      };
+    }
+    if (env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 !== undefined) {
+      raw.city.wave1 = {
+        ...(raw.city.wave1 ?? {}),
+        hiyorizakaBatch2: {
+          ...(raw.city.wave1?.hiyorizakaBatch2 ?? {}),
+          enabled: env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === '1' || env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === 'true',
         },
       };
     }

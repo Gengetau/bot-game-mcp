@@ -238,6 +238,7 @@ function placeNameOf(placeId: string): string {
       includeHousing: true,
       includeHouseDoor: true,
       includeSkyportPier: true,
+      includeHiyorizakaBatch2: true,
       includePotteryQuarter: true,
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,

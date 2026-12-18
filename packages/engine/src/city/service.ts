@@ -87,7 +87,7 @@ export interface CityOptions {
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
-  wave1?: { skyportPier?: { enabled?: boolean } };
+  wave1?: { skyportPier?: { enabled?: boolean }; hiyorizakaBatch2?: { enabled?: boolean } };
   /** V2.4 主人页、LC-O1 状态卡与 V2.4b 主人管理开关（来自配置 city.ownerPage；须同时达到对应 schema 版本才生效，默认关） */
   ownerPage?: {
     enabled?: boolean;
@@ -310,6 +310,7 @@ export class CityService {
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
+  readonly wave1HiyorizakaBatch2Enabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageStatusCardEnabled: boolean;
   readonly ownerPageManageEnabled: boolean;
@@ -394,6 +395,11 @@ export class CityService {
   /** Wave 1 云港飞艇栈桥生效态（纯目录数据，不依赖额外 schema 迁移；默认关）。 */
   get wave1SkyportPierEffective(): boolean {
     return this.wave1SkyportPierEnabled;
+  }
+
+  /** 第二批仅在两处地点的持久活动均可用时开放。 */
+  get wave1HiyorizakaBatch2Effective(): boolean {
+    return this.wave1HiyorizakaBatch2Enabled && this.activitiesEffective;
   }
 
   /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
@@ -516,6 +522,7 @@ export class CityService {
       includeHousing: this.housingEffective,
       includeHouseDoor: this.houseDoorEffective,
       includeSkyportPier: this.wave1SkyportPierEffective,
+      includeHiyorizakaBatch2: this.wave1HiyorizakaBatch2Effective,
       includeEastFlowerJazz: this.jobsEffective,
       includePotteryQuarter: this.potteryQuarterEffective,
       includeRyokobouGallery: this.ryokobouGalleryEffective,
@@ -589,6 +596,9 @@ export class CityService {
       ? [...new Set(opts.housing.openHighTierDistricts)]
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
+    this.wave1HiyorizakaBatch2Enabled = Boolean(
+      opts.wave1?.hiyorizakaBatch2?.enabled ?? this.params.wave1HiyorizakaBatch2Enabled,
+    );
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
     this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
     this.ownerPageManageEnabled = Boolean(opts.ownerPage?.manage ?? this.params.ownerPageManageEnabled);

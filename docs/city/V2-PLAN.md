@@ -862,7 +862,7 @@ interface ActivityDef {
    - **#877**（`bot-game-mcp` 仓库）：落实方案 §3.4 第 1 块，将云港飞艇栈桥（`kumominato:skyport-pier`）入城。
 4. **方案 §3.4 核心三区加深地块分批衔接**：
    - **第 2–4 块跟 V2.5 一起落地**：日和坂西延陶艺工坊（`hiyorizaka:pottery-quarter`）、棱光坊画廊副馆（`ryokogai:ryokobou-gallery`）、花房与爵士黑胶行（`ryokogai:east-flower-jazz`），直接承接 V2.5 的制作、委托板、寄售与打工能力（均按最近邻支路挂接，守 `here.exits <= 24`）；
-   - **第 5–6 块作为第二批落地**：浮光川北岸赛艇库（`hiyorizaka:north-boathouse`，仅单跳挂接浮光川河岸且雨天同步关闭）、东坡展望茶亭（`hiyorizaka:east-teahouse`）；
+   - **第 5–6 块第二批已落地，默认关闭**。浮光川北岸赛艇库（`hiyorizaka:north-boathouse`）仅接浮光川河岸，步行 6 分钟，雨天同步关闭。东坡展望茶亭（`hiyorizaka:east-teahouse`）接日和神社与坂上公园，各 8 分钟，雨天开放。两地共用 `city.wave1.hiyorizakaBatch2.enabled`，须持久活动生效，详见 [城市契约](../CITY.md)。
    - 第 7–9 块按方案 §3.4 节奏处理（2 号系泊塔气象球随 V2.7/Wave 2；北延音像拱廊按需释放并依裁定 ④-c 朝 `+X`；汐见台西翼作既有 16 间入住率 >70% 后的住宅扩容储备）。
 5. **V2.7 与 V2.8+ 跨区接力**：V2.6 之后推进 **V2.7（方案 Wave 2：AD-6 + 12 片区 `cataloged` 目录骨架）**，随后在 **V2.8+（方案 Wave 3：东云 + 墨染町）** 开放首批新片区并按 Wave 4 合龙全城 12 区。
 

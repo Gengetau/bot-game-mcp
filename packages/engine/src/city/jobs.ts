@@ -386,6 +386,7 @@ export function preflightWork(
   if (
     !p ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)

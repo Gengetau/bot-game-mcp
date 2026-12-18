@@ -148,7 +148,7 @@ afterEach(async () => {
 describe('Wave 1 云港飞艇栈桥：配置开关与关开关逐字节不变', () => {
   it('city.wave1.skyportPier.enabled 默认关，支持配置与环境变量 BOTGAME_CITY_WAVE1_SKYPORT_PIER 覆盖', () => {
     const defCfg = loadConfig(undefined, {});
-    expect(defCfg.city.wave1).toEqual({ skyportPier: { enabled: false } });
+    expect(defCfg.city.wave1).toEqual({ skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } });
     expect(resolveCityParams({}).wave1SkyportPierEnabled).toBe(false);
 
     expect(loadConfig(undefined, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '1' }).city.wave1.skyportPier.enabled).toBe(true);

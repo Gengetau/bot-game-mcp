@@ -15,10 +15,12 @@ import { noteMicroEvent } from './micro-events.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import {
   EAST_FLOWER_JAZZ,
+  EAST_TEAHOUSE,
   FARE_RULE_VERSION,
   FROZEN_TRANSIT_EDGE_IDS,
   HOUSE_ENTRANCE,
   HOUSE_STATION,
+  NORTH_BOATHOUSE,
   POTTERY_QUARTER,
   RYOKOBOU_GALLERY,
   SKYPORT_PIER,
@@ -820,6 +822,7 @@ function isDisabledDestination(
 ): boolean {
   return Boolean(
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+      (p?.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
       (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
       (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
       (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) ||
@@ -856,6 +859,7 @@ export function installTrips(c: CityService): void {
   c.hooks.recover.push((now) => {
     const disabledIds: string[] = [];
     if (!c.wave1SkyportPierEffective) disabledIds.push(SKYPORT_PIER);
+    if (!c.wave1HiyorizakaBatch2Effective) disabledIds.push(NORTH_BOATHOUSE, EAST_TEAHOUSE);
     if (!c.jobsEffective) disabledIds.push(EAST_FLOWER_JAZZ);
     if (!c.potteryQuarterEffective) disabledIds.push(POTTERY_QUARTER);
     if (!c.ryokobouGalleryEffective) disabledIds.push(RYOKOBOU_GALLERY);
