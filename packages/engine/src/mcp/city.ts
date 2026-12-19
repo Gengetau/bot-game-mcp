@@ -159,6 +159,16 @@ export function cityGuideOptionsOf(deps: CityDeps, onDedicatedEndpoint = false):
 /** 默认参数生成的晴空都指南文本（运行时资源/提示词改按实际参数动态生成）。 */
 export const CITY_GUIDE = renderCityGuide(resolveCityParams({}));
 
+/** 工具、资源和提示词中的指南沿用当前身份能看到的地点范围。 */
+export function cityGuideParamsFor(c: CityService, viewer?: Pick<CityResident, 'origin'>) {
+  const scope = c.catalogScope(viewer);
+  return {
+    ...effectiveDocParams(c),
+    expansionWave3StageA: scope.includeWave3StageA === true,
+    expansionWave3StageB: scope.includeWave3StageB === true,
+  };
+}
+
 // ───────────────────────── 原样文本工具返回（format="text" / "both"） ─────────────────────────
 
 const RAW_TOOL_RESULT = Symbol('botgame.rawToolResult');
@@ -1121,7 +1131,7 @@ function query(
     if (what === 'calendar' && c.calendarEffective) {
       const days = parseOptionalInt(rawArgs.days, 'days', 1, 14, { what: 'calendar', days: 7 }, { allowNumericString: true });
       const date = typeof rawArgs.date === 'string' && rawArgs.date.trim() ? rawArgs.date.trim() : undefined;
-      return queryCalendar(c, { ...(days !== undefined ? { days } : {}), ...(date ? { date } : {}) });
+      return queryCalendar(c, { ...(days !== undefined ? { days } : {}), ...(date ? { date } : {}) }, c.now(), publicViewer());
     }
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'bounties' && c.financeCreditEffective) {
@@ -1238,10 +1248,7 @@ function query(
     }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
-      const docParams = effectiveDocParams(c);
-      const scope = c.catalogScope(publicViewer());
-      docParams.expansionWave3StageA = scope.includeWave3StageA === true;
-      docParams.expansionWave3StageB = scope.includeWave3StageB === true;
+      const docParams = cityGuideParamsFor(c, publicViewer());
       const sections = cityGuideSections(docParams, guideOpts);
       const secRaw = rawArgs.section;
       if (secRaw !== undefined && secRaw !== null && String(secRaw).trim() !== '') {

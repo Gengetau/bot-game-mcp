@@ -333,7 +333,7 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   assertNotHouseErrandPersonalAction(c, visit, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
-  const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at), false);
+  const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at, r), false);
   if (!good) throw cityPrecondition('这里不卖这个。看视图里 here.goods。', 'no_such_good');
   if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
   const qty = qtyOf(a.qty, 9);

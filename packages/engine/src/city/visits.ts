@@ -724,7 +724,7 @@ export function executeGroceryErrand(
   }
 
   const dest = place(arriveAt);
-  const open = dest ? placeOpen(c, dest, at) : { open: false as const, why: 'closed_hours' as const };
+  const open = dest ? placeOpen(c, dest, at, { origin: 'house' }) : { open: false as const, why: 'closed_hours' as const };
   const items: Record<string, unknown>[] = [];
   const missing: Record<string, unknown>[] = [];
   const pending: Record<string, unknown>[] = [];
@@ -744,7 +744,7 @@ export function executeGroceryErrand(
       });
     }
   } else {
-    const goods = goodsForPlace(dest, c.catalogTime(at));
+    const goods = goodsForPlace(dest, c.catalogTime(at, { origin: 'house' }));
     for (let lineIndex = 0; lineIndex < errand.items.length; lineIndex++) {
       const req = errand.items[lineIndex]!;
       const good =

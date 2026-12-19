@@ -225,19 +225,23 @@ export function resolveJobDef(id: string): JobDef | undefined {
 }
 
 /** 查询某地点在 at 时刻生效的打工岗位列表（含激活的城市日历早班岗位）。 */
-export function effectiveJobsAtPlace(c: CityService, p: Place | undefined, at: number): JobDef[] {
-  if (p?.wave3StageB && (!c.jobsEffective || !c.catalogScope().includeWave3StageB)) return [];
+export function effectiveJobsAtPlace(
+  c: CityService, p: Place | undefined, at: number, viewer?: Pick<CityResident, 'origin'>,
+): JobDef[] {
+  if (p?.wave3StageB && (!c.jobsEffective || !c.catalogScope(viewer).includeWave3StageB)) return [];
   const base = jobsAtPlace(p);
   if (!p || !c.calendarEffective) return base;
-  const extra = calendarExtraJobsAtPlace(c, p.id, at);
+  const extra = calendarExtraJobsAtPlace(c, p.id, at, viewer);
   if (extra.length === 0) return base;
   const seen = new Set(base.map((j) => j.id));
   return [...base, ...extra.filter((j) => !seen.has(j.id))];
 }
 
 /** 计算岗位在 at 时刻的每班有效人数上限（叠加活跃日历的岗位名额加成）。 */
-export function effectiveJobMaxSlots(c: CityService, def: JobDef, at: number): number {
-  return def.maxSlots + calendarJobSlotBonusAt(c, def.placeId, def.id, at);
+export function effectiveJobMaxSlots(
+  c: CityService, def: JobDef, at: number, viewer?: Pick<CityResident, 'origin'>,
+): number {
+  return def.maxSlots + calendarJobSlotBonusAt(c, def.placeId, def.id, at, viewer);
 }
 
 function checkJobEnvAndSlots(
@@ -245,6 +249,7 @@ function checkJobEnvAndSlots(
   p: Place,
   def: JobDef,
   at: number,
+  viewer?: Pick<CityResident, 'origin'>,
 ): ActivityPreflightIssue | null {
   if (!jobHoursOpen(def, c, at)) {
     const until = nextJobOpenMs(def, c, at);
@@ -270,7 +275,7 @@ function checkJobEnvAndSlots(
       };
     }
   }
-  const maxSlots = effectiveJobMaxSlots(c, def, at);
+  const maxSlots = effectiveJobMaxSlots(c, def, at, viewer);
   const activeSlots = countRunningJobSlots(c, def.id);
   if (activeSlots >= maxSlots) {
     const until = nextJobSlotFreeMs(c, def.id);
@@ -286,19 +291,21 @@ function checkJobEnvAndSlots(
 }
 
 /** 投影某个地点当前可做的打工岗位列表（给 sceneView.jobs 用）。 */
-export function projectPlaceJobs(c: CityService, p: Place | undefined, at: number): PlaceJobSummary[] {
+export function projectPlaceJobs(
+  c: CityService, p: Place | undefined, at: number, viewer?: Pick<CityResident, 'origin'>,
+): PlaceJobSummary[] {
   if (!c.jobsEffective || !p) return [];
-  const defs = effectiveJobsAtPlace(c, p, at);
+  const defs = effectiveJobsAtPlace(c, p, at, viewer);
   if (defs.length === 0) return [];
-  const open = placeOpen(c, p, at);
+  const open = placeOpen(c, p, at, viewer);
   return defs.map((def) => {
-    const maxSlots = effectiveJobMaxSlots(c, def, at);
+    const maxSlots = effectiveJobMaxSlots(c, def, at, viewer);
     const activeSlots = countRunningJobSlots(c, def.id);
     let blockedReason: string | undefined;
     if (!open.open) {
       blockedReason = open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed';
     } else {
-      const issue = checkJobEnvAndSlots(c, p, def, at);
+      const issue = checkJobEnvAndSlots(c, p, def, at, viewer);
       if (issue) blockedReason = issue.reason;
     }
     // 与 PlaceActivitySummary 一致省略长 blurb 以守护 4KB 视图预算；完整岗位说明见 world_query(what="jobs")
@@ -395,7 +402,7 @@ export function preflightWork(
   ) {
     return { code: 'PRECONDITION_FAILED', reason: 'job_not_available', say: '当前位置没有可做的打工岗位。' };
   }
-  const availJobs = effectiveJobsAtPlace(c, p, at);
+  const availJobs = effectiveJobsAtPlace(c, p, at, who);
   if (availJobs.length === 0) {
     return {
       code: 'PRECONDITION_FAILED',
@@ -413,7 +420,7 @@ export function preflightWork(
     };
   }
 
-  const open = placeOpen(c, p, at);
+  const open = placeOpen(c, p, at, who);
   if (!open.open) {
     const until = open.why === 'closed_rain' ? nextRainClearMs(c, p.area, at) : nextPlaceOpenMs(c, p, at);
     return {
@@ -475,7 +482,7 @@ export function preflightWork(
 
   if (!def) return null;
 
-  const envIssue = checkJobEnvAndSlots(c, p, def, at);
+  const envIssue = checkJobEnvAndSlots(c, p, def, at, who);
   if (envIssue) return envIssue;
 
   // 室友护栏：严格检查 ends_at <= effectiveVisitReturnSchedule.dueMs（leave_by_ms）
@@ -609,7 +616,7 @@ export function queryJobs(
   if (c.calendarEffective) {
     for (const extra of CALENDAR_EXTRA_JOBS) {
       const p = place(extra.placeId);
-      if (p && calendarExtraJobsAtPlace(c, p.id, at).some((x) => x.id === extra.id)) {
+      if (p && calendarExtraJobsAtPlace(c, p.id, at, viewer).some((x) => x.id === extra.id)) {
         allDefs.push(extra);
       }
     }
@@ -619,14 +626,14 @@ export function queryJobs(
     const p = place(def.placeId);
     if (!p) continue;
     if (areaFilter && p.area !== areaFilter) continue;
-    const open = placeOpen(c, p, at);
-    const maxSlots = effectiveJobMaxSlots(c, def, at);
+    const open = placeOpen(c, p, at, viewer);
+    const maxSlots = effectiveJobMaxSlots(c, def, at, viewer);
     const activeSlots = countRunningJobSlots(c, def.id);
     let blockedReason: string | undefined;
     if (!open.open) {
       blockedReason = open.why === 'closed_rain' ? 'place_closed_rain' : 'place_closed';
     } else {
-      const env = checkJobEnvAndSlots(c, p, def, at);
+      const env = checkJobEnvAndSlots(c, p, def, at, viewer);
       if (env) blockedReason = env.reason;
     }
     list.push({

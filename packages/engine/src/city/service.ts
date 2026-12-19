@@ -374,7 +374,7 @@ export class CityService {
   readonly appointmentsSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   /** 可选：由 installCalendar 注入的按时刻读取日历临时商品回调，避免 service ↔ calendar 循环依赖 */
-  calendarTempGoodsProvider?: (at: number) => ReadonlyMap<string, readonly import('./catalog.js').Good[]>;
+  calendarTempGoodsProvider?: (at: number, viewer?: Pick<CityResident, 'origin'>) => ReadonlyMap<string, readonly import('./catalog.js').Good[]>;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -845,10 +845,10 @@ export class CityService {
   }
 
   /** 给目录纯函数用的世界日历与时段切面（无副作用）。 */
-  catalogTime(at: number = this.now()): CatalogTimeContext {
+  catalogTime(at: number = this.now(), viewer?: Pick<CityResident, 'origin'>): CatalogTimeContext {
     const dateStr = this.today(at);
     const extraGoodsByPlace =
-      this.calendarEffective && this.calendarTempGoodsProvider ? this.calendarTempGoodsProvider(at) : undefined;
+      this.calendarEffective && this.calendarTempGoodsProvider ? this.calendarTempGoodsProvider(at, viewer) : undefined;
     return {
       dateStr,
       jstMonth: Number(dateStr.slice(5, 7)),

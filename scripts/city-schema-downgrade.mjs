@@ -357,6 +357,8 @@ function inspectV34ToV33Gates(db) {
              'kissa:jazz-listen',
              'plaza:flea-browse',
              'shiorido:old-book-hunt',
+             'theater:canal-concert',
+             'theater:matinee-listen',
              'kumominato:muginohi-bake-shift'
            )`,
       )

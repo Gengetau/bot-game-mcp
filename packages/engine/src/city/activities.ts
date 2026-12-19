@@ -28,7 +28,7 @@ import {
   type ActivityStatus,
 } from './activity-catalog.js';
 import { findCalendarActivityDef, findCalendarJobDef } from './calendar-catalog.js';
-import { calendarExtraActivitiesAtPlace } from './calendar.js';
+import { calendarActivityVisible, calendarExtraActivitiesAtPlace } from './calendar.js';
 import {
   WAVE3_STAGE_B_LANDMARK_ACTIVITIES,
   WAVE3_STAGE_B_PLACES,
@@ -218,8 +218,8 @@ export function activitiesAtPlace(
       }
     }
   }
-  if (p && c && c.calendarEffective) {
-    for (const def of calendarExtraActivitiesAtPlace(c, p.id, at ?? c.now())) {
+  if (p && c && c.calendarEffective && (!p.wave3StageB || c.activitiesEffective)) {
+    for (const def of calendarExtraActivitiesAtPlace(c, p.id, at ?? c.now(), viewer)) {
       if (!seen.has(def.id)) {
         seen.add(def.id);
         out.push(def);
@@ -356,6 +356,7 @@ export function projectFocusForScenePerson(
   const act = runningActivity(c, r.resident_id);
   if (!act) return null;
   if (stageBActivityIds.has(act.def_id) && !wave3StageBOpenFor(c, viewer)) return null;
+  if (!calendarActivityVisible(c, act.def_id, viewer, act.place_id)) return null;
   if (act.kind === 'job' ? !c.jobsEffective : act.kind === 'craft' ? !c.craftEffective : !c.activitiesEffective) {
     return null;
   }
@@ -418,7 +419,7 @@ export function buildActivityEvalContext(c: CityService, p: Place, evalAt: numbe
 export function projectRunningActivityForSelf(c: CityService, residentId: string): RunningActivityView | null {
   if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective && !c.craftEffective) return null;
   const act = runningActivity(c, residentId);
-  if (!act) return null;
+  if (!act || !calendarActivityVisible(c, act.def_id, c.resident(residentId), act.place_id)) return null;
   if (act.kind === 'job') {
     if (!c.jobsEffective) return null;
   } else if (act.kind === 'craft') {
@@ -600,7 +601,7 @@ export function preflightPersistentDo(
         data: { place: p.id },
       };
     }
-    const open = placeOpen(c, p, at);
+    const open = placeOpen(c, p, at, who);
     if (!open.open) {
       const until = open.why === 'closed_rain' ? nextRainClearMs(c, p.area, at) : nextPlaceOpenMs(c, p, at);
       return {
@@ -632,7 +633,7 @@ export function preflightPersistentDo(
   const actId = (input.activity ?? '').trim();
   const def = actId && (!stageBActivityIds.has(actId) || wave3StageBOpenFor(c, who))
     ? resolveActivityDef(actId) : undefined;
-  if (!def) {
+  if (!def || !calendarActivityVisible(c, def.id, who)) {
     return { code: 'BAD_REQUEST', reason: 'unknown_activity', say: '不认识这个活动。' };
   }
   const dur = resolveActivityMinutes(def, input.rawMinutes);
@@ -664,7 +665,7 @@ export function preflightPersistentDo(
       data: { place: p.id, activity: def.id },
     };
   }
-  const open = placeOpen(c, p, at);
+  const open = placeOpen(c, p, at, who);
   if (!open.open) {
     const until = open.why === 'closed_rain' ? nextRainClearMs(c, p.area, at) : nextPlaceOpenMs(c, p, at);
     return {
@@ -893,7 +894,7 @@ export function interruptRunningActivity(
   if (!c.activitiesSchemaReady) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
-  const actName = activityOrJobName(act.def_id);
+  const visible = calendarActivityVisible(c, act.def_id, c.resident(residentId), act.place_id);
   const resJson = JSON.stringify({ interrupted: true, reason });
   c.db.run(
     "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ?, notice_pending = 0 WHERE activity_id = ? AND status = 'running'",
@@ -909,9 +910,7 @@ export function interruptRunningActivity(
     {
       activity_id: act.activity_id,
       kind: act.kind,
-      def_id: act.def_id,
-      name: actName,
-      place: act.place_id,
+      ...(visible ? { def_id: act.def_id, name: activityOrJobName(act.def_id), place: act.place_id } : {}),
       reason,
       interrupted_at_ms: at,
     },
@@ -971,6 +970,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const recipeDef = isCraft ? findRecipeDef(row.def_id) : undefined;
   const actDef = isJob || isCraft ? undefined : resolveActivityDef(row.def_id);
   const placeDisabled =
+    !calendarActivityVisible(c, row.def_id, who, row.place_id) ||
     ((p?.wave3StageB || stageBActivityIds.has(row.def_id)) && !wave3StageBOpenFor(c, who)) ||
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
     (p?.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||

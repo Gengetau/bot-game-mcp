@@ -263,9 +263,9 @@ export function spendable(c: CityService, r: CityResident, visit?: VisitRow | nu
 }
 
 /** 这个地点这一刻开不开（营业时间 + 星期公休 + 日历临时开放时段 + 雨天策略）。 */
-export function placeOpen(c: CityService, p: Place, at: number): { open: boolean; why?: 'closed_hours' | 'closed_rain' } {
+export function placeOpen(c: CityService, p: Place, at: number, viewer?: Pick<CityResident, 'origin'> | null): { open: boolean; why?: 'closed_hours' | 'closed_rain' } {
   const weekday = localParts(c.params.timezone, at).weekday;
-  if (!openAt(p, c.minuteOfDay(at), weekday) && !hasCalendarOpenOverrideAt(c, p.id, at)) {
+  if (!openAt(p, c.minuteOfDay(at), weekday) && !hasCalendarOpenOverrideAt(c, p.id, at, viewer ?? undefined)) {
     return { open: false, why: 'closed_hours' };
   }
   if (p.rain === 'closed' && isRaining(c, p.area)) return { open: false, why: 'closed_rain' };
@@ -273,8 +273,8 @@ export function placeOpen(c: CityService, p: Place, at: number): { open: boolean
 }
 
 /** 能不能进这个地点：开着、没满。车站和小屋门口总能进。 */
-function canEnter(c: CityService, p: Place, at: number): { ok: true } | { ok: false; reason: string; message: string } {
-  const o = placeOpen(c, p, at);
+function canEnter(c: CityService, p: Place, at: number, viewer: CityResident): { ok: true } | { ok: false; reason: string; message: string } {
+  const o = placeOpen(c, p, at, viewer);
   if (!o.open) return o.why === 'closed_rain' ? { ok: false, reason: 'place_closed_rain', message: `下雨了，${p.name}暂时不开放。` } : { ok: false, reason: 'place_closed', message: `${p.name}那个时候不营业。` };
   if (c.headcount(p.id) >= p.capacity) return { ok: false, reason: 'place_full', message: `${p.name}现在满了。` };
   return { ok: true };
@@ -544,7 +544,7 @@ export function preflightStartTrip(
   }
   if (purpose === 'travel') {
     const eta = at + route.minutes * 60_000;
-    const enter = canEnter(c, dest, eta);
+    const enter = canEnter(c, dest, eta, r);
     if (!enter.ok) {
       const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
       const bypassFullForDate =
@@ -658,7 +658,7 @@ export function startTrip(
   }
   if (purpose === 'travel') {
     const eta = at + route.minutes * 60_000;
-    const enter = canEnter(c, dest, eta);
+    const enter = canEnter(c, dest, eta, r);
     if (!enter.ok) {
       const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
       const bypassFullForDate =
@@ -1026,7 +1026,7 @@ export function installTrips(c: CityService): void {
     } else if (trip.purpose === 'travel' && dest.type !== 'station') {
       const currentResident = curRes;
       const visitPlan = visit ? parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan) : null;
-      const openCheck = placeOpen(c, dest, at);
+      const openCheck = placeOpen(c, dest, at, currentResident);
       const dateArrival = openCheck.open
         ? resolveResidentDateArrival(c, currentResident, dest.id, visitPlan?.owner_date_id ?? null, at)
         : null;
@@ -1035,7 +1035,7 @@ export function installTrips(c: CityService): void {
         arriveAt = dateArrival.roomPlaceId;
         matchedOwnerDateReservationId = dateArrival.reservationId;
       } else {
-        const enter = canEnter(c, dest, at);
+        const enter = canEnter(c, dest, at, currentResident);
         if (!enter.ok) {
           // 到了才发现进不去（关门了、满了、下雨不开放）：留在最近的车站
           const sp = place(leg.to === dest.id ? leg.from : leg.to);
