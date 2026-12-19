@@ -60,7 +60,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.12';
+export const CITY_CATALOG_VERSION = 'toto-p3.13';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -756,8 +756,21 @@ export const GIFT_ITEM_TYPES = [
   'gift_bracelet',
 ] as const;
 
+// 工坊关闸只撤陈列，已入包的材料和署名作品仍按原类型识别、估值和存柜。
+const STAGE_B_CRAFT_ITEMS: readonly ItemType[] = [
+  { type: 'undyed_cotton', name: '素棉布', kind: 'thing', carry_home: true },
+  { type: 'indigo_dye', name: '靛蓝染料包', kind: 'thing', carry_home: true },
+  { type: 'wooden_tray_blank', name: '托盘木胎', kind: 'thing', carry_home: true },
+  { type: 'lacquer_paint', name: '朱漆包', kind: 'thing', carry_home: true },
+  { type: 'indigo_handkerchief', name: '手作蓝染手帕', kind: 'thing', carry_home: true },
+  { type: 'lacquer_tray', name: '手作漆器小托盘', kind: 'thing', carry_home: true },
+];
+const STAGE_B_CRAFT_TYPES = new Set(STAGE_B_CRAFT_ITEMS.map((i) => i.type));
+export const isStageBCraftItem = (type: string): boolean => STAGE_B_CRAFT_TYPES.has(type);
+
 export const ITEM_TYPES: readonly ItemType[] = [
   ...BASE_ITEM_TYPES,
+  ...STAGE_B_CRAFT_ITEMS,
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.itemTypes ?? []),
 ];
 
@@ -795,6 +808,8 @@ export interface CatalogTimeContext {
   minuteOfDay?: number;
   /** 是否包含制作耗材（city.craft.enabled 生效时由 c.catalogTime 自动置 true） */
   includeCraftGoods?: boolean;
+  /** 直接按地点编号查制作耗材时也要检查 Stage B 准入。 */
+  includeWave3StageB?: boolean;
   /** 可选：按地点附加的城市日历临时商品（仅在 city.calendar.enabled 生效且活动时段内注入） */
   extraGoodsByPlace?: ReadonlyMap<string, readonly Good[]>;
 }
@@ -2756,7 +2771,11 @@ const RESIDENTIAL_DISTRICT_BY_ID = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.i
 const RESIDENTIAL_DISTRICT_BY_HUB = new Map(RESIDENTIAL_DISTRICTS.map((d) => [d.hubPlaceId, d]));
 const HOME_PLACE_BY_ID = new Map(HOME_PLACES.map((p) => [p.id, p]));
 
-export const place = (id: string): Place | undefined => PLACE_BY_ID.get(id);
+// 传入当前视角时裁剪 Stage B 能力，保留私有住处等非公开节点。
+export function place(id: string, opts?: PublicPlaceFilterOpts): Place | undefined {
+  const p = PLACE_BY_ID.get(id);
+  return opts && p ? stageBPlace(p, opts) : p;
+}
 export const station = (id: string): StationComplex | undefined => STATION_BY_ID.get(id);
 export const area = (id: string): Area | undefined => AREA_BY_ID.get(id);
 export const areaByMasterplanId = (wardId: string): Area | undefined => AREA_BY_MASTERPLAN_ID.get(wardId) ?? AREA_BY_ID.get(wardId);
@@ -3091,6 +3110,14 @@ function stageBPlace(p: Place, opts?: PublicPlaceFilterOpts): Place | undefined 
   if (!(opts?.includeWave3StageA && opts.includeWave3StageB)) return p.wave3StageB ? undefined : p;
   const features = opts.stageBFeatures;
   if (p.wave3StageB && features) {
+    // 染坊的店铺只卖制作耗材。关制作时保留原有市集寄售与留痕，不影响其他商店。
+    if (features.workbench === false && placeHasCapability(p, 'workbench')) {
+      const goods = p.goods.filter((g) => !g.craftOnly);
+      const capabilities = p.capabilities
+        .filter(({ kind }) => features[kind] !== false && (kind !== 'shop' || goods.length > 0))
+        .map((cap) => cap.kind === 'consignment' ? { ...cap, types: cap.types.filter((t) => !isStageBCraftItem(t)) } : cap);
+      return { ...p, capabilities, goods, actions: goods.length ? p.actions : p.actions.filter((a) => a !== 'buy') };
+    }
     const capabilities = p.capabilities.filter(({ kind }) => features[kind] !== false);
     return capabilities.length === p.capabilities.length ? p : { ...p, capabilities };
   }
@@ -3946,7 +3973,7 @@ export function validateCatalog(): string[] {
   const expandedPlaces = ALL_PLACES.map((p) => stageBPlace(p, stageBRailOnly)!);
   problems.push(...validateActivitiesCatalog(expandedPlaces, (t) => ITEM_BY_TYPE.has(t)));
   problems.push(...validateJobsCatalog(expandedPlaces));
-  problems.push(...validateRecipesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
+  problems.push(...validateRecipesCatalog(expandedPlaces, (t) => ITEM_BY_TYPE.has(t)));
   problems.push(...validatePlaceAtmospheres(ALL_PLACES));
 
   // Wave 3 Stage A 叠加层自检（D8）：编号、引用、允许能力白名单、纯铁道连通 HOUSE_ENTRANCE 与双入口站、默认关隔离
@@ -4260,7 +4287,8 @@ export function goodsForPlace(p: Place, ctx?: string | CatalogTimeContext): read
   if (placeHasCapability(p, 'vending')) {
     return vendingGoodsForMonth(t.jstMonth);
   }
-  const visibleGoods = t.includeCraftGoods ? p.goods : p.goods.filter((g) => !g.craftOnly);
+  const showMaterials = t.includeCraftGoods && (!p.wave3StageB || (typeof ctx === 'object' && ctx.includeWave3StageB));
+  const visibleGoods = showMaterials ? p.goods : p.goods.filter((g) => !g.craftOnly);
   const extraGoods = t.extraGoodsByPlace?.get(p.id);
   const baseGoods =
     extraGoods && extraGoods.length > 0
@@ -4322,6 +4350,9 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
     if (p.delivery) {
       for (const g of p.delivery.goods) record(g);
     }
+  }
+  for (const p of WAVE3_STAGE_B_PLACES) {
+    for (const g of p.goods) if (g.craftOnly) record(g);
   }
   for (const [type, refYen] of Object.entries(CRAFTED_ITEM_REF_PRICES)) {
     const prev = prices.get(type) ?? 0;

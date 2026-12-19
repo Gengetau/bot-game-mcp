@@ -18,6 +18,7 @@ import {
   findCapability,
   isMementoType,
   isStorable,
+  isStageBCraftItem,
   itemName,
   itemType,
   place,
@@ -131,6 +132,8 @@ export function consignmentPriceBand(
   itemId?: string | null,
 ): { baseYen: number; minYen: number; maxYen: number } | null {
   if (isMementoType(type) || !isStorable(type)) return null;
+  // 临时跳蚤市没有类型白名单，关闸后也不能借此上架染坊物品。
+  if (isStageBCraftItem(type) && !(c.craftEffective && c.catalogScope().includeWave3StageB)) return null;
   const baseYen = itemUnitOriginalPriceYen(c, type, itemId);
   if (!Number.isInteger(baseYen) || baseYen <= 0) return null;
   const minYen = Math.max(100, Math.floor(baseYen * 0.5));
@@ -164,9 +167,9 @@ export function effectiveConsignmentAtPlace(
   at: number = c.now(),
   viewer?: Pick<CityResident, 'origin'>,
 ): { feePct: number; types: readonly string[] | null; maxPerPlace: number; temporary: boolean } | null {
+  if (p?.wave3StageB) p = place(p.id, c.publicPlaceFilter(viewer));
   if (!p) return null;
   const placeDisabled =
-    (p.wave3StageB && (!c.consignmentEffective || !c.catalogScope(viewer).includeWave3StageB)) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
   if (placeDisabled) return null;
@@ -209,12 +212,21 @@ export function hasConsignmentOrOpenShelfAtPlace(
   );
 }
 
+// 关闸不撤单、不阻止原卖家取回，但其他人不能看到或购买已上架的染坊物品。
+function shelfItemVisible(
+  c: CityService, row: Row, viewerId?: string, viewer?: Pick<CityResident, 'origin'>,
+): boolean {
+  if (!isStageBCraftItem(String(row.item_type)) || row.seller_id === viewerId) return true;
+  return c.craftEffective && Boolean(c.catalogScope(viewer ?? (viewerId ? c.resident(viewerId) : undefined)).includeWave3StageB);
+}
+
 /** 列出当前地点在架寄售物品（视图用：他人只看 active，本人额外看到自己待领的 expired_pending_pickup）。 */
 export function listConsignmentsAtPlace(
   c: CityService,
   placeId: string,
   viewerId?: string,
   limit = 10,
+  viewer?: Pick<CityResident, 'origin'>,
 ): ConsignmentShelfViewItem[] {
   if (!c.consignmentEffective) return [];
   const p = place(placeId);
@@ -234,7 +246,7 @@ export function listConsignmentsAtPlace(
     viewerId ?? '',
     limit,
   );
-  return rows.map((row) => {
+  return rows.filter((row) => shelfItemVisible(c, row, viewerId, viewer)).map((row) => {
     const g = parseConsignmentRow(row);
     const meta = row.meta_json ? sanitizeItemMeta(parseJson<Record<string, unknown>>(row.meta_json, {})) : null;
     const title = meta && typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : undefined;
@@ -765,7 +777,7 @@ export function resolveConsignmentAtPlace(
       placeId,
       sel,
       viewerId,
-    );
+    ).filter((m) => shelfItemVisible(c, m, viewerId));
     if (matches.length === 1) {
       row = matches[0];
     } else if (matches.length > 1) {
@@ -780,7 +792,7 @@ export function resolveConsignmentAtPlace(
       };
     }
   }
-  if (!row) {
+  if (!row || !shelfItemVisible(c, row, viewerId)) {
     return { ok: false, issue: { code: 'NOT_FOUND', reason: 'no_such_item', say: '寄售架上已经没有这件物品了。' } };
   }
   const consignment = parseConsignmentRow(row);
@@ -1258,7 +1270,7 @@ export function queryConsignments(
       fee_pct: capability.feePct,
       accepted_types: capability.types,
       ...(eff && eff.maxPerPlace > c.params.consignmentMaxPerPlace ? { max_slots: maxSlots } : {}),
-      items: listConsignmentsAtPlace(c, p.id, who?.resident_id, maxSlots),
+      items: listConsignmentsAtPlace(c, p.id, who?.resident_id, maxSlots, viewer),
     });
   }
   if (c.calendarEffective) {
@@ -1276,7 +1288,7 @@ export function queryConsignments(
         fee_pct: eff.feePct,
         accepted_types: eff.types ?? ['*'],
         max_slots: eff.maxPerPlace,
-        items: listConsignmentsAtPlace(c, p.id, who?.resident_id, eff.maxPerPlace),
+        items: listConsignmentsAtPlace(c, p.id, who?.resident_id, eff.maxPerPlace, viewer),
       });
     }
   }

@@ -159,7 +159,7 @@ function parseToolJson(res: any): any {
 describe('晴空都 V2.4b：信箱、信件、熟人、while_away 与社交设置（#1065）', () => {
   it('1. 开关默认关（city.inbox.enabled=false, houseLetters=false）：新动作/新字段/新查询零暴露，旧输出逐字节不变', async () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(OWNER_NOTIFY_KINDS).toContain('letter_received');
 
     // 目录 postbox 挂载在三片车站、日和坂站前广场、纸月与栞堂

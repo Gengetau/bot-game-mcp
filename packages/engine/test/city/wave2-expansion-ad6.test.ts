@@ -128,9 +128,9 @@ describe('Wave 2 · AD-6 目录开放化 + 12 片区 cataloged 骨架 + mappings
     return { t, base };
   }
 
-  it('1. 开关默认关闭、环境变量生效、不升 schema（v34 随主线）、目录与映射表升级至 toto-p3.12 / mappings v9', () => {
+  it('1. 开关默认关闭、环境变量生效、不升 schema（v34 随主线）、目录与映射表升级至 toto-p3.13 / mappings v9', () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(MAPPINGS.version).toBe(9);
 
     const cfgDefault = loadConfig(undefined, {});

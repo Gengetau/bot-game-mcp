@@ -97,7 +97,7 @@ async function bridgeCatalog(t: CityTest): Promise<string> {
 
 describe('Wave 1 日和坂第二批', () => {
   it('默认关，环境覆盖不影响栈桥，持久活动未生效时两地始终关闭', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(CITY_SCHEMA_VERSION).toBe(34);
     expect(MAPPINGS.version).toBe(9);
     expect(FARE_RULE_VERSION).toBe('sim-2026-11');
