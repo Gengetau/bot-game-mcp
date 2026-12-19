@@ -18,6 +18,7 @@ import {
 } from './wave3-stage-a.js';
 
 export * from './types.js';
+export * from './wave3-stage-b.js';
 export {
   CATALOGED_WARD_PACKS,
   CORE_CATALOGED_SUB_STATIONS,

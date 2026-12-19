@@ -26,7 +26,7 @@ function validateDef(def: string, value: unknown): boolean {
 }
 
 describe('M0 桥接协议与 life1 词表对齐守门', () => {
-  it('默认 mappings_version = 9，兼容 10，拒绝旧版本或未知版本', () => {
+  it('默认 mappings_version = 9，兼容 10、11，拒绝旧版本或未知版本', () => {
     expect(schema['x-mappings-version']).toBe(9);
     expect(mappingsJson.version).toBe(9);
     expect(MAPPINGS.version).toBe(9);
@@ -66,7 +66,8 @@ describe('M0 桥接协议与 life1 词表对齐守门', () => {
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 7 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 8 })).toBe(false);
     expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 10 })).toBe(true);
-    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 11 })).toBe(false);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 11 })).toBe(true);
+    expect(validateDef('PrepareRequest', { ...basePrepare, mappings_version: 12 })).toBe(false);
   });
 
   it('四个城市身体效果名与 life1 约定严格一致（snack / drink_coffee / drink_tea / walk_15m）', () => {

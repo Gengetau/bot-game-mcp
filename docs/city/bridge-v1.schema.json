@@ -6,7 +6,7 @@
   "type": "object",
   "x-protocol": "city-bridge/1",
   "x-mappings-version": 9,
-  "x-mappings-versions": [9, 10],
+  "x-mappings-versions": [9, 10, 11],
   "x-endpoints": [
     {
       "method": "GET",
@@ -1039,9 +1039,9 @@
           "type": "string"
         },
         "mappings_version": {
-          "description": "必须等于引擎的映射表版本（默认 9，室友 Stage A 开放时为 10），否则 422 VERSION_MISMATCH / mappings_version。",
+          "description": "必须等于引擎的映射表版本（默认 9，室友 Stage A 为 10、Stage B 为 11），否则 422 VERSION_MISMATCH / mappings_version。",
           "type": "integer",
-          "enum": [9, 10]
+          "enum": [9, 10, 11]
         },
         "visit_id": {
           "$ref": "#/$defs/VisitId"
@@ -2760,7 +2760,7 @@
         },
         "mappings_version": {
           "type": "integer",
-          "enum": [9, 10]
+          "enum": [9, 10, 11]
         },
         "carry_yen": {
           "$ref": "#/$defs/Yen"
@@ -5602,12 +5602,12 @@
       ]
     },
     "MappingsTable": {
-      "description": "物品、效果、预约餐厅菜单与 12 片区/站/边映射表（默认 v9，室友 Stage A 开放时 v10），对应 docs/city/mappings.json 与 mappings-v10.json；对应开关关闭时 GET /catalog 省略可选扩展键。",
+      "description": "物品、效果、预约餐厅菜单与 12 片区/站/边映射表（默认 v9，室友 Stage A 为 v10、Stage B 为 v11），对应 docs/city/mappings.json、mappings-v10.json 与 mappings-v11.json；对应开关关闭时 GET /catalog 省略可选扩展键。",
       "type": "object",
       "properties": {
         "version": {
           "type": "integer",
-          "enum": [9, 10]
+          "enum": [9, 10, 11]
         },
         "items": {
           "type": "array",

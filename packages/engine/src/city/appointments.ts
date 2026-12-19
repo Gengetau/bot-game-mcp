@@ -41,7 +41,7 @@ import {
   takeWakeToken,
 } from './inbox.js';
 import { assertResidentAction } from './moderation.js';
-import { OWNER_PROVIDER, wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -472,7 +472,8 @@ function resolveMeetPlace(
     };
   }
   const p = resolved.place;
-  if (p.wave3StageA && !wave3StageAOpenFor(c, invitee)) {
+  if ((p.wave3StageA && !wave3StageAOpenFor(c, invitee)) ||
+      (p.wave3StageB && !wave3StageBOpenFor(c, invitee))) {
     return {
       ok: false,
       issue: {

@@ -130,13 +130,14 @@ import {
   planRouteAt,
   planRouteFor,
   routeTransitCheck,
-  runningTrip,
+  contextPlace,
+  visibleRunningTrip,
   spendable,
   tripView,
   visitHomeward,
   type TripRow,
 } from './trips.js';
-import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
+import { effectiveVisitReturnSchedule, openVisitOf, visibleVisitPlan, type VisitRow } from './visits.js';
 import { hasWalletMigrationTables, isHouseFinanceEligible, visitFundingOf } from './wallet-migration.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
@@ -476,13 +477,13 @@ export interface SelfViewOptions {
   includeTraces?: boolean;
 }
 
-export function publicCityView(c: CityService): Record<string, unknown> {
+export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now);
-  const places = publicPlaces(c.publicPlaceFilter());
+  const places = publicPlaces(c.publicPlaceFilter(viewer));
   const includeCataloged = c.expansionCatalogedWardsEnabled;
-  const hasExpansionView = includeCataloged || c.expansionWave3StageAEnabled;
-  const scope = c.catalogScope();
+  const scope = c.catalogScope(viewer);
+  const hasExpansionView = includeCataloged || scope.includeWave3StageA;
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   const areaList = visibleAreas(scope);
   const stationList = visibleStations(scope);
@@ -580,7 +581,8 @@ export function publicCityView(c: CityService): Record<string, unknown> {
           minutes: e.minutes,
           fare_yen: e.fareYen,
           hours: `${e.hours.first}–${e.hours.last}`,
-          open: isCat ? false : transitHoursOpenAt(e.hours, c.minuteOfDay(now)) && !isTransitWeatherSuspended(c, e),
+          open: !isCat && (scope.includeMultimodal || transitModeOf(e) === 'train') &&
+            transitHoursOpenAt(e.hours, c.minuteOfDay(now)) && !isTransitWeatherSuspended(c, e),
           ...(hasExpansionView
             ? {
                 openness: effEdgeOpenness,
@@ -632,9 +634,9 @@ function publicWardrobeCard(c: CityService, r: CityResident) {
 }
 
 /** 城里此刻在公开地点的居民名录。 */
-export function cityDirectory(c: CityService): (ReturnType<typeof publicWardrobeCard> & { place: string })[] {
+export function cityDirectory(c: CityService, viewer?: Pick<CityResident, 'origin'>): (ReturnType<typeof publicWardrobeCard> & { place: string })[] {
   const out: (ReturnType<typeof publicWardrobeCard> & { place: string })[] = [];
-  for (const p of publicPlaces(c.publicPlaceFilter())) {
+  for (const p of publicPlaces(c.publicPlaceFilter(viewer))) {
     for (const r of c.presentAt(p.id)) out.push({ ...publicWardrobeCard(c, r), place: p.id });
   }
   return out;
@@ -885,7 +887,7 @@ export function sceneView(
           goods: [],
           ...(c.activitiesEffective && !opts.dropActivities
             ? (() => {
-                const acts = projectPlaceActivities(p, c, at);
+                const acts = projectPlaceActivities(p, c, at, viewer);
                 return acts.length > 0 ? { activities: acts } : {};
               })()
             : {}),
@@ -935,7 +937,7 @@ export function sceneView(
     const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r);
     const focus =
       c.activitiesEffective || c.jobsEffective || c.craftEffective
-        ? projectFocusForScenePerson(c, r, opts.compactPeople === true)
+        ? projectFocusForScenePerson(c, r, opts.compactPeople === true, viewer)
         : null;
     const isAcq = Boolean(acqSet && acqSet.has(r.resident_id));
     const acq = isAcq
@@ -956,7 +958,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceActivities(p, c, at)
+      ? projectPlaceActivities(p, c, at, viewer)
       : [];
   const rawPlaceJobs =
     c.jobsEffective &&
@@ -1151,7 +1153,7 @@ export function sceneView(
 }
 
 function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<string, unknown> {
-  const here = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? HOUSE_ENTRANCE;
+  const here = contextPlace(c, r);
   const home = visitHomeward(c, here);
   const sched = effectiveVisitReturnSchedule(c, visit, here, c.now());
   return {
@@ -1162,7 +1164,7 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
     leave_by_ms: sched.dueMs,
     ...(sched.reason === 'last_train' ? { last_train_guard: true } : {}),
     homeward: { minutes: home.minutes, fare_yen: home.fareYen },
-    plan: parseJson(visit.plan_json, {}),
+    plan: visibleVisitPlan(c, visit),
     ...(visit.return_reason ? { return_reason: visit.return_reason } : {}),
   };
 }
@@ -1385,7 +1387,7 @@ export function selfView(
   const indent = opts.prettyIndent ?? 0;
   const byteLen = (val: unknown): number =>
     Buffer.byteLength(indent > 0 ? JSON.stringify(val, null, indent) : JSON.stringify(val), 'utf8');
-  const trip = runningTrip(c, r.resident_id);
+  const trip = visibleRunningTrip(c, r);
   const visit = r.origin === 'house' ? openVisitOf(c, r.resident_id) : undefined;
   const fundingAccount = visit ? visitFundingOf(c, visit).funding_account : purseOf(r.resident_id);
   const w = walletOfAccount(c, fundingAccount);

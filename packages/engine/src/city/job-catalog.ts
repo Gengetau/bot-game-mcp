@@ -255,6 +255,20 @@ export const JOBS_CATALOG: readonly JobDef[] = [
     ],
     together: { text: '同班伙伴一起挑封套、核对流派标签，两人顺耳听完一整面黑胶，活也干完了。' },
   },
+  {
+    id: 'shinonome:exchange-desk',
+    name: '交易所样品登记',
+    placeId: 'shinonome:crystal-exchange',
+    minutes: 20,
+    wageYen: 480,
+    hours: { open: '09:00', close: '18:40' },
+    maxSlots: 2,
+    blurb: '在连桥接待台核对样品袋上的编号，填好清单，按交接次序排上架。',
+    results: [
+      { when: { timeOfDay: ['morning'] }, text: '第一批样品送到时，你已经分好了空格，照着签收单逐袋点清。' },
+      { text: '你对完最后两张标签，合上登记簿，把整齐的一架样品交给了接班人。' },
+    ],
+  },
 ];
 
 const JOB_BY_ID = new Map(JOBS_CATALOG.map((j) => [j.id, j]));

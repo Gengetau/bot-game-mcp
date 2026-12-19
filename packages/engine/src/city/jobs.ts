@@ -226,6 +226,7 @@ export function resolveJobDef(id: string): JobDef | undefined {
 
 /** 查询某地点在 at 时刻生效的打工岗位列表（含激活的城市日历早班岗位）。 */
 export function effectiveJobsAtPlace(c: CityService, p: Place | undefined, at: number): JobDef[] {
+  if (p?.wave3StageB && (!c.jobsEffective || !c.catalogScope().includeWave3StageB)) return [];
   const base = jobsAtPlace(p);
   if (!p || !c.calendarEffective) return base;
   const extra = calendarExtraJobsAtPlace(c, p.id, at);
@@ -365,7 +366,7 @@ export function preflightWork(
   if (input !== undefined) {
     const jobId = (input.job ?? '').trim();
     def = jobId ? resolveJobDef(jobId) : undefined;
-    if (!def) {
+    if (!def || (place(def.placeId)?.wave3StageB && !c.catalogScope(who).includeWave3StageB)) {
       return { code: 'BAD_REQUEST', reason: 'unknown_job', say: '不认识这个打工岗位。' };
     }
   }
@@ -385,6 +386,7 @@ export function preflightWork(
   const p = place(who.place_id);
   if (
     !p ||
+    (p.wave3StageB && !c.catalogScope(who).includeWave3StageB) ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
     (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p.wave1EastFlowerJazz && !c.jobsEffective) ||
@@ -595,11 +597,13 @@ export function queryJobs(
   who: CityResident | undefined,
   at: number,
   areaFilter?: string,
+  viewer: Pick<CityResident, 'origin'> | undefined = who,
 ): {
   jobs: WorldJobQueryEntry[];
   quota?: JobQuotaSnapshot;
 } {
-  const visibleIds = new Set(publicPlaces(c.publicPlaceFilter()).map((p) => p.id));
+  const visibleIds = new Set(publicPlaces(c.publicPlaceFilter(viewer))
+    .filter((p) => !p.wave3StageB || c.jobsEffective).map((p) => p.id));
   const list: WorldJobQueryEntry[] = [];
   const allDefs: JobDef[] = [...JOBS_CATALOG];
   if (c.calendarEffective) {

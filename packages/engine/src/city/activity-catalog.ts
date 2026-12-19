@@ -736,6 +736,42 @@ export const ACTIVITIES: readonly ActivityDef[] = [
     ],
     together: { text: '同桌的人把茶壶轻轻推到中间，两个人轮流添茶，一起看云影移过坡顶。' },
   },
+  {
+    id: 'observatory:skyline',
+    name: '辨认天际线',
+    minutes: 15,
+    results: [
+      { when: { rain: true }, text: '雨滴沿窗滑过，远处的高楼隐进云里，你从白雾下认出了蜿蜒的铁道。' },
+      { text: '你比着窗边的全景图，从海湾一路数到河上的桥，终于找到了常坐的那班电车。' },
+    ],
+  },
+  {
+    id: 'mirror-plaza:clouds',
+    name: '看水镜流云',
+    minutes: 10,
+    results: [
+      { when: { timeOfDay: ['evening'] }, text: '暮色落进浅池，双塔亮起的灯把水里的云染成了金边。' },
+      { text: '风把塔影揉成碎片，你在池边等了一会儿，水里又现出整片天空。' },
+    ],
+  },
+  {
+    id: 'theater:rehearsal',
+    name: '旁听弦乐排练',
+    minutes: 25,
+    results: [
+      { when: { rain: true }, text: '雨点在天窗上敲着轻拍，弦乐四重奏从慢板又合了一遍。' },
+      { text: '大提琴先起了个头，几把小提琴依次接上。散场走到廊下，你还记得那段旋律。' },
+    ],
+  },
+  {
+    id: 'kohakutei:paper-boat',
+    name: '在书角折纸舟',
+    minutes: 15,
+    results: [
+      { when: { timeOfDay: ['night'] }, text: '你把纸舟放到窗沿，玻璃映出一艘小船，仿佛正驶向对岸的灯火。' },
+      { text: '你照着书角的图样折好一只纸舟，和窗台上那一排小船并肩停靠。' },
+    ],
+  },
 ];
 
 const ACTIVITY_BY_ID = new Map<string, ActivityDef>(ACTIVITIES.map((a) => [a.id, a]));

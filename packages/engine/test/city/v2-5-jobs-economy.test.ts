@@ -154,7 +154,7 @@ afterEach(async () => {
 describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
   it('1. 开关默认关：不升 schema，关闭时新动作/新查询/新字段/新地点完全不出现', () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.11');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
     expect(SYSTEM_ACCOUNTS).toContain(JOBS);
     expect(JOBS).toBe('sys:jobs');
 
@@ -204,9 +204,9 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
 
   it('2. 目录、岗位与 Wave 1 花房与爵士黑胶行：自检全绿、零旧词/现实地名、+X 朝向、支路挂接 exits<=24 与 selfView<=4KB', () => {
     expect(validateCatalog()).toEqual([]);
-    expect(JOBS_CATALOG.length).toBe(7);
+    expect(JOBS_CATALOG.length).toBe(8);
 
-    // 5 个现网岗位 + 2 个花房黑胶行岗位
+    // 5 个现网岗位 + 2 个花房黑胶行岗位 + 1 个晶体交易所岗位
     const expectedJobs: Array<[string, string, number, number]> = [
       ['hiyorizaka:ekimae-conbini', 'hiyorizaka:conbini-stock', 20, 450],
       ['hiyorizaka:fukogawa-riverbank', 'hiyorizaka:riverbank-care', 15, 340],
@@ -215,6 +215,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
       ['kumominato:station', 'kumominato:station-guide', 30, 750],
       [EAST_FLOWER_JAZZ, 'flower-jazz:florist-care', 20, 480],
       [EAST_FLOWER_JAZZ, 'flower-jazz:vinyl-shelf', 25, 600],
+      ['shinonome:crystal-exchange', 'shinonome:exchange-desk', 20, 480],
     ];
     for (const [placeId, jobId, mins, wage] of expectedJobs) {
       const p = place(placeId);

@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
-import { WAVE3_STAGE_A_AREA_IDS, area as areaOf, findCapability, place, placesWithCapability, publicPlace, type PublicPlaceFilterOpts } from './catalog.js';
+import { WAVE3_STAGE_A_AREA_IDS, WAVE3_STAGE_B_PLACE_IDS, area as areaOf, findCapability, place, placesWithCapability, publicPlace, type PublicPlaceFilterOpts } from './catalog.js';
 import { calendarPulseView, type CityPulseCalendar } from './calendar.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
@@ -562,6 +562,13 @@ export interface TraceReplyItem {
   untrusted: true;
 }
 
+// 在 LIMIT 前剔除室友不可见的支路，避免高频新留言把原有地点挤出脉搏。
+function houseTraceFilter(opts: PublicPlaceFilterOpts): { sql: string; ids: string[] } {
+  if (opts.includeWave3StageB) return { sql: '', ids: [] };
+  const ids = [...WAVE3_STAGE_B_PLACE_IDS];
+  return { sql: `AND place_id NOT IN (${ids.map(() => '?').join(',')})`, ids };
+}
+
 export function readTraceReplies(
   c: CityService,
   afterSeq: number,
@@ -570,14 +577,16 @@ export function readTraceReplies(
   if (!areHouseTracesEnabled(c)) {
     return { replies: [], next_after_seq: afterSeq };
   }
+  const hidden = houseTraceFilter(c.publicPlaceFilter({ origin: 'house' }));
   const rows = c.db.all<Row>(
     `SELECT reply_seq, target_actor_id, trace_id, reply_trace_id, place_id, place_name,
             reply_author_name, reply_origin, excerpt, created_at_ms
      FROM house_trace_replies
-     WHERE reply_seq > ? AND NOT EXISTS (SELECT 1 FROM place_traces t WHERE length(t.body) = 0 AND t.trace_id IN (house_trace_replies.trace_id, house_trace_replies.reply_trace_id))
+     WHERE reply_seq > ? ${hidden.sql} AND NOT EXISTS (SELECT 1 FROM place_traces t WHERE length(t.body) = 0 AND t.trace_id IN (house_trace_replies.trace_id, house_trace_replies.reply_trace_id))
      ORDER BY reply_seq ASC
      LIMIT ?`,
     afterSeq,
+    ...hidden.ids,
     limit,
   );
   const replies: TraceReplyItem[] = rows.map((row) => ({
@@ -621,6 +630,7 @@ export interface CityPulseResponse {
 export function cityPulseView(c: CityService): CityPulseResponse {
   const at = c.now();
   const houseSpotFilter = c.publicPlaceFilter({ origin: 'house' });
+  const hidden = houseTraceFilter(houseSpotFilter);
   const snaps = allWeather(c, houseSpotFilter);
   const weather_summary =
     snaps.length > 0
@@ -639,10 +649,11 @@ export function cityPulseView(c: CityService): CityPulseResponse {
         .all<Row>(
           `SELECT trace_id, place_id, author_name, author_origin, body, created_at_ms
            FROM place_traces
-           WHERE length(body) > 0 AND ${traceVisibleSince(c)} > ?
+           WHERE length(body) > 0 AND ${traceVisibleSince(c)} > ? ${hidden.sql}
            ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
            LIMIT 20`,
           at - 24 * 3600_000,
+          ...hidden.ids,
         )
         .filter((row) => isTraceSpot(String(row.place_id), houseSpotFilter))
         .slice(0, 5)
@@ -666,10 +677,11 @@ export function cityPulseView(c: CityService): CityPulseResponse {
         const rows = c.db.all<Row>(
           `SELECT author_name, place_id, created_at_ms
            FROM place_traces
-           WHERE length(body) > 0 AND author_origin = 'external' AND created_at_ms > ?
+           WHERE length(body) > 0 AND author_origin = 'external' AND created_at_ms > ? ${hidden.sql}
            ORDER BY created_at_ms DESC, rowid DESC
            LIMIT 60`,
           at - 12 * 3600_000,
+          ...hidden.ids,
         );
         const seen = new Set<string>();
         const names: string[] = [];
@@ -718,6 +730,7 @@ export function pruneTraces(c: CityService, now: number): void {
     includeHiyorizakaBatch2: true,
     includeRyokobouGallery: true,
     includeWave3StageA: true,
+    includeWave3StageB: true,
   });
   for (const spot of allSpots) {
     c.db.run(

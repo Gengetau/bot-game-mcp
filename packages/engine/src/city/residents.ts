@@ -18,7 +18,6 @@ import {
   findCatalogedAreaTarget,
   place,
   publicPlace,
-  wave3StageAEvacuationPlace,
 } from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
 import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
@@ -27,7 +26,8 @@ import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
-import { OWNER_PROVIDER, wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
+import { disabledFallbackStation } from './trips.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -507,9 +507,9 @@ export function enterCity(
       } else if (savedPlace?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) {
         // Wave 1 棱光坊画廊副馆开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
-      } else if (savedPlace?.wave3StageA && !wave3StageAOpenFor(c, r)) {
-        // Wave 3 Stage A 关闸后，上次停留在东云/墨染町的离线居民重新进城时安全回退至约定核心主站
-        placeId = wave3StageAEvacuationPlace(savedPlace.area) ?? c.params.entryPlace;
+      } else if ((savedPlace?.wave3StageA && !wave3StageAOpenFor(c, r)) ||
+                 (savedPlace?.wave3StageB && !wave3StageBOpenFor(c, r))) {
+        placeId = disabledFallbackStation(c, savedPlace, r);
       }
     }
     if (!placeId && !r.trip_id) {
