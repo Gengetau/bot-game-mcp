@@ -6,7 +6,7 @@
  *  2. 发布校验（6 种 kind、title <= 40、body <= 600、authority 固定 municipal、issued_by 固定 admin/engine、仅管理员/引擎内部可发）；
  *  3. 吊销与 supersedes 级联吊销链（单吊销、带 supersedes 新公告吊销、重复吊销 409、防重复取代、原子回滚、永不被 prune 删）；
  *  4. 防伪造（全玩家文本入口拦截伪造公告前缀与 authority:municipal、不误杀正常提及、quoteMultilineUntrusted 渲染转义兜底）；
- *  5. 车站/广场视图最近 1-2 条有效公告标题 + 4096/1536 字节硬预算 + world_query what="notices"（含近 7 天已作废与 supersedes）；
+ *  5. 车站/广场视图最近 1-2 条有效公告标题 + 4608/1536 字节硬预算 + world_query what="notices"（含近 7 天已作废与 supersedes）；
  *  6. 对外事件流（public_events 与 bridge /house-inbox 同步输出 notice_id、revoked 与 superseded_by，过 bridge-v1.schema.json Ajv 校验）。
  */
 import { execFileSync } from 'node:child_process';
@@ -547,7 +547,7 @@ describe('晴空都律法 A3：防伪造（玩家不能伪造公告前缀或 aut
   });
 });
 
-describe('晴空都律法 A3：车站/广场视图投影、4096/1536 预算与 world_query what="notices"', () => {
+describe('晴空都律法 A3：车站/广场视图投影、4608/1536 预算与 world_query what="notices"', () => {
   it('车站与广场显示最近 1-2 条有效公告标题，非车站/广场不显示，文字视图带专属框且守预算', () => {
     const t = makeCity({ at: T0, notices: { enabled: true }, capabilityRegistry: { enabled: true } });
     const n1 = adminIssueNotice(t.c, { kind: 'law', title: '第一条：公共秩序条例生效', body: '正文一' }).notice;
@@ -598,7 +598,7 @@ describe('晴空都律法 A3：车站/广场视图投影、4096/1536 预算与 w
     expect(vKissa.here.official_notices).toBeUndefined();
     expect(renderSelfText(vKissa, SELF_TEXT_MAX_BYTES)).not.toContain(OFFICIAL_NOTICE_PREFIX);
 
-    // 5. 极端满载压测（大量人名/聊天/物品 + 2 条满 40 字标题公告）：严守 4096 / 1536 预算
+    // 5. 极端满载压测（大量人名/聊天/物品 + 2 条满 40 字标题公告）：严守 4608 / 1536 预算
     t.clock.t += 1000;
     adminIssueNotice(t.c, { kind: 'enforcement', title: '长'.repeat(40), body: '满长正文'.repeat(100) });
     t.clock.t += 1000;

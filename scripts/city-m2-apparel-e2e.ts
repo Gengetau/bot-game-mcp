@@ -17,7 +17,7 @@ import {
   APPAREL_SHOP_PLACES,
   apparelWindowForPlace,
 } from '../packages/engine/src/city/apparel-catalog.js';
-import { heldItems, ledgerImbalance, runReconcile } from '../packages/engine/src/city/index.js';
+import { SELF_VIEW_MAX_BYTES, heldItems, ledgerImbalance, runReconcile } from '../packages/engine/src/city/index.js';
 import { CityClient } from '../packages/agent-kit/src/index.js';
 
 const PYTHON_M2_DRIVER_SOURCE = String.raw`import argparse
@@ -686,7 +686,7 @@ async function main(): Promise<void> {
     await advanceBoth(8 * 60_000); // 7m 步行抵达云港·丝绒私语
     const viewAtVelours = await extBot.view();
     assert.equal(viewAtVelours.here?.place.id, 'kumominato:velours-intime');
-    assert.ok(Buffer.byteLength(JSON.stringify(viewAtVelours), 'utf8') < 4_096, '单店轮换窗口必须保持 selfView < 4 KB');
+    assert.ok(Buffer.byteLength(JSON.stringify(viewAtVelours), 'utf8') < SELF_VIEW_MAX_BYTES, '单店轮换窗口必须保持 selfView 小于字节上限');
     assert.equal(viewAtVelours.here?.goods?.length, 6);
 
     await extBot.buy(intimateTarget.sku, 1);

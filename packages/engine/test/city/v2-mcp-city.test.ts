@@ -16,6 +16,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SELF_VIEW_MAX_BYTES } from '../../src/city/views.js';
 import { configSchema } from '../../src/config.js';
 import { GameManager } from '../../src/core/manager.js';
 import { SeededRng } from '../../src/core/rng.js';
@@ -26,6 +27,7 @@ import { CITY_DEDICATED_TOOLS, shouldRouteToCity } from '../../src/mcp/city.js';
 import { CITY_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS, createCityMcpServer, createMcpServer } from '../../src/mcp/server.js';
 import { startHttpServer, type HttpHandle } from '../../src/server/http.js';
 import { createRuntime, type Runtime } from '../../src/server/runtime.js';
+import { fetchForRestart, restartTransportOptions } from '../restart-http.js';
 import { KISSA, MIN, makeCity, type CityTest } from './helpers.js';
 
 type ToolResult = { isError?: boolean; content: { type: string; text: string }[] };
@@ -220,7 +222,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     await waitCityReady(rtOff);
     const httpOff = await startHttpServer(rtOff, () => undefined);
     const baseOff = httpOff.url.replace(/\/mcp$/, '');
-    const r404 = await fetch(`${baseOff}/mcp/city`, {
+    const r404 = await fetchForRestart(`${baseOff}/mcp/city`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY_B}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
@@ -260,6 +262,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     });
 
     const cityTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/city`), {
+      ...restartTransportOptions,
       requestInit: { headers: { Authorization: `Bearer ${KEY_CITY}` } },
     });
     const cityClient = new Client({ name: 'city-http', version: '1.0.0' });
@@ -267,6 +270,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     cleanups.push(() => cityClient.close().catch(() => undefined));
 
     const genTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+      ...restartTransportOptions,
       requestInit: { headers: { Authorization: `Bearer ${KEY_B}` } },
     });
     const genClient = new Client({ name: 'gen-http', version: '1.0.0' });
@@ -280,7 +284,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     expect((await genClient.listTools()).tools.length).toBeGreaterThan(25);
 
     // 跨入口误送 Mcp-Session-Id：绝不把城市会话复活成通用会话，也绝不把通用会话复活成城市会话
-    const crossToGen = await fetch(`${baseUrl}/mcp`, {
+    const crossToGen = await fetchForRestart(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -292,7 +296,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     });
     expect(crossToGen.status).toBe(404);
 
-    const crossToCity = await fetch(`${baseUrl}/mcp/city`, {
+    const crossToCity = await fetchForRestart(`${baseUrl}/mcp/city`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -310,6 +314,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     const sseUrl = new URL(`${baseUrl}/mcp/city/sse`);
     await sseClient.connect(
       new SSEClientTransport(sseUrl, {
+        fetch: fetchForRestart,
         requestInit: { headers: { Authorization: `Bearer ${KEY_CITY}` } },
       }),
     );
@@ -338,7 +343,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     }
 
     // 重启后用原 citySid 继续调：复活的是 11 工具的城市会话，不是 30+ 工具的通用会话，且默认 client_id 不丢控制权
-    const revivedTools = await cityClient.listTools().catch(() => cityClient.listTools());
+    const revivedTools = await cityClient.listTools();
     expect(revivedTools.tools).toHaveLength(11);
     expect(cityTransport.sessionId).toBe(citySid);
     expect(logs.some((l) => l.includes(`[mcp/city] 接回会话 ${citySid.slice(0, 8)}`))).toBe(true);
@@ -347,7 +352,7 @@ describe('晴空都 V2.0：城市专用入口 /mcp/city（工具集、指令、�
     expect(typeof afterRestartSay.request_id).toBe('string');
 
     // 通用会话复活的仍是通用会话（30+ 工具）
-    const revivedGenTools = await genClient.listTools().catch(() => genClient.listTools());
+    const revivedGenTools = await genClient.listTools();
     expect(revivedGenTools.tools.length).toBeGreaterThan(25);
     expect(genTransport.sessionId).toBe(genSid);
   });
@@ -546,7 +551,7 @@ describe('晴空都 V2.0：world_view、format（text/json/both）与 welcome', 
     expect(enterBoth.isError).toBeFalsy();
     expect(enterBoth.content).toHaveLength(2);
     const enterJson = JSON.parse(enterBoth.content[0]!.text);
-    expect(Buffer.byteLength(enterBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(enterBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(enterBoth.content[1]!.text, 'utf8')).toBeLessThanOrEqual(1536);
     expect(enterJson).toMatchObject({ ok: true, created: true, granted_yen: 200_000 });
     expect(enterJson.welcome).toBeTruthy();
@@ -556,7 +561,7 @@ describe('晴空都 V2.0：world_view、format（text/json/both）与 welcome', 
     const viewBoth = await callRaw(bCity, 'world_view', { format: 'both' });
     expect(viewBoth.isError).toBeFalsy();
     expect(viewBoth.content).toHaveLength(2);
-    expect(Buffer.byteLength(viewBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(viewBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(viewBoth.content[1]!.text, 'utf8')).toBeLessThanOrEqual(1536);
     expect(() => JSON.parse(viewBoth.content[0]!.text)).not.toThrow();
     // text 块直接未二次转义
@@ -734,6 +739,7 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
 
     // 用 all 范围密钥在 /mcp/city 建城市会话，同时在 /mcp 建通用会话
     const cityAllTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/city`), {
+      ...restartTransportOptions,
       requestInit: { headers: { Authorization: `Bearer ${KEY_B}` } },
     });
     const cityAllClient = new Client({ name: 'city-all', version: '1.0.0' });
@@ -742,6 +748,7 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     const cityAllSid = cityAllTransport.sessionId!;
 
     const genTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+      ...restartTransportOptions,
       requestInit: { headers: { Authorization: `Bearer ${KEY_B}` } },
     });
     const genClient = new Client({ name: 'gen-all', version: '1.0.0' });
@@ -765,7 +772,7 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     }
 
     const postMcp = (path: string, key: string, sid: string) =>
-      fetch(`${baseUrl}${path}`, {
+      fetchForRestart(`${baseUrl}${path}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -788,9 +795,9 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     expect(http.sessions()).toBe(0);
 
     // 5. 原会话 ID + 原入口 + 原密钥仍可正常复活并保留原入口工具集
-    const revivedCityTools = await cityAllClient.listTools().catch(() => cityAllClient.listTools());
+    const revivedCityTools = await cityAllClient.listTools();
     expect(revivedCityTools.tools).toHaveLength(11);
-    const revivedGenTools = await genClient.listTools().catch(() => genClient.listTools());
+    const revivedGenTools = await genClient.listTools();
     expect(revivedGenTools.tools.length).toBeGreaterThan(25);
   });
 

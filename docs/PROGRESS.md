@@ -1,5 +1,55 @@
 # 开发进度与测试记录
 
+
+## 2026-12-19：晴空都本人视图预算
+
+- 本人视图 JSON 现限 4608 UTF-8 字节（4.5 KB），包括桥接返回的外层字段。最新一条信箱摘要在其他可选内容裁尽后才让位，未读数尽量保留。文字视图仍限 1536 字节，出口仍限 24 条。
+- 下方各阶段记录中的预算和实测峰值均为当时的数据。当前契约见 [本人视图说明](CITY.md)。
+
+## 2026-12-19 晴空都 Wave 3·Stage B 引擎 2/2 日历与剧院
+
+- 日历按查看者能进入的公开地点过滤，覆盖日程、本人摘要、临时活动与岗位等效果。桥接脉搏沿用室友准入。关闸后，旧实例不再显示，正在参加的活动随离场中断。
+- 晴空大剧院每周四 14:00–16:00 开放午场合排，每周六 19:00–21:00 举行运河夜曲音乐会。每场可免费听 15 分钟。沿用目录 `toto-p3.12`、数据库 v34 和桥接映射 v11。
+- 新增 `wave3-stage-b-calendar.test.ts`。清空城市环境变量和开启全部扩展与日历两组各通过 14/14，指定回归通过 40/40。演出期间实测 57 个公开地点，最多 24 个出口，本人 JSON 最大 4089 字节，文字最大 1292 字节。类型检查、构建、端到端 101/101 通过，生成文档零漂移。
+
+## 2026-12-19：晴空都 Wave 3·Stage B 引擎 1/2
+
+- 新增默认关闭的 `city.expansion.wave3StageB` 和 `wave3StageBRoommates`。东云新都心与墨染町在 Stage A 上升为 `livable`，增加六处站前支路，展望厅和镜面水池增加活动。目录 `toto-p3.12`，数据库仍为 v34。
+- 小屋先兼容 v11 再开放室友。关闸后按居民准入回退到本区或核心站，打工和活动中断，寄售按原到期时间退物。
+- 新增 `wave3-stage-b.test.ts` 覆盖开关组合、桥接版本与隔离、交易、回程、重启恢复和全地点视图预算。
+- 类型检查、文档零漂移、构建、端到端 101/101 和指定回归 62/62 通过。默认全量 1503/1533 通过，28 项旧测试失败，另有 2 项新增 HTTP 对照超时。仅为新增的双城 HTTP 对照设置 60 秒上限后复验，默认、扩展开关全开和仅 Stage A 均为 19/19。57 个公开地点最多 24 个出口，本人视图最大 4096 字节，文字最大 1251 字节。
+
+## 2026-12-19：晴空都 Wave 3·Stage A 引擎 2/2 mappings v10 与室友进新片区
+
+- 新增默认关闭的 `city.expansion.wave3StageARoommates`。关闭继续提供 v9。开启需要主开关、片区目录和多式联运同时生效，小屋内核须先支持 v10。
+- v10 只更新两区、三站、三边的开放级别。访问保留准备版本，回家按铁路预留车费与终电时间，关闸后从核心站续行并结算。数据库仍为 v34，目录与票价版本不变。
+- 新增 `wave3-stage-a-roommates.test.ts` 覆盖桥接、收支、跨版本和重启恢复。
+- 新增用例 15/15 通过，类型检查、文档零漂移、构建和端到端检查（101/101）通过。两轮套件均未全绿，四开关城市套件 759/797 通过，默认全量 1482/1503 通过。已逐文件对照基线，固定旧场景范围后五项断言复测通过，仍有旧用例超时。未提高超时上限。
+
+## 2026-12-19 晴空都 Wave 1 第二批 浮光川北岸赛艇库与东坡展望茶亭
+
+- 日和坂新增两条支路，`city.wave1.hiyorizakaBatch2.enabled` 默认关闭，须能力注册表和持久活动均生效。赛艇库仅接河岸（6 分钟，雨天同步关闭），茶亭接神社和公园（各 8 分钟，雨天照常开放）。四项免费持久活动、两处留痕、现场感与熟客文案沿用 V2.3。室友可到访。关闸重启按 Wave 1 机制疏散与改道。目录 `toto-p3.11`，schema v34、mappings v9、票价版本不变。
+- `npx vitest run packages/engine/test/city/wave1-hiyorizaka-batch2.test.ts --maxWorkers=1` 通过 11/11（11.77 秒）。五处全开实测最多 24 个出口，默认本人视图最大 4080 字节，文字最大 1068 字节。
+- `npm run typecheck` 通过。`npm run docs` 后 `git status --short` 及对基线的差异检查确认 5 个生成文件零漂移。
+- `npx vitest run --maxWorkers=2` 默认全量 123/130 文件、1492/1499 测试通过（1049.65 秒）。7 项旧测试超时，其中 4 项基线单文件复现，另 3 项基线与补丁单文件均通过。
+- `BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2=1 BOTGAME_CITY_ACTIVITIES=1 BOTGAME_CITY_CAPABILITY_REGISTRY=1 npx vitest run packages/engine/test/city --maxWorkers=2` 通过 69/86 文件、775/793 测试（1470.44 秒）。16 项超时，另有 2 条本地 HTTP 异常。竞拍通知摘要和 Stage A 室友文字对比两处断言在同开关基线均复现。16 项超时中有 7 项在基线单文件复现，其余 9 项在补丁上复跑通过。两轮套件均未全绿，未调整旧测试超时。
+- `npm run build && npm run e2e` 成功，三个包构建完成，端到端 7 个场景、101 项检查通过，0 失败。
+
+## 2026-12-18：晴空都 Wave 3·Stage A 引擎 1/2 东云新都心与墨染町升 transitable
+
+- **范围**：默认关闭的 `city.expansion.wave3StageA` 覆盖层，五处地点、三座车站、三条既有交通边、两枚站章；仅城域居民开放，小屋室友隔离。目录版本 `toto-p3.10`，映射 v9、schema 与票价版本不变。
+- **关闭恢复**：静止居民免费迁回核心站，在途已出发段完成后停止关闭路线；个人储物柜在核心站可取，站章留库隐藏。
+- **验证结果（复核宿主：2 vCPU，各套件串行运行；以下为宿主已核实结果）**：
+  - `npm run typecheck`：通过。
+  - `npm run docs`：零漂移。
+  - `npm run build && npm run e2e`：通过。
+  - `wave3-stage-a.test.ts`：9/9 通过。
+  - 默认全量：1,488 项中 1,479 通过、9 失败。失败属于重启 / 降级 / CLI 时序测试；其中 `m0-contracts`、`owner-dates-at-table`、`takeout`、`wallet-migration`、`mcp/session-revive` 单独重跑在未打补丁的 `0cadc1c` 上同样失败，其余四项在补丁树上单独重跑通过，不归因于本次改动。
+  - fix1 显式固定测试实例的三个扩展 / 交通开关，避免测试 3 的关闭态比较继承宿主环境；不改变任何断言。三种环境的专项复验结果见下。
+  - fix1 变量全未设置：`Test Files 1 passed (1); Tests 9 passed (9)`（19.84s）。
+  - fix1 仅 `BOTGAME_CITY_EXPANSION_CATALOGED_WARDS=1 BOTGAME_CITY_TRANSIT_MULTIMODAL=1`，Stage A 变量未设置：`Test Files 1 passed (1); Tests 9 passed (9)`（8.01s）。
+  - fix1 三个变量均为 `1`：`Test Files 1 passed (1); Tests 9 passed (9)`（65.92s）。
+
 ## 2026-12-16：晴空都 V2.6·引擎 2/2 城市日历 + 跨时间结构化邀约（#1087）
 
 - **背景与范围**：依据 `docs/city/V2-PLAN.md` §4.6、§4.7、§6（v12 行）与 §9 V2.6 行，完成晴空都 V2.6 改库阶段（schema **v33 → v34**，沿用 `mappings` **v9** 与 `CITY_CATALOG_VERSION` **`toto-p3.9`**）。新增两项独立默认关开关：`city.calendar.enabled`（`BOTGAME_CITY_CALENDAR`）与 `city.appointments.enabled`（`BOTGAME_CITY_APPOINTMENTS`），代码默认关闭，关闭时新动作、视图字段、限定货品/活动/加成与 `/pulse` 日历字段零暴露。

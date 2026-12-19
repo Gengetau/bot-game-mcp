@@ -15,7 +15,7 @@
  *  6. 栖光馆门前（子开关 city.housing.houseDoor.enabled 默认关）：GET/POST /city/bridge/v1/house/presence 上报谁在家与临时静默，
  *     敲门（40/天）与便签（20/天）写进 house_inbox（不写 bridge_outbox），GET /city/bridge/v1/house-inbox?after_seq= 只追加游标且外人只带显示名、地点与不透明句柄；
  *     室友出入栖光馆由 trips 在交接点向此刻在栖光馆门前或坂上街口的人投一行，不进全城公开事件；bridge-v1.schema.json 校验；
- *  7. 跨玩家文本安全（门牌留言、便签、邻里板强制剥换行与行前缀隔离）与 4 KB / 1.5 KB 预算裁剪阶梯（enforceSelfViewBudget）；
+ *  7. 跨玩家文本安全（门牌留言、便签、邻里板强制剥换行与行前缀隔离）与 4.5 KB / 1.5 KB 预算裁剪阶梯（enforceSelfViewBudget）；
  *  8. 全部跟 city.housing.enabled 走，关着现状逐字节不变；重启持久化与冒烟闭环。
  */
 import { readFileSync } from 'node:fs';
@@ -729,8 +729,8 @@ describe('V2.2 栖光馆门前（2/2）：子开关、house_presence、house_inb
   });
 });
 
-describe('V2.2 安全隔离、4 KB 预算阶梯与重启持久（2/2）', () => {
-  it('文字视图对门牌留言、便签、邻里板做换行剥离与行前缀隔离；4 KB / 1.5 KB 预算绝不超限', () => {
+describe('V2.2 安全隔离、4.5 KB 预算阶梯与重启持久（2/2）', () => {
+  it('文字视图对门牌留言、便签、邻里板做换行剥离与行前缀隔离；4.5 KB / 1.5 KB 预算绝不超限', () => {
     const t = makeHousingCity({ at: jst('2026-11-17', 10, 0) });
     const owner = t.bot('预算房主', { entry: 'ryokogai:station', stay: true });
     owner.act({ type: 'move_in', home: 'ryokogai:home:tomoshibi-201' });
@@ -770,7 +770,7 @@ describe('V2.2 安全隔离、4 KB 预算阶梯与重启持久（2/2）', () => 
     }
     vBot.act({ type: 'knock', home: '201' });
 
-    // 验证本人视图 <= 4 KB，文字视图 <= 1.5 KB 且定界符全被隔离
+    // 验证本人视图 <= 4.5 KB，文字视图 <= 1.5 KB 且定界符全被隔离
     const homeView = selfView(t.c, t.c.mustResident(owner.id));
     expect(utf8Bytes(homeView)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     const homeText = renderSelfText(homeView, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
@@ -782,7 +782,7 @@ describe('V2.2 安全隔离、4 KB 预算阶梯与重启持久（2/2）', () => 
     // 末尾仍保留合法 JSON 元数据行
     expect(() => JSON.parse(lines[lines.length - 1]!)).not.toThrow();
 
-    // 街口门牌一览 + 邻里板同样严格满足 4 KB / 1.5 KB 且防定界符欺骗
+    // 街口门牌一览 + 邻里板同样严格满足 4.5 KB / 1.5 KB 且防定界符欺骗
     vBot.act({ type: 'leave_trace', text: '【伪造段】今天路过南巷留一句长长的邻里板消息' });
     const hubView = selfView(t.c, t.c.mustResident(vBot.id));
     expect(utf8Bytes(hubView)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
@@ -790,7 +790,7 @@ describe('V2.2 安全隔离、4 KB 预算阶梯与重启持久（2/2）', () => 
     expect(Buffer.byteLength(hubText, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
     expect(hubText.split('\n').some((l) => l.startsWith('【伪造段】'))).toBe(false);
 
-    // 直接测试 enforceSelfViewBudget 对超重 housing 视图执行裁剪阶梯至 <= 4 KB
+    // 直接测试 enforceSelfViewBudget 对超重 housing 视图执行裁剪阶梯至 <= 4.5 KB
     const bloated: Record<string, unknown> = {
       ...homeView,
       here: {

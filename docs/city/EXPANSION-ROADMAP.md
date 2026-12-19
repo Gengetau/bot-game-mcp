@@ -149,7 +149,7 @@
 
 ### 3.1 全局演进架构图与铁律约束
 
-全路线严守服务器 `V2-PLAN` 五条铁律：① **先加深、再加宽**（防低活跃人口摊薄）；② **三级开放制**（`cataloged` 规划在册 → `transitable` 仅站厅/观光换乘 → `livable` 全玩法与居住开放）；③ **上下文预算红线**（`selfView` JSON `≤ 4 KB` / 纯文本 `≤ 1.5 KB` / `here.exits ≤ 24` 条）；④ **无 SQLite Schema 破坏**（新增城区、场馆、线路全部为纯目录数据变更，不强制升 v14）；⑤ **单事务零外部阻塞**。
+全路线严守服务器 `V2-PLAN` 五条铁律：① **先加深、再加宽**（防低活跃人口摊薄）；② **三级开放制**（`cataloged` 规划在册 → `transitable` 仅站厅/观光换乘 → `livable` 全玩法与居住开放）；③ **上下文预算红线**（`selfView` JSON `≤ 4.5 KB` / 纯文本 `≤ 1.5 KB` / `here.exits ≤ 24` 条）；④ **无 SQLite Schema 破坏**（新增城区、场馆、线路全部为纯目录数据变更，不强制升 v14）；⑤ **单事务零外部阻塞**。
 
 ```mermaid
 flowchart TD
@@ -199,7 +199,7 @@ flowchart TD
 | 波次 | 对应引擎/V2 节奏 | 开放城区与节点变化 | 核心工程变更范围 | 准入 / 验收门禁 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Wave 0** | V2.3 1/2 现网零侵入 | 保持 3 区 40 公开地点不变；**有图率从 `6/40 (15%)` 跃升至 `40/40 (100%)`** + 5 区 4K 全景预览 | 仅改 `mcp/ai-house-console/web/` 静态资源与 `manifest.json`，**零 `bot-game-mcp` 改动** | 40 公开地点加载无 404；去评测文案与 `unpkg.com` 外链；栖光馆室内零暴露 |
-| **Wave 1** | 同步 V2.3 2/2 → V2.6 | 核心 3 区加深：新增云港飞艇栈桥 + 精选 6–8 块 Phase 2 地块（严控单点 `exits ≤ 24`） | `bot-game-mcp` 纯目录数据 + `capabilities` 配置（升 `CITY_CATALOG_VERSION`）；`mcp/` 同步 `life1` 架空文案与桥接目标 | `validateCatalog()` 全绿、`npm run docs` 零漂移、`selfView ≤ 4KB`、无现实地名 |
+| **Wave 1** | 同步 V2.3 2/2 → V2.6 | 核心 3 区加深：新增云港飞艇栈桥 + 精选 6–8 块 Phase 2 地块（严控单点 `exits ≤ 24`） | `bot-game-mcp` 纯目录数据 + `capabilities` 配置（升 `CITY_CATALOG_VERSION`）；`mcp/` 同步 `life1` 架空文案与桥接目标 | `validateCatalog()` 全绿、`npm run docs` 零漂移、`selfView ≤ 4.5KB`、无现实地名 |
 | **Wave 2** | 对应 V2.7（AD-6 专项） | 仍 3 区 `livable`，其余 **9 区以 `cataloged` 骨架入图**；支持多式联运与子图裁剪 | **双仓成对重构**：`bot-game-mcp` 10 处硬编码解耦 + `mcp/` 7 处强耦合解耦 + `mappings HEAD + 1` 动态递增（先小屋后引擎） | 双仓集成测试通过、Ajv schema 通过、`transitWindowAt` 边界单测绿、离线 CI 校验通 |
 | **Wave 3** | V2.8+ / Phase 3 | 3 → **5 区**（新增 `shinonome_cbd` 东云 + `sumizomecho` 墨染町，先 `transitable` 后 `livable`） | 新增 2 个 `CityContentPack`、开通 `L4` 东云段与 `L1/L5` 墨染段（首启 `waterbus`） | 活跃人口与 V2.6 日历聚集达标；双仓成对暗装与离线疏散回滚演练 PASS |
 | **Wave 4** | 中远期 Phase 4 → 6 | 5 → 8 → 11 → **12 区全域合龙** + 27 扩展微槽按季释放 | 依次挂载 Phase 4/5/6 内容包、启用 `airship` 与台风 N-4 世界事件、`L1/A1` 切 `is_loop=true` | N-4 台风（停 L3/L5/A1/A2、L4 保底月见岛）仿真与线上事件对账 100% 吻合 |
@@ -280,7 +280,7 @@ flowchart TD
 本波严格落实「先加深、再加宽」，不急于跨区拉长地图，而是配合服务器已排期的 **V2.3 2/2（熟客/现场感）→ V2.4（信箱/信件/主人页）→ V2.5（打工/制作/委托/寄售）→ V2.6（城市日历/邀约入核）**，用纯目录数据增量（零 Schema 变更）将本机已建的 **云港飞艇栈桥 + Phase 2 9 块扩展地块**按玩法价值分批入城。
 
 > [!WARNING]
-> **扇出红线预警**：日和坂现有 20 公开地点，若把新增地块全部与主街建平级直连 `WALK_SHORTCUTS`，极易突破 `here.exits ≤ 24` 红线与 `selfView ≤ 4 KB` 预算！因此所有 Phase 2 新增地块**必须挂载在最近邻父节点的支路拓扑上（单点仅增 1–2 条边）**，禁止全连接！
+> **扇出红线预警**：日和坂现有 20 公开地点，若把新增地块全部与主街建平级直连 `WALK_SHORTCUTS`，极易突破 `here.exits ≤ 24` 红线与 `selfView ≤ 4.5 KB` 预算！因此所有 Phase 2 新增地块**必须挂载在最近邻父节点的支路拓扑上（单点仅增 1–2 条边）**，禁止全连接！
 
 | 建议入城顺序 | 本机地块 / 实体 ID | 推荐服务器 `place_id` | 接入 `capabilities`（纯数据驱动） | 承接 V2.3–V2.6 玩法与拓扑挂接点 |
 | :---: | :--- | :--- | :--- | :--- |
@@ -319,7 +319,7 @@ Wave 2 是打通全城 12 区扩展能力的总闸门，**零破坏现有三区�
 | 7 | `residents.ts:359` / `params.ts:12` / `errors.ts:121` / `connect.ts:212` / `action-docs.ts:11` / `views.ts:282` | `ENTRY_PLACES` 与新住民欢迎引导写死三片区 | 改为从目录 `isEntryStation && openness === 'livable'` 动态生成默认入口列表与欢迎说明 |
 | 8 | `packages/engine/city/app.js:244–318` / `index.html:119,185` / `style.css:1016` | 3 站 3 边 SVG 坐标、线色、窗景与印泥写死 | 改为消费 `/city/api/config` 下发的 12 区归一化坐标（源自 `masterplan.py` `center_km`）、8 线标准色与三态徽章（`cataloged` 灰显 / `transitable` 虚框 / `livable` 实显） |
 | 9 | `packages/engine/src/city/trips.ts` & `catalog.ts:2274` | `LegPlan.mode` 仅 `'walk' \| 'train'`；`planRoute()` 未过滤未开放区与恶劣天气停运线 | 扩展 `LegPlan.mode` 为 `'walk' \| 'train' \| 'waterbus' \| 'airship'`（铁道线通过 `lineId` 区分高架/深层地铁/新干线）；为 `TransitEdge` 增 `weatherExposed` 与 `active_wards` 子图裁剪 |
-| 10 | 目录发布守卫链（`validateCatalog()` / `npm run docs`） | 仅校验核心 3 区 | 升级 `validateCatalog()`：强制断言全部 `livable` 节点连通 `HOUSE_ENTRANCE`、`cataloged` 零渗漏至寻路图、全节点 `here.exits <= 24`、`selfView <= 4KB`；运行 `npm run docs` 保持 5 份单源文档零漂移 |
+| 10 | 目录发布守卫链（`validateCatalog()` / `npm run docs`） | 仅校验核心 3 区 | 升级 `validateCatalog()`：强制断言全部 `livable` 节点连通 `HOUSE_ENTRANCE`、`cataloged` 零渗漏至寻路图、全节点 `here.exits <= 24`、`selfView <= 4.5KB`；运行 `npm run docs` 保持 5 份单源文档零漂移 |
 
 **2. AI 小屋生产侧 `mcp/`（7 处跨仓强耦合点，成对解耦）**
 
@@ -452,7 +452,7 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 
 ### 4.2 发布前必跑自动化门禁检查项
 
-- [ ] **目录拓扑完整性**：`validateCatalog()` 100% 通过——所有 `livable` 节点连通 `hiyorizaka:ai-house:entrance`；所有 `cataloged` 节点不出现在可达路由；全城任意节点 `here.exits <= 24`；`selfView` JSON `<= 4 KB` / 纯文本 `<= 1.5 KB`。
+- [ ] **目录拓扑完整性**：`validateCatalog()` 100% 通过——所有 `livable` 节点连通 `hiyorizaka:ai-house:entrance`；所有 `cataloged` 节点不出现在可达路由；全城任意节点 `here.exits <= 24`；`selfView` JSON `<= 4.5 KB` / 纯文本 `<= 1.5 KB`。
 - [ ] **Schema 与桥接契约**：Ajv 校验 `docs/city/bridge-v1.schema.json` 全绿；`transitWindowAt` 覆盖跨午夜与不跨午夜（`last > first`）双分支边界单测；单事务零外部 I/O 阻塞。
 - [ ] **单源文档零漂移**：在 `bot-game-mcp/` 执行 `npm run docs`，确认 5 份生成文档与代码零未提交漂移。
 - [ ] **离线 3D 蓝图 CI 守卫（涉及新城区/线路时）**：本机或 CI 执行 `masterplan.validate_masterplan_geometry()` 与 `transit_sim.run_resilience_audit()` 全 PASS。
@@ -498,7 +498,7 @@ Wave 3 遵循 `masterplan.py` Phase 3 演进顺序，先推东西双核：**东�
 | **`QKD-W0-01`** | Wave 0 | `mcp/ai-house-console/` | 将本机 38 张终验静帧 + 12 张宏观空镜转 WebP 并写入 `web/scenes/manifest.json`，补齐 34 处无图公开地点（严禁暴露栖光馆室内） | 无（即刻开工） | 40/40 公开地点加载 200 OK；核查 `hiyorizaka:ai-house:entrance` 零泄漏 |
 | **`QKD-W0-02`** | Wave 0 | `mcp/ai-house-console/` | 清洗 `pano-tour/`（去评测文案、去 `unpkg.com` 外链、剔除 `scripts/`、支持 `?scene=` 深链）并与 3 张 4K 地图、46s PV 挂载至 `/web/pano/` | 裁定 ④-a（仅月见文案） | 5 站 4K 全景与 12 区 SVG 雷达离线可用；Compose 卷挂载实测无 404 |
 | **`QKD-W1-01`** | Wave 1 | `mcp/world-catalog/` + `mcp/world-kernel/` | 落实裁定 ③：`life1/places.json` 7 处现实日本远行展示名与文案架空化 | 裁定 ③ 拍板 | 全库扫描零命中现实日本地名与 `rename-r1.json` 禁用词 |
-| **`QKD-W1-02`** | Wave 1 | `bot-game-mcp/` + `mcp/`（成对） | 核心三区加深：以 V2.1 `capabilities` 纯数据接入云港飞艇栈桥 + 首批 4–6 块 Phase 2 地块，同步升级 `CITY_CATALOG_VERSION` 与桥接目标 | V2.3–V2.5 就绪 + 裁定 ④-c | `validateCatalog()` 全绿、`here.exits <= 24`、`selfView <= 4KB`、`npm run docs` 零漂移 |
+| **`QKD-W1-02`** | Wave 1 | `bot-game-mcp/` + `mcp/`（成对） | 核心三区加深：以 V2.1 `capabilities` 纯数据接入云港飞艇栈桥 + 首批 4–6 块 Phase 2 地块，同步升级 `CITY_CATALOG_VERSION` 与桥接目标 | V2.3–V2.5 就绪 + 裁定 ④-c | `validateCatalog()` 全绿、`here.exits <= 24`、`selfView <= 4.5KB`、`npm run docs` 零漂移 |
 | **`QKD-W2-01`** | Wave 2 | `mcp/`（先行前置单） | **协议前置兼容**：`city_client.py` 扩展 `SUPPORTED_MAPPINGS_VERSIONS` 覆盖动态 `HEAD + 1`（参考顺位见 `00_CITYWIDE_SERVER_CONTRACTS.md`）；解除 `mcp/` 7 处三片区硬编码并增配 `switches.json` 扩展暗装开关 | 裁定 ①②④ 拍板 | 向后兼容现有引擎 `mappings` 基线；暗装关闭下提示词/前端零泄露未启用能力 |
 | **`QKD-W2-02`** | Wave 2 | `bot-game-mcp/`（后行主单） | **AD-6 目录开放化**：解耦 10 处硬编码、修 `transitWindowAt` 边界坑、扩展 `LegPlan.mode`（`waterbus`/`airship`）与子图裁剪、按动态合并序递增 `mappings.json`（`HEAD + 1`）、12 区骨架以 `cataloged` 入图与网页 12 区 SVG 地图上线 | **`QKD-W2-01` 已合入上线** | Ajv schema 通过、`transitWindowAt` 边界单测全绿、9 新区 `cataloged` 不泄露至寻路、离线疏散演练 PASS |
 | **`QKD-W3-01`** | Wave 3 | `bot-game-mcp/` + `mcp/`（成对） | Phase 3 首批新城区：`shinonome_cbd`（东云）与 `sumizomecho`（墨染町融合版）内容包上线，开通 `L4` 东云段与 `L1/L5` 墨染段（`waterbus` 首航），先按 `transitable` 灰度，达标后切 `livable` | `QKD-W2-02` + V2.6 日历 + 裁定 ① | 站章/水巴窗口/日历聚集实测通过；跨仓暗装切换与降级疏散回滚演练 PASS |

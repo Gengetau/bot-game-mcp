@@ -41,7 +41,7 @@ import {
   takeWakeToken,
 } from './inbox.js';
 import { assertResidentAction } from './moderation.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { appendHouseInbox } from './takeout.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -238,9 +238,11 @@ function placeNameOf(placeId: string): string {
       includeHousing: true,
       includeHouseDoor: true,
       includeSkyportPier: true,
+      includeHiyorizakaBatch2: true,
       includePotteryQuarter: true,
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,
+      includeWave3StageA: true,
     })?.name ??
     place(placeId)?.name ??
     placeId
@@ -425,6 +427,8 @@ function resolveMeetTarget(
 
 function resolveMeetPlace(
   c: CityService,
+  who: CityResident,
+  invitee: CityResident,
   rawPlace: string | undefined,
 ): { ok: true; place: Place } | { ok: false; issue: AppointmentIssue } {
   const trimmed = typeof rawPlace === 'string' ? rawPlace.trim() : '';
@@ -434,10 +438,10 @@ function resolveMeetPlace(
       issue: { code: 'BAD_REQUEST', reason: 'missing_appointment_place', say: 'propose_meet 需要指定公开见面地点 place。' },
     };
   }
-  const resolved = resolvePublicPlaceInput(trimmed, c.publicPlaceFilter());
+  const resolved = resolvePublicPlaceInput(trimmed, c.publicPlaceFilter(who));
   if (!resolved) {
     if (c.expansionCatalogedWardsEnabled) {
-      const catArea = findCatalogedAreaTarget(trimmed);
+      const catArea = findCatalogedAreaTarget(trimmed, c.catalogScope(who));
       if (catArea) {
         const err = areaNotOpenError(catArea);
         return {
@@ -468,6 +472,17 @@ function resolveMeetPlace(
     };
   }
   const p = resolved.place;
+  if ((p.wave3StageA && !wave3StageAOpenFor(c, invitee)) ||
+      (p.wave3StageB && !wave3StageBOpenFor(c, invitee))) {
+    return {
+      ok: false,
+      issue: {
+        code: 'PRECONDITION_FAILED',
+        reason: 'area_not_open',
+        say: '对方目前无法前往这处片区，暂不能约在这里见面。',
+      },
+    };
+  }
   if (p.hidden || p.reservation?.reservationOnly) {
     return {
       ok: false,
@@ -696,7 +711,7 @@ function checkProposeMeet(
     }
   }
 
-  const placeRes = resolveMeetPlace(c, input.place ?? input.place_id);
+  const placeRes = resolveMeetPlace(c, who, invitee, input.place ?? input.place_id);
   if (!placeRes.ok) return placeRes;
   const targetPlace = placeRes.place;
 
@@ -707,7 +722,7 @@ function checkProposeMeet(
   // 校验约定时刻目标地点按常规营业时间（或激活日历覆盖）是否开放
   const lp = localParts(c.params.timezone, scheduledAt);
   const minuteOfDay = lp.hour * 60 + lp.minute;
-  if (!openAt(targetPlace, minuteOfDay, lp.weekday) && !hasCalendarOpenOverrideAt(c, targetPlace.id, scheduledAt)) {
+  if (!openAt(targetPlace, minuteOfDay, lp.weekday) && !hasCalendarOpenOverrideAt(c, targetPlace.id, scheduledAt, who)) {
     return {
       ok: false,
       issue: {
@@ -1819,7 +1834,7 @@ export function proposeMeetCandidates(
     !herePlace.hidden &&
     !herePlace.reservation?.reservationOnly &&
     herePlace.id !== HOUSE_ENTRANCE &&
-    (openAt(herePlace, minuteOfDay, lp.weekday) || hasCalendarOpenOverrideAt(c, herePlace.id, candidateAtMs))
+    (openAt(herePlace, minuteOfDay, lp.weekday) || hasCalendarOpenOverrideAt(c, herePlace.id, candidateAtMs, who))
   ) {
     targetPlaceId = herePlace.id;
   }

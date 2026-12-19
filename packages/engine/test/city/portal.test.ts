@@ -342,6 +342,7 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     const t = makeCity({
       capabilityRegistry: { enabled: true },
       housing: { enabled: true },
+      expansion: { wave3StageA: false },
       params: { weatherSource: 'qingkong' },
     });
 

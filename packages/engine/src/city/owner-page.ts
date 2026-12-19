@@ -24,6 +24,7 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { localToUtc, nextDate } from '../core/time.js';
 import type { VerifiedBotKey } from '../mcp/auth.js';
 import { findActivityDef } from './activity-catalog.js';
+import { calendarActivityVisible } from './calendar.js';
 import { projectRunningActivityForSelf, type ActivityResultPayload } from './activities.js';
 import { selfBuffs } from './buffs.js';
 import {
@@ -843,6 +844,7 @@ function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8)
       r.resident_id,
       limit,
     )
+    .filter(row => calendarActivityVisible(c, String(row.def_id), r, String(row.place_id)))
     .map((row) => {
       const def = findActivityDef(String(row.def_id));
       const res = parseJson<Partial<ActivityResultPayload>>(String(row.result_json ?? '{}'), {});
@@ -1162,6 +1164,7 @@ function projectResidentEventToNotify(
     };
   }
   if (type === 'activity_finish') {
+    if (!calendarActivityVisible(c, String(data.def_id), r, String(data.place))) return null;
     const actName = String(data.name ?? data.def_id ?? '活动');
     const rawPlace = typeof data.place === 'string' ? data.place : '';
     const pl = rawPlace ? visiblePlaceLabel(c, r, rawPlace) : null;

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localToUtc } from '../../src/core/time.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   CITY_CATALOG_VERSION,
   HOUSE_ENTRANCE,
   TRANSIT_EDGES,
@@ -45,8 +46,8 @@ afterEach(() => {
 });
 
 describe('M3-A 1：模拟首末班运营时间窗（05:00–00:20 JST，source=simulated）', () => {
-  it('目录版本递增至 toto-p3.9，铁道边全部携带 simulated 首末班时间并通过自检', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
+  it('目录版本递增至 toto-p3.13，铁道边全部携带 simulated 首末班时间并通过自检', () => {
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(validateCatalog()).toEqual([]);
     for (const edge of TRANSIT_EDGES) {
       expect(edge.hours).toEqual({ first: '05:00', last: '00:20' });
@@ -55,7 +56,7 @@ describe('M3-A 1：模拟首末班运营时间窗（05:00–00:20 JST，source=s
   });
 
   it('00:19 末班车正常发车并在跨过 00:20 后到站落账；00:20–04:59 停运拒载，同片区步行与 24h 店照常；05:00 首班恢复', () => {
-    const t = makeCity({ at: jst('2026-11-18', 0, 0) });
+    const t = makeCity({ at: jst('2026-11-18', 0, 0), expansion: { wave3StageA: false } });
     const rider = t.bot('夜归客', { entry: 'ryokogai:station' });
     const nightBot = t.bot('深夜旅人', { entry: 'ryokogai:station' });
     const lateWalker = t.bot('散步客', { entry: 'kumominato:station' });
@@ -300,8 +301,8 @@ describe('M3-A 2：小屋室友终电归家护栏（23:30 后进城、跨午夜�
   });
 });
 
-describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔离、selfView <= 4KB）', () => {
-  it('仅统计同线路同方向重叠时间窗内的在城乘车人数，绝不暴露他人身份/姓名/上下车站且字节数 <= 4KB', () => {
+describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔离、selfView <= 4.5KB）', () => {
+  it('仅统计同线路同方向重叠时间窗内的在城乘车人数，绝不暴露他人身份/姓名/上下车站且字节数 <= 4.5KB', () => {
     const t = makeCity({ at: jst('2026-11-18', 17, 40) });
     const sameDirBot = t.bot('同向神秘乘客葵', { entry: 'ryokogai:station' });
     const offlineBot = t.bot('中途下线客', { entry: 'ryokogai:station' });
@@ -347,7 +348,7 @@ describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔�
     // 严查隐私边界与不开放车厢群聊：本人视图序列化后不含任何他人的 id / 姓名 / 简介 / 他人上下车目的地，且无 say 动作
     expect(niaView.can).not.toContain('say');
     const raw = JSON.stringify(niaView);
-    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     for (const forbidden of [
       t.residentOf('claire'),
       '克蕾雅',

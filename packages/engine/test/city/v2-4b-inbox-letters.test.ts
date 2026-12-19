@@ -24,6 +24,7 @@ import {
   addPlain,
   cityCommand,
   cityPrincipal,
+  enforceSelfViewBudget,
   enterCity,
   heldItems,
   leaveCity,
@@ -159,7 +160,7 @@ function parseToolJson(res: any): any {
 describe('晴空都 V2.4b：信箱、信件、熟人、while_away 与社交设置（#1065）', () => {
   it('1. 开关默认关（city.inbox.enabled=false, houseLetters=false）：新动作/新字段/新查询零暴露，旧输出逐字节不变', async () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(OWNER_NOTIFY_KINDS).toContain('letter_received');
 
     // 目录 postbox 挂载在三片车站、日和坂站前广场、纸月与栞堂
@@ -705,7 +706,21 @@ describe('晴空都 V2.4b：信箱、信件、熟人、while_away 与社交设�
     expect(allRead.unread).toBe(0);
   });
 
-  it('6. while_away（错过对话 ≤3 句摘录 / >3 句仅计数、城市更新）、叫醒额度不绕过、4KB/1.5KB 预算与定界符隔离', () => {
+  it.each([0, 2])('预算只够一条摘要时最后保留最新未读，少一个字节时仍保留计数（缩进 %i）', (indent) => {
+    const newest = { kind: 'auction_won', summary: '午间竞拍中标', unread: true };
+    const one = { here: {}, inbox: { unread: 2, latest: [newest] } };
+    const countOnly = { here: {}, inbox: { unread: 2, latest: [] } };
+    const bytes = (view: unknown) => Buffer.byteLength(JSON.stringify(view, null, indent), 'utf8');
+    const trim = (budget: number) => enforceSelfViewBudget({
+      here: { jobs: [{ name: '书店店员' }] },
+      inbox: { unread: 2, latest: [newest, { kind: 'letter', summary: '旧信', unread: true }] },
+    }, budget, indent);
+    expect(trim(bytes(one))).toEqual(one);
+    expect(trim(bytes(one) - 1)).toEqual(countOnly);
+    expect(trim(bytes(countOnly) - 1)).toEqual({ here: {} });
+  });
+
+  it('6. while_away（错过对话 ≤3 句摘录 / >3 句仅计数、城市更新）、叫醒额度不绕过、4.5KB/1.5KB 预算与定界符隔离', () => {
     const t = makeCity({
       at: T0 + 10 * MIN,
       capabilityRegistry: { enabled: true },
@@ -755,7 +770,7 @@ describe('晴空都 V2.4b：信箱、信件、熟人、while_away 与社交设�
     expect(queryInbox(t.c, b.id)).toMatchObject({ unread: 1 });
     expect((ownerNotifyView(t.c, ownerCtx(t, '902', '在线收件', b.id), null, 20) as any).notifications.some((x: any) => x.kind === 'letter_received')).toBe(true);
 
-    // (b) while_away 错过对话 ≤3 句直接附单行摘录，文字视图用 │ 隔离防定界符欺骗且严守 4KB / 1.5KB 预算
+    // (b) while_away 错过对话 ≤3 句直接附单行摘录，文字视图用 │ 隔离防定界符欺骗且严守 4.5KB / 1.5KB 预算
     const vB = selfView(t.c, t.c.mustResident(b.id));
     expect(Buffer.byteLength(JSON.stringify(vB), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(vB.while_away).toBeDefined();

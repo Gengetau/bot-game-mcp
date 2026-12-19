@@ -20,6 +20,7 @@ import {
 } from './activities.js';
 import {
   findCapability,
+  isStageBCraftItem,
   itemName,
   place,
   placesWithCapability,
@@ -253,6 +254,7 @@ function checkWorkbenchAtPlace(
   if (
     !p ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
@@ -346,7 +348,7 @@ export function preflightCraft(
     }
   }
 
-  const wb = checkWorkbenchAtPlace(c, who, place(who.place_id));
+  const wb = checkWorkbenchAtPlace(c, who, place(who.place_id, c.publicPlaceFilter(who)));
   if (!wb.ok) return wb.issue;
   const p = wb.place;
 
@@ -379,7 +381,7 @@ export function preflightCraft(
   if (input && input.recipe !== undefined) {
     const rid = input.recipe.trim();
     def = rid ? findRecipeDef(rid) : undefined;
-    if (!def) {
+    if (!def || (isStageBCraftItem(def.output.type) && !c.catalogScope(who).includeWave3StageB)) {
       return {
         code: 'BAD_REQUEST',
         reason: 'unknown_recipe',
@@ -599,7 +601,7 @@ export function grantCraftOutputs(
   return results;
 }
 
-/** 投影某地点的紧凑配方卡片（给 sceneView.here.recipes 守护 4KB 预算；完整原料与说明见 world_query what="recipes"）。 */
+/** 投影某地点的紧凑配方卡片（给 sceneView.here.recipes 守护 4.5KB 预算；完整原料与说明见 world_query what="recipes"）。 */
 export function projectPlaceRecipesCompact(
   p: Place | undefined,
 ): Array<{ id: string; name: string; minutes: number; output_name: string; output_qty: number }> {
@@ -634,7 +636,7 @@ export function projectPlaceRecipes(p: Place | undefined): PlaceRecipeSummary[] 
 }
 
 /** world_query what="recipes"：列出全部制作配方及对应工坊地点。 */
-export function queryRecipes(c: CityService, areaFilter?: string): {
+export function queryRecipes(c: CityService, areaFilter?: string, viewer?: Pick<CityResident, 'origin'>): {
   recipes: Array<
     PlaceRecipeSummary & {
       category: RecipeDef['category'];
@@ -645,7 +647,7 @@ export function queryRecipes(c: CityService, areaFilter?: string): {
     }
   >;
 } {
-  const filter = c.publicPlaceFilter();
+  const filter = c.publicPlaceFilter(viewer);
   const wbPlaces = placesWithCapability('workbench', filter);
   const byRecipe = new Map<string, { id: string; name: string; area: string }[]>();
   for (const { place: p, capability } of wbPlaces) {
@@ -657,7 +659,10 @@ export function queryRecipes(c: CityService, areaFilter?: string): {
       byRecipe.set(rid, list);
     }
   }
-  const recipes = RECIPES_CATALOG.filter((def) => !areaFilter || (byRecipe.get(def.id)?.length ?? 0) > 0 || (def.category === 'kitchen' && c.housingEffective)).map((def) => ({
+  const recipes = RECIPES_CATALOG.filter((def) =>
+    byRecipe.has(def.id) || (!areaFilter && !isStageBCraftItem(def.output.type)) ||
+    (def.category === 'kitchen' && c.housingEffective),
+  ).map((def) => ({
     id: def.id,
     name: def.name,
     category: def.category,
@@ -764,6 +769,9 @@ export function projectPlaceCommissions(
 ): PlaceCommissionSummary[] {
   const p = place(placeId);
   if (!p || !findCapability(p, 'commission_board')) return [];
+  if (p.wave3StageB && (!c.craftEffective || !c.catalogScope(residentId ? c.resident(residentId) : undefined).includeWave3StageB)) {
+    return [];
+  }
   const bounds = jobDayBounds(c, at);
   const specs = dailyCommissionsForDate(bounds.businessDate, placeId);
   const counts = new Map<string, number>();
@@ -906,6 +914,7 @@ export function preflightDeliverOrder(
   if (
     !p ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective) ||
+    (p.wave3StageB && !c.catalogScope(who).includeWave3StageB) ||
     !findCapability(p, 'commission_board')
   ) {
     return {
@@ -1136,6 +1145,7 @@ export function queryCommissions(
   who: CityResident | undefined,
   at: number,
   placeFilter?: string,
+  viewer: Pick<CityResident, 'origin'> | undefined = who,
 ): {
   business_date: string;
   boards: Array<{
@@ -1148,7 +1158,7 @@ export function queryCommissions(
   quota?: CommissionQuotaSnapshot;
 } {
   const bounds = jobDayBounds(c, at);
-  const boardPlaces = placesWithCapability('commission_board', c.publicPlaceFilter());
+  const boardPlaces = placesWithCapability('commission_board', c.publicPlaceFilter(viewer));
   const boards = boardPlaces
     .filter(({ place: p }) => !placeFilter || p.id === placeFilter || p.area === placeFilter)
     .map(({ place: p }) => ({

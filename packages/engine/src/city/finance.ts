@@ -488,7 +488,7 @@ export function performFinance(c: CityService, who: CityResident, type: FinanceA
 
 type ParsedEscrowPost = { title: string; rewardYen: number; placeId: string | null; expiresAt: number };
 
-function parseEscrowPostInput(c: CityService, raw: EscrowInput, now: number): ParsedEscrowPost | Issue {
+function parseEscrowPostInput(c: CityService, who: CityResident, raw: EscrowInput, now: number): ParsedEscrowPost | Issue {
   if (typeof raw.title !== 'string') return issue('bad_bounty_title', '请填写悬赏标题（1～40 字）。', 'BAD_REQUEST');
   const title = sanitizeSingleLineText(sanitizeUserText(raw.title));
   const titleChars = [...title].length;
@@ -506,7 +506,7 @@ function parseEscrowPostInput(c: CityService, raw: EscrowInput, now: number): Pa
   if (raw.place_id !== undefined && raw.place_id !== null && raw.place_id !== '') {
     if (typeof raw.place_id !== 'string') return issue('bad_bounty_place', 'place_id 须为公开地点编号。', 'BAD_REQUEST');
     const trimmed = raw.place_id.trim();
-    if (!publicPlace(trimmed, c.publicPlaceFilter())) {
+    if (!publicPlace(trimmed, c.publicPlaceFilter(who))) {
       return issue('bad_bounty_place', '指定的悬赏地点不存在或未开放。', 'BAD_REQUEST');
     }
     placeId = trimmed;
@@ -568,7 +568,7 @@ export function checkEscrow(
 
   const now = at;
   if (type === 'escrow_post') {
-    const parsed = parseEscrowPostInput(c, raw, now);
+    const parsed = parseEscrowPostInput(c, who, raw, now);
     if ('code' in parsed) return parsed;
     const money = spendable(c, who);
     if (parsed.rewardYen > money.yen) {
@@ -641,7 +641,7 @@ export function performEscrow(
   if (invalid) throwIssue(invalid);
 
   if (type === 'escrow_post') {
-    const parsed = parseEscrowPostInput(c, raw, at);
+    const parsed = parseEscrowPostInput(c, who, raw, at);
     if ('code' in parsed) throwIssue(parsed);
     // 强制经过跨居民价值流转守卫（24 小时锁 + 日转出上限），防止借悬赏绕过限额。
     assertCrossResidentTransfer(c, {

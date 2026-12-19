@@ -100,6 +100,8 @@ export const cityParamsSchema = z.object({
   housingHouseDoorEnabled: z.boolean().default(false),
   /** Wave 1 云港飞艇栈桥开关（供测试/参数覆盖；生产配置以 city.wave1.skyportPier.enabled 为准，默认关） */
   wave1SkyportPierEnabled: z.boolean().default(false),
+  /** Wave 1 日和坂第二批（默认关，须持久活动生效） */
+  wave1HiyorizakaBatch2Enabled: z.boolean().default(false),
   /** V2.4 主人页开关（供测试/参数覆盖；生产配置以 city.ownerPage.enabled 为准，默认关） */
   ownerPageEnabled: z.boolean().default(false),
   /** LC-O1 外部主人只读状态卡开关（供测试/参数覆盖；生产配置以 city.ownerPage.statusCard 为准，须同时开启 ownerPageEnabled 才生效，默认关） */
@@ -242,6 +244,13 @@ export const cityParamsSchema = z.object({
   tradeMaxPendingPerResident: z.number().int().min(1).max(20).default(5),
   /** Wave 2（AD-6）片区骨架扩展开关（供测试/参数覆盖；生产配置以 city.expansion.catalogedWards 为准，默认关） */
   expansionCatalogedWards: z.boolean().default(false),
+  /** Wave 3 Stage A（引擎 1/2）东云新都心与墨染町 transitable 开放开关（供测试/参数覆盖；生产配置以 city.expansion.wave3StageA 为准，默认关） */
+  expansionWave3StageA: z.boolean().default(false),
+  /** Wave 3 Stage A 室友桥接准入（mappings v10，默认关） */
+  expansionWave3StageARoommates: z.boolean().default(false),
+  /** Wave 3 Stage B：主开关依赖 Stage A，室友另需 Stage A 室友开关与小屋 v11。 */
+  expansionWave3StageB: z.boolean().default(false),
+  expansionWave3StageBRoommates: z.boolean().default(false),
   /** Wave 2（AD-6）多式联运寻路开关（供测试/参数覆盖；生产配置以 city.transit.multimodal 为准，默认关） */
   transitMultimodal: z.boolean().default(false),
   /** V2.6 城市日历开关（供测试/参数覆盖；生产配置以 city.calendar.enabled 为准，须达到 schema v34 才生效，默认关） */

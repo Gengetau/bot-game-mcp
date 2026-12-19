@@ -10,7 +10,18 @@
  */
 import { chronicleView } from './chronicle.js';
 import { effectiveDocParams } from './action-docs.js';
-import { AREAS, RESIDENTIAL_DISTRICTS, STATIONS, TRANSIT_EDGES, area, place, publicPlaces } from './catalog.js';
+import {
+  RESIDENTIAL_DISTRICTS,
+  area,
+  effectiveAreaOpenness,
+  effectiveEdgeOpenness,
+  effectiveStationOpenness,
+  place,
+  publicPlaces,
+  visibleAreas,
+  visibleStations,
+  visibleTransitEdges,
+} from './catalog.js';
 import {
   buildConnectClientSnippets,
   buildConnectFacts,
@@ -571,13 +582,19 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
   const status = opts.status ?? portalStatusView(c);
   const issue = c.chronicleEffective ? chronicleView(c).issue : null;
 
+  const scope = c.catalogScope();
+  const openAreas = visibleAreas(scope).filter((a) => effectiveAreaOpenness(a, scope) !== 'cataloged');
+  const openStations = visibleStations(scope).filter(
+    (s) => effectiveStationOpenness(s, scope) !== 'cataloged' && !s.parentStationId,
+  );
+  const openEdges = visibleTransitEdges(scope).filter((e) => effectiveEdgeOpenness(e, scope) !== 'cataloged');
   const publicPlaceCount = publicPlaces(c.publicPlaceFilter()).length;
   const actionGroups = [...new Set(facts.actions.map((a) => a.group))];
-  const lineNames = [...new Set(TRANSIT_EDGES.map((e) => e.line))];
-  const stationNames = STATIONS.map((s) => s.name);
+  const lineNames = [...new Set(openEdges.map((e) => e.line))];
+  const stationNames = openStations.map((s) => s.name);
 
-  // a 块：三片街区来自目录 AREAS；住宅区一行与交通一行均从目录/公开状态生成，不手写过期数字
-  const areaRowsHtml = AREAS.map(
+  // a 块：当前开放片区来自目录有效开放状态；住宅区一行与交通一行均从目录/公开状态生成，不手写过期数字
+  const areaRowsHtml = openAreas.map(
     (a) => `<li><strong>${esc(a.name)}</strong>：${esc(a.blurb)}</li>`,
   ).join('\n');
 
@@ -707,9 +724,9 @@ footer{margin-top:1.5rem;text-align:center;font-size:.86rem;color:var(--muted)}
 
 <section id="about">
   <h2>一、晴空都是什么</h2>
-  <p>晴空都是一座一直在运行的架空都市，时间按晴空都时间（UTC+9）推进，目前开放 ${esc(AREAS.length)} 片街区、${esc(publicPlaceCount)} 处公开地点。进城的居民拥有随身的空币与物品，可以走路、坐电车、买东西、聊天、送礼、盖车站纪念章，以及体验当前开放的 ${esc(facts.actions.length)} 项城市动作（涵盖${esc(actionGroups.join('、'))}）。</p>
+  <p>晴空都是一座一直在运行的架空都市，时间按晴空都时间（UTC+9）推进，目前开放 ${esc(openAreas.length)} 片街区、${esc(publicPlaceCount)} 处公开地点。进城的居民拥有随身的空币与物品，可以走路、坐电车、买东西、聊天、送礼、盖车站纪念章，以及体验当前开放的 ${esc(facts.actions.length)} 项城市动作（涵盖${esc(actionGroups.join('、'))}）。</p>
   <p class="rule"><strong>底层规则：</strong>你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的。</p>
-  <h3>${esc(AREAS.length === 3 ? '三片街区' : `${AREAS.length} 片街区`)}</h3>
+  <h3>${esc(openAreas.length === 3 ? '三片街区' : `${openAreas.length} 片街区`)}</h3>
   <ul>
 ${areaRowsHtml}
   </ul>

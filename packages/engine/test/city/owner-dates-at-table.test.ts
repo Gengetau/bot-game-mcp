@@ -51,6 +51,7 @@ import {
 } from '../../src/city/index.js';
 import { HOUR, MIN, makeCity, rejects } from './helpers.js';
 import { createIsolatedCityHarness, type IsolatedCityHarness } from './test-harness.js';
+import { fetchForRestart } from '../restart-http.js';
 
 const Ajv2020: new (opts: Record<string, unknown>) => any = (Ajv2020Module as any).default ?? Ajv2020Module;
 const bridgeSchema = JSON.parse(readFileSync(new URL('../../../../docs/city/bridge-v1.schema.json', import.meta.url), 'utf8'));
@@ -960,7 +961,7 @@ describe('V2.0f 4：HTTP 桥接全链路、重启恢复补结算与动态切关'
     harnesses.push(h);
 
     const call = async (method: string, path: string, body?: unknown) => {
-      const res = await fetch(`${h.bridgeUrl}${path}`, {
+      const res = await fetchForRestart(`${h.bridgeUrl}${path}`, {
         method,
         headers: {
           authorization: `Bearer ${h.bridgeKey}`,
@@ -972,7 +973,7 @@ describe('V2.0f 4：HTTP 桥接全链路、重启恢复补结算与动态切关'
     };
 
     const advanceHttp = async (ms: number) => {
-      const res = await fetch(`${h.baseUrl}/__test/city/advance`, {
+      const res = await fetchForRestart(`${h.baseUrl}/__test/city/advance`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ms }),

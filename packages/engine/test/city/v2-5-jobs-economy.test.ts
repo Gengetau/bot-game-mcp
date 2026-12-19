@@ -23,7 +23,6 @@ import {
   EAST_FLOWER_JAZZ,
   JOBS,
   JOBS_CATALOG,
-  MAPPINGS,
   MAX_PLACE_ATMOSPHERE_CHARS,
   SELF_TEXT_MAX_BYTES,
   SELF_VIEW_MAX_BYTES,
@@ -155,7 +154,7 @@ afterEach(async () => {
 describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
   it('1. 开关默认关：不升 schema，关闭时新动作/新查询/新字段/新地点完全不出现', () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(SYSTEM_ACCOUNTS).toContain(JOBS);
     expect(JOBS).toBe('sys:jobs');
 
@@ -203,11 +202,11 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
     expect(settled.payload.income_summary).toBeUndefined();
   });
 
-  it('2. 目录、岗位与 Wave 1 花房与爵士黑胶行：自检全绿、零旧词/现实地名、+X 朝向、支路挂接 exits<=24 与 selfView<=4KB', () => {
+  it('2. 目录、岗位与 Wave 1 花房与爵士黑胶行：自检全绿、零旧词/现实地名、+X 朝向、支路挂接 exits<=24 与 selfView<=4.5KB', () => {
     expect(validateCatalog()).toEqual([]);
-    expect(JOBS_CATALOG.length).toBe(7);
+    expect(JOBS_CATALOG.length).toBe(8);
 
-    // 5 个现网岗位 + 2 个花房黑胶行岗位
+    // 5 个现网岗位 + 2 个花房黑胶行岗位 + 1 个晶体交易所岗位
     const expectedJobs: Array<[string, string, number, number]> = [
       ['hiyorizaka:ekimae-conbini', 'hiyorizaka:conbini-stock', 20, 450],
       ['hiyorizaka:fukogawa-riverbank', 'hiyorizaka:riverbank-care', 15, 340],
@@ -216,6 +215,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
       ['kumominato:station', 'kumominato:station-guide', 30, 750],
       [EAST_FLOWER_JAZZ, 'flower-jazz:florist-care', 20, 480],
       [EAST_FLOWER_JAZZ, 'flower-jazz:vinyl-shelf', 25, 600],
+      ['shinonome:crystal-exchange', 'shinonome:exchange-desk', 20, 480],
     ];
     for (const [placeId, jobId, mins, wage] of expectedJobs) {
       const p = place(placeId);
@@ -564,7 +564,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
       request_id: `${errandVisitId}:prepare`,
       protocol: 'city-bridge/1',
       vocab_version: 'vocab-test',
-      mappings_version: MAPPINGS.version,
+      mappings_version: t.c.bridgeMappings.version,
       visit_id: errandVisitId,
       actor_id: 'claire',
       funding_mode: 'bridge_house_errand',
@@ -760,7 +760,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
       const back = JSON.parse(backRes.content[0].text);
       expect(back.while_away).toBeDefined();
       expect(back.while_away.inbox_new).toBeGreaterThanOrEqual(1);
-      // 核对原始 buildWhileAway 摘要同时包含已完工的打工条目与 +¥750（4KB 预算裁剪前）
+      // 核对原始 buildWhileAway 摘要同时包含已完工的打工条目与 +¥750（4.5KB 预算裁剪前）
       const rawWa = buildWhileAway(t.c, t.c.mustResident(resId), t.c.now());
       expect(rawWa?.activities?.some((a) => a.def_id === 'kumominato:station-guide' && a.earned_yen === 750)).toBe(true);
       // 用 world_query(what="inbox") 读到完整打工结果信箱条目

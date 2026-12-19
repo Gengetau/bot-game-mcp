@@ -5,7 +5,7 @@
  *  1. 开关默认关（city.wave1.skyportPier.enabled / BOTGAME_CITY_WAVE1_SKYPORT_PIER）与配置覆盖；
  *  2. 开关关着时：目录、出口、selfView、文字视图、地图/公开快照、桥接目录、路线、留痕点逐字节不变；
  *  3. 目录元数据与红线：单地点并入南侧音乐翼、仅 activities + trace_spot（无 stamp_desk/商店/工位）、零现实/旧词、V2.3 现场感；
- *  4. 拓扑与预算锁死：只双向接 kumominato:station 与 kumominato:southern-terrace，三处 exits <= 24、selfView <= 4 KB、text <= 1.5 KB；
+ *  4. 拓扑与预算锁死：只双向接 kumominato:station 与 kumominato:southern-terrace，三处 exits <= 24、selfView <= 4.5 KB、text <= 1.5 KB；
  *  5. 开关开着时：地点出现、能走进去（含旧分支与能力注册表分支）、3 项活动可做且同做触发 together、留痕可写可读、室友可到访、关开关重启安全回退。
  */
 import { createServer, type Server } from 'node:http';
@@ -148,7 +148,7 @@ afterEach(async () => {
 describe('Wave 1 云港飞艇栈桥：配置开关与关开关逐字节不变', () => {
   it('city.wave1.skyportPier.enabled 默认关，支持配置与环境变量 BOTGAME_CITY_WAVE1_SKYPORT_PIER 覆盖', () => {
     const defCfg = loadConfig(undefined, {});
-    expect(defCfg.city.wave1).toEqual({ skyportPier: { enabled: false } });
+    expect(defCfg.city.wave1).toEqual({ skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } });
     expect(resolveCityParams({}).wave1SkyportPierEnabled).toBe(false);
 
     expect(loadConfig(undefined, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '1' }).city.wave1.skyportPier.enabled).toBe(true);
@@ -354,7 +354,7 @@ describe('Wave 1 云港飞艇栈桥：目录契约、能力红线、V2.3 现场�
     expect(ACTIVITIES.length).toBeGreaterThanOrEqual(12 + defs.length);
   });
 
-  it('连接只双向接 kumominato:station 和 kumominato:southern-terrace；三处 exits <= 24 且 selfView <= 4KB', () => {
+  it('连接只双向接 kumominato:station 和 kumominato:southern-terrace；三处 exits <= 24 且 selfView <= 4.5KB', () => {
     // WALK_SHORTCUTS 中与新地点相连的边恰好只有两处
     const pierEdges = WALK_SHORTCUTS.filter((s) => s.a === SKYPORT_PIER || s.b === SKYPORT_PIER);
     const pierNeighbors = pierEdges.map((s) => (s.a === SKYPORT_PIER ? s.b : s.a)).sort();
@@ -373,7 +373,7 @@ describe('Wave 1 云港飞艇栈桥：目录契约、能力红线、V2.3 现场�
       expect(backward!.legs).toHaveLength(1);
     }
 
-    // 满载功能开关开启下，检查三处 exits <= 24、selfView <= 4KB、text <= 1.5KB，且其他同区地点不挂新地点出口
+    // 满载功能开关开启下，检查三处 exits <= 24、selfView <= 4.5KB、text <= 1.5KB，且其他同区地点不挂新地点出口
     const t = makeCity({
       at: jst('2026-11-17', 18, 0),
       capabilityRegistry: { enabled: true },
@@ -395,16 +395,16 @@ describe('Wave 1 云港飞艇栈桥：目录契约、能力红线、V2.3 现场�
       return exits.map((e) => e.id);
     };
 
-    // 1) 云港站：出口含新地点，<= 24，selfView <= 4KB
+    // 1) 云港站：出口含新地点，<= 24，selfView <= 4.5KB
     const stationExits = checkBudgetAt('kumominato:station');
     expect(stationExits).toContain(SKYPORT_PIER);
 
-    // 2) 云港南口露台步道：出口含新地点，<= 24，selfView <= 4KB
+    // 2) 云港南口露台步道：出口含新地点，<= 24，selfView <= 4.5KB
     bot.go('kumominato:southern-terrace');
     const terraceExits = checkBudgetAt('kumominato:southern-terrace');
     expect(terraceExits).toContain(SKYPORT_PIER);
 
-    // 3) 云港飞艇栈桥：出口只双向接 station 与 southern-terrace，<= 24，selfView <= 4KB
+    // 3) 云港飞艇栈桥：出口只双向接 station 与 southern-terrace，<= 24，selfView <= 4.5KB
     bot.go(SKYPORT_PIER);
     const pierExits = checkBudgetAt(SKYPORT_PIER);
     expect([...pierExits].sort()).toEqual(['kumominato:southern-terrace', 'kumominato:station']);

@@ -134,7 +134,7 @@ describe('就绪探针 /city/api/ready（第 1 闸 P8）', () => {
 
 describe('桥接接口', () => {
   it('没配密钥就不存在；配了要带对', async () => {
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageARoommates: false } });
     const off = await serve(t, null);
     expect((await off.api('GET', '/weather')).status).toBe(404);
     const on = await serve(t);
@@ -149,14 +149,14 @@ describe('桥接接口', () => {
   });
 
   it('经 HTTP 走一遍：catalog → prepare → commit → 代行 → outbox → release', async () => {
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageARoommates: false } });
     const { api } = await serve(t);
     const k = t.kernel('nia');
 
     const catalog = await api('GET', '/catalog');
     expect(catalog.body).toMatchObject({
       protocol: 'city-bridge/1',
-      city_catalog_version: 'toto-p3.9',
+      city_catalog_version: 'toto-p3.13',
       city_text_version: 'toto-text-1.1',
       mappings: { version: MAPPINGS.version },
       handover_node: HOUSE_ENTRANCE,

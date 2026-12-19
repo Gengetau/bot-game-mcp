@@ -56,11 +56,13 @@ import {
   bookCornerMode,
   bridgeActivitiesAtPlace,
   deriveLoopOperationalState,
+  effectiveAreaOpenness,
+  effectiveEdgeOpenness,
+  effectiveStationOpenness,
   findCatalogedAreaTarget,
   formatPlaceHours,
   goodsForPlace,
   homePlace,
-  homeward,
   isCarryHome,
   isExitVisible,
   isStorable,
@@ -125,18 +127,21 @@ import {
   nextRainClearMs,
   nextTransitOpenMs,
   placeOpen,
+  planRouteAt,
   planRouteFor,
   routeTransitCheck,
-  runningTrip,
+  contextPlace,
+  visibleRunningTrip,
   spendable,
   tripView,
+  visitHomeward,
   type TripRow,
 } from './trips.js';
-import { effectiveVisitReturnSchedule, openVisitOf, type VisitRow } from './visits.js';
+import { effectiveVisitReturnSchedule, openVisitOf, visibleVisitPlan, type VisitRow } from './visits.js';
 import { hasWalletMigrationTables, isHouseFinanceEligible, visitFundingOf } from './wallet-migration.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
-import { eventsToday, isQingkongMode, weatherBrief } from './weather.js';
+import { eventsToday, isQingkongMode, isTransitWeatherSuspended, weatherBrief } from './weather.js';
 import {
   acquaintanceHandleFor,
   acquaintanceSetFor,
@@ -145,6 +150,7 @@ import {
   type InboxSelfView,
   type WhileAwaySummary,
 } from './inbox.js';
+import { SELF_VIEW_MAX_BYTES } from './view-budget.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
   id: 'qingkong-weather',
@@ -155,9 +161,7 @@ const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
 
 /** 交给 world_act 的占位窗口：城市世界不用动作窗口，保留这个字段以兼容客户端的工具签名。 */
 export const CITY_ACTION_WINDOW = 'city';
-/** 本人视图 UTF-8 JSON 字节硬上限（4 KB）。 */
-export const MAX_SELF_VIEW_BYTES = 4096;
-export const SELF_VIEW_MAX_BYTES = 4096;
+export { SELF_VIEW_MAX_BYTES, SELF_VIEW_MAX_BYTES as MAX_SELF_VIEW_BYTES };
 
 export interface CityBlocker {
   action: string;
@@ -192,7 +196,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   if (!r.in_city) return [];
   if (trip) {
     const destName =
-      publicPlace(trip.to_place, c.publicPlaceFilter())?.name ??
+      publicPlace(trip.to_place, c.publicPlaceFilter(r))?.name ??
       homePlace(trip.to_place)?.homeSpec?.doorplate ??
       '目的地';
     return [
@@ -205,12 +209,12 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
     ];
   }
   if (!r.place_id) return [];
-  const here = place(r.place_id);
+  const here = place(r.place_id, c.publicPlaceFilter(r));
   if (!here) return [];
 
   const out: CityBlocker[] = [];
   if (!here.hidden) {
-    const hereOpen = placeOpen(c, here, at);
+    const hereOpen = placeOpen(c, here, at, r);
     if (!hereOpen.open) {
       if (hereOpen.why === 'closed_rain') {
         const until = nextRainClearMs(c, here.area, at);
@@ -239,9 +243,10 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
   let closedTransitUntil: number | undefined;
   const closedExits: CityBlocker[] = [];
 
-  for (const x of publicPlaces(c.publicPlaceFilter())) {
-    if (!isExitVisible(here, x)) continue;
-    const route = planRoute(here.id, x.id);
+  const viewerScope = c.catalogScope(r);
+  for (const x of publicPlaces(c.publicPlaceFilter(r))) {
+    if (!isExitVisible(here, x, viewerScope)) continue;
+    const route = planRouteAt(c, here.id, x.id, at, undefined, r);
     if (!route) continue;
     const tc = routeTransitCheck(c, route, at);
     if (!tc.ok) {
@@ -253,7 +258,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
       continue;
     }
     const arriveAt = at + route.minutes * 60_000;
-    const o = placeOpen(c, x, arriveAt);
+    const o = placeOpen(c, x, arriveAt, r);
     if (!o.open) {
       if (o.why === 'closed_rain') {
         const until = nextRainClearMs(c, x.area, at);
@@ -298,13 +303,13 @@ const PREFERRED_WELCOME_NEARBY: Readonly<Record<string, string>> = {
   'ryokogai:station': 'ryokogai:kissa-tomoshibi',
 };
 
-/** 首次进城欢迎摘要（V2.0 5.4）：精简控制在 ~500 B（pretty JSON），避免挤占首次进城 4 KB 视图预算。 */
+/** 首次进城欢迎摘要（V2.0 5.4）：精简控制在 ~500 B（pretty JSON），避免挤占首次进城 4.5 KB 视图预算。 */
 export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedYen: number): Record<string, unknown> {
   const here = r.place_id ? publicPlace(r.place_id) : undefined;
   const placeId = here?.id ?? c.params.entryPlace;
   const placeName = here?.name ?? placeId;
   const sameAreaFallback = here
-    ? publicPlaces(c.publicPlaceFilter()).find((p) => p.area === here.area && p.id !== here.id && p.type !== 'station')?.id
+    ? publicPlaces(c.publicPlaceFilter(r)).find((p) => p.area === here.area && p.id !== here.id && p.type !== 'station')?.id
     : undefined;
   const nearbyId = PREFERRED_WELCOME_NEARBY[placeId] ?? sameAreaFallback ?? 'ryokogai:kissa-tomoshibi';
   const nearbyName = publicPlace(nearbyId)?.name ?? nearbyId;
@@ -327,8 +332,8 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
   };
 }
 
-function placeCard(c: CityService, p: Place, at: number): Record<string, unknown> {
-  const o = placeOpen(c, p, at);
+function placeCard(c: CityService, p: Place, at: number, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
+  const o = placeOpen(c, p, at, viewer);
   return {
     id: p.id,
     name: p.name,
@@ -343,7 +348,7 @@ function placeCard(c: CityService, p: Place, at: number): Record<string, unknown
   };
 }
 
-/** 常规背包/储物柜列表视图绝不展开历任扉页批注或风物手账正文，仅保留轻量摘要以防撑破 4 KB。 */
+/** 常规背包/储物柜列表视图绝不展开历任扉页批注或风物手账正文，仅保留轻量摘要以防撑破 4.5 KB。 */
 export function compactViewMeta(raw: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!raw) return null;
   if ('entries' in raw || raw.readonly === true) {
@@ -422,7 +427,7 @@ export function cityItemsPage(
   scope: 'held' | 'locker' | 'home',
   offset: number,
   limit: number,
-  maxBytes = MAX_SELF_VIEW_BYTES,
+  maxBytes = SELF_VIEW_MAX_BYTES,
 ): Record<string, unknown> {
   const rows =
     scope === 'locker'
@@ -471,17 +476,19 @@ export interface SelfViewOptions {
   includeTraces?: boolean;
 }
 
-export function publicCityView(c: CityService): Record<string, unknown> {
+export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
   const now = c.now();
-  const ct = c.catalogTime(now);
-  const places = publicPlaces(c.publicPlaceFilter());
+  const ct = c.catalogTime(now, viewer);
+  const places = publicPlaces(c.publicPlaceFilter(viewer));
   const includeCataloged = c.expansionCatalogedWardsEnabled;
-  const scope = c.catalogScope();
+  const scope = c.catalogScope(viewer);
+  const hasExpansionView = includeCataloged || scope.includeWave3StageA;
   const displayTimezone = c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone;
   const areaList = visibleAreas(scope);
   const stationList = visibleStations(scope);
   const edgeList = visibleTransitEdges(scope);
-  const sourceList = includeCataloged ? ALL_SOURCES : SOURCES;
+  const activeLineIds = new Set(edgeList.map((e) => e.lineId).filter((id): id is string => Boolean(id)));
+  const sourceList = hasExpansionView ? ALL_SOURCES : SOURCES;
   return {
     world_id: c.worldId,
     name: c.worldName,
@@ -492,16 +499,17 @@ export function publicCityView(c: CityService): Record<string, unknown> {
     city_catalog_version: CITY_CATALOG_VERSION,
     city_text_version: CITY_TEXT_VERSION,
     areas: areaList.map((a) => {
-      const isCataloged = a.openness === 'cataloged';
+      const effOpenness = effectiveAreaOpenness(a, scope);
+      const isCataloged = effOpenness === 'cataloged';
       const wardIdOut = isCataloged ? (a.masterplanWardId ?? a.wardId) : a.wardId;
       return {
         id: a.id,
         ...(a.districtId ? { district_id: a.districtId } : {}),
         ...(wardIdOut ? { ward_id: wardIdOut } : {}),
-        ...(a.openness ? { openness: a.openness } : {}),
+        ...(a.openness ? { openness: effOpenness } : {}),
         ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
-        ...(includeCataloged && a.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
-        ...(includeCataloged && a.stationCode ? { station_code: a.stationCode } : {}),
+        ...(hasExpansionView && a.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
+        ...(hasExpansionView && a.stationCode ? { station_code: a.stationCode } : {}),
         name: a.name,
         ...(a.ward && a.ward !== a.name ? { ward: a.ward } : {}),
         blurb: a.blurb,
@@ -511,7 +519,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
           : places
               .filter((p) => p.area === a.id)
               .map((p) => ({
-                ...placeCard(c, p, now),
+                ...placeCard(c, p, now, viewer),
                 blurb: p.blurb,
                 walk_minutes_from_station: p.walkMinutes,
                 rain_policy: p.rain,
@@ -534,15 +542,16 @@ export function publicCityView(c: CityService): Record<string, unknown> {
       stations: stationList.map((s) => {
         const stp = stationStamp(s.id);
         const areaMeta = area(s.area);
+        const effStOpenness = effectiveStationOpenness(s, scope);
         return {
           id: s.id,
           place_id: s.placeId,
           name: s.name,
           area: s.area,
           lines: s.stops.map((x) => x.line),
-          ...(includeCataloged
+          ...(hasExpansionView
             ? {
-                openness: s.openness ?? areaMeta?.openness ?? 'livable',
+                openness: effStOpenness,
                 ...(s.code ? { code: s.code } : {}),
                 ...(s.isSubStation ? { is_sub_station: true, parent_station_id: s.parentStationId } : {}),
                 ...(areaMeta?.mapCenterKm ? { map_center_km: areaMeta.mapCenterKm } : {}),
@@ -552,7 +561,8 @@ export function publicCityView(c: CityService): Record<string, unknown> {
         };
       }),
       edges: edgeList.map((e) => {
-        const isCat = e.openness === 'cataloged';
+        const effEdgeOpenness = effectiveEdgeOpenness(e, scope);
+        const isCat = effEdgeOpenness === 'cataloged';
         return {
           id: e.id,
           from_station: e.a,
@@ -562,18 +572,19 @@ export function publicCityView(c: CityService): Record<string, unknown> {
           from: station(e.a)!.name,
           to: station(e.b)!.name,
           line: e.line,
-          ...(includeCataloged && e.lineId ? { line_id: e.lineId } : {}),
-          ...(includeCataloged ? { mode: transitModeOf(e) } : {}),
+          ...(hasExpansionView && e.lineId ? { line_id: e.lineId } : {}),
+          ...(hasExpansionView ? { mode: transitModeOf(e) } : {}),
           ...(e.operator ? { operator: e.operator } : {}),
           ...(e.transportKind ? { transport_kind: e.transportKind } : {}),
           ...(e.distanceKm !== undefined ? { distance_km: e.distanceKm } : {}),
           minutes: e.minutes,
           fare_yen: e.fareYen,
           hours: `${e.hours.first}–${e.hours.last}`,
-          open: isCat ? false : transitHoursOpenAt(e.hours, c.minuteOfDay(now)),
-          ...(includeCataloged
+          open: !isCat && (scope.includeMultimodal || transitModeOf(e) === 'train') &&
+            transitHoursOpenAt(e.hours, c.minuteOfDay(now)) && !isTransitWeatherSuspended(c, e),
+          ...(hasExpansionView
             ? {
-                openness: e.openness ?? 'livable',
+                openness: effEdgeOpenness,
                 weather_exposed: Boolean(e.weatherExposed),
                 ...(e.serviceWindow ? { service_window: e.serviceWindow } : {}),
                 ...(e.berthStationId ? { berth_station_id: e.berthStationId } : {}),
@@ -582,15 +593,15 @@ export function publicCityView(c: CityService): Record<string, unknown> {
             : {}),
         };
       }),
-      ...(includeCataloged
+      ...(hasExpansionView
         ? {
-            lines: TRANSIT_LINES.map((l) => ({
+            lines: TRANSIT_LINES.filter((l) => includeCataloged || activeLineIds.has(l.id)).map((l) => ({
               id: l.id,
               code: l.code,
               name: l.name,
               mode: l.mode,
               color: l.color,
-              is_loop: deriveLoopOperationalState(l.id),
+              is_loop: deriveLoopOperationalState(l.id, scope),
             })),
           }
         : {}),
@@ -606,7 +617,7 @@ export function publicCityView(c: CityService): Record<string, unknown> {
       starts_at: c.isoTime(e.starts_at_ms),
       ends_at: c.isoTime(e.ends_at_ms),
     })),
-    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now) } : {}),
+    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now, 7, viewer) } : {}),
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
       ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
       : {}),
@@ -622,9 +633,9 @@ function publicWardrobeCard(c: CityService, r: CityResident) {
 }
 
 /** 城里此刻在公开地点的居民名录。 */
-export function cityDirectory(c: CityService): (ReturnType<typeof publicWardrobeCard> & { place: string })[] {
+export function cityDirectory(c: CityService, viewer?: Pick<CityResident, 'origin'>): (ReturnType<typeof publicWardrobeCard> & { place: string })[] {
   const out: (ReturnType<typeof publicWardrobeCard> & { place: string })[] = [];
-  for (const p of publicPlaces(c.publicPlaceFilter())) {
+  for (const p of publicPlaces(c.publicPlaceFilter(viewer))) {
     for (const r of c.presentAt(p.id)) out.push({ ...publicWardrobeCard(c, r), place: p.id });
   }
   return out;
@@ -763,14 +774,16 @@ export function sceneView(
     noticesCap?: number;
   } = {},
 ): Record<string, unknown> {
-  const p = place(placeId)!;
+  const p = place(placeId, c.publicPlaceFilter(viewer));
+  if (!p) return {};
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
   // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接 + AD-6 selectBoundedExits 保跨区主站：常规地点含同区公开地点 + 其他开放街区代表车站（上限 <= 24）
-  const allExits = publicPlaces(c.publicPlaceFilter())
-    .filter((x) => isExitVisible(p, x))
+  const viewerScope = c.catalogScope(viewer);
+  const allExits = publicPlaces(c.publicPlaceFilter(viewer))
+    .filter((x) => isExitVisible(p, x, viewerScope))
     .map((x) => {
-      const route = planRouteFor(c, placeId, x.id);
-      const o = placeOpen(c, x, at);
+      const route = planRouteAt(c, placeId, x.id, at, undefined, viewer);
+      const o = placeOpen(c, x, at, viewer);
       if (!route) return null;
       const transitOk = routeTransitCheck(c, route, at).ok;
       return {
@@ -874,7 +887,7 @@ export function sceneView(
           goods: [],
           ...(c.activitiesEffective && !opts.dropActivities
             ? (() => {
-                const acts = projectPlaceActivities(p, c, at);
+                const acts = projectPlaceActivities(p, c, at, viewer);
                 return acts.length > 0 ? { activities: acts } : {};
               })()
             : {}),
@@ -895,7 +908,7 @@ export function sceneView(
     }
     return { place: { id: p.id, name: p.name, area: p.area, type: p.type }, people: [], goods: [], exits, recent_chat: [], weather };
   }
-  const ct = c.catalogTime(at);
+  const ct = c.catalogTime(at, viewer);
   const cornerMode = bookCornerMode(p);
   const allBooks = cornerMode
     ? cornerBooksAt(c, cornerMode, p.id, 5).map((b) => {
@@ -924,7 +937,7 @@ export function sceneView(
     const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r);
     const focus =
       c.activitiesEffective || c.jobsEffective || c.craftEffective
-        ? projectFocusForScenePerson(c, r, opts.compactPeople === true)
+        ? projectFocusForScenePerson(c, r, opts.compactPeople === true, viewer)
         : null;
     const isAcq = Boolean(acqSet && acqSet.has(r.resident_id));
     const acq = isAcq
@@ -941,10 +954,11 @@ export function sceneView(
     c.activitiesEffective &&
     !opts.dropActivities &&
     !(p.wave1SkyportPier && !c.wave1SkyportPierEffective) &&
+    !(p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) &&
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceActivities(p, c, at)
+      ? projectPlaceActivities(p, c, at, viewer)
       : [];
   const rawPlaceJobs =
     c.jobsEffective &&
@@ -952,7 +966,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceJobs(c, p, at)
+      ? projectPlaceJobs(c, p, at, viewer)
       : [];
   const placeJobs = opts.compactJobs
     ? rawPlaceJobs.map((j) => compactJobCard(j as unknown as Record<string, unknown>))
@@ -984,7 +998,7 @@ export function sceneView(
   const allPlaceConsignments =
     c.consignmentEffective &&
     !opts.dropConsignments &&
-    hasConsignmentOrOpenShelfAtPlace(c, p, at) &&
+    hasConsignmentOrOpenShelfAtPlace(c, p, at, viewer) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? listConsignmentsAtPlace(c, p.id, viewer.resident_id, 6)
@@ -1080,7 +1094,7 @@ export function sceneView(
       : p.blurb;
   return {
     place: {
-      ...placeCard(c, p, at),
+      ...placeCard(c, p, at, viewer),
       ...(opts.compactPlace ? {} : { blurb: placeBlurb }),
       ...(p.rain === 'notice' ? { rain_notice: '露天，下雨会淋到。' } : {}),
       ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
@@ -1139,8 +1153,8 @@ export function sceneView(
 }
 
 function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<string, unknown> {
-  const here = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? HOUSE_ENTRANCE;
-  const home = homeward(here);
+  const here = contextPlace(c, r);
+  const home = visitHomeward(c, here);
   const sched = effectiveVisitReturnSchedule(c, visit, here, c.now());
   return {
     visit_id: visit.visit_id,
@@ -1150,18 +1164,25 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
     leave_by_ms: sched.dueMs,
     ...(sched.reason === 'last_train' ? { last_train_guard: true } : {}),
     homeward: { minutes: home.minutes, fare_yen: home.fareYen },
-    plan: parseJson(visit.plan_json, {}),
+    plan: visibleVisitPlan(c, visit),
     ...(visit.return_reason ? { return_reason: visit.return_reason } : {}),
   };
 }
 
 /** 公开地点之间的路线、耗时与模拟票价试算（支持地点名；隐藏节点一律返回 404 no_such_place）。 */
-export function routePreview(c: CityService, fromRaw: string, toRaw: string): Record<string, unknown> {
+export function routePreview(
+  c: CityService,
+  fromRaw: string,
+  toRaw: string,
+  viewer?: Pick<CityResident, 'origin'> | null,
+): Record<string, unknown> {
+  const filter = c.publicPlaceFilter(viewer);
+  const scope = c.catalogScope(viewer);
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
-    const res = resolvePublicPlaceInput(raw, c.publicPlaceFilter());
+    const res = resolvePublicPlaceInput(raw, filter);
     if (!res) {
       if (c.expansionCatalogedWardsEnabled) {
-        const catArea = findCatalogedAreaTarget(raw);
+        const catArea = findCatalogedAreaTarget(raw, scope);
         if (catArea) throw areaNotOpenError(catArea);
       }
       throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
@@ -1187,7 +1208,7 @@ export function routePreview(c: CityService, fromRaw: string, toRaw: string): Re
   const toId = to.id;
   const now = c.now();
   if (fromId === toId) {
-    const o = placeOpen(c, to, now);
+    const o = placeOpen(c, to, now, viewer);
     return {
       from: fromId,
       to: toId,
@@ -1201,10 +1222,10 @@ export function routePreview(c: CityService, fromRaw: string, toRaw: string): Re
       source: 'simulated',
     };
   }
-  const r = planRouteFor(c, fromId, toId);
+  const r = planRouteAt(c, fromId, toId, now, undefined, viewer);
   if (!r) throw new CityError('NOT_FOUND', '这两个地点之间没有可达路线。', 'no_route');
   const transitCheck = routeTransitCheck(c, r, now);
-  const o = placeOpen(c, to, now + r.minutes * 60_000);
+  const o = placeOpen(c, to, now + r.minutes * 60_000, viewer);
   return {
     from: r.from,
     to: r.to,
@@ -1366,7 +1387,7 @@ export function selfView(
   const indent = opts.prettyIndent ?? 0;
   const byteLen = (val: unknown): number =>
     Buffer.byteLength(indent > 0 ? JSON.stringify(val, null, indent) : JSON.stringify(val), 'utf8');
-  const trip = runningTrip(c, r.resident_id);
+  const trip = visibleRunningTrip(c, r);
   const visit = r.origin === 'house' ? openVisitOf(c, r.resident_id) : undefined;
   const fundingAccount = visit ? visitFundingOf(c, visit).funding_account : purseOf(r.resident_id);
   const w = walletOfAccount(c, fundingAccount);
@@ -1419,7 +1440,8 @@ export function selfView(
     actions = allOptions.map((o) => o.type);
     allBlocked = evaluated.blocked;
   } else {
-    const placeActions = r.place_id ? (place(r.place_id)?.actions ?? ['travel']) : ['travel'];
+    const herePlaceLegacy = r.place_id ? place(r.place_id, c.publicPlaceFilter(r)) : undefined;
+    const placeActions = herePlaceLegacy?.actions ?? ['travel'];
     const withTraceActions =
       r.place_id === HOUSE_ENTRANCE
         ? ['say', 'travel']
@@ -1440,14 +1462,13 @@ export function selfView(
         : hereActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
-    const herePlaceLegacy = r.place_id ? place(r.place_id) : undefined;
-    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now).length > 0;
+    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now, r).length > 0;
     const canLegacyCraft = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'workbench');
     const canLegacyDeliver = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'commission_board');
     const canLegacyConsign =
-      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && Boolean(effectiveConsignmentAtPlace(c, herePlaceLegacy, now));
+      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && Boolean(effectiveConsignmentAtPlace(c, herePlaceLegacy, now, r));
     const canLegacyTakeShelf =
-      c.consignmentEffective && Boolean(herePlaceLegacy) && hasConsignmentOrOpenShelfAtPlace(c, herePlaceLegacy, now);
+      c.consignmentEffective && Boolean(herePlaceLegacy) && hasConsignmentOrOpenShelfAtPlace(c, herePlaceLegacy, now, r);
     const canLegacyAuctionPickup =
       Boolean(herePlaceLegacy) &&
       placeHasCapability(herePlaceLegacy, 'auction_house') &&
@@ -1529,7 +1550,7 @@ export function selfView(
   const hasExplicitItemOffset = opts.itemOffset !== undefined;
   const hasExplicitLockerOffset = opts.lockerOffset !== undefined;
   const herePlaceObj = inCity && r.place_id && !trip ? place(r.place_id) : undefined;
-  const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now)).length : 0;
+  const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now, r)).length : 0;
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
@@ -1557,7 +1578,7 @@ export function selfView(
 
   const rawTradeOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
   let tradeOffersCap = rawTradeOffers.length;
-  const rawUpcoming = c.calendarEffective ? calendarUpcomingForSelf(c, now) : [];
+  const rawUpcoming = c.calendarEffective ? calendarUpcomingForSelf(c, now, undefined, r) : [];
   let upcomingCap = rawUpcoming.length;
   const rawAppointments = c.appointmentsEffective ? appointmentsSelfView(c, r, 3) : [];
   let appointmentsCap = rawAppointments.length;
@@ -1782,7 +1803,7 @@ export function selfView(
       ...(r.origin === 'external'
         ? {}
         : {
-            mappings_version: MAPPINGS.version,
+            mappings_version: visit?.mappings_version ?? MAPPINGS.version,
             action_window: CITY_ACTION_WINDOW,
             context: { version: 0 },
           }),
@@ -1827,6 +1848,7 @@ export function selfView(
       // while_away.inbox_latest 与顶层 inbox.latest 重复，预算紧张时优先裁剪，保留 inbox_new 计数
       whileAwayInboxLatestCap = 0;
     } else if (rawInbox && !dropInbox && inboxLatestCap > 1) {
+      // 最新一条留到 enforceSelfViewBudget 裁完其余可选字段后再处理。
       inboxLatestCap = 1;
     } else if (upcomingCap > 1) {
       // V2.6：视图预算紧张时优先收紧城市日历 upcoming（完整日程可走 world_query what=calendar），避免挤掉地点配方、专注态与 V2.1 options/blocked
@@ -1893,9 +1915,6 @@ export function selfView(
       compactPeople = true;
     } else if (useCapRegistry && !compactMeBio) {
       compactMeBio = true;
-    } else if (rawInbox && !dropInbox && inboxLatestCap > 0) {
-      // 保留顶层 inbox.unread 提示未读条数（全文可走 world_query what=inbox），避免 latest 挤占现场留痕与 V2.1 options
-      inboxLatestCap = 0;
     } else if (useCapRegistry && tracesCap > 1) {
       tracesCap = 1;
     } else if (atPrivateHome && doorKnocksCap > 1) {
@@ -2084,8 +2103,6 @@ export function selfView(
       lockerCap = 0;
     } else if (itemCap > 0) {
       itemCap = 0;
-    } else if (rawInbox && !dropInbox) {
-      dropInbox = true;
     } else {
       break;
     }
@@ -2204,7 +2221,7 @@ export function enforceSelfViewBudget(
     }
   }
 
-  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后收紧 inbox.latest 与 while_away 明细，再剥离 options[].example、必要时退回 can
+  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后收紧 while_away 明细，再剥离 options[].example、必要时退回 can
   if (Array.isArray(out.blocked) && out.blocked.length > 0) {
     out.blocked = (out.blocked as Array<Record<string, unknown>>).map((b) => {
       if (!b || typeof b !== 'object') return b;
@@ -2222,14 +2239,6 @@ export function enforceSelfViewBudget(
     if (bytes(out) <= maxBytes) return out;
   }
 
-  if (out.inbox && typeof out.inbox === 'object') {
-    const inb: Record<string, unknown> = { ...(out.inbox as Record<string, unknown>) };
-    if (Array.isArray(inb.latest) && inb.latest.length > 0) {
-      inb.latest = [];
-      out.inbox = inb;
-      if (bytes(out) <= maxBytes) return out;
-    }
-  }
   if (out.while_away && typeof out.while_away === 'object') {
     const wa: Record<string, unknown> = { ...(out.while_away as Record<string, unknown>) };
     out.while_away = wa;
@@ -2549,10 +2558,6 @@ export function enforceSelfViewBudget(
     delete out.upcoming;
     if (bytes(out) <= maxBytes) return out;
   }
-  if ('inbox' in out && bytes(out) > maxBytes) {
-    delete out.inbox;
-    if (bytes(out) <= maxBytes) return out;
-  }
   if (here) {
     if (Array.isArray(here.consignments) && here.consignments.length > 0) {
       delete here.consignments;
@@ -2570,7 +2575,17 @@ export function enforceSelfViewBudget(
     }
     if (Array.isArray(here.jobs) && here.jobs.length > 0) {
       delete here.jobs;
+      if (bytes(out) <= maxBytes) return out;
     }
   }
+  // 最后才放弃最新一条摘要，仍超限时再放弃未读数。
+  if (out.inbox && typeof out.inbox === 'object') {
+    const inb = out.inbox as Record<string, unknown>;
+    if (Array.isArray(inb.latest) && inb.latest.length > 0) {
+      out.inbox = { ...inb, latest: [] };
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+  delete out.inbox;
   return out;
 }
