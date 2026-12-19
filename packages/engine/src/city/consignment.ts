@@ -165,6 +165,7 @@ export function effectiveConsignmentAtPlace(
 ): { feePct: number; types: readonly string[] | null; maxPerPlace: number; temporary: boolean } | null {
   if (!p) return null;
   const placeDisabled =
+    (p.wave3StageB && (!c.consignmentEffective || !c.catalogScope().includeWave3StageB)) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
   if (placeDisabled) return null;
@@ -195,7 +196,7 @@ export function hasConsignmentOrOpenShelfAtPlace(
   p: Place | undefined,
   at: number = c.now(),
 ): boolean {
-  if (!p || !c.consignmentEffective) return false;
+  if (!p || !c.consignmentEffective || (p.wave3StageB && !c.catalogScope().includeWave3StageB)) return false;
   if (effectiveConsignmentAtPlace(c, p, at)) return true;
   if (!c.economyV25SchemaReady) return false;
   return Boolean(
@@ -216,6 +217,7 @@ export function listConsignmentsAtPlace(
   if (!c.consignmentEffective) return [];
   const p = place(placeId);
   if (!p || !hasConsignmentOrOpenShelfAtPlace(c, p, c.now())) return [];
+  if (p.wave3StageB && viewerId && !c.catalogScope(c.resident(viewerId)).includeWave3StageB) return [];
   const rows = c.db.all<Row & { seller_name: string; meta_json: string | null }>(
     `SELECT g.*, r.name AS seller_name, i.meta_json
      FROM consignments g
@@ -810,6 +812,9 @@ export function preflightConsignmentTake(
   }
   const placeId = who.place_id!;
   const p = place(placeId)!;
+  if (p.wave3StageB && !c.catalogScope(who).includeWave3StageB) {
+    return { code: 'NOT_FOUND', reason: 'no_such_place', say: '没有这个地方。' };
+  }
   const open = placeOpen(c, p, at);
   if (!open.open) {
     const nextOpen = open.why === 'closed_rain' ? undefined : nextPlaceOpenMs(c, p, at);
@@ -1214,6 +1219,7 @@ export function queryConsignments(
   c: CityService,
   who: CityResident | undefined,
   placeFilter?: string,
+  viewer: Pick<CityResident, 'origin'> | undefined = who,
 ): {
   shops: Array<{
     place_id: string;
@@ -1227,7 +1233,7 @@ export function queryConsignments(
   max_per_resident: number;
 } {
   const now = c.now();
-  const capPlaces = placesWithCapability('consignment', c.publicPlaceFilter());
+  const capPlaces = placesWithCapability('consignment', c.publicPlaceFilter(viewer));
   const seenIds = new Set<string>();
   const shops: Array<{
     place_id: string;

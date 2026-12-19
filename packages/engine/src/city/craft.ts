@@ -765,6 +765,9 @@ export function projectPlaceCommissions(
 ): PlaceCommissionSummary[] {
   const p = place(placeId);
   if (!p || !findCapability(p, 'commission_board')) return [];
+  if (p.wave3StageB && (!c.craftEffective || !c.catalogScope(residentId ? c.resident(residentId) : undefined).includeWave3StageB)) {
+    return [];
+  }
   const bounds = jobDayBounds(c, at);
   const specs = dailyCommissionsForDate(bounds.businessDate, placeId);
   const counts = new Map<string, number>();
@@ -907,6 +910,7 @@ export function preflightDeliverOrder(
   if (
     !p ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective) ||
+    (p.wave3StageB && !c.catalogScope(who).includeWave3StageB) ||
     !findCapability(p, 'commission_board')
   ) {
     return {
@@ -1137,6 +1141,7 @@ export function queryCommissions(
   who: CityResident | undefined,
   at: number,
   placeFilter?: string,
+  viewer: Pick<CityResident, 'origin'> | undefined = who,
 ): {
   business_date: string;
   boards: Array<{
@@ -1149,7 +1154,7 @@ export function queryCommissions(
   quota?: CommissionQuotaSnapshot;
 } {
   const bounds = jobDayBounds(c, at);
-  const boardPlaces = placesWithCapability('commission_board', c.publicPlaceFilter());
+  const boardPlaces = placesWithCapability('commission_board', c.publicPlaceFilter(viewer));
   const boards = boardPlaces
     .filter(({ place: p }) => !placeFilter || p.id === placeFilter || p.area === placeFilter)
     .map(({ place: p }) => ({

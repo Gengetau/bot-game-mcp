@@ -773,6 +773,7 @@ export function effectiveDocParams(c: {
   tradeEffective?: boolean;
   expansionCatalogedWardsEnabled?: boolean;
   expansionWave3StageAEnabled?: boolean;
+  catalogScope?: () => { includeWave3StageB?: boolean };
   transitMultimodalEnabled?: boolean;
 }): CityParams {
   return {
@@ -806,6 +807,7 @@ export function effectiveDocParams(c: {
     tradeEnabled: c.tradeEffective ?? c.tradeEnabled ?? c.params.tradeEnabled,
     expansionCatalogedWards: c.expansionCatalogedWardsEnabled ?? c.params.expansionCatalogedWards,
     expansionWave3StageA: c.expansionWave3StageAEnabled ?? c.params.expansionWave3StageA,
+    expansionWave3StageB: c.catalogScope?.().includeWave3StageB ?? c.params.expansionWave3StageB,
     transitMultimodal: c.transitMultimodalEnabled ?? c.params.transitMultimodal,
   };
 }
@@ -816,7 +818,15 @@ export function effectiveDocParams(c: {
  */
 export function stageATransitableNotice(params: CityParams): string | null {
   if (!params.expansionWave3StageA) return null;
-  const scope = { includeWave3StageA: true };
+  const scope = { includeWave3StageA: true, includeWave3StageB: params.expansionWave3StageB };
+  if (scope.includeWave3StageB) {
+    const places = publicPlaces(scope).filter((p) => p.wave3StageA || p.wave3StageB);
+    const parts = visibleAreas(scope).filter((a) => places.some((p) => p.area === a.id)).map((a) => {
+      const names = places.filter((p) => p.area === a.id).map((p) => `${p.name}（${p.id}）`);
+      return `${a.name}（${names.join('、')}）`;
+    });
+    return `当前另开放可生活片区：${parts.join('；')}。店铺营业时间与可用动作见现场，暂不设住宅。`;
+  }
   const transitableAreas = visibleAreas(scope).filter((a) => effectiveAreaOpenness(a, scope) === 'transitable');
   if (transitableAreas.length === 0) return null;
   const stageAPlaces = publicPlaces({ includeWave3StageA: true }).filter((p) => p.wave3StageA);

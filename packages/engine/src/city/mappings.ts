@@ -1,8 +1,8 @@
 /**
  * 物品、效果、预约餐厅菜单与 12 片区/站点/交通边映射表（规格 3.5.1，依赖点 D1；v8 新增 restaurant_menus，v9 新增 AD-6 12 片区/站/边映射）。
  *
- * 权威文本是仓库里的 docs/city/mappings.json 与 mappings-v10.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
- * 所以这里放一份逐字相同的常量，由 mappings 和 wave3-stage-a-roommates 测试保证两边一致。改映射时两处一起改，并且 version 加一。
+ * 权威文本是仓库里的 docs/city/mappings.json、mappings-v10.json 与 mappings-v11.json（内核侧读同一份的副本）；引擎打包后读不到 docs/，
+ * 所以这里放一份逐字相同的常量，由 mappings 与 Wave 3 各阶段桥接测试保证两边一致。改映射时两处一起改，并且 version 加一。
  */
 import {
   ALL_AREAS,
@@ -247,6 +247,16 @@ export const MAPPINGS_V10: Mappings = {
   wards: buildWardMappings(V10_SCOPE),
   stations: buildStationMappings(V10_SCOPE),
   transit_edges: buildTransitEdgeMappings(V10_SCOPE),
+};
+
+// v11 沿用 v10 的线路和物品，只提升同一批片区、站、边的开放级别。
+const V11_SCOPE = { ...V10_SCOPE, includeWave3StageB: true };
+export const MAPPINGS_V11: Mappings = {
+  ...MAPPINGS_V10,
+  version: 11,
+  wards: buildWardMappings(V11_SCOPE),
+  stations: buildStationMappings(V11_SCOPE),
+  transit_edges: buildTransitEdgeMappings(V11_SCOPE),
 };
 
 /**

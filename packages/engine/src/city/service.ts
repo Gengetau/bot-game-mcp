@@ -28,7 +28,7 @@ import {
 } from './catalog.js';
 import { openCityDb } from './db.js';
 import { CityError } from './errors.js';
-import { MAPPINGS, MAPPINGS_V10, mappingsForBridge, type Mappings } from './mappings.js';
+import { MAPPINGS, MAPPINGS_V10, MAPPINGS_V11, mappingsForBridge, type Mappings } from './mappings.js';
 import { resolveCityParams, type CityParams } from './params.js';
 import type { WeatherFetcher } from './weather.js';
 
@@ -129,8 +129,14 @@ export interface CityOptions {
   consignment?: { enabled?: boolean };
   /** V2.5 结构化当面交易开关（来自配置 city.trade；须达到 schema v33 才生效，默认关） */
   trade?: { enabled?: boolean };
-  /** Wave 2（AD-6）片区骨架扩展与 Wave 3 Stage A 开关（来自配置 city.expansion；未设时回退 params，均默认关） */
-  expansion?: { catalogedWards?: boolean; wave3StageA?: boolean; wave3StageARoommates?: boolean };
+  /** Wave 2（AD-6）片区骨架扩展与 Wave 3 分阶段开关（来自配置 city.expansion；未设时回退 params，均默认关） */
+  expansion?: {
+    catalogedWards?: boolean;
+    wave3StageA?: boolean;
+    wave3StageARoommates?: boolean;
+    wave3StageB?: boolean;
+    wave3StageBRoommates?: boolean;
+  };
   /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
   transit?: { multimodal?: boolean };
   /** V2.6 城市日历开关（来自配置 city.calendar；须达到 schema v34 才生效，默认关） */
@@ -359,6 +365,8 @@ export class CityService {
   readonly expansionCatalogedWardsEnabled: boolean;
   readonly expansionWave3StageAEnabled: boolean;
   readonly expansionWave3StageARoommatesEnabled: boolean;
+  readonly expansionWave3StageBEnabled: boolean;
+  readonly expansionWave3StageBRoommatesEnabled: boolean;
   readonly transitMultimodalEnabled: boolean;
   readonly calendarEnabled: boolean;
   readonly appointmentsEnabled: boolean;
@@ -514,7 +522,9 @@ export class CityService {
     return mappingsForBridge(
       this.ownerDatesMenuEffective || this.ownerDatesAtTableEffective,
       this.expansionCatalogedWardsEnabled,
-      wave3StageAOpenFor(this, { origin: 'house' }) ? MAPPINGS_V10 : MAPPINGS,
+      wave3StageBOpenFor(this, { origin: 'house' })
+        ? MAPPINGS_V11
+        : wave3StageAOpenFor(this, { origin: 'house' }) ? MAPPINGS_V10 : MAPPINGS,
     );
   }
 
@@ -523,6 +533,7 @@ export class CityService {
     return {
       includeCataloged: this.expansionCatalogedWardsEnabled,
       includeWave3StageA: wave3StageAOpenFor(this, resident),
+      includeWave3StageB: wave3StageBOpenFor(this, resident),
       includeMultimodal: this.transitMultimodalEnabled,
     };
   }
@@ -538,6 +549,14 @@ export class CityService {
       includePotteryQuarter: this.potteryQuarterEffective,
       includeRyokobouGallery: this.ryokobouGalleryEffective,
       includeWave3StageA: wave3StageAOpenFor(this, resident),
+      includeWave3StageB: wave3StageBOpenFor(this, resident),
+      stageBFeatures: {
+        activities: this.activitiesEffective,
+        workplace: this.jobsEffective,
+        commission_board: this.craftEffective,
+        consignment: this.consignmentEffective,
+        trace_spot: this.params.tracesEnabled,
+      },
     };
   }
 
@@ -665,7 +684,17 @@ export class CityService {
     if (this.expansionWave3StageARoommatesEnabled && !this.expansionWave3StageAEnabled) {
       this.log('[city] city.expansion.wave3StageA 未开启，已忽略 city.expansion.wave3StageARoommates。');
     }
-    // v10 必须包含三张扩展表，且 L5 水巴的开放级别不能在同一版本下漂移。
+    this.expansionWave3StageBEnabled = Boolean(opts.expansion?.wave3StageB ?? this.params.expansionWave3StageB);
+    this.expansionWave3StageBRoommatesEnabled = Boolean(
+      opts.expansion?.wave3StageBRoommates ?? this.params.expansionWave3StageBRoommates,
+    );
+    if (this.expansionWave3StageBEnabled && !wave3StageBOpenFor(this)) {
+      this.log('[city] city.expansion.wave3StageA 未开启，已忽略 city.expansion.wave3StageB。');
+    }
+    if (this.expansionWave3StageBRoommatesEnabled && !wave3StageBOpenFor(this, { origin: 'house' })) {
+      this.log('[city] wave3StageB 或 wave3StageARoommates 未生效，已忽略 city.expansion.wave3StageBRoommates。');
+    }
+    // v10 / v11 必须包含三张扩展表，且 L5 水巴的开放级别不能在同一版本下漂移。
     if (
       wave3StageAOpenFor(this, { origin: 'house' }) &&
       (!this.expansionCatalogedWardsEnabled || !this.transitMultimodalEnabled)
@@ -1407,4 +1436,14 @@ export function wave3StageAOpenFor(
   resident?: Pick<CityResident, 'origin'> | null,
 ): boolean {
   return c.expansionWave3StageAEnabled && (resident?.origin !== 'house' || c.expansionWave3StageARoommatesEnabled);
+}
+
+/** Stage B 叠加于 Stage A。室友必须同时通过两阶段各自的准入检查。 */
+export function wave3StageBOpenFor(
+  c: Pick<CityService, 'expansionWave3StageAEnabled' | 'expansionWave3StageARoommatesEnabled' |
+    'expansionWave3StageBEnabled' | 'expansionWave3StageBRoommatesEnabled'>,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
+  return c.expansionWave3StageBEnabled && wave3StageAOpenFor(c, resident) &&
+    (resident?.origin !== 'house' || c.expansionWave3StageBRoommatesEnabled);
 }

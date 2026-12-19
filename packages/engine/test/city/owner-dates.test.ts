@@ -150,7 +150,7 @@ function setupOwner(
 
 describe('V2.0d 1：目录（3 预约餐厅 + 3 礼物商店 + 8 件礼物）与 mappings v7', () => {
   it('3 家预约餐厅、14 间隐藏包间、3 家礼物商店与 8 件礼物规格齐全并通过 validateCatalog', () => {
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.11');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
     expect(MAPPINGS.version).toBe(9);
     expect(validateCatalog()).toEqual([]);
     expect(publicPlaces()).toHaveLength(35);

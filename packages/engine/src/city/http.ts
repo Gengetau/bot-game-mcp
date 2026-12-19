@@ -1171,6 +1171,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           cataloged_wards: c.expansionCatalogedWardsEnabled,
           multimodal_transit: c.transitMultimodalEnabled,
           ...(c.expansionWave3StageAEnabled ? { wave3_stage_a: true } : {}),
+          ...(scope.includeWave3StageB ? { wave3_stage_b: true } : {}),
         },
         limits: { chat_max_chars: c.params.chatMaxChars, name_max_chars: 16, bio_max_chars: 80 },
         heartbeat_ms: Math.max(10_000, Math.min(60_000, Math.floor(c.params.presenceLeaseMs / 3))),

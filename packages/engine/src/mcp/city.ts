@@ -1110,7 +1110,14 @@ function query(
       });
     }
     // 公开视图、编年史、城市日历、市政公告、看房、分节指南与成文城规谁都能看（未进城、未入名单与只读密钥也可以）
-    if (what === 'public') return publicCityView(c);
+    const publicViewer = () => {
+      try {
+        return isHouseIdentity(c, me().id) ? ({ origin: 'house' } as const) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    if (what === 'public') return publicCityView(c, publicViewer());
     if (what === 'calendar' && c.calendarEffective) {
       const days = parseOptionalInt(rawArgs.days, 'days', 1, 14, { what: 'calendar', days: 7 }, { allowNumericString: true });
       const date = typeof rawArgs.date === 'string' && rawArgs.date.trim() ? rawArgs.date.trim() : undefined;
@@ -1195,7 +1202,7 @@ function query(
       } catch {
         // 未登录或未进城时仍返回公开岗位列表（不含个人配额）
       }
-      return queryJobs(c, who, c.now(), areaFilter);
+      return queryJobs(c, who, c.now(), areaFilter, publicViewer());
     }
     if (what === 'recipes' && c.craftEffective) {
       const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'recipes', area: 'hiyorizaka' }, 'bad_area');
@@ -1213,7 +1220,7 @@ function query(
       } catch {
         // 未登录或未进城时仍返回公开今日委托单
       }
-      return queryCommissions(c, who, c.now(), placeFilter);
+      return queryCommissions(c, who, c.now(), placeFilter, publicViewer());
     }
     if (what === 'consignments' && c.consignmentEffective) {
       const placeFilter = parseOptionalString(rawArgs.place_id, 'place_id', 80, { what: 'consignments', place_id: 'hiyorizaka:pottery-quarter' }, 'bad_place_id');
@@ -1227,18 +1234,14 @@ function query(
       } catch {
         // 公开查询可省略本人视角
       }
-      return queryConsignments(c, who, placeFilter);
+      return queryConsignments(c, who, placeFilter, publicViewer());
     }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
-      let isHouse = false;
-      try {
-        isHouse = isHouseIdentity(c, me().id);
-      } catch {
-        // 未登录时按城内默认视角返回指南
-      }
       const docParams = effectiveDocParams(c);
-      if (isHouse) docParams.expansionWave3StageA = c.catalogScope({ origin: 'house' }).includeWave3StageA === true;
+      const scope = c.catalogScope(publicViewer());
+      docParams.expansionWave3StageA = scope.includeWave3StageA === true;
+      docParams.expansionWave3StageB = scope.includeWave3StageB === true;
       const sections = cityGuideSections(docParams, guideOpts);
       const secRaw = rawArgs.section;
       if (secRaw !== undefined && secRaw !== null && String(secRaw).trim() !== '') {
@@ -1287,7 +1290,7 @@ function query(
       return routePreview(c, from, to, viewer);
     }
     const r = residentOf(deps, ctx, me());
-    if (what === 'residents') return { residents: cityDirectory(c) };
+    if (what === 'residents') return { residents: cityDirectory(c, r) };
     if (what === 'history') {
       const before = parseOptionalInt(
         rawArgs.before,

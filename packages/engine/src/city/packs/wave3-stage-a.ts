@@ -7,6 +7,7 @@
  *    将东云新都心与墨染町及其指定主/支站、指定交通边、站章与 5 处公开地点按 `transitable` 态激活；
  *  - 5 处地点仅声明本阶段白名单能力（stamp_desk、locker、可选 vending、trace_spot），
  *    零商品、零打工、零活动、零配方、零日历、零 NPC、零住房、零新物品类型；
+ *  - Stage B 的观光点活动另在 wave3-stage-b.ts 中声明，绝不改写本层地点；
  *  - 所有文案零现实地名、零 rename-r0 / rename-r1 禁用词。
  */
 import type { AreaId, CapabilityKind, Neighborhood, Place } from '../catalog.js';

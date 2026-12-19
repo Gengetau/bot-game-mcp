@@ -708,6 +708,54 @@ export const WAVE3_STAGE_A_PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
 export const ALL_PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
   ...PLACE_ATMOSPHERES,
   ...WAVE3_STAGE_A_PLACE_ATMOSPHERES,
+  {
+    placeId: 'shinonome:crystal-exchange',
+    scenes: [
+      { when: { timeOfDay: ['morning'] }, text: '推车沿着连桥鱼贯而来，接待台上摞起一叠新单据。' },
+      { text: '样品袋的封口沙沙作响，软木板的角上还剩几枚图钉。' },
+    ],
+    regularBlurb: '你熟门熟路地穿过中庭，先去软木板前看看今天商户们缺什么。',
+  },
+  {
+    placeId: 'shinonome:sky-conbini',
+    scenes: [
+      { when: { rain: true }, text: '门边的伞架上滴着水，脚垫旁立起了小心地滑的黄牌。' },
+      { text: '自动门叮咚一响，冷柜的嗡嗡声里混进了站口的报站声。' },
+    ],
+    regularBlurb: '窗边靠墙的座位正对站口，从这里抬头就能看见下一班车的发车牌。',
+  },
+  {
+    placeId: 'sumizomecho:grand-theater',
+    scenes: [
+      { when: { timeOfDay: ['evening'] }, text: '拱廊里的壁灯次第亮起，门厅地毯上落下一道道金光。' },
+      { text: '隔着排练厅的厚门，能听见几把提琴在调弦。' },
+    ],
+    regularBlurb: '你知道后排靠过道的木椅听得最清楚，落座时还得轻轻托住椅面。',
+  },
+  {
+    placeId: 'sumizomecho:dye-workshop',
+    scenes: [
+      { when: { rain: true }, text: '檐外的蓝布收进了廊下，空气里有一股湿棉线的气味。' },
+      { text: '布帘一掀，河面的反光在架上的陶杯间闪了一下。' },
+    ],
+    regularBlurb: '你掀开熟悉的蓝帘，看看寄售架上添了哪些新作，再翻到手记上次读过的那页。',
+  },
+  {
+    placeId: 'sumizomecho:bokkodo',
+    scenes: [
+      { when: { timeOfDay: ['afternoon'] }, text: '斜阳照亮柜台上的装订线，书页翻动时扬起几点浮尘。' },
+      { text: '书架间只容一人侧身而过，抽出的旧书带着淡淡的纸香。' },
+    ],
+    regularBlurb: '楼梯下那排旧书又换了几本，你一眼认出夹在书脊间的新价签。',
+  },
+  {
+    placeId: 'sumizomecho:kohakutei',
+    scenes: [
+      { when: { timeOfDay: ['night'] }, text: '运河对岸的灯影摇进彩窗，角落的客人还在低声谈书。' },
+      { text: '吧台传来磨豆声，几只纸船静静泊在书角的窗台上。' },
+    ],
+    regularBlurb: '你拉开纸舟书角旁的旧藤椅，扶手上那块磨亮的地方恰好托住手肘。',
+  },
 ];
 
 const ATMOSPHERE_BY_PLACE_ID = new Map<string, PlaceAtmosphereDef>(

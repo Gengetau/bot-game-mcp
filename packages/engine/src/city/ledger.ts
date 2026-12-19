@@ -12,7 +12,7 @@ import { sha256 } from '../core/ids.js';
 import { MAX_FLYLEAF_ENTRIES, MAX_FLYLEAF_NOTE_CHARS, isMementoType, isStorable, itemName, itemType, place } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { addInboxItem } from './inbox.js';
-import { wave3StageAOpenFor, type CityService } from './service.js';
+import { wave3StageAOpenFor, wave3StageBOpenFor, type CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import {
@@ -1217,8 +1217,10 @@ export function createLockerDeposit(
   if (opts.recipientId !== undefined) {
     const recipient = c.resident(opts.recipientId);
     if (!recipient) throw new CityError('NOT_FOUND', '找不到这位受托居民。', 'no_such_resident');
-    // D4 / D5：收件人必须能进入代取单指向的 Stage A 车站
-    if (place(placeId)?.wave3StageA && !wave3StageAOpenFor(c, recipient)) {
+    // 收件人必须能进入代取单指向的地点。
+    const p = place(placeId);
+    if ((p?.wave3StageA && !wave3StageAOpenFor(c, recipient)) ||
+        (p?.wave3StageB && !wave3StageBOpenFor(c, recipient))) {
       throw cityPrecondition('对方目前无法前往这处车站领取储物柜代取物品。', 'area_not_open');
     }
   }

@@ -91,6 +91,7 @@ function placeLabel(id: string): string {
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,
       includeWave3StageA: true,
+      includeWave3StageB: true,
     })
       ?.name ??
     homePlace(id)?.homeSpec?.doorplate ??

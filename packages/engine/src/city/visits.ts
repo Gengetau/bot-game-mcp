@@ -60,7 +60,7 @@ import { engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappin
 import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { announceArrival, houseReturnOptions, placeOpen, planRouteFor, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip, visitHomeward } from './trips.js';
+import { announceArrival, disabledFallbackStation, houseReturnOptions, placeOpen, planRouteFor, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip, visibleRunningTrip, visitHomeward } from './trips.js';
 import { withdrawAuctionBids } from './venue-games.js';
 import {
   isHouseWalletFrozen,
@@ -143,6 +143,16 @@ export interface VisitPlan {
   station_dwell_minutes?: number;
   errand?: VisitErrand;
   owner_date_id?: string;
+}
+
+/** 只改当前视图的目的地，原始计划和幂等回执保留准备时的事实。 */
+export function visibleVisitPlan(c: CityService, visit: VisitRow): VisitPlan {
+  const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+  const dest = place(plan.destination);
+  const house = { origin: 'house' } as const;
+  return dest?.wave3StageB && !c.catalogScope(house).includeWave3StageB
+    ? { ...plan, destination: disabledFallbackStation(c, dest, house) }
+    : plan;
 }
 
 export function visitById(c: CityService, visitId: string): VisitRow | undefined {
@@ -621,7 +631,7 @@ export function beginReturn(c: CityService, visit: VisitRow, reason: string, at:
   if (!fresh || fresh.state !== 'active') return false;
   const r = c.mustResident(fresh.resident_id);
   const departAt = Math.max(at, c.now());
-  const fromPlace = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? null;
+  const fromPlace = r.place_id ?? visibleRunningTrip(c, r)?.to_place ?? null;
   let effectiveReason = reason;
   if (fromPlace && fromPlace !== HOUSE_ENTRANCE && reason === 'last_train') {
     const route = planRouteFor(c, fromPlace, HOUSE_ENTRANCE, undefined, r);
@@ -1623,10 +1633,15 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     } catch (e) {
       if (!(e instanceof CityError)) throw e;
       planBlocked = e.reason ?? e.code;
+      // 旧访问保留准备版本与原计划，关闸后新发的通知不再指向室友不可见的支路。
+      const hiddenBranch = place(plan.destination)?.wave3StageB && !c.catalogScope(r).includeWave3StageB;
       if (plan.errand?.kind === 'grocery') {
-        executeGroceryErrand(c, c.mustResident(r.resident_id), active, plan.errand, plan.destination, now, planBlocked, { deferReturn: true });
+        const here = hiddenBranch ? HOUSE_ENTRANCE : plan.destination;
+        executeGroceryErrand(c, c.mustResident(r.resident_id), active, plan.errand, here, now, planBlocked, { deferReturn: true });
       } else {
-        wake(c, active, 'plan_blocked', now, { destination: plan.destination, reason: planBlocked, message: e.message });
+        wake(c, active, 'plan_blocked', now, {
+          ...(!hiddenBranch ? { destination: plan.destination } : {}), reason: planBlocked, message: e.message,
+        });
       }
     }
     return {
@@ -1732,7 +1747,7 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
   }
   const r = c.mustResident(visit.resident_id);
   const fb = visitFundingOf(c, visit);
-  const trip = runningTrip(c, r.resident_id);
+  const trip = visibleRunningTrip(c, r);
   const inCity = visit.state === 'active' || visit.state === 'returning';
   return {
     visit_id: visit.visit_id,
@@ -1748,7 +1763,7 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
     funding_mode: fb.funding_mode,
     payer: fb.payer,
     funding_account: fb.funding_account,
-    plan: parseJson(visit.plan_json, {}),
+    plan: visibleVisitPlan(c, visit),
     return_by_ms: visit.return_by_ms,
     return_reason: visit.return_reason,
     ...(inCity ? { location: trip ? { in_transit: true, to: trip.to_place, eta_ms: trip.ends_at } : { place: r.place_id }, purse_yen: walletOfAccount(c, fb.funding_account).balance } : {}),

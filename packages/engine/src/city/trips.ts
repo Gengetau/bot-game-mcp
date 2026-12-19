@@ -26,6 +26,7 @@ import {
   SKYPORT_PIER,
   TRANSIT_DEFAULT_HOURS,
   WAVE3_STAGE_A_PLACE_IDS,
+  WAVE3_STAGE_B_PLACE_IDS,
   area,
   clockMinutes,
   effectiveEdgeOpenness,
@@ -54,7 +55,7 @@ import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door
 import { TRANSIT, ledger, purseOf, walletOfAccount } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
-import { wave3StageAOpenFor, type CityResident, type CityService } from './service.js';
+import { wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { wakeTracesSummary } from './traces.js';
 import {
   addWalk,
@@ -89,13 +90,19 @@ export function planRouteOptionsFor(
     allowMultimodal: extra?.allowMultimodal ?? c.transitMultimodalEnabled,
     allowCataloged: extra?.allowCataloged ?? false,
     includeWave3StageA: extra?.includeWave3StageA ?? wave3StageAOpenFor(c, resident),
+    includeWave3StageB: extra?.includeWave3StageB !== false && wave3StageBOpenFor(c, resident),
     canUseEdge: (edge) => !isTransitWeatherSuspended(c, edge) && (extraCanUse ? extraCanUse(edge) : true),
   };
 }
 
 /** 小屋回程统一走铁道，水巴收班或停航不影响返程预留、终电与实际扣费。 */
 export function houseReturnOptions(c: CityService): PlanRouteOptions {
-  return { includeWave3StageA: wave3StageAOpenFor(c, { origin: 'house' }), allowMultimodal: false };
+  const house = { origin: 'house' } as const;
+  return {
+    includeWave3StageA: wave3StageAOpenFor(c, house),
+    includeWave3StageB: wave3StageBOpenFor(c, house),
+    allowMultimodal: false,
+  };
 }
 
 export function visitHomeward(c: CityService, fromId: string): { fareYen: number; minutes: number } {
@@ -208,10 +215,32 @@ export function runningTrip(c: CityService, residentId: string): TripRow | undef
   return c.db.get<TripRow & Row>("SELECT * FROM trips WHERE resident_id = ? AND status = 'running'", residentId);
 }
 
+/** 关闸后的在途视图只显示实际还能走的路段。原始行程留给到站作业和对账。 */
+export function visibleRunningTrip(c: CityService, r: CityResident): TripRow | undefined {
+  const trip = runningTrip(c, r.resident_id);
+  if (!trip || (!WAVE3_STAGE_B_PLACE_IDS.has(trip.from_place) && !WAVE3_STAGE_B_PLACE_IDS.has(trip.to_place)) ||
+      wave3StageBOpenFor(c, r)) return trip;
+  const from = place(trip.from_place);
+  const dest = place(trip.to_place);
+  const legs = legsOf(trip);
+  const leg = legs[trip.leg_index]!;
+  if (from?.wave3StageB) {
+    trip.from_place = disabledFallbackStation(c, from, r);
+    legs[0]!.from = trip.from_place;
+  }
+  if (dest?.wave3StageB) {
+    trip.to_place = disabledTripStop(c, r, leg.to, dest);
+    trip.ends_at = leg.arrive_at_ms;
+    leg.to = trip.to_place;
+    legs.length = trip.leg_index + 1;
+  }
+  return { ...trip, legs_json: JSON.stringify(legs) };
+}
+
 /** 回程预留按哪个地点算：站着就是脚下，在路上就是这趟行程的目的地（这一路的车费已经算进行程了）。 */
 export function contextPlace(c: CityService, r: CityResident): string {
   if (r.place_id) return r.place_id;
-  return runningTrip(c, r.resident_id)?.to_place ?? HOUSE_ENTRANCE;
+  return visibleRunningTrip(c, r)?.to_place ?? HOUSE_ENTRANCE;
 }
 
 /** 本次访问/动作对应的资金账户：室友访问中按创建时固化的 funding_account，其余居民走个人随身钱包。 */
@@ -752,7 +781,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
     const stopPlace =
       fromP && fromP.type === 'station' && !isDisabledDestination(c, fromP, r)
         ? leg.from
-        : disabledFallbackStation(c, fromP ?? place(trip.to_place)!);
+        : disabledFallbackStation(c, fromP ?? place(trip.to_place)!, r);
     stopTrip(c, trip, stopPlace, actualAt, 'place_disabled', visit);
     return;
   }
@@ -841,7 +870,8 @@ function isDisabledDestination(
       (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
       (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
       (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) ||
-      (p?.wave3StageA && !wave3StageAOpenFor(c, resident)),
+      (p?.wave3StageA && !wave3StageAOpenFor(c, resident)) ||
+      (p?.wave3StageB && !wave3StageBOpenFor(c, resident)),
   );
 }
 
@@ -857,15 +887,22 @@ function isDisabledTransitLeg(
     transitEdgeBetween(leg.from, leg.to, { includeWave3StageA: true, includeMultimodal: true });
   if (!edge) return false;
   const scope = c.catalogScope(resident);
-  return effectiveEdgeOpenness(edge, scope) === 'cataloged';
+  return effectiveEdgeOpenness(edge, scope) === 'cataloged' || (leg.mode !== 'train' && !scope.includeMultimodal);
 }
 
 /** 目的地因开关关闭无法进入时的约定回退车站（Stage A 片区回退至约定核心主站，其余优先取所属片区车站，兜底默认入口站）。 */
-function disabledFallbackStation(c: CityService, p: Place): string {
-  if (p.wave3StageA) {
+export function disabledFallbackStation(c: CityService, p: Place, resident: Pick<CityResident, 'origin'>): string {
+  if (p.wave3StageA || (p.wave3StageB && !wave3StageAOpenFor(c, resident))) {
     return wave3StageAEvacuationPlace(p.area) ?? c.params.entryPlace;
   }
   return PLACE_OF_STATION(p) ?? c.params.entryPlace;
+}
+
+/** 下一段无法继续时优先停靠本段终点站，站点关闭时一并疏散。 */
+function disabledTripStop(c: CityService, r: CityResident, legTo: string, dest: Place): string {
+  const stop = place(legTo);
+  if (stop && isDisabledDestination(c, stop, r)) return disabledFallbackStation(c, stop, r);
+  return stop?.type === 'station' ? legTo : disabledFallbackStation(c, dest, r);
 }
 
 export function installTrips(c: CityService): void {
@@ -879,6 +916,7 @@ export function installTrips(c: CityService): void {
     if (!c.potteryQuarterEffective) disabledIds.push(POTTERY_QUARTER);
     if (!c.ryokobouGalleryEffective) disabledIds.push(RYOKOBOU_GALLERY);
     if (!wave3StageAOpenFor(c, { origin: 'house' })) disabledIds.push(...WAVE3_STAGE_A_PLACE_IDS);
+    if (!wave3StageBOpenFor(c, { origin: 'house' })) disabledIds.push(...WAVE3_STAGE_B_PLACE_IDS);
     for (const disabledId of disabledIds) {
       const disabledPlace = place(disabledId);
       if (!disabledPlace) continue;
@@ -887,9 +925,9 @@ export function installTrips(c: CityService): void {
         disabledId,
       );
       if (stranded.length === 0) continue;
-      const fallback = disabledFallbackStation(c, disabledPlace);
       for (const r of stranded) {
         if (!isDisabledDestination(c, disabledPlace, r)) continue;
+        const fallback = disabledFallbackStation(c, disabledPlace, r);
         // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
         for (const fn of c.hooks.departPlace) fn(r.resident_id, disabledId, 'place_disabled', now);
         c.db.run(
@@ -911,7 +949,7 @@ export function installTrips(c: CityService): void {
           if (visit && visit.state === 'active') {
             progress(c, visit, 'arrived_place', now, {
               place: fallback,
-              diverted_from: disabledId,
+              ...(!disabledPlace.wave3StageB ? { diverted_from: disabledId } : {}),
               reason: 'place_disabled',
             });
             wake(c, visit, 'diverted', now, { place: fallback, reason: 'place_disabled' });
@@ -942,7 +980,7 @@ export function installTrips(c: CityService): void {
     const curRes = c.mustResident(trip.resident_id);
     if (visit && visit.state === 'returning' && trip.purpose !== 'return') {
       const legDest = place(leg.to);
-      const turnaround = isDisabledDestination(c, legDest, curRes) ? disabledFallbackStation(c, legDest!) : leg.to;
+      const turnaround = isDisabledDestination(c, legDest, curRes) ? disabledFallbackStation(c, legDest!, curRes) : leg.to;
       const r = finishTrip(c, trip, 'cancelled', at, turnaround, 'returning');
       progress(c, visit, last ? 'arrived_place' : 'arrived_station', at, { place: turnaround });
       const plannedTurnaround = Math.max(at, visit.returning_at ?? at);
@@ -958,12 +996,7 @@ export function installTrips(c: CityService): void {
       const nextLegDisabled = Boolean(nextLeg && isDisabledTransitLeg(c, nextLeg, curRes));
       const destDisabled = trip.purpose === 'travel' && isDisabledDestination(c, plannedDest, curRes);
       if (destDisabled || nextLegDisabled || isDisabledDestination(c, legToPlace, curRes)) {
-        const fallbackSource =
-          legToPlace && isDisabledDestination(c, legToPlace, curRes) ? legToPlace : (plannedDest ?? legToPlace)!;
-        const stopPlace =
-          legToPlace && legToPlace.type === 'station' && !isDisabledDestination(c, legToPlace, curRes)
-            ? leg.to
-            : disabledFallbackStation(c, fallbackSource);
+        const stopPlace = disabledTripStop(c, curRes, leg.to, (plannedDest ?? legToPlace)!);
         stopTrip(c, trip, stopPlace, at, 'place_disabled', visit);
         return;
       }
@@ -987,7 +1020,7 @@ export function installTrips(c: CityService): void {
     let matchedOwnerDateReservationId: string | null = null;
     if (trip.purpose === 'travel' && isDisabledDestination(c, dest, curRes)) {
       // 关闸重启后在途行程到达前校验（含已关停车站与观光点）：走既有改道回执将居民引到约定回退车站
-      arriveAt = disabledFallbackStation(c, dest);
+      arriveAt = disabledFallbackStation(c, dest, curRes);
       status = 'diverted';
       diverted = 'place_disabled';
     } else if (trip.purpose === 'travel' && dest.type !== 'station') {
@@ -1026,7 +1059,11 @@ export function installTrips(c: CityService): void {
     }
     c.emitTo([r.resident_id], 'you_arrived', { trip_id: trip.trip_id, place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) }, at);
     if (!visit) return;
-    progress(c, visit, 'arrived_place', at, { place: arriveAt, ...(diverted ? { diverted_from: dest.id, reason: diverted } : {}) });
+    progress(c, visit, 'arrived_place', at, {
+      place: arriveAt,
+      ...(diverted ? { reason: diverted } : {}),
+      ...(diverted && !(dest.wave3StageB && diverted === 'place_disabled') ? { diverted_from: dest.id } : {}),
+    });
     if (trip.purpose === 'return') {
       if (arriveAt === HOUSE_ENTRANCE) {
         notifyHouseDoorPassage(c, r, 'home', at);

@@ -23,6 +23,10 @@ import {
   WAVE3_STAGE_A_PLACE_IDS,
   WAVE3_STAGE_A_STAMP_IDS,
   WAVE3_STAGE_A_STATION_IDS,
+  WAVE3_STAGE_B_ALLOWED_CAPABILITIES,
+  WAVE3_STAGE_B_LANDMARK_ACTIVITIES,
+  WAVE3_STAGE_B_PLACES,
+  WAVE3_STAGE_B_PLACE_IDS,
   transportKindToTransitMode,
   validateContentPack,
   wave3StageAEvacuationPlace,
@@ -56,7 +60,7 @@ import {
 
 export const CITY_WORLD_ID = 'city';
 export const CITY_WORLD_NAME = '晴空都';
-export const CITY_CATALOG_VERSION = 'toto-p3.11';
+export const CITY_CATALOG_VERSION = 'toto-p3.12';
 export const CITY_TEXT_VERSION = 'toto-text-1.1';
 export const FARE_RULE_VERSION = 'sim-2026-11';
 
@@ -114,6 +118,10 @@ export {
   WAVE3_STAGE_A_PLACE_IDS,
   WAVE3_STAGE_A_STAMP_IDS,
   WAVE3_STAGE_A_STATION_IDS,
+  WAVE3_STAGE_B_ALLOWED_CAPABILITIES,
+  WAVE3_STAGE_B_LANDMARK_ACTIVITIES,
+  WAVE3_STAGE_B_PLACES,
+  WAVE3_STAGE_B_PLACE_IDS,
   transportKindToTransitMode,
   wave3StageAEvacuationPlace,
 };
@@ -1018,6 +1026,8 @@ export interface Place {
   wave1EastFlowerJazz?: boolean;
   /** 若为 Wave 3 Stage A（东云新都心 / 墨染町）可经过观光地点，受独立开关 city.expansion.wave3StageA 与城市域准入谓词门控（默认关） */
   wave3StageA?: boolean;
+  /** Stage B 的六处站前支路，准入依赖 Stage A 和 Stage B。 */
+  wave3StageB?: boolean;
   /** 建筑/立面主入口朝向（EXPANSION-ROADMAP 决定 ④-c：东侧花房与爵士黑胶行固定朝向 +X） */
   entryFacing?: '+X' | '-X' | '+Z' | '-Z';
   /**
@@ -2549,8 +2559,8 @@ export const PLACES: readonly Place[] = [
   ...HOME_PLACES,
 ];
 
-/** 全城注册地点总表（含 Wave 3 Stage A 叠加层 5 处地点；默认导出 PLACES 维持三片区基线不变）。 */
-export const ALL_PLACES: readonly Place[] = [...PLACES, ...WAVE3_STAGE_A_PLACES];
+/** 全城注册地点总表（含 Wave 3 两层扩展地点；默认导出 PLACES 维持三片区基线不变）。 */
+export const ALL_PLACES: readonly Place[] = [...PLACES, ...WAVE3_STAGE_A_PLACES, ...WAVE3_STAGE_B_PLACES];
 
 const BASE_STAMPS: readonly StationStampSpec[] = [
   {
@@ -2668,6 +2678,9 @@ export const WALK_SHORTCUTS: readonly { a: string; b: string; minutes: number }[
   // ── Wave 1 棱光坊画廊副馆支路步行连接（仅双向接棱光街站与书店「栞堂」） ──
   { a: RYOKOBOU_GALLERY, b: 'ryokogai:station', minutes: 3 },
   { a: RYOKOBOU_GALLERY, b: 'ryokogai:shiorido', minutes: 2 },
+  ...WAVE3_STAGE_B_PLACES.flatMap((p) =>
+    (p.attachedTo ?? []).map((b) => ({ a: p.id, b, minutes: p.walkMinutes })),
+  ),
 ];
 
 /** 桥上一次性动作定义（纯数据；身体效果由内核按 life1 规则计算，引擎不写 body_effect）。 */
@@ -2754,6 +2767,7 @@ export const isKnownResidentialDistrictId = (id: string): boolean => RESIDENTIAL
 /** 运行期有效开放级别计算选项（D2：静态基线不变，由运行期开关组合决定有效开放态）。 */
 export interface EffectiveOpennessOpts {
   includeWave3StageA?: boolean;
+  includeWave3StageB?: boolean;
   includeMultimodal?: boolean;
   allowMultimodal?: boolean;
 }
@@ -2767,7 +2781,7 @@ export function effectiveAreaOpenness(
   if (!a) return 'cataloged';
   const base: OpennessLevel = a.openness ?? 'livable';
   if (opts?.includeWave3StageA && base === 'cataloged' && WAVE3_STAGE_A_AREA_IDS.has(a.id)) {
-    return 'transitable';
+    return opts.includeWave3StageB ? 'livable' : 'transitable';
   }
   return base;
 }
@@ -2781,12 +2795,12 @@ export function effectiveStationOpenness(
   if (!s) return 'cataloged';
   const base: OpennessLevel = s.openness ?? AREA_BY_ID.get(s.area)?.openness ?? 'livable';
   if (opts?.includeWave3StageA && base === 'cataloged' && WAVE3_STAGE_A_STATION_IDS.has(s.id)) {
-    return 'transitable';
+    return opts.includeWave3StageB ? 'livable' : 'transitable';
   }
   return base;
 }
 
-/** 计算交通边在当前作用域下的有效开放级别（非铁道边须同时开启多式联运开关才从 cataloged 升格为 transitable）。 */
+/** 计算交通边在当前作用域下的有效开放级别（Stage A 非铁道边须开多式联运；Stage B 三边一并升格，乘船仍由 isTransitEdgeUsable 控制）。 */
 export function effectiveEdgeOpenness(
   edgeOrId: TransitEdge | string | undefined,
   opts?: EffectiveOpennessOpts,
@@ -2795,6 +2809,7 @@ export function effectiveEdgeOpenness(
   if (!e) return 'cataloged';
   const base: OpennessLevel = e.openness ?? 'livable';
   if (opts?.includeWave3StageA && base === 'cataloged' && WAVE3_STAGE_A_EDGE_IDS.has(e.id)) {
+    if (opts.includeWave3StageB) return 'livable';
     const multimodalAllowed = opts.includeMultimodal === true || opts.allowMultimodal === true;
     if (transitModeOf(e) !== 'train' && !multimodalAllowed) return 'cataloged';
     return 'transitable';
@@ -3066,10 +3081,26 @@ export interface PublicPlaceFilterOpts {
   includePotteryQuarter?: boolean;
   includeRyokobouGallery?: boolean;
   includeEastFlowerJazz?: boolean;
+  /** Stage B 运行时按已有模块的生效态裁剪能力；静态目录校验保留全部声明。 */
+  stageBFeatures?: Partial<Record<CapabilityKind, boolean>>;
   includeWave3StageA?: boolean;
+  includeWave3StageB?: boolean;
 }
 
-/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口、栖光馆门前、Wave 1 试点地点与 Wave 3 Stage A 地点，保证关开关时现状逐字节不变。 */
+function stageBPlace(p: Place, opts?: PublicPlaceFilterOpts): Place | undefined {
+  if (!(opts?.includeWave3StageA && opts.includeWave3StageB)) return p.wave3StageB ? undefined : p;
+  const features = opts.stageBFeatures;
+  if (p.wave3StageB && features) {
+    const capabilities = p.capabilities.filter(({ kind }) => features[kind] !== false);
+    return capabilities.length === p.capabilities.length ? p : { ...p, capabilities };
+  }
+  const ids = p.wave3StageA && WAVE3_STAGE_B_LANDMARK_ACTIVITIES.get(p.id);
+  return ids && features?.activities !== false
+    ? { ...p, capabilities: [...p.capabilities, { kind: 'activities', ids }] }
+    : p;
+}
+
+/** 公开的地点（外部 bot 能去、能看到的）。默认不含住宅区街口、栖光馆门前、Wave 1 试点地点与 Wave 3 地点，保证关开关时现状逐字节不变。 */
 export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | undefined => {
   const p = PLACE_BY_ID.get(id);
   if (!p || p.hidden) return undefined;
@@ -3081,21 +3112,17 @@ export const publicPlace = (id: string, opts?: PublicPlaceFilterOpts): Place | u
   if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) return undefined;
   if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) return undefined;
   if (p.wave3StageA && opts?.includeWave3StageA !== true) return undefined;
-  return p;
+  return stageBPlace(p, opts);
 };
-export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
-  ALL_PLACES.filter(
-    (p) =>
-      !p.hidden &&
-      (opts?.includeHousing === true || !p.residentialDistrict) &&
-      (opts?.includeHouseDoor === true || !p.houseDoor) &&
-      (opts?.includeSkyportPier === true || !p.wave1SkyportPier) &&
-      (opts?.includeHiyorizakaBatch2 === true || !p.wave1HiyorizakaBatch2) &&
-      (opts?.includePotteryQuarter === true || !p.wave1PotteryQuarter) &&
-      (opts?.includeRyokobouGallery === true || !p.wave1RyokobouGallery) &&
-      (opts?.includeEastFlowerJazz === true || !p.wave1EastFlowerJazz) &&
-      (opts?.includeWave3StageA === true || !p.wave3StageA),
-  );
+export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] => {
+  const places: Place[] = [];
+  for (const p of ALL_PLACES) {
+    if (p.hidden) continue;
+    const visible = publicPlace(p.id, opts);
+    if (visible) places.push(visible);
+  }
+  return places;
+};
 
 /**
  * 判断从当前地点 `from` 出发，公开地点 `candidate` 是否应出现在 `here.exits` / `travel` 候选列表里。
@@ -3104,6 +3131,7 @@ export const publicPlaces = (opts?: PublicPlaceFilterOpts): Place[] =>
  */
 export function isExitVisible(from: Place, candidate: Place, opts?: EffectiveOpennessOpts): boolean {
   if (candidate.id === from.id) return false;
+  if ((candidate.wave3StageB || from.wave3StageB) && !(opts?.includeWave3StageA && opts.includeWave3StageB)) return false;
   if (from.attachedTo) {
     return from.attachedTo.includes(candidate.id);
   }
@@ -3154,8 +3182,10 @@ export function placesWithCapability<K extends CapabilityKind>(
     if (p.wave1RyokobouGallery && opts?.includeRyokobouGallery !== true) continue;
     if (p.wave1EastFlowerJazz && opts?.includeEastFlowerJazz !== true) continue;
     if (p.wave3StageA && opts?.includeWave3StageA !== true) continue;
-    const cap = findCapability(p, kind);
-    if (cap) out.push({ place: p, capability: cap });
+    const visible = stageBPlace(p, opts);
+    if (!visible) continue;
+    const cap = findCapability(visible, kind);
+    if (cap) out.push({ place: visible, capability: cap });
   }
   return out;
 }
@@ -3231,6 +3261,7 @@ export interface PlanRouteOptions {
   allowEmergency?: boolean;
   /** 是否按 Wave 3 Stage A 叠加层激活东云/墨染町 transitable 子图；默认 false */
   includeWave3StageA?: boolean;
+  includeWave3StageB?: boolean;
   /** 可选边集覆盖（默认使用 ALL_TRANSIT_EDGES，经子图规则过滤） */
   edges?: readonly TransitEdge[];
 }
@@ -3340,6 +3371,7 @@ function planRouteInternal(
   const from = PLACE_BY_ID.get(fromId);
   const to = PLACE_BY_ID.get(toId);
   if (!from || !to || fromId === toId) return null;
+  if ((from.wave3StageB || to.wave3StageB) && !(opts?.includeWave3StageA && opts.includeWave3StageB)) return null;
   if (!opts?.allowCataloged) {
     if (isEffectiveCatalogedArea(from.area, opts) || isEffectiveCatalogedArea(to.area, opts)) return null;
     if ((from.wave3StageA || to.wave3StageA) && !opts?.includeWave3StageA) return null;
@@ -3652,11 +3684,34 @@ export function validateCatalog(): string[] {
     }
     for (const s of e.sources) if (!sourceIds.has(s)) problems.push(`线路段 ${e.id} 的来源 ${s} 不存在`);
   }
-  for (const p of PLACES) {
+  const stageBRailOnly = { includeWave3StageA: true, includeWave3StageB: true, allowMultimodal: false };
+  for (const id of WAVE3_STAGE_B_ALLOWED_CAPABILITIES.keys()) {
+    if (!WAVE3_STAGE_B_PLACE_IDS.has(id)) problems.push(`Wave 3 Stage B 缺少地点 ${id}`);
+  }
+  for (const p of [...PLACES, ...WAVE3_STAGE_B_PLACES]) {
     const pa = AREA_BY_ID.get(p.area);
     if (!pa) problems.push(`地点 ${p.id} 的片区不存在`);
-    if (pa?.openness === 'cataloged') problems.push(`地点 ${p.id} 不得归属规划中（cataloged）片区 ${p.area}`);
-    if (!NEIGHBORHOODS.some((n) => n.id === p.neighborhood && n.area === p.area)) problems.push(`地点 ${p.id} 的街区不存在`);
+    if (WAVE3_STAGE_B_PLACE_IDS.has(p.id)) {
+      const allowed = WAVE3_STAGE_B_ALLOWED_CAPABILITIES.get(p.id);
+      if (!p.wave3StageB || p.hidden || !allowed || p.capabilities.some((cap) => !allowed.includes(cap.kind)) ||
+          allowed.some((kind) => !placeHasCapability(p, kind))) {
+        problems.push(`Wave 3 Stage B 地点 ${p.id} 公开标记或能力白名单不符`);
+      }
+      if (!p.fictional || p.source !== 'fictional' || p.homeSpec || p.residentialDistrict || p.reservation || p.delivery ||
+          (p.goods.length && !placeHasCapability(p, 'shop'))) {
+        problems.push(`Wave 3 Stage B 地点 ${p.id} 配置超出开放范围`);
+      }
+      const hub = STATION_BY_ID.get(p.station);
+      if (!WAVE3_STAGE_A_AREA_IDS.has(p.area) || p.station !== pa?.hubStationId || !hub ||
+          p.attachedTo?.length !== 1 || p.attachedTo[0] !== hub.placeId) {
+        problems.push(`Wave 3 Stage B 地点 ${p.id} 必须只连接本区主站`);
+      }
+      if (publicPlace(p.id, { includeWave3StageA: true }) || planRoute(p.id, HOUSE_ENTRANCE, { includeWave3StageA: true })) {
+        problems.push(`Wave 3 Stage B 地点 ${p.id} 在 Stage A 不得开放`);
+      }
+    } else if (pa?.openness === 'cataloged') problems.push(`地点 ${p.id} 不得归属规划中（cataloged）片区 ${p.area}`);
+    const neighborhoods = p.wave3StageB ? ALL_NEIGHBORHOODS : NEIGHBORHOODS;
+    if (!neighborhoods.some((n) => n.id === p.neighborhood && n.area === p.area)) problems.push(`地点 ${p.id} 的街区不存在`);
     if (!STATION_BY_ID.has(p.station)) problems.push(`地点 ${p.id} 的车站不存在`);
     if (!sourceIds.has(p.source)) problems.push(`地点 ${p.id} 的来源不存在`);
     if (p.hours && !(validClock(p.hours.open) && validClock(p.hours.close))) problems.push(`地点 ${p.id} 的营业时间格式不对`);
@@ -3857,7 +3912,7 @@ export function validateCatalog(): string[] {
         }
       }
     }
-    if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE)) problems.push(`地点 ${p.id} 回不了小屋门口`);
+    if (p.id !== HOUSE_ENTRANCE && !planRoute(p.id, HOUSE_ENTRANCE, p.wave3StageB ? stageBRailOnly : undefined)) problems.push(`地点 ${p.id} 回不了小屋门口`);
   }
   dup(
     reservationPlaces().flatMap((p) => p.reservation!.menu.map((m) => m.id)),
@@ -3885,8 +3940,12 @@ export function validateCatalog(): string[] {
       if (!PLACE_BY_ID.has(pid)) problems.push(`桥上动作 ${act.id} 的地点 ${pid} 不存在`);
     }
   }
-  problems.push(...validateActivitiesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
-  problems.push(...validateJobsCatalog(PLACES));
+  for (const id of WAVE3_STAGE_B_LANDMARK_ACTIVITIES.keys()) {
+    if (!WAVE3_STAGE_A_PLACE_IDS.has(id)) problems.push(`Stage B 活动引用了不存在的观光点 ${id}`);
+  }
+  const expandedPlaces = ALL_PLACES.map((p) => stageBPlace(p, stageBRailOnly)!);
+  problems.push(...validateActivitiesCatalog(expandedPlaces, (t) => ITEM_BY_TYPE.has(t)));
+  problems.push(...validateJobsCatalog(expandedPlaces));
   problems.push(...validateRecipesCatalog(PLACES, (t) => ITEM_BY_TYPE.has(t)));
   problems.push(...validatePlaceAtmospheres(ALL_PLACES));
 

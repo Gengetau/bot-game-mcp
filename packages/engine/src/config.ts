@@ -474,8 +474,10 @@ export const configSchema = z.object({
           catalogedWards: z.boolean().default(false),
           wave3StageA: z.boolean().default(false),
           wave3StageARoommates: z.boolean().default(false),
+          wave3StageB: z.boolean().default(false),
+          wave3StageBRoommates: z.boolean().default(false),
         })
-        .default({ catalogedWards: false, wave3StageA: false, wave3StageARoommates: false }),
+        .default({ catalogedWards: false, wave3StageA: false, wave3StageARoommates: false, wave3StageB: false, wave3StageBRoommates: false }),
       /** Wave 2（AD-6）多式联运寻路开关：默认关；关着时仅铁路边参与寻路，开启后允许 ferry / airship 边按开放级别与天气规则参与寻路 */
       transit: z
         .object({
@@ -576,7 +578,7 @@ export const configSchema = z.object({
       craft: { enabled: false },
       consignment: { enabled: false },
       trade: { enabled: false },
-      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false, wave3StageB: false, wave3StageBRoommates: false },
       transit: { multimodal: false },
       calendar: { enabled: false },
       appointments: { enabled: false },
@@ -706,6 +708,8 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined ||
     env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A !== undefined ||
     env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES !== undefined ||
     env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined ||
     env.BOTGAME_CITY_CALENDAR !== undefined ||
     env.BOTGAME_CITY_APPOINTMENTS !== undefined ||
@@ -1006,6 +1010,22 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         wave3StageARoommates:
           env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === '1' ||
           env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageB:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageBRoommates:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES === 'true',
       };
     }
     if (env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined) {

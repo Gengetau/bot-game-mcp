@@ -263,6 +263,7 @@ import {
   planRouteFor,
   preflightStartTrip,
   runningTrip,
+  visibleRunningTrip,
   spendable,
   startTrip,
   tripView,
@@ -1848,7 +1849,7 @@ const readItemDef: ActionDef<ReadItemInput> = {
       .map((i) => ({ item_id: i.item_id }));
   },
   execute(c, who, input) {
-    const trip = !who.place_id || who.trip_id ? runningTrip(c.city, who.resident_id) : undefined;
+    const trip = !who.place_id || who.trip_id ? visibleRunningTrip(c.city, who) : undefined;
     const transit = trip ? describeTransitLegForFlyleaf(trip) : undefined;
     const placeId = trip ? undefined : who.place_id!;
     const sel = resolveSelectorReadonly(c.city, who, input.item_id, input.item, 'held');
@@ -3035,7 +3036,7 @@ const doDef: ActionDef<BridgeDoInput> = {
     // 室友在未挂 V2.3 活动的旧桥上场所（如神社/图书馆）或显式传旧桥上活动 ID 时保留兼容
     if (c.visit) {
       if (!input) {
-        if (p && activitiesAtPlace(p, c.city, c.at).length === 0 && bridgeActivitiesAtPlace(placeId).length > 0) {
+        if (p && activitiesAtPlace(p, c.city, c.at, who).length === 0 && bridgeActivitiesAtPlace(placeId).length > 0) {
           return preflightLegacyBridgeDo(c, who);
         }
       } else if (input.activity && !resolveActivityDef(input.activity) && findBridgeActivity(input.activity)) {
@@ -3057,7 +3058,7 @@ const doDef: ActionDef<BridgeDoInput> = {
       if (who.origin !== 'house') return [];
       return bridgeActivitiesAtPlace(p.id).map((spec) => ({ activity: spec.id }));
     }
-    const v23 = activitiesAtPlace(p, c.city, c.at);
+    const v23 = activitiesAtPlace(p, c.city, c.at, who);
     if (v23.length > 0) {
       if (p.homeSpec) {
         const owned = activeResidenceOf(c.city, who.resident_id);
@@ -5442,7 +5443,7 @@ export function evaluateViewCapabilities(
     if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
     if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
-      (c.activitiesEffective && activitiesAtPlace(herePlace, c, at).length > 0) ||
+      (c.activitiesEffective && activitiesAtPlace(herePlace, c, at, who).length > 0) ||
       (who.origin === 'house' && visit && bridgeActivitiesAtPlace(herePlace.id).length > 0)
     ) {
       actionNames.push('do');
