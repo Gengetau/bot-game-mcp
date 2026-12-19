@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { configSchema, loadConfig } from '../../src/config.js';
 import { localToUtc } from '../../src/core/time.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   CITY_SCHEMA_VERSION,
   SHOPS,
   TREATS,
@@ -103,7 +104,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
     expect((viewBefore.here as Record<string, unknown>).treats_available).toBe(1);
     const textBefore = renderSelfText(viewBefore);
     expect(textBefore).toContain('待用饮品：1 杯');
-    expect(Buffer.byteLength(JSON.stringify(viewBefore), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(viewBefore), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(textBefore, 'utf8')).toBeLessThanOrEqual(1536);
     expect(treatEventHookAt(t.c, KISSA)).toEqual({
       slot: 'treat:available',

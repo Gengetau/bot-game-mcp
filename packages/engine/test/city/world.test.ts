@@ -243,7 +243,7 @@ describe('小屋的室友', () => {
 
 describe('天气', () => {
   it('没有抓取函数：合成天气，标 fallback，不下雨', () => {
-    const t = makeCity();
+    const t = makeCity({ expansion: { wave3StageA: false } });
     const all = allWeather(t.c);
     expect(all.map((w) => w.area)).toEqual(['hiyorizaka', 'ryokogai', 'kumominato']);
     for (const w of all) expect(w).toMatchObject({ status: 'fallback', source: 'synthetic', rain: false, precip_mm: 0 });

@@ -28,9 +28,12 @@ import {
   type ActivityStatus,
 } from './activity-catalog.js';
 import { findCalendarActivityDef, findCalendarJobDef } from './calendar-catalog.js';
-import { calendarExtraActivitiesAtPlace } from './calendar.js';
+import { calendarActivityVisible, calendarExtraActivitiesAtPlace } from './calendar.js';
 import {
+  WAVE3_STAGE_B_LANDMARK_ACTIVITIES,
+  WAVE3_STAGE_B_PLACES,
   findCapability,
+  publicPlace,
   itemName,
   place,
   type Place,
@@ -44,7 +47,7 @@ import { findRecipeDef } from './recipe-catalog.js';
 import { grantCraftOutputs } from './craft.js';
 import { JOBS, SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { OWNER_PROVIDER, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { noteBuffCompletion, noteSoakComplete, resetBuffCompletion, useBuffHint } from './buffs.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip, spendable } from './trips.js';
 import { getActiveVenueSeat } from './venue-games.js';
@@ -188,13 +191,21 @@ function parseActivityRow(row: Row): ActivityRow {
   };
 }
 
+const stageBActivityIds = new Set([
+  ...[...WAVE3_STAGE_B_LANDMARK_ACTIVITIES.values()].flat(),
+  ...WAVE3_STAGE_B_PLACES.flatMap((p) => findCapability(p, 'activities')?.ids ?? []),
+]);
+
 /** 查找常驻或日历专属持久活动定义。 */
 export function resolveActivityDef(id: string): ActivityDef | undefined {
   return findActivityDef(id) ?? findCalendarActivityDef(id);
 }
 
 /** 查询地点通过 { kind: 'activities', ids } 挂载的 V2.3 持久活动定义列表（可选附加当前激活的日历临时活动）。 */
-export function activitiesAtPlace(p: Place | undefined, c?: CityService, at?: number): ActivityDef[] {
+export function activitiesAtPlace(
+  p: Place | undefined, c?: CityService, at?: number, viewer?: Pick<CityResident, 'origin'>,
+): ActivityDef[] {
+  if (c && (p?.wave3StageA || p?.wave3StageB)) p = publicPlace(p.id, c.publicPlaceFilter(viewer));
   const out: ActivityDef[] = [];
   const seen = new Set<string>();
   const cap = findCapability(p, 'activities');
@@ -207,8 +218,8 @@ export function activitiesAtPlace(p: Place | undefined, c?: CityService, at?: nu
       }
     }
   }
-  if (p && c && c.calendarEffective) {
-    for (const def of calendarExtraActivitiesAtPlace(c, p.id, at ?? c.now())) {
+  if (p && c && c.calendarEffective && (!p.wave3StageB || c.activitiesEffective)) {
+    for (const def of calendarExtraActivitiesAtPlace(c, p.id, at ?? c.now(), viewer)) {
       if (!seen.has(def.id)) {
         seen.add(def.id);
         out.push(def);
@@ -219,8 +230,10 @@ export function activitiesAtPlace(p: Place | undefined, c?: CityService, at?: nu
 }
 
 /** 投影某个地点可供发起的 V2.3 持久活动列表（给 sceneView.activities 用）。 */
-export function projectPlaceActivities(p: Place | undefined, c?: CityService, at?: number): PlaceActivitySummary[] {
-  return activitiesAtPlace(p, c, at).map((def) => ({
+export function projectPlaceActivities(
+  p: Place | undefined, c?: CityService, at?: number, viewer?: Pick<CityResident, 'origin'>,
+): PlaceActivitySummary[] {
+  return activitiesAtPlace(p, c, at, viewer).map((def) => ({
     id: def.id,
     name: def.name,
     minutes: def.minutes,
@@ -328,7 +341,9 @@ export function isFocusedActivityResident(c: CityService, r: CityResident): bool
 }
 
 /** 现场视图（here.people）里为专注态同行者附带的标签。 */
-export function projectFocusForScenePerson(c: CityService, r: CityResident, compact = false): FocusPersonOverlay | null {
+export function projectFocusForScenePerson(
+  c: CityService, r: CityResident, compact = false, viewer?: Pick<CityResident, 'origin'>,
+): FocusPersonOverlay | null {
   if (
     (!c.activitiesEffective && !c.jobsEffective && !c.craftEffective) ||
     r.origin === 'house' ||
@@ -340,6 +355,8 @@ export function projectFocusForScenePerson(c: CityService, r: CityResident, comp
   if (c.hasRealtimeWaiter(r.resident_id)) return null;
   const act = runningActivity(c, r.resident_id);
   if (!act) return null;
+  if (stageBActivityIds.has(act.def_id) && !wave3StageBOpenFor(c, viewer)) return null;
+  if (!calendarActivityVisible(c, act.def_id, viewer, act.place_id)) return null;
   if (act.kind === 'job' ? !c.jobsEffective : act.kind === 'craft' ? !c.craftEffective : !c.activitiesEffective) {
     return null;
   }
@@ -402,7 +419,7 @@ export function buildActivityEvalContext(c: CityService, p: Place, evalAt: numbe
 export function projectRunningActivityForSelf(c: CityService, residentId: string): RunningActivityView | null {
   if (!c.activitiesEffective && !c.ugcEffective && !c.jobsEffective && !c.craftEffective) return null;
   const act = runningActivity(c, residentId);
-  if (!act) return null;
+  if (!act || !calendarActivityVisible(c, act.def_id, c.resident(residentId), act.place_id)) return null;
   if (act.kind === 'job') {
     if (!c.jobsEffective) return null;
   } else if (act.kind === 'craft') {
@@ -435,6 +452,8 @@ export function latestPendingActivityNotice(c: CityService, residentId: string):
   );
   if (!row) return null;
   const act = parseActivityRow(row);
+  if ((stageBActivityIds.has(act.def_id) || place(act.place_id)?.wave3StageB) &&
+      !wave3StageBOpenFor(c, c.resident(residentId))) return null;
   if (act.kind === 'job') {
     if (!c.jobsEffective) return null;
   } else if (act.kind === 'craft') {
@@ -559,6 +578,7 @@ export function preflightPersistentDo(
     if (
       !p ||
       (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+      (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
       (p.wave1EastFlowerJazz && !c.jobsEffective) ||
       (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
       (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
@@ -572,7 +592,7 @@ export function preflightPersistentDo(
         return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '这里不是你的住处，不能发起居家活动。' };
       }
     }
-    const availActs = activitiesAtPlace(p, c, at);
+    const availActs = activitiesAtPlace(p, c, at, who);
     if (availActs.length === 0) {
       return {
         code: 'PRECONDITION_FAILED',
@@ -581,7 +601,7 @@ export function preflightPersistentDo(
         data: { place: p.id },
       };
     }
-    const open = placeOpen(c, p, at);
+    const open = placeOpen(c, p, at, who);
     if (!open.open) {
       const until = open.why === 'closed_rain' ? nextRainClearMs(c, p.area, at) : nextPlaceOpenMs(c, p, at);
       return {
@@ -611,8 +631,9 @@ export function preflightPersistentDo(
 
   // 带具名输入时先做参数合法性校验（BAD_REQUEST 优先于地点前置条件，与 V2.0b 桥上 do 保持一致）
   const actId = (input.activity ?? '').trim();
-  const def = actId ? resolveActivityDef(actId) : undefined;
-  if (!def) {
+  const def = actId && (!stageBActivityIds.has(actId) || wave3StageBOpenFor(c, who))
+    ? resolveActivityDef(actId) : undefined;
+  if (!def || !calendarActivityVisible(c, def.id, who)) {
     return { code: 'BAD_REQUEST', reason: 'unknown_activity', say: '不认识这个活动。' };
   }
   const dur = resolveActivityMinutes(def, input.rawMinutes);
@@ -622,6 +643,7 @@ export function preflightPersistentDo(
   if (
     !p ||
     (p.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
@@ -634,7 +656,7 @@ export function preflightPersistentDo(
       return { code: 'PRECONDITION_FAILED', reason: 'activity_not_available', say: '这里不是你的住处，不能发起居家活动。' };
     }
   }
-  const availActs = activitiesAtPlace(p, c, at);
+  const availActs = activitiesAtPlace(p, c, at, who);
   if (!availActs.some((x) => x.id === def.id)) {
     return {
       code: 'PRECONDITION_FAILED',
@@ -643,7 +665,7 @@ export function preflightPersistentDo(
       data: { place: p.id, activity: def.id },
     };
   }
-  const open = placeOpen(c, p, at);
+  const open = placeOpen(c, p, at, who);
   if (!open.open) {
     const until = open.why === 'closed_rain' ? nextRainClearMs(c, p.area, at) : nextPlaceOpenMs(c, p, at);
     return {
@@ -872,7 +894,7 @@ export function interruptRunningActivity(
   if (!c.activitiesSchemaReady) return null;
   const act = runningActivity(c, residentId);
   if (!act) return null;
-  const actName = activityOrJobName(act.def_id);
+  const visible = calendarActivityVisible(c, act.def_id, c.resident(residentId), act.place_id);
   const resJson = JSON.stringify({ interrupted: true, reason });
   c.db.run(
     "UPDATE activities SET status = 'interrupted', finished_at = ?, result_json = ?, notice_pending = 0 WHERE activity_id = ? AND status = 'running'",
@@ -888,9 +910,7 @@ export function interruptRunningActivity(
     {
       activity_id: act.activity_id,
       kind: act.kind,
-      def_id: act.def_id,
-      name: actName,
-      place: act.place_id,
+      ...(visible ? { def_id: act.def_id, name: activityOrJobName(act.def_id), place: act.place_id } : {}),
       reason,
       interrupted_at_ms: at,
     },
@@ -950,7 +970,10 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
   const recipeDef = isCraft ? findRecipeDef(row.def_id) : undefined;
   const actDef = isJob || isCraft ? undefined : resolveActivityDef(row.def_id);
   const placeDisabled =
+    !calendarActivityVisible(c, row.def_id, who, row.place_id) ||
+    ((p?.wave3StageB || stageBActivityIds.has(row.def_id)) && !wave3StageBOpenFor(c, who)) ||
     (p?.wave1SkyportPier && !c.wave1SkyportPierEffective) ||
+    (p?.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) ||
     (p?.wave1EastFlowerJazz && !c.jobsEffective) ||
     (p?.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p?.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
@@ -1258,8 +1281,21 @@ export function installActivities(c: CityService): void {
   });
 
   // 启动恢复兜底：若库中有 running 活动缺少对应 pending 作业，补排一次按原定 ends_at 补跑
-  c.hooks.recover.push(() => {
+  c.hooks.recover.push((now) => {
     if (!c.activitiesSchemaReady) return;
+    // 观光点在回退到 Stage A 后仍开放，没有离场事件，仅中断失效的 Stage B 活动。
+    if (!wave3StageBOpenFor(c, { origin: 'house' })) {
+      for (const [placeId, ids] of WAVE3_STAGE_B_LANDMARK_ACTIVITIES) {
+        const active = c.db.all<{ resident_id: string; def_id: string }>(
+          "SELECT resident_id, def_id FROM activities WHERE status = 'running' AND place_id = ?", placeId,
+        );
+        for (const row of active) {
+          if (ids.includes(row.def_id) && !wave3StageBOpenFor(c, c.resident(row.resident_id))) {
+            interruptRunningActivity(c, row.resident_id, 'place_disabled', now);
+          }
+        }
+      }
+    }
     const rows = c.db.all<{ activity_id: string; ends_at: number } & Row>(
       `SELECT a.activity_id, a.ends_at
        FROM activities a

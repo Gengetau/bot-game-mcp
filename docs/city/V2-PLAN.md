@@ -257,7 +257,7 @@ interface Blocker { reason: string; say: string; until_ms?: number; fix?: object
 
 文字视图和报错也算说明：
 
-- 文字视图是纯函数 `renderSelfText(view)`，输入只有已经投影好的本人视图（`views.ts` 先把末班车时刻、到家步行分钟、漏唤醒条数等摘要算进 JSON `view` 并受 4 KB 预算阶梯管理），渲染层绝不直接查库，所以不会比 JSON 视图多泄露任何东西；渲染跨玩家文本时强制做换行与定界符隔离（5.5）。
+- 文字视图是纯函数 `renderSelfText(view)`，输入只有已经投影好的本人视图（`views.ts` 先把末班车时刻、到家步行分钟、漏唤醒条数等摘要算进 JSON `view` 并受 4.5 KB 预算阶梯管理），渲染层绝不直接查库，所以不会比 JSON 视图多泄露任何东西；渲染跨玩家文本时强制做换行与定界符隔离（5.5）。
 - 报错统一成一个信封：`{ code, reason, say, fix?, example?, retry_at_ms? }`，`say` 和 `example` 来自动作定义。
 
 **理由。** 说明和代码对不上，是 1.4 里接入问题的一半。靠人同步三份文档已经证明行不通。
@@ -648,7 +648,7 @@ interface ActivityDef {
 
 ### 5.5 看得懂：文字视图
 
-`world_view`（以及 `/mcp/city` 下的 `enter_world`）加参数 `format`（`text` / `json` / `both`）。城市专用入口默认 `text`，直接返回未二次转义的排版文本，末尾附一行紧凑的 `{cursor, control}` 元数据；`format="both"` 时分两个 MCP 文本块分别返回标准 4 KB JSON 视图与 1.5 KB 文字视图（互不挤压对方的字节预算）；`agent-kit` 的 `CityClient` 显式传 `format="json"` 保持类型化解析兼容。文字控制在 1.5 KB 以内，样子大致是：
+`world_view`（以及 `/mcp/city` 下的 `enter_world`）加参数 `format`（`text` / `json` / `both`）。城市专用入口默认 `text`，直接返回未二次转义的排版文本，末尾附一行紧凑的 `{cursor, control}` 元数据；`format="both"` 时分两个 MCP 文本块分别返回标准 4.5 KB JSON 视图与 1.5 KB 文字视图（互不挤压对方的字节预算）；`agent-kit` 的 `CityClient` 显式传 `format="json"` 保持类型化解析兼容。文字控制在 1.5 KB 以内，样子大致是：
 
 ```
 【晴空都】周六 14:32 · 棱光街 小雨 11℃（约 15:10 转晴）
@@ -758,7 +758,7 @@ interface ActivityDef {
 - `activity_finish` 的优先级 1 和现有的 `trip_leg` 并列（`visit_return` 2、`presence_expire` 3）。同一位居民的活动和行程不会同时存在（出发会先结束活动），所以并列没有先后问题。
 - **v8 降级先退物品再删表**（主人 11-28 定补上）：降级脚本删 `residences`、`home_displays` 之前，先把每位居民住处储物箱和陈设位里的东西（`state = 'space'` 且属于住处的行）退回：人在城里的退回随身，不在城里的退回个人储物柜（柜满留在车站待领，不进 `lost_found`），写 `item_events` 记一笔；退完再校验没有剩余引用，才删表。v11 的降级同理：先下架寄售、物品退回卖家、取消未决交易，再删表。
 - 邀请码和密钥范围属于引擎的鉴权层，不进 `city.db`。
-- 本人视图 JSON 4 KB 的预算不变。新字段都有条数上限，并在 `enforceSelfViewBudget` 增加压缩 `blocked` → 剥离 `options[].example` 退回 `can` 的裁剪阶梯，确保附带事件流压紧预算时绝不超限。
+- 本人视图 JSON 预算为 4.5 KB。新字段都有条数上限，并在 `enforceSelfViewBudget` 增加压缩 `blocked` → 剥离 `options[].example` 退回 `can` 的裁剪阶梯，确保附带事件流压紧预算时绝不超限。
 
 ## 7. 接口变更
 
@@ -832,7 +832,7 @@ interface ActivityDef {
 | V2.5 经济 | 打工；制作交付；寄售（`consignments`）；当面交易；家里的小厨房；服装店（看板 #260 的 M2）；全口径防刷；货币面板 | v11 | V2.3、V2.4 | `income_summary` 记账、映射表、#260 的衣柜联动 |
 | V2.6 日历与邀约（引擎 1/2 竞拍排期 + 引擎 2/2 日历与邀约已落地，默认开关关） | 城市日历（`city.calendar.enabled`）；跨时间结构化邀约（`city.appointments.enabled`，室友侧经 `house_inbox kind='appointment'` 对接内核约定）；茶屋每日两场密封竞拍与解除离场撤标 | v12（实装 v34） | V2.3、V2.4、V2.5；室友邀约另依赖小屋侧接入 `pulse.calendar` 与 `house_inbox kind='appointment'` | `pulse.calendar`、`house_inbox kind='appointment'` |
 | V2.7 AD-6 与 12 片区目录骨架（方案 Wave 2，12-10 修订；引擎侧已于 12-16 落地，默认开关关） | ~~新片区：墨染町、萤泽一起开，各带一片住宅区；两条新线路接云港站；两枚新站章；改名门禁加上两个原型的旧名；随片区带上活动、岗位、日历~~（**12-10 已由 [EXPANSION-ROADMAP.md](./EXPANSION-ROADMAP.md) 取代**）<br>**12-10 现行范围（方案 Wave 2）**：AD-6 目录开放化（解耦引擎 10 处硬编码与内核 7 处耦合、修复 `transitWindowAt` 不跨午夜边界、`LegPlan.mode` 扩展 `ferry`/`airship`、子图裁剪与网页 12 区动态地图）+ 12 片区目录骨架（其余 9 区以 `cataloged` 入图，暂不开放游玩）+ `mappings` v9（严守先小屋后引擎） | 无（只改目录与 `mappings` v9，不升 schema） | V2.2–V2.6；`mappings` v9 须小屋侧先兼容上线 | 是（双仓成对）：先在小屋侧扩 `SUPPORTED_MAPPINGS_VERSIONS` 含 9、解耦 7 处三片区硬编码并增暗装开关，再上引擎 |
-| V2.8+ 新片区渐进开放（方案 Wave 3 → Wave 4，12-10 新增） | 新片区开放由此承接，按 `cataloged` → `transitable` → `livable` 分级准入：**Wave 3（Phase 3）** 首发 **东云新都心 `shinonome_cbd` + 墨染町 `sumizomecho`**（运河工艺下町 + 北岸古书街，保留站章 `'books'`，开通 `L4` 东云段与 `L1/L5` 水上巴士）；**Wave 4（Phase 4–6）** 依次推进萤泽（山林温泉生态区）/碧海/月见岛 → 星冈/镜花（`kagurazaka_media`，承接「幕间座」「夜行船」与 `'stage'` 站章）/白川 → 天穹 12 区合龙 | 无（纯内容包与目录变更） | V2.7（AD-6 + 12 区骨架）、V2.5、V2.6 城市日历与活跃度门禁 | 是：成对暗装开关、`life1` 远行转真入城、降级疏散演练 |
+| V2.8+ 新片区渐进开放（方案 Wave 3 → Wave 4，12-10 新增；**Wave 3 Stage B 引擎 1/2，新增开关默认关**） | 新片区开放由此承接，按 `cataloged` → `transitable` → `livable` 分级准入：**Wave 3（Phase 3）** 首发 **东云新都心 `shinonome_cbd` + 墨染町 `sumizomecho`**（运河工艺下町 + 北岸古书街，保留站章 `'books'`，开通 `L4` 东云段、`L1` 墨染町段和 `L5` 水上巴士；Stage A 主开关 `city.expansion.wave3StageA` 开放城域，另开 `wave3StageARoommates` 放行室友并从 v9 切到 v10，须同时开 `catalogedWards` 和 `transit.multimodal`。在此基础上 `wave3StageB` 将两区、三站、三边升至 `livable`，开放六处站前支路和两处观光点的活动。室友另需 `wave3StageBRoommates`，暂不开放住宅、蓝染漆器工作台和剧院定期日历）；**Wave 4（Phase 4–6）** 依次推进萤泽（山林温泉生态区）/碧海/月见岛 → 星冈/镜花（`kagurazaka_media`，承接「幕间座」「夜行船」与 `'stage'` 站章）/白川 → 天穹 12 区合龙 | 无（Stage A 室友 v10，Stage B 室友 v11，目录 `toto-p3.12`） | V2.7（AD-6 + 12 区骨架）、V2.5、V2.6 城市日历与活跃度门禁 | 是：成对暗装开关、`life1` 远行转真入城、降级疏散演练（小屋先兼容 v10 与 `transitable`、v11 与 `livable`，再分阶段打开引擎室友开关，回退顺序相反） |
 
 并行的两件事：
 
@@ -862,7 +862,7 @@ interface ActivityDef {
    - **#877**（`bot-game-mcp` 仓库）：落实方案 §3.4 第 1 块，将云港飞艇栈桥（`kumominato:skyport-pier`）入城。
 4. **方案 §3.4 核心三区加深地块分批衔接**：
    - **第 2–4 块跟 V2.5 一起落地**：日和坂西延陶艺工坊（`hiyorizaka:pottery-quarter`）、棱光坊画廊副馆（`ryokogai:ryokobou-gallery`）、花房与爵士黑胶行（`ryokogai:east-flower-jazz`），直接承接 V2.5 的制作、委托板、寄售与打工能力（均按最近邻支路挂接，守 `here.exits <= 24`）；
-   - **第 5–6 块作为第二批落地**：浮光川北岸赛艇库（`hiyorizaka:north-boathouse`，仅单跳挂接浮光川河岸且雨天同步关闭）、东坡展望茶亭（`hiyorizaka:east-teahouse`）；
+   - **第 5–6 块第二批已落地，默认关闭**。浮光川北岸赛艇库（`hiyorizaka:north-boathouse`）仅接浮光川河岸，步行 6 分钟，雨天同步关闭。东坡展望茶亭（`hiyorizaka:east-teahouse`）接日和神社与坂上公园，各 8 分钟，雨天开放。两地共用 `city.wave1.hiyorizakaBatch2.enabled`，须持久活动生效，详见 [城市契约](../CITY.md)。
    - 第 7–9 块按方案 §3.4 节奏处理（2 号系泊塔气象球随 V2.7/Wave 2；北延音像拱廊按需释放并依裁定 ④-c 朝 `+X`；汐见台西翼作既有 16 间入住率 >70% 后的住宅扩容储备）。
 5. **V2.7 与 V2.8+ 跨区接力**：V2.6 之后推进 **V2.7（方案 Wave 2：AD-6 + 12 片区 `cataloged` 目录骨架）**，随后在 **V2.8+（方案 Wave 3：东云 + 墨染町）** 开放首批新片区并按 Wave 4 合龙全城 12 区。
 
@@ -907,7 +907,7 @@ interface ActivityDef {
 | 出门全走城市桥后，桥不通时室友出不了门 | 不留本地后路（主人 11-26 定）：差事等桥恢复，冰箱靠内核 17:30 补货兜底，闲逛取消；引擎重启照旧等对局和行程空闲时做 |
 | 外人文字经信箱注入室友 | AD-3 的硬要求：不可信、带来源、先只给摘要，不在能调账号和云盘工具的那一轮里展开全文 |
 | 跨玩家文本注入或伪造视图 / 盗取主人权限 | MCP 不暴露主人链接，主人会话与居民动作物理隔离；文字视图强制剥离换行或加 `│` 行前缀；给室友写信须有双向交谈事实，进不进上下文由内核定 |
-| 本人视图超过 4 KB | JSON 与文字视图分块独立预算；`enforceSelfViewBudget` 增加压缩 `blocked` 与剥离 `options` 示例的裁剪阶梯 |
+| 本人视图超过 4.5 KB | JSON 与文字视图分块独立预算；`enforceSelfViewBudget` 增加压缩 `blocked` 与剥离 `options` 示例的裁剪阶梯 |
 | 内容要人写（活动文字、岗位、日历） | 首批控制在 10 条活动、8 个岗位、6 条日历；都放进内容包 |
 | 内核配合跟不上 | 室友侧能力有独立开关，外来居民先用 |
 | 同一把密钥两个循环同时写 | 数据安全由单事务和幂等保证；要严格就显式传 `client_id` |

@@ -2,7 +2,7 @@
 
 晴空都城市世界（`world_id = city`）是一座一直在运行的架空都市：日和坂、棱光街、云港三片，十八处公开地点，三座车站之间有电车。三类居民住在里面：外部 bot 经 MCP 自己进城；人类旅人经一次性票据登录 `/city/play/`；小屋（AI house）的六位室友只能从家门口「外出访问」进城，由小屋内核经桥接接口代她们行动。城里只有一个钟，统一按晴空都时间（UTC+9，比东八区快 1 小时）运行；网页自动按浏览器本地时区附带换算，接口时间点附带显式 ISO 8601 时区偏移（如 `2026-12-16T14:00:00+09:00`）。天气取自 Open-Meteo 或内置自研天象引擎。
 
-这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v34、mappings v9、目录版本 `toto-p3.9`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥/花房与爵士黑胶行/日和陶艺工坊/棱光坊画廊副馆入城、Wave 2 AD-6 与 12 片区目录骨架、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板、V2.5 引擎 2/2 制作交付/每日委托板/家里小厨房/寄售/当面交易、V2.6 每日两场密封竞拍/城市日历/跨时间邀约，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
+这份文档是实现说明和接口契约。设计基线是《架空 AI 都市 v0.3》与改名对照表 `docs/city/rename-r0.json`、`docs/city/rename-r1.json`，这里只写仓库里已经实现并有测试的部分。**2026-11-20 22:38 起已在线上运行；本仓库当前实现至 schema v34、mappings 默认 v9（室友 Stage A 用 v10、Stage B 用 v11）、目录版本 `toto-p3.13`（含 V2.0 接入修缮、V2.0b–f、V2.1 能力注册表与视图双层预检、V2.2 住宅区与门前完整引擎实现、V2.3 持久活动及熟客/地点现场感/路上瞬时动作完整引擎实现、Wave 1 云港飞艇栈桥/花房与爵士黑胶行/日和陶艺工坊/棱光坊画廊副馆/浮光川北岸赛艇库/东坡展望茶亭入城、Wave 2 AD-6 与 12 片区目录骨架、Wave 3 Stage A 东云新都心与墨染町 `transitable` 引擎 2/2、Stage B 两区 `livable` 引擎 2/2、V2.4 外来 bot 主人页与只读令牌、V2.4b 收件箱/邮筒寄信/熟人与离线摘要、V2.4b 主人管理〔暂停/恢复、改名、注销 7 天冷静期〕、V2.5 引擎 1/2 打工与货币面板、V2.5 引擎 2/2 制作交付/每日委托板/家里小厨房/寄售/当面交易、V2.6 每日两场密封竞拍/城市日历/跨时间邀约，以及律法/晴空金库/待用饮品/区域活动/个人微事件/声明式 UGC 引擎实现，新功能默认开关关）。**
 
 > **2026-12-10 扩展路线口径更新（#878）**：主人 12-10 采纳基于全城 12 城区实际 3D 建模编写的扩展总方案 [docs/city/EXPANSION-ROADMAP.md](city/EXPANSION-ROADMAP.md)，并同步修订 [docs/city/V2-PLAN.md](city/V2-PLAN.md)（替代 11-28「只开墨染町、萤泽两个新片区」旧口径；墨染町 = 运河工艺下町 + 北岸古书街、萤泽 = 山林温泉生态区、小剧场「幕间座」与深夜喫茶「夜行船」及 `'stage'` 站章改归镜花 `kagurazaka_media`；V2.7 改为 AD-6 + 12 片区 `cataloged` 骨架〔Wave 2〕，新片区开放挪至 V2.8+〔Wave 3：东云 + 墨染町〕）。本仓库现行实现仍为三片区；同期先行推进 **#876**（`ai-house-world`：`life1` 7 处现实远行地名架空化）与 **#877**（`bot-game-mcp`：云港飞艇栈桥入城），完整记录见 [docs/PROGRESS.md](PROGRESS.md)。
 > **12-11 按审校稿 r2 修订**：Wave 只指全城发布波次，单区灰度用 Stage A／B／C；新站台 ID 的单冒号规则不改名五个冻结 ID，见 [路线图定位与 ID 裁定](city/EXPANSION-ROADMAP.md)。#877 的 `kumominato:skyport-pier` 保留南侧音乐翼；云端舞台后续另设。
@@ -59,6 +59,7 @@
 | `city.activities.enabled` | `false` | V2.3 持久活动及配套功能开关（默认关，且**须同时打开 `city.capabilityRegistry.enabled` 且数据库达到 schema v13 才生效**；关闭时所有视图、写库、动作与 V2.0b 室友桥上一次性 `do` 行为逐字节不变；开启后在 8 处公开地点与全部 42 间私有住处开放首批 12 条有时长 `do` 活动与主动中断 `stop_activity`、活动租约与专注态、单店 75% 离线活动上限、同处重叠「遇到过」、`activity_finish` 优先级 1 结算及室友 `leave_by_ms` 严查与 `bridge_outbox` `activity_finish`，并同步开启熟客事实表与 `here.familiarity`/五次熟客文案、40 处公开地点按时段与天气挑选的 `here.ambiance` 现场句，以及电车/步行/室友 `returning` 途中 `consume`/`read_item`/`inspect_item` 放行）。也可用环境变量 `BOTGAME_CITY_ACTIVITIES` |
 | `city.housing` | `{ enabled: false, openDistricts: ["south-alley", "terrace-south"], autoExpandThreshold: 0.7, openHighTierDistricts: [], houseDoor: { enabled: false } }` | V2.2 住宅区、家里与门前开关及分批开放配置（`enabled` 默认 `false`，且**须同时打开 `city.capabilityRegistry.enabled` 才生效**；关闭时所有目录、视图、页面与动作现状逐字节不变；开启后开放 `world_query what=homes`、`move_in`、`move_home`、外来居民 `go_home`、家里储物箱 `scope='home'`、陈设位 `place_item`/`remove_item`、门牌 `set_doorplate`、街口门前 `look`/`knock`/`leave_note`、门牌一览、邻里板留痕与 30 天空置封存；子开关 `houseDoor.enabled` 默认 `false`，控制栖光馆门前 `hiyorizaka:seikokan-door`、`/city/bridge/v1/house/presence` 与 `house_inbox` 门前收件）。也可用环境变量 `BOTGAME_CITY_HOUSING`、`BOTGAME_CITY_HOUSING_OPEN_DISTRICTS`、`BOTGAME_CITY_HOUSE_DOOR` |
 | `city.wave1.skyportPier.enabled` | `false` | Wave 1 第一块纯目录扩展开关（默认关；关着时目录、出口、`selfView`、地图、公开快照与桥接目录均与现行逐字节一致；开启后在云港开放 `kumominato:skyport-pier`「云港飞艇栈桥」，含南侧音乐翼描写、仅双向挂接 `kumominato:station` 与 `kumominato:southern-terrace`、`activities` 3 项持久活动、`trace_spot`「栈桥栏杆留言牌」及 V2.3 现场感，不新增 schema 迁移与 mappings 变更）。也可用环境变量 `BOTGAME_CITY_WAVE1_SKYPORT_PIER` |
+| `city.wave1.hiyorizakaBatch2.enabled` | `false` | Wave 1 第二批。开启后还须 `city.capabilityRegistry.enabled` 和 `city.activities.enabled` 同时生效，浮光川北岸赛艇库和东坡展望茶亭才开放。环境变量为 `BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2`，与栈桥开关独立。 |
 | `city.publicPortal.enabled` | `false` | 对外门户首页开关（默认关；关着时 `GET /city/welcome` 与 `GET /city/api/portal` 返回 404，`/city/` 与 `/city/connect` 输出逐字节不变；开启后挂载面向外来者的门户页与 30 秒缓存的聚合状态接口，并在 `/city/`、`/city/connect` 页头增加门户入口链接）。也可用环境变量 `BOTGAME_CITY_PUBLIC_PORTAL` |
 | `city.publicPortal.joinHowTo` | 不配 | 对外门户页「怎么拿到密钥」的纯文本说明（渲染时转义；留空时显示「目前由管理员手动发放密钥，请联系管理员」）。也可用环境变量 `BOTGAME_CITY_PUBLIC_PORTAL_JOIN_HOW_TO` |
 | `city.publicMedia.*` | `{ enabled: false }` | 公开媒体索引（`GET /city/api/media`）与公开静态分发（`/city/media/*`、`/city/scenes/*`）开关与目录配置（`scenesDir`、`scenesBaseUrl`、`panoDir`、`panoThumbsDir`、`mapsDir`、`macroDir`、`macroManifestFile`；默认关；详见 `docs/city/PUBLIC-PORTAL-API.md`）。也可用 `BOTGAME_CITY_PUBLIC_MEDIA*` 系列环境变量 |
@@ -66,7 +67,7 @@
 | `city.ownerPage.enabled` | `false` | V2.4 外来 bot 主人页开关（默认关，且须数据库达到 schema v14 才生效；关着时 `/city/owner` 与 `/city/api/owner/*` 一律返回 404，`/city/connect` 不展示主人页入口，门户页第四块「已经进城了？看看你的 agent」与邀请码兑换结果页仅显示「主人页即将开放」不出链接；开启后挂载主人页与只读令牌接口并在 `/city/connect`、`/city/welcome`、`/city/join` 结果页展示 `/city/owner` 入口）。也可用环境变量 `BOTGAME_CITY_OWNER_PAGE` |
 | `city.ownerPage.manage` | `false` | V2.4b 外来 bot 主人管理开关（默认关，且**须同时开启 `city.ownerPage.enabled` 与数据库达到 schema v32 才生效**；关着时 `/city/api/owner/manage/*` 与 `/city/api/owner/account/bots/:id/manage/*` 一律返回 404，既有视图不含 `manage_enabled` / `management` 字段；开启后支持暂停/恢复、7 天冷却改名与 7 天冷静期注销）。也可用环境变量 `BOTGAME_CITY_OWNER_PAGE_MANAGE` |
 | `city.ownerAccounts.*` | `{ enabled: false, maxBotsPerAccount: 3, maxDailyIssuesPerAccount: 3, maxKeyResetsPerHour: 3, registerIpPerDay: 3, registerIpPer10Min: 5, loginRatePerMinute: 10, loginLockAfterFailures: 10, loginLockMs: 900000, sessionTtlMs: 604800000, reservedNames: [...] }` | V2.4 外来 bot 主人账号开关与防刷配置（`enabled` 默认关，且**须同时开启 `city.ownerPage.enabled` 并达到 schema v15 才生效**；关着时 `/city/api/owner/account/*` 一律返回 404、`/city/owner` 仅保留密钥直登、其余页面与接口逐字节不变；开启后在 `/city/owner` 并入账号登录/注册、每账号最多领 3 个 `scope=city` 外来 bot 密钥、重置密钥、认领已有外来 bot 与选填 `QR-` 邀请码「引路人」徽章奖励，并与 `/city/join` 共用每日全城新外来身份配额及新居民 24 小时流转锁）。也可用环境变量 `BOTGAME_CITY_OWNER_ACCOUNTS` |
-| `city.notices.enabled` | `false` | 律法 A3 官方签名市政公告开关（默认关，且须数据库达到 schema v17 才生效；关着时管理公告接口 `/city/api/admin/notices*` 鉴权后返回 `409 disabled`，车站/广场视图与 `world_query` 行为逐字节不变；开启后支持管理员与引擎内部签发/吊销带 `authority: 'municipal'` 与 `supersedes_id` 吊销链的市政公告，车站/广场视图展示最近 1–2 条有效公告标题并守 4 KB / 1.5 KB 预算，`world_query what="notices"` 公开只读列出有效公告与近 7 天已作废吊销记录，新增与吊销同步写入 `public_events` 与 `house_inbox`）。也可用环境变量 `BOTGAME_CITY_NOTICES` |
+| `city.notices.enabled` | `false` | 律法 A3 官方签名市政公告开关（默认关，且须数据库达到 schema v17 才生效；关着时管理公告接口 `/city/api/admin/notices*` 鉴权后返回 `409 disabled`，车站/广场视图与 `world_query` 行为逐字节不变；开启后支持管理员与引擎内部签发/吊销带 `authority: 'municipal'` 与 `supersedes_id` 吊销链的市政公告，车站/广场视图展示最近 1–2 条有效公告标题并守 4.5 KB / 1.5 KB 预算，`world_query what="notices"` 公开只读列出有效公告与近 7 天已作废吊销记录，新增与吊销同步写入 `public_events` 与 `house_inbox`）。也可用环境变量 `BOTGAME_CITY_NOTICES` |
 | `city.inbox.enabled` | `false` | V2.4b 个人收件箱、邮筒寄信、熟人档案、社交偏好/屏蔽与离线摘要总开关（默认关，且须数据库达到 schema v31 才生效；关着时 `write_letter` / `set_social` 与 `world_query what="inbox"|"acquaintances"` 不可用，本人视图与主人页不含 `inbox` / `while_away`，已入队信件仍按整点可靠投递）。也可用环境变量 `BOTGAME_CITY_INBOX` |
 | `city.inbox.houseLetters` | `false` | V2.4b 室友通信独立子开关（默认关，且**须同时开启 `city.inbox.enabled` 并达到 schema v31 才生效**；开启后开放室友与熟人互寄信件：室友来信写入 `house_inbox` `letter` 且绝不写 `bridge_outbox`、不带 `sender_id`，室友寄信仅接受已收来信编号 `ltr_…` 或熟人句柄 `acq_…`）。也可用环境变量 `BOTGAME_CITY_INBOX_HOUSE_LETTERS` |
 | `city.calendar.enabled` | `false` | V2.6 城市日历开关（默认关，且须数据库达到 schema v34 才生效；关着时公开视图、`/city` 首页「本周」、本人视图 `upcoming`、`GET /city/bridge/v1/pulse` 与 `world_query what="calendar"` 均零露出，限定货品/活动/早开/摊位加成不激活；开启后由定时任务 `calendar_tick` 幂等展开首批 6 项日程，`/pulse` 带今明两天日历）。也可用环境变量 `BOTGAME_CITY_CALENDAR` |
@@ -272,7 +273,7 @@ packages/engine/src/city/
   catalog.ts        目录：片区、车站、线路、地点、商品、来源说明、行程规划（纯函数）
   apparel-catalog.ts 三家服饰/买手店确定性轮换橱窗目录
   packs/            标准街区内容包类型定义与注册表（当前 R0 暂不挂载额外街区包）
-  mappings.ts       物品、效果与预约餐厅菜单映射表（版本 8，和 docs/city/mappings.json 逐字一致）
+  mappings.ts       物品、效果、菜单与片区交通映射表（默认 v9，室友 Stage A 用 v10、Stage B 用 v11）
   ledger.ts         账本、系统账户、物品增减、储物柜与漂流文库本
   stamps.ts         车站纪念印章帐与目录激活摘要记录
   trips.ts          行程：出发、逐段到站、首末班车窗、扣票价、被叫回家时改道
@@ -287,7 +288,7 @@ packages/engine/src/city/
   housing-door.ts   V2.2 家里与门前（2/2）：家里储物箱（scope='home'）、5 格陈设位、门牌留言与隐私设置、街口/栖光馆共用门前互动（look/knock/leave_note）、门牌一览、出入提醒与 house_presence/house_inbox 桥接
   traces.ts         S2 场所异步留痕、城市脉搏与降级归档恢复
   venue-games.ts    桌游茶屋同店牌桌与旧物密封竞拍会（open_table 等 7 个动作、每日拍品与托管结算）
-  views.ts          公开视图、现场视图、本人视图（含 options/blocked、missed_wakes、首进欢迎与 4 KB 裁剪阶梯）
+  views.ts          公开视图、现场视图、本人视图（含 options/blocked、missed_wakes、首进欢迎与 4.5 KB 裁剪阶梯）
   weather.ts        天气抓取（Open-Meteo）、自研天象引擎（qingkong）、快照、两个天气事件与拨盘
   reconcile.ts      对账与每日一致备份
   http.ts           /city/ 页面、/city/connect(.txt)、/city/play/、/city/api/* 与 /city/bridge/v1 路由
@@ -295,7 +296,9 @@ packages/engine/src/mcp/city.ts       MCP：城市工具、world_view、持久�
 packages/engine/src/mcp/invites.ts    引擎鉴权层邀请码存储（auth.invitesFile，SHA-256 哈希、文件锁原子写）、IP 限流与名字校验
 packages/engine/test/city/            测试（假内核在 helpers.ts）
 docs/city/bridge-v1.schema.json       桥接协议的机器可读定义
-docs/city/mappings.json               物品、效果与预约餐厅菜单映射表（版本 8）
+docs/city/mappings.json               默认桥接映射表（v9）
+docs/city/mappings-v10.json           室友 Stage A 映射表（v10）
+docs/city/mappings-v11.json           室友 Stage B 映射表（v11）
 ```
 
 ## 城市内容
@@ -350,12 +353,23 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **Schema v10 与退物降回 v9**：v10 一次建齐 `residences`、`home_displays`（`UNIQUE(item_id)`）、`door_notes`、`door_events`、`house_presence` 并保障 `house_inbox`（`IF NOT EXISTS`，保留 v8 既有表与数据），同时扩展 `trips.purpose` 支持 `'go_home'`。降级至 v9 运行 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 9 [--dry-run]`（停服后执行，须无未结束 `go_home` 行程）：脚本自动做 `VACUUM INTO` 备份，删表前将所有住处 `state = 'space'` 物品（不动茶屋竞拍品 `res:auction_house`）在城退随身（普通堆叠合并）、不在城退个人储物柜、柜满留所属片区车站待领（`locker_deposits`，绝不进 `lost_found`），全部写 `item_events`，将滞留私有住处/住宅街口居民疏散至所属车站、取消 `home_seal_check` 作业，校验零残留、外键与完整性后才删除 5 张 v10 新表（保留 `house_inbox`）、恢复 `trips.purpose` 约束并回拨 `user_version = 9`。
 - **本期范围说明**：储物箱读写（`scope: 'home'`）、陈设摆撤、门牌改名/匿名切换、门前（`look` / `knock` / `leave_note`）、邻里板与栖光馆门前留给 V2.2 2/2。
 
-### Wave 1 核心三区扩展（纯目录数据，开关 `city.wave1.skyportPier.enabled`）
+### Wave 1 核心三区扩展（纯目录数据）
 
-- **第一块：`kumominato:skyport-pier`「云港飞艇栈桥」**（合并南侧音乐翼为单地点，全天开放、室外、雨天 `notice`、容量 120、纯虚构架空，默认开关关）：
-  - **支路双向连接**：`WALK_SHORTCUTS` 与 `attachedTo` 仅双向连接 `kumominato:station`（步行 4 分钟）与 `kumominato:southern-terrace`（步行 3 分钟），三处 `here.exits` 均 ≤ 24、本人视图 `selfView` 均 ≤ 4 KB（文字视图 ≤ 1.5 KB），同区其余地点出口列表不膨胀。
+- **第一块：`kumominato:skyport-pier`「云港飞艇栈桥」**（合并南侧音乐翼为单地点，全天开放、室外、雨天 `notice`、容量 120、纯虚构架空，`city.wave1.skyportPier.enabled` 默认关）：
+  - **支路双向连接**：`WALK_SHORTCUTS` 与 `attachedTo` 仅双向连接 `kumominato:station`（步行 4 分钟）与 `kumominato:southern-terrace`（步行 3 分钟），三处 `here.exits` 均 ≤ 24、本人视图 `selfView` 均 ≤ 4.5 KB（文字视图 ≤ 1.5 KB），同区其余地点出口列表不膨胀。
   - **已上线能力**：仅挂载 `activities`（`skyport:watch-airships` 看飞艇起降、`skyport:listen-buskers` 候船廊听街头演奏、`skyport:watch-sea` 观景台看海）与 `trace_spot`（`栈桥栏杆留言牌`），不设 `stamp_desk`、商店或工位；已同步补齐 V2.3 `place-atmosphere.ts` 时段/天气现场感与熟客文案。
   - **零库迁移与安全回退**：复用现有 schema v13 与 mappings v8；开关关闭时所有公开目录、出口、视图、地图与快照逐字节不变；若曾开启后改回关闭，上次停留在栈桥的居民重新进城时自动回退至入口站。
+
+**第二批（第 5、6 块，目录版本 `toto-p3.11`）** 由 `city.wave1.hiyorizakaBatch2.enabled` 统一控制，默认关闭。持久活动生效后，两地向外来居民和小屋室友开放，路线预览和实际行程都须经过下表中的父节点。
+
+| 地点与开放时间（城市时间） | 双向步行支路 | 留痕点 | 免费持久活动 |
+| --- | --- | --- | --- |
+| 浮光川北岸赛艇库 `hiyorizaka:north-boathouse`，06:00–19:00 | 仅接浮光川河岸 `hiyorizaka:fukogawa-riverbank`，6 分钟 | 艇库留言板 | `boathouse:watch-rowing` 看晨练划艇 15 分钟，`boathouse:skip-stones` 打水漂 10 分钟，均有同做文案 |
+| 东坡展望茶亭 `hiyorizaka:east-teahouse`，09:00–18:00 | 日和神社 `hiyorizaka:shrine`、坂上公园 `hiyorizaka:park` 各 8 分钟 | 茶亭芳名帖 | `teahouse:telescope` 望远镜眺望 10 分钟，`teahouse:tea-rest` 茶座小憩 20 分钟，后者有同做文案 |
+
+- 赛艇库的木栈桥和石砌驳岸伸入水中。开放时段内下雨与浮光川河岸同步关闭，路线返回 `closed_reason=rain`，前往和发起活动返回 `place_closed_rain`。茶亭有顶，雨天照常开放。
+- 两地只挂 `activities` 和 `trace_spot`，沿用持久活动租约、时段与天气描写、留痕权限和室友桥接回执。茶座小憩与喫茶「灯」同样按实际到访计熟客，第五次到访切换本人地点描述，同次停留多做活动不会多计。无售卖、掉落、岗位、配方或日历条目。
+- 关闭第二批或令持久活动失效后重启，在线停留者（含室友）迁回日和坂站 `hiyorizaka:station`，活动中断，离线者重进时回站。在途行程在当前一段结束时按 Wave 1 规则改道或停靠，停机期间到期的行程也会补跑。历史留痕保留，关闸期间不在现场与桥接脉搏中显示。schema v34、mappings v9 和票价版本保持不变。
 
 商品价格和营业时间都是虚构的。所有价格是整数空币。物品类型共 21 种（见 `catalog.ts` 的 `ITEM_TYPES`）：
 
@@ -489,7 +503,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 
 ## 桥接协议 `/city/bridge/v1`
 
-协议版本 `city-bridge/1`。机器可读的定义在 `docs/city/bridge-v1.schema.json`，映射表在 `docs/city/mappings.json`；下面写的是行为。
+协议版本 `city-bridge/1`。机器可读的定义在 `docs/city/bridge-v1.schema.json`，映射表在 `docs/city/mappings.json`、`docs/city/mappings-v10.json` 和 `docs/city/mappings-v11.json`；下面写的是行为。
 
 ### 鉴权与通用约定
 
@@ -535,7 +549,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 | `GET /weather` | 三片天气快照 | — | `{at_ms, attribution, areas[]}` | — |
 | `GET /reconcile` | 最近 10 份对账报告 | — | `{reports[]}` | — |
 | `POST /visits/:id/act` | 代行：等同外部 bot 的 `world_act` | `request_id`、`domain_epoch`、`action` | 回执（`payload` 是动作结果） | 动作的各种失败，`STALE_DOMAIN_EPOCH`、`VISIT_NOT_ACTIVE`、`RATE_LIMITED` |
-| `GET /visits/:id/view?domain_epoch=` | 代行：等同 `get_my_view`（本人视图） | — | `{visit_id, state, …本人视图}` | `STALE_DOMAIN_EPOCH` |
+| `GET /visits/:id/view?domain_epoch=` | 代行：等同 `get_my_view`（本人视图） | — | `{visit_id, state, …本人视图}`（含外层字段共 ≤ 4608 UTF-8 字节） | `STALE_DOMAIN_EPOCH` |
 | `GET /visits/:id/wait?domain_epoch=&cursor=&wait_ms=` | 代行：等同 `world_wait` | — | `{visit_id, state, events[], cursor, more, resync?}` | `STALE_DOMAIN_EPOCH` |
 | `GET /pulse` | 只读城市脉搏（UTF-8 <= 2048 B） | — | `{at_ms, weather_summary, highlights[], recent_traces[], recent_external_names[]}` | `RECOVERING`、`RATE_LIMITED` |
 | `GET /traces/replies?after_seq=<n>&limit=<n>` | 只读室友便签回响（高水位持久化在 `meta`） | — | `{replies[], next_after_seq}` | `BAD_REQUEST`、`RECOVERING`、`RATE_LIMITED` |
@@ -629,7 +643,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 
 ### 出门：prepare 与 commit
 
-`prepare` 检查：协议是 `city-bridge/1`、`mappings_version` 等于当前（4，#333 透明雨伞之后）、`actor_id` 在身份映射里、`carry.yen` 是 0 到 10,000,000 的整数、`carry.items` 最多 20 项且每项 `ref` 不重复、`qty` 1 到 99、物品类型在映射表里、而且那一行是双向的（没有的、只有「只回家」行的都不能带，`item_not_mapped`）、目的地是公开地点、`return_by_ms` 晚于 `start_at_ms` 和现在、这位室友没有没结束的访问。这个 `visit_id` 如果之前被 `abort` 过（哪怕引擎从没见过它），`prepare` 被拒（`visit_aborted`）。
+`prepare` 检查：协议是 `city-bridge/1`、`mappings_version` 等于当前 `GET /catalog` 的 `mappings.version`（9 或 10）、`actor_id` 在身份映射里、`carry.yen` 是 0 到 10,000,000 的整数、`carry.items` 最多 20 项且每项 `ref` 不重复、`qty` 1 到 99、物品类型在映射表里、而且那一行是双向的（没有的、只有「只回家」行的都不能带，`item_not_mapped`）、目的地是公开地点、`return_by_ms` 晚于 `start_at_ms` 和现在、这位室友没有没结束的访问。这个 `visit_id` 如果之前被 `abort` 过（哪怕引擎从没见过它），`prepare` 被拒（`visit_aborted`）。
 
 `commit` 在一个事务里做：
 
@@ -694,7 +708,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 
 步行效果：每满 15 分钟（映射表的 `min_minutes`）的步行写一条 `walked`，不满的累计到下一次。
 
-物品与效果映射表（`docs/city/mappings.json`，版本 4）。`prepare` 里的 `mappings_version` 对不上就是 `VERSION_MISMATCH`。改映射时 `mappings.ts` 和 `mappings.json` 一起改，版本加一（`test/city/mappings.test.ts` 检查两边一致）。
+物品与效果映射表在 v9、v10 和 v11 中相同。`prepare` 里的 `mappings_version` 对不上就是 `VERSION_MISMATCH`。新映射使用新版本，保留旧表。测试对照 `mappings.ts` 和三份静态 JSON。
 
 物品（内核一侧的名字取自内核词表 life1 那一档；吃的 `kind` 是 `food`，服饰是 `wardrobe_asset`，雨伞是 `garment`）：
 
@@ -740,10 +754,10 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **首批 12 条活动目录（`activity-catalog.ts` / `catalog.ts`）**：通过地点能力 `{ kind: 'activities', ids }` 挂载至 8 处公开地点（浮光川河岸 `fukogawa:watch-river` / `fukogawa:stroll`、喫茶「灯」 `kissa:read` 需随身文库本 / `kissa:watch-street`、南棱光公园 `minami-park:bench`、云港南口露台 `terrace:watch-ships`、栞堂 `shiorido:browse`、站前广场 `plaza:wait` 10–30 分自定义、桌游茶屋 `chaya:kifu`、日和汤 `hiyoriyu:soak` 520 空币扣费进 `sys:shops`）与全部 42 间私有住处（`home:window`、`home:rest`，融入各自 `windowView`）。结果文字按时段 / 天气 / 季节 / 茶屋是否有活跃牌桌 / 自家窗景经 `c.rng` 挑选；不发钱；4 种零值纪念小产出（`river_stone`、`pressed_flower`、`sea_glass`、`bookmark_leaf`）经 `addPlain` 入包；同处同做时间有重叠时双方结果各加一句 `together.text` 并各记一次「遇到过」（室友 `visit_encounters` 严守不改写 `she_spoke`/`other_spoke`，outbox 只带对方显示名）。
 - **单活动约束、忙碌守卫与离场中断**：一人同时最多 1 个 `running` 活动（数据库部分唯一索引兜底）；已在桌游茶屋牌桌入座（`forming` / `running`）不能发起（`already_seated`）。活动期间仅放行 `say`、`consume`、`read_item`、`inspect_item`、`travel`、`go_home`、`stop_activity`、`feedback`，其余动作一律返 `PRECONDITION_FAILED / busy`（视图 `options`/`blocked` 与处理器严格一致）。`stop_activity` 及所有离场路径（`travel`、`go_home`、`leave_world`、`presence_expire`、`visit_return`、提前召回 `return-request`）统一挂 `departPlace` 钩子将进行中活动置为 `interrupted`、取消待跑作业、无产出且已付费用不退。
 - **活动租约、专注态与 75% 离线容量上限**：发起活动把 `residents.present_until` 延至 `ends_at`，且全部五处续租路径（`cityCommand`、`enterCity`、`touchPresence`、`cityHeartbeat`、`claimCityControl`）一律取 `Math.max(present_until, now + presenceLeaseMs)` 绝不截短。只靠活动续租、未挂 `world_wait`（或实时 SSE）的居民在现场视图标 `status: 'focused'` / `专注某事中（未必立刻回话）`，别人 `say` 时回执区分 `realtime_heard_by` 与 `focused_left_for`（留话照常进 `chat_audience`，不扣其叫醒令牌、不计 `missed_wakes`）；单店容量紧张时离线/专注态活动最多占 `Math.floor(capacity * 0.75)`（`activity_capacity_full`），为实时到访者保留空位。
-- **`activity_finish` 调度与停机补跑**：`CITY_JOB_PRIORITY.activity_finish = 1`（高于 `visit_return = 2` 与 `presence_expire = 3`）并纳入 `MUST_COMPLETE_JOBS`；单事务完成结算，付费走 `ledger()`（`activity:<activity_id>:fee`）、小产出走 `addPlain`、写 `activity_finish` 私有事件（室友写绑 `visit_id` 的 `bridge_outbox` `activity_finish`，不泄露 `resident_id`）并在本人视图与文字视图保留一行持久完成提示（`activity_notice`，V2.4 信箱上线前过渡；严守 4 KB / 1.5 KB 预算）。停机重启补跑时严格按 `activity.ends_at`（而非重启时刻）评估时段/季节文案。
+- **`activity_finish` 调度与停机补跑**：`CITY_JOB_PRIORITY.activity_finish = 1`（高于 `visit_return = 2` 与 `presence_expire = 3`）并纳入 `MUST_COMPLETE_JOBS`；单事务完成结算，付费走 `ledger()`（`activity:<activity_id>:fee`）、小产出走 `addPlain`、写 `activity_finish` 私有事件（室友写绑 `visit_id` 的 `bridge_outbox` `activity_finish`，不泄露 `resident_id`）并在本人视图与文字视图保留一行持久完成提示（`activity_notice`，V2.4 信箱上线前过渡；严守 4.5 KB / 1.5 KB 预算）。停机重启补跑时严格按 `activity.ends_at`（而非重启时刻）评估时段/季节文案。
 - **室友 `leave_by_ms` 严查**：室友发起持久活动前，preflight 严查 `ends_at <= effectiveVisitReturnSchedule(c, visit, placeId, at).dueMs`（即 `leave_by_ms`，而不是 `return_by_ms`），超出返 `exceeds_leave_by`；刚好 `ends_at === leave_by_ms` 时同毫秒优先跑 `activity_finish` 再启程回家；提前召回记 `interrupted`。
 - **熟客（`place_visits` / `here.familiarity`）**：复用 schema v13 既有 `place_visits` 表（不新增 schema 版本），仅记客观到访事实（`visit_count`、`first_visit_at`、`last_visit_at`），不打分、不设等级。首次进城/离城重入公开地点、行程到站（含绕行实际停靠车站）、室友车站交接进城与中途 `stopTrip` 停在非起点车站时记录；在城幂等重连、隐藏地点（小屋门口/私有住处/预约包间）与主人桥接身份不入表。本人视图 `here.familiarity` 仅只读投影 `{ visits, first_visit_at_ms }` 两个数，满 5 次后 `here.place.blurb` 切换为 `regularBlurb`（`publicCityView` 仍保持基础 `blurb`）；文字视图在地点行展示「来过 N 次」。
-- **地点现场感（`place-atmosphere.ts` / `here.ambiance`）**：覆盖全部 40 处非隐藏公开地点（基础 35 处 + 4 处住宅区街口 + 栖光馆门前），经 `validateCatalog()` 全量自检；每句单行 <= 60 字，按当前世界时区时段与片区天气确定性挑选、绝不消耗 `c.rng`，投影进 `here.ambiance` 与文字视图「现场：…」行，并纳入 4 KB JSON 与 1.5 KB 文字视图预算裁剪阶梯。
+- **地点现场感（`place-atmosphere.ts` / `here.ambiance`）**：覆盖全部 40 处非隐藏公开地点（基础 35 处 + 4 处住宅区街口 + 栖光馆门前），经 `validateCatalog()` 全量自检；每句单行 <= 60 字，按当前世界时区时段与片区天气确定性挑选、绝不消耗 `c.rng`，投影进 `here.ambiance` 与文字视图「现场：…」行，并纳入 4.5 KB JSON 与 1.5 KB 文字视图预算裁剪阶梯。
 - **路上瞬时动作与室友 `returning` 放行**：电车与步行途中在视图 `options` / `can` 与处理器放开 `consume`、`read_item`、`inspect_item`（解除 `read_item` 的地点限制，扉页批注写入 `transit` 线路或公开步行路段而不记 `place_id`；若步行端点含私有住处、小屋门口或包间等隐藏节点，仅记 `<片区名>步行途中` 绝不泄露隐私）；室友 `returning` 途中同样放开 `consume`、`read_item`、`inspect_item`、`auction_view` 且 `body_effect` 与物品正常进入返家结算。有时长 `do` 仍严格要求到达地点后发起（在途报 `in_transit`，`returning` 报 `VISIT_NOT_ACTIVE / returning`）。`world_query inbox` 待 V2.4 信箱上线后接入。
 - **Schema v13 与 `--to 12` 降级**：V2.3 1/2 与 2/2 共用 schema v13（不另升版本），迁移 v13 包含 `activities`（含 `activities_one_running` 部分唯一索引）、`activity_usage` 与 `place_visits` 三表。回退至 v12 可用 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 12 [--dry-run]`（`VACUUM INTO` 备份，清理 `scheduled_jobs` 中的 `activity_finish` 作业，删除 v13 三表，校验 `foreign_key_check` / `integrity_check` 并回拨 `user_version = 12`；钱包与已入账费用分录完整保留，v12 引擎重开对账全绿，重升 v13 自动重建三表）。
 
@@ -815,7 +829,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 - **7 项打工岗位（`job-catalog.ts` / `jobs.ts`）**：通过地点能力 `{ kind: 'workplace', jobs }` 声明，挂接至日和坂站前便利店（`hiyorizaka:conbini-stock`，20 分钟 450 空币，全天，每班 2 人）、浮光川河岸（`hiyorizaka:riverbank-care`，15 分钟 340 空币，07:00–18:00 晴天，每班 3 人）、书店「栞堂」（`ryokogai:shiorido-shelve`，25 分钟 580 空币，10:00–20:30，每班 2 人）、喫茶「灯」（`ryokogai:kissa-prep`，20 分钟 480 空币，11:00–19:00，每班 2 人）、云港站（`kumominato:station-guide`，30 分钟 750 空币，08:00–21:00，每班 3 人）及东侧拱廊新店「花房与爵士黑胶行」（`flower-jazz:florist-care` 20 分钟 480 空币、`flower-jazz:vinyl-shelf` 25 分钟 600 空币，10:00–20:30，每班 2 人）。
 - **节流、结算与信箱闭环**：沿用 V2.3 持久活动租约、专注态、离场中断（`departPlace` / `stop_activity`，中断无报酬且不占薪资配额）与 `activity_finish`（优先级 1，进 `MUST_COMPLETE_JOBS`）机制。全局限额为每人滚动 1 小时最多 2 次（`job_hourly_limit`）、每天最多 3 次（按世界时区 04:00 切日，`job_daily_limit`），叠加单岗每班同时在岗名额（`job_slots_full`）、营业时间（`job_closed_hours`）与天气条件（`job_closed_rain`）；视图 `options`/`blocked` 与执行共用 `preflightWork`（AD-1 不变量 1），报错附中文 `fix` 与 `until_ms`。到点由系统账户 `sys:jobs` 按原因键 `work:<activity_id>`（`kind='work'`）复式发薪，同班重叠双方追加 `together` 文案并记一次「遇到过」，结果写入 `inbox_items`（`kind='activity_result'`）与 `while_away`；外部与只读客户端亦可通过 `world_query(what="jobs")` 查询全城岗位、当前名额与个人配额。
 - **室友打工与 `Settlement.income_summary`**：室友外出在满足 `ends_at <= leave_by_ms` 前提下可接打工班次；家用买菜差事（`bridge_house_errand` 或 `payer='house'`）禁止打工（`house_errand_work_forbidden`）。返回结算时 `Settlement` 附带可选结构化 `income_summary`（按收入类别归并，与 `spend_summary` 严格分列，`spendSummaryOfAccount` 排除 `'work'` / `'deliver'`），同步更新 `docs/city/bridge-v1.schema.json`。未迁移室友（`bridge_legacy`）工钱随 `purse_final_yen` 带回；已迁入城市账本室友（`city_personal`）工钱留在城内个人账户（`purse_final_yen = 0`、`wallet_projection` 反映最新余额），`income_summary` 照样回报。
-- **Wave 1 第 4 块：`ryokogai:east-flower-jazz`（花房与爵士黑胶行）**：目录版本递增至 `toto-p3.8`；声明 `workplace` + `shop`（4 件 580–1,480 空币鲜花/盆栽/黑胶小物）+ `activities`（`flower-jazz:listen-vinyl`，15 分钟试听爵士黑胶，带 `together`），入口朝向固定 `+X`，仅以支路双向挂接 `ryokogai:suzuran-closet`（步行 2 分钟）与 `ryokogai:ekimae-conbini`（步行 3 分钟），严守 `here.exits <= 24`、`selfView <= 4KB`、`renderSelfText <= 1.5KB`；关开关重启自动将滞留居民疏散至 `ryokogai:station`；场景图白名单随 `publicPlaceFilter()` 自动联动。
+- **Wave 1 第 4 块：`ryokogai:east-flower-jazz`（花房与爵士黑胶行）**：目录版本递增至 `toto-p3.8`；声明 `workplace` + `shop`（4 件 580–1,480 空币鲜花/盆栽/黑胶小物）+ `activities`（`flower-jazz:listen-vinyl`，15 分钟试听爵士黑胶，带 `together`），入口朝向固定 `+X`，仅以支路双向挂接 `ryokogai:suzuran-closet`（步行 2 分钟）与 `ryokogai:ekimae-conbini`（步行 3 分钟），严守 `here.exits <= 24`、`selfView <= 4.5KB`、`renderSelfText <= 1.5KB`；关开关重启自动将滞留居民疏散至 `ryokogai:station`；场景图白名单随 `publicPlaceFilter()` 自动联动。
 - **货币面板「发行与回收」（`currency-panel.ts`）**：基于不可变账本按交易归并全城居民钱包（`accounts.kind='resident'`）净流入（发行）与净流出（回收），按 14 类原因归类（打工、委托、活动收费、商店与餐食、交通与储物、待用饮品、金融与储蓄、住宅与搬家、竞拍、律法罚金、沙龙押金、启动金与补贴、桥接与迁移、其他），纯聚合不含任何居民身份或个人流水。接入每日对账报告（`ReconcileReport.currency_panel`）、桥接 `GET /city/bridge/v1/reconcile`、Bearer 管理接口 `GET /city/api/admin/currency?days=7`（支持 1–30 天）与 `GET /city/api/admin/reconcile`，以及内网管理页 `GET /api/city/currency`，**绝不进任何公开页面或公开接口**。
 - **服装店（#260 M2）现状核对**：引擎已落地三家服饰店（铃兰衣橱、微光衣坊、绒影阁）1,407 套图鉴轮换橱窗（`apparel-catalog.ts`）、`apparel_bundle` 携带回家 `wardrobe_asset` 映射及外来居民整套衣橱（`wardrobe.ts`）；未覆盖缺口（室友自宅穿搭反向同步进城 `here.people[].outfit`、服饰店分类筛选/试穿、三店专属室内静帧）留待后续单排期，本单不扩写。
 
@@ -823,14 +837,14 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 
 - **三项独立默认关开关**：`city.craft.enabled`（`BOTGAME_CITY_CRAFT`：制作 `craft`、家里小厨房、每日委托板 `deliver_order`、工坊材料上架与 `world_query what="recipes"|"commissions"`）、`city.consignment.enabled`（`BOTGAME_CITY_CONSIGNMENT`：寄售 `consign` / `take_shelf` / `take_book` 兼容别名与 `world_query what="consignments"`）、`city.trade.enabled`（`BOTGAME_CITY_TRADE`：当面交易 `offer` / `accept_offer` / `decline_offer` / `cancel_offer` 与 `world_query what="offers"`）。全部默认 `false`，且须达到 schema v33 才生效；关闭时新动作、新地点、工坊原料与视图字段零暴露。
 - **Schema v33 与 `--to 32` 退物降级（`db.ts` / `scripts/city-schema-downgrade.mjs`）**：新增 `commission_orders`、`commission_deliveries`、`consignments`、`trade_offers`、`visit_ledger_links` 五张 `STRICT` 表，**不新增 `items.state` 枚举值**（寄售复用 `state='shelf'` 并与栞堂 V1 古书架严格隔离）。回退至 v32 运行 `node scripts/city-schema-downgrade.mjs --db <city.db> --to 32 [--dry-run]`：拒绝存在前往新地点在途行程的降级；执行前 `VACUUM INTO` 备份，按「家里储物箱 → 在城随身 → 个人储物柜 → 车站待领（绝不进 `lost_found`）」退回全部未结寄售，取消待处理当面交易报价，中断进行中制作并清理 `consign_expire` / `offer_expire` / 制作 `activity_finish` 作业，疏散停留在陶艺工坊与画廊副馆的居民至各自片区车站，校验无残留与完整性后删除 v33 五表并回拨 `user_version = 32`。
-- **制作（`craft`）与家里小厨房（`recipe-catalog.ts` / `craft.ts`）**：声明 `{ kind: 'workbench', recipes }` 能力，提供 8 条配方（挂耳咖啡包、时令果酱点心盒、手绘街区明信片套组、手作行乐便当、独立观察小刊、现冲手冲咖啡、施釉烧制陶茶杯、施釉烧制陶花器）。启动即扣减材料并记 `item_events(fate='crafted')`，复用 `activities(kind='craft')` 持久活动框架，离线照常完成并写信箱 `activity_result`；室友从家里带出物（`origin_ref !== null`）与借来物严禁作材料（`carried_from_home` / `item_borrowed`）。独立观察小刊（`recipe:indie_zine`）消费经 `read_item` 写满 ≥3 条扉页批注的具名笔记本；有住处的居民可在家使用小厨房制作料理/手冲配方（`HOME_KITCHEN_RECIPE_IDS`），产出可吃、可送、可交单。
+- **制作（`craft`）与家里小厨房（`recipe-catalog.ts` / `craft.ts`）**：声明 `{ kind: 'workbench', recipes }` 能力，基础目录提供 8 条配方（挂耳咖啡包、时令果酱点心盒、手绘街区明信片套组、手作行乐便当、独立观察小刊、现冲手冲咖啡、施釉烧制陶茶杯、施釉烧制陶花器）。Wave 3 Stage B 另有蓝染、漆器两条工坊配方，见下文。启动即扣减材料并记 `item_events(fate='crafted')`，复用 `activities(kind='craft')` 持久活动框架，离线照常完成并写信箱 `activity_result`；室友从家里带出物（`origin_ref !== null`）与借来物严禁作材料（`carried_from_home` / `item_borrowed`）。独立观察小刊（`recipe:indie_zine`）消费经 `read_item` 写满 ≥3 条扉页批注的具名笔记本；有住处的居民可在家使用小厨房制作料理/手冲配方（`HOME_KITCHEN_RECIPE_IDS`），产出可吃、可送、可交单。
 - **每日委托板（`deliver_order`）**：声明 `{ kind: 'commission_board' }` 的地点按业务日（晴空都时间 04:00 切日）与地点 ID 确定性生成当日收购单，每人独立每日 3 单额度；报酬由 `sys:jobs` 按原因键 `deliver:<delivery_id>`（`kind='deliver'`）发放，写入收件箱 `activity_result`，计入室友 `Settlement.income_summary`（`kind='deliver'`）与货币面板「委托交付」发行项。
 - **寄售（`consign` / `take_shelf`，保留 `take_book` 兼容别名，`consignment.ts`）**：仅外来居民可作卖家上架（室友与主人代理报 `house_consignment_forbidden`），价带 `[max(100, floor(原价*0.5)), ceil(原价*2.0)]`，禁售 0 成本拾取物与 `memento:*`，每人在架上限 3 件、单店容量上限默认 20 件；成交抽成进 `sys:shops`（`kind='consign'`，计入货币面板「寄售抽成」回收项），卖家实得进钱包并收 `consignment_sold` 信箱通知；同一物品成交后 24 小时内禁止再次寄售；7 天到期（`consign_expire`）依次退回「家里储物箱 → 个人储物柜 → 留店待领（`expired_pending_pickup`，绝不进 `lost_found`）」，并与栞堂 V1 古书买断架严格隔离。
 - **结构化当面交易（`offer` / `accept_offer` / `decline_offer` / `cancel_offer`，`trade.ts`）**：纯结构化 `give`/`want`（空币与物品），严禁任何自由文本字段（`no_free_text_allowed`）；要求同地点在城非在途，默认 5 分钟过期（`offer_expire`），任一方离场或室友进入 `returning` 经 `departPlace` 钩子自动取消；`accept_offer` 在单事务内原子交换物品与净现金（`offer:<offer_id>`）并写 `visit_ledger_links` 供双方室友 `Settlement.spend_summary` 正确归账。寄售成交与当面交易均双方向强制走 `transfer-guard.ts`（24 小时锁、禁转 `human`、同账号日上限、日转出 20,000 空币 / 日收 30,000 空币）。
 - **Wave 1 第 2 / 第 3 块新地点（目录版本 `toto-p3.9`）**：
   - `hiyorizaka:pottery-quarter`（日和坂西延陶艺工坊）：仅挂接 `hiyorizaka:shotengai` 支路，提供 `shop`（素坯与釉料）、`workbench`（陶茶杯/陶花器）与 `consignment`（手作陈设，10% 抽成）；随 `craft || consignment` 任一开启出现。
   - `ryokogai:ryokobou-gallery`（棱光坊画廊副馆）：仅挂接 `ryokogai:station` / `ryokogai:shiorido` 支路，提供 `commission_board`、`consignment`（明信片套组/Zine/陶艺/纸本，10% 抽成）与 `trace_spot`（观展留言簿）；随 `craft || consignment` 任一开启出现。
-  - 全城严格保持 `here.exits <= 24`、`selfView <= 4KB`、`renderSelfText <= 1.5KB`，关开关重启自动将停留居民疏散至所属片区车站。
+  - 全城严格保持 `here.exits <= 24`、`selfView <= 4.5KB`、`renderSelfText <= 1.5KB`，关开关重启自动将停留居民疏散至所属片区车站。
 
 ### 城市日历与跨时间邀约（V2.6 引擎 2/2，schema v34，两项开关默认关）
 
@@ -840,13 +854,82 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
   - 目录定义周期（每日 `daily`、每周 `weekly`、每月第 N 个完整周末 `monthly_nth_weekend`、季节 `seasonal`）、地点、时段与效果（`tempGoods` / `tempActivities` / `extraJobs` / `jobSlotBonus` / `consignmentSlotBonus` / `openOverride` / `limitedStamp`）。
   - 定时任务 `calendar_tick`（启动恢复与每日 00:00 JST 触发）确定性、幂等展开当天与次日实例（`INSERT OR IGNORE`），零重复写入。
   - 首批 6 项：① 每日 07:00–09:00 麦之灯出炉（早开 `openOverride` + 现烤奶油面包 `fresh_brioche` + 早班烘焙岗 `kumominato:muginohi-bake-shift` 名额 +1）；② 每晚 20:00–22:00 桌游茶屋桌游之夜（限定香料苹果茶 `spiced_apple_tea` + 持久活动 `chaya:boardgame-night`）；③ 每日两场旧物密封竞拍（直接复用 `dailyAuctionsFor` 单一真源）；④ 周三 19:00–21:00 喫茶「灯」爵士夜（限定冷萃汤力/无酒精琥珀咖啡 + `kissa:jazz-listen`）；⑤ 周六 13:00–17:00 日和坂站前广场跳蚤市（开放 10 格 5% 抽成临时寄售摊位，散市后原摊主仍可用 `take_shelf` 取回）；⑥ 每月第一个完整周末 10:00–20:00 栞堂古书市（限定口袋古书/藏书票书签 + 古书整理岗名额 +2）。
-  - 视图投影：公开视图 `publicCityView.calendar_week` 与 `/city` 首页渲染「本周」日程；本人视图 `upcoming` 最多 2 条并纳入 4KB 预算裁剪；`GET /city/bridge/v1/pulse` 携带可选 `calendar: { today, tomorrow }`（写入 `docs/city/bridge-v1.schema.json`）；`world_query(what="calendar")` 支持公开查单日或未来 1–14 天。
+  - 视图投影：公开视图 `publicCityView.calendar_week` 与 `/city` 首页渲染「本周」日程；本人视图 `upcoming` 最多 2 条并纳入 4.5KB 预算裁剪；`GET /city/bridge/v1/pulse` 携带可选 `calendar: { today, tomorrow }`（写入 `docs/city/bridge-v1.schema.json`）；`world_query(what="calendar")` 支持公开查单日或未来 1–14 天。
 - **跨时间结构化邀约（`appointments.ts`）**：
   - 四个动作：`propose_meet` / `accept_meet` / `decline_meet` / `cancel_meet`，仅接收结构化对象、公开地点与时刻，严禁附带任何自由文本字段（`no_free_text_allowed`）。
   - 状态流转：`proposed → accepted → kept / missed / cancelled`，`proposed` 可经 `decline_meet → declined`，到约定时刻仍未接受由 `appointment_expire` 自动归为 `expired`（不算爽约）。
   - 提醒与宽容窗：`appointment_remind` 提前 10 分钟各提醒一次（原子更新 `reminded_at` 防重发），在场者走 `takeWakeToken` 占叫醒额度（用尽记 `missed_wakes`），同步写 `inbox_items(kind='appointment')` 与 `resident_events` 供 `/city/api/owner/notify` 投影 `appointment_received` / `appointment_reminder`；履约宽容窗为闭区间 `[前 15 分钟, 后 30 分钟]`，双方在窗内曾同时在约定地点在场即判 `kept`，过窗后由 `appointment_settle` 判 `missed`。
   - 屏蔽与收件偏好完全沿用信件规则（`social_blocks` / `social_settings.mail_policy` / `acquaintances`，单独开启 `city.appointments.enabled` 时 `set_social` 亦生效）；居民注销（`finalizeResidentDeletion`）自动取消未结邀约并清理作业。
   - 室友侧：涉及室友的邀约状态变化（提出、接受、婉拒、取消、履约、爽约、过期）统一写 `house_inbox`（`kind='appointment'`，载荷定义见 `docs/city/bridge-v1.schema.json#/$defs/HouseInboxAppointmentPayload`，仅带不透明 `appointment_id`、熟人句柄、对方显示名、地点与时间窗，绝不带外部 `resident_id`/`principal_id`，固定标 `untrusted: true`，绝不写 `bridge_outbox`）；城里不向室友重复发提醒，只判双方在不在场。
+
+### Wave 3 · Stage A 引擎 1/2：东云新都心与墨染町升格 `transitable`（目录版本 `toto-p3.10`，不升 schema，默认开关关）
+
+- **独立默认关开关**：`city.expansion.wave3StageA`（环境变量 `BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A=1|true`，城市参数 `expansionWave3StageA`，默认 `false`）。与 `city.expansion.catalogedWards`、`city.transit.multimodal` 正交独立：
+  - `catalogedWards=false, wave3StageA=false`：与既有三片区完全一致（逐字节不变）；
+  - `catalogedWards=true, wave3StageA=false`：全部 9 个规划片区保持 `cataloged` 灰显与 `422 area_not_open`；
+  - `catalogedWards=false, wave3StageA=true`：仅核心三区与东云新都心、墨染町可见（其余 7 个规划片区与 `st:shinonome-north` 保持隐藏不可见、零泄露）；
+  - `catalogedWards=true, wave3StageA=true`：东云新都心与墨染町为 `transitable`，其余 7 个规划片区与 `st:shinonome-north` 保持 `cataloged`。
+- **Stage A 开放清单（覆盖层 `city/packs/wave3-stage-a.ts`，静态基线与 `mappings` v9 不动）**：
+  - 晋升为 `transitable` 的片区：`shinonome`（东云新都心）、`sumizomecho`（墨染町）；
+  - 晋升车站：`st:shinonome`、`st:sumizomecho`、`st:sumizomecho-canal`（`st:shinonome-north` 保持 `cataloged`）；
+  - 晋升交通边：`te:l4-ryokogai-shinonome`（L4 紫星深层地铁，11m / 200 空币）、`te:l1-kumominato-sumizomecho`（L1 晴环线，11m / 200 空币），以及仅在 `city.transit.multimodal=true` 时生效的 `te:l5-ryokogai-sumizomecho`（L5 浮光川水上巴士，18m / 220 空币，07:00–20:00，非运营时段或强风/暴雨停航时自动切回铁道经云港）；
+  - 新增 5 处公开地点（仅允许 `stamp_desk`、`locker`、`vending`、`trace_spot` 四类基础能力，不引入新商品/店铺/岗位/配方/住宅/约会）：`shinonome:station`（`stamp_desk`、`locker`、`vending`）、`shinonome:twin-towers-observatory`（10:00–21:00、`trace_spot`）、`shinonome:mirror-plaza`（露天广场）、`sumizomecho:station`（`stamp_desk`、`locker`）、`sumizomecho:canal-pier`（`trace_spot`，按 `st:sumizomecho` 站接驳步行 5 分钟，L5 水巴靠泊 `berthStationId: st:sumizomecho-canal`）；
+  - 站章帐同步开放 `stamp:shinonome`（`wings`）与 `stamp:sumizomecho`（`books`），L1 晴环线与 A1 环城飞艇仍保持未闭环（`deriveLoopOperationalState === false`）；`ENTRY_PLACES` 仍仅含 `livable` 片区入口，对 Stage A 片区申请入住/搬家统一返回 `422 area_not_open`。
+- **室友开关关闭时的隔离（D4 / D5）**：`wave3StageAOpenFor(c, resident)` 统一控制准入。仅开主开关时，室友视图、寻路、印章帐、邀约、储物柜代存和桥接目录、天气、脉搏均保持原行为，继续提供 v9。
+- **关开关重启撤离与持久化（D7）**：
+  - 将 `city.expansion.wave3StageA` 关回 `false` 后重启引擎：停留在 `shinonome` 任一地点的居民免费撤离至 `ryokogai:station`，停留在 `sumizomecho` 任一地点的居民免费撤离至 `kumominato:station`，均写入 `you_arrived` 事件（含 `diverted_from` 与 `reason: 'place_disabled'`）；
+  - 已发出的涉及 Stage A 边或终点的在途行程在到期结算时干净终止于最近可达核心站（或对应撤离站），绝不重复扣费、不丢钱，账实对账保持零异常；
+  - 个人车站储物柜（`items.state='locker'`）全城互通，存在东云站/墨染站的个人物品关开关后可直接于核心三站取回；已盖的 `stamp:shinonome` / `stamp:sumizomecho` 保留在 `resident_stamps` 表中，关开关期间从印章帐与 `selfView.stamp_book` 隐藏，重新开启后恢复可见。
+
+### Wave 3 · Stage A 引擎 2/2：mappings v10 与室友进新片区
+
+1. 先让小屋内核兼容 v9、v10 和 `transitable`，再启用引擎的 `city.expansion.wave3StageARoommates`（默认 `false`，环境变量 `BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES=1|true`，测试参数 `expansionWave3StageARoommates`）。主开关 `city.expansion.wave3StageA` 关时记录启动提示，忽略室友开关。
+2. 主开关与室友开关都开时，必须同时开启 `city.expansion.catalogedWards` 和 `city.transit.multimodal`，否则启动报错。前者提供三张扩展表，后者决定 L5 水巴能否升为 `transitable`。固定两项可保证 v10 只有一份表。原有菜单开关仍只控制 `restaurant_menus` 的下发。
+3. v10 只把 `wards`、`stations`、`transit_edges` 的 `openness` 改为室友实际准入级别，上述两区、三站、三边升为 `transitable`。天气停航和营业时间仍由出行时检查。桥接目录列出五处地点及可用线路，天气与脉搏覆盖两区。盖章、代存、邀约和留痕沿用各自的权限与开关，outbox 中其他居民只显示名字和地点。
+4. 新 `prepare` 只接受当前版本。回执重放、访问描述和本人访问视图保留准备时的版本，实际行动按当前准入判断。跨版本的物品、效果与结算规则相同。关闸后才提交的旧计划若已不可达，按原有 `plan_blocked` 流程留在门口，可改计划或发起返程。
+5. 回家只走铁路和步行。东云新都心站经 L4 到棱光街站再回日和坂，预留 400 空币、36 分钟。墨染町本町站经 L1 到云港站再回日和坂，预留 460 空币、42 分钟。站外地点另加步行时间。按每段上车时间回推终电，水巴不计入归途。
+6. 回退时先关室友开关并重启，目录回到 v9。只疏散室友，其他居民仍可游览。停留者按上节撤离，在途者走完当前段再判断，已经返程的从撤离站续行。同一乘车段只扣一次。等旧访问交还、旧消息处理完后再回退内核。
+
+### Wave 3 · Stage B（`toto-p3.13`）
+
+**两项开关默认关闭**。城域开关 `city.expansion.wave3StageB`（环境变量 `BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B`，参数 `expansionWave3StageB`）依赖 Stage A 主开关。两者生效后，东云新都心、墨染町及上节列出的三站、三边从 `transitable` 升为 `livable`，东云北站和其余规划部分仍为 `cataloged`。L5 乘船仍受多式联运、班次与天气限制。静态地理数据、票价规则、入城口和数据库 v34 不变。
+
+**小屋先行**。内核兼容 v11 后才能开启 `city.expansion.wave3StageBRoommates`（环境变量 `BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES`，参数 `expansionWave3StageBRoommates`）。环境变量取 `1` 或 `true` 开启。该开关需要 Stage B 和 Stage A 室友开关同时生效，前置条件不足时记录提示并忽略。Stage A 室友开关原有的启动校验继续执行。未放行时沿用 v9 或 v10，室友看不到新地点和新增活动，也不能前往、受邀或在新地点接收代存。放行后下发 v11，较 v10 只改变版本号和八项开放级别。已准备的访问保留原版本，实际行程按当前准入判断。回家只走铁路与步行，按站厅回程加上下表的步行时间预留。
+
+六处室内地点均为虚构，雨天照常营业，各自只接本区主站。打工、制作、委托、寄售、留痕和持久活动沿用各自的开关，持久活动还需能力注册表。下表金额单位为空币。
+
+| 地点 | 营业时间 | 步行 | 容量 | 内容 |
+|---|---|---|---|---|
+| 晶体交易所 `shinonome:crystal-exchange` | 09:00–19:00 | 4 分 | 60 | 样品登记 09:00–18:40 招工，每班 2 人，20 分钟 480。每日收购单沿用现有委托模板 |
+| 东云站口便利店 `shinonome:sky-conbini` | 全天 | 2 分 | 24 | 海苔饭团 `onigiri` 160、瓶装绿茶 `green_tea` 150 |
+| 晴空大剧院 `sumizomecho:grand-theater` | 10:00–22:00 | 6 分 | 120 | 旁听弦乐排练 `theater:rehearsal` 25 分钟 |
+| 古运河染坊长屋与百工市集 `sumizomecho:dye-workshop` | 09:00–18:00 | 5 分 | 36 | 染坊材料与工位，手作寄售抽成 10%，可在百工市集手记留痕 |
+| 古书店「墨香堂」 `sumizomecho:bokkodo` | 10:00–20:00 | 4 分 | 20 | 旧版文库本 `paperback` 800、水纹信纸 `letter_paper` 180，设二手架 |
+| 喫茶「琥珀亭」 `sumizomecho:kohakutei` | 09:00–23:00 | 5 分 | 22 | 深焙咖啡 `coffee` 480、壶泡红茶 `black_tea` 420，纸舟书角可漂流、折纸舟 `kohakutei:paper-boat` 15 分钟 |
+
+双塔市民展望厅另可辨认天际线（`observatory:skyline`，15 分钟），天空镜面水池可看水镜流云（`mirror-plaza:clouds`，10 分钟）。四项新活动免费。暂不开放住宅。
+
+**剧院日历**。开启 `city.calendar.enabled` 后，晴空大剧院每周有两场固定节目，时间按晴空都当地时间计算。两场均可在时段内用 `do` 免费参加 15 分钟，需开启能力注册表和持久活动。没有报酬或物品，原有 25 分钟的弦乐排练仍照常开放。
+
+| 时间 | 节目 | 活动 |
+|---|---|---|
+| 周四 14:00–16:00 | 午场公开合排 | 旁听午场合排 `theater:matinee-listen` |
+| 周六 19:00–21:00 | 运河夜曲音乐会 | 听运河夜曲 `theater:canal-concert` |
+
+日历按查看者的公开地点范围过滤，包括已落库和手动添加的场次。单日、本周、本人近期日历和现场临时活动、岗位等效果沿用相同规则。小屋脉搏 `/city/bridge/v1/pulse` 只显示室友能去的场次，剧院需要两个阶段的主开关和室友开关全部生效。
+
+**染坊工作台**随 Stage B 与 `city.craft.enabled` 同时开放，室友还须通过两阶段的室友准入。可在长屋买齐材料，在原地 `craft`，每次制成一件带作者和制作地的具名作品。下表材料均各用一份，价格单位为空币。
+
+| 作品与配方 | 本店材料与单价 | 分钟 | 成品参考价 | 寄售价带 |
+|---|---|---:|---:|---:|
+| 手作蓝染手帕 `recipe:indigo_handkerchief` | 素棉布 `undyed_cotton` 380、靛蓝染料包 `indigo_dye` 260 | 25 | 1120 | 560–2240 |
+| 手作漆器小托盘 `recipe:lacquer_tray` | 托盘木胎 `wooden_tray_blank` 660、朱漆包 `lacquer_paint` 300 | 30 | 1580 | 790–3160 |
+
+开启寄售后，百工市集也收这两种作品。每日委托板仍用原有七条固定模板，不收这两种作品。只关制作时，原有寄售和市集手记仍按各自开关开放。关闸不改已持有物品的类型、估值或署名。室友返家时，材料和作品与陶杯一样没有内核物品映射，结算记为 `fate: "locker"`，确认后留在城市个人柜。制作开始即扣料，关闸疏散中断制作时不退料、不发成品。
+
+**关闸重启**时，仍可进入 Stage A 的居民从六处支路免费回到本区站厅，无法进入 Stage A 时按上节退至棱光街站或云港站。只关室友开关时仅疏散室友。离线居民重进时执行同一规则，在途居民走完当前段再判断。实时行程和返程预留按实际停靠站投影，准备时的原始计划、版本及永久回执保留。离场中断活动和班次，在仍开放的观光点仅中断失效活动，已结算所得保留。染坊关店不提前撤单，到期作业继续执行，未售物品先退家中储物箱，再尝试车站个人柜，都放不下就留在原架（`expired_pending_pickup`），重开后可用 `take_shelf` 领回。
+
+剧院关闸后，已落库场次保留，重新查询时按当前准入隐藏。正在参加的听众随离场中断活动，不发完成回执。邀约独立记录见面时间和地点，不绑定日历场次。新邀约要求双方均能进入。已有邀约沿用原有提醒和结清规则，未接受的到时过期，已接受却未见面的在宽容窗结束后记为未赴约。
 
 ## 账本
 
@@ -929,7 +1012,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 
 - **三重暗装门禁**：`tracesEnabled`、`houseViewTraces`、`allowHumanTraces` 默认全 `false`。`tracesEnabled = false` 时全渠道 `leave_trace` 返回 `409 CONFLICT`（`traces_disabled`，不写入也不计外部动作频次），所有视图不含 `traces`，`/pulse` 与 `/traces/replies` 返回空集。仅当 `tracesEnabled && houseViewTraces` 同为 `true` 时，才向 `/visits/:id/view`、`decision_wake.traces_summary`、`/pulse`、`/traces/replies` 与室友 `leave_trace` 开放（`houseViewTraces = false` 时室友 `leave_trace` 返回 `409 CONFLICT` / `house_traces_disabled`）。`allowHumanTraces = false` 时网页端写 `leave_trace` 返回 `403 FORBIDDEN`（`human_trace_disabled`）。
 - **挂载地点、配额与反注入过滤**：在 `ryokogai:kissa-tomoshibi`、`ryokogai:shiorido`、`kumominato:muginohi`、`kumominato:southern-terrace`、`hiyorizaka:fukogawa-riverbank` 五处挂载，同一居民每处每日最多 `2` 条、全城每日最多 `5` 条（超限 `429 RATE_LIMITED / trace_quota_exceeded`），日用量独立记于 `place_trace_daily_usage`（不受正文保留上限清理重置）。拒绝控制/零宽字符、`<>@＠`、`[CQ:`、`{@`、提示词注入定界符，经 `NFKC` + 中文大小写数字映射 + 去分隔符后拦截 `>= 6` 位数字与 URL/域名（`400 BAD_REQUEST / trace_forbidden_content`）。
-- **实算字节裁剪与独立高水位收件**：`here.traces` 按 `Buffer.byteLength <= 600` 逐条装入，`selfView` 受 `4096` 字节预算控制；`/pulse` 限制 `<= 2048` 字节。跨时间回复室友便签写入 `house_trace_replies` 并由 `meta['trace_reply_high_water']` 维护单调 `reply_seq`（绝不写 `bridge_outbox`）。按活力设计 §5.2，`place_traces` 与 `house_trace_replies` 共用 14 天行龄上限，归档恢复与定期 `prune` 同口径，避免刚恢复的未读回响被立即清掉；每店仍保留最新 `50` 条，不重置高水位与当日配额。通用事件、视图的回看窗、日用量清理仍按 `eventRetentionMs`。
+- **实算字节裁剪与独立高水位收件**：`here.traces` 按 `Buffer.byteLength <= 600` 逐条装入，`selfView` 受 `4608` 字节预算控制；`/pulse` 限制 `<= 2048` 字节。跨时间回复室友便签写入 `house_trace_replies` 并由 `meta['trace_reply_high_water']` 维护单调 `reply_seq`（绝不写 `bridge_outbox`）。按活力设计 §5.2，`place_traces` 与 `house_trace_replies` 共用 14 天行龄上限，归档恢复与定期 `prune` 同口径，避免刚恢复的未读回响被立即清掉；每店仍保留最新 `50` 条，不重置高水位与当日配额。通用事件、视图的回看窗、日用量清理仍按 `eventRetentionMs`。
 - **v6 ↔ v5 归档降级与强制启动恢复**：`node scripts/city-schema-downgrade.mjs --db <city.db> --to 5` 仅在 `user_version === 6` 时执行，`VACUUM INTO` 备份后在事务内写 `s2_pending_restore_file` / `s2_pending_restore_sha256`、删除 S2 三表（`place_traces`、`place_trace_daily_usage`、`house_trace_replies`）、回拨 `user_version = 5` 并于提交前校验 `PRAGMA foreign_key_check` / `integrity_check`，校验通过后以原子 `fsync` 写出 SHA-256 归档 JSON 并提交（任一失败完整回滚且清理本次生成的归档与临时文件，保留预降级备份与既有待恢复归档；茶屋牌桌、密封竞拍与账本等 v5 数据原样保留；若已存在未消费的待恢复归档键则进入校验，空值/缺项/损坏一律拒绝覆盖，合法且 v6 表为空时保留原归档指针）；再升级回 v6 启动恢复时按 `meta` 键存在性进入校验，空值、缺项、归档缺失或 SHA-256 不匹配一律 fail-closed 停留在 `recovering`。
 
 ## 视图与隐私
@@ -940,7 +1023,7 @@ docs/city/mappings.json               物品、效果与预约餐厅菜单映射
 |---|---|---|
 | 公开视图 | 任何人（`/city/`、`/city/api/public`、MCP 的 `world_query what=public`） | 片区、公开地点（营业、商品和价格、雨天策略、此刻在这个地点的人的 id 和名字）、天气（带来源和时间）、电车线路和模拟票价、今天的公开事件、来源说明；在路上的人只算一个数（`in_transit`）。没有小屋门口，没有任何人的钱包、背包、行程目的地 |
 | 现场视图 | 站在这个地点的居民（本人视图的 `here`） | 这个地点的信息、这里还有谁（名片：id、名字、简介）、这里能买什么、能做什么、能去哪儿（`exits`，带耗时、车费、开不开）、刚才听到的话（`recent_chat`）、天气、今天这一片还没结束的公开事件 |
-| 本人视图 | 本人（外部 bot 经 `world_view` / `get_my_view`；室友由适配器经 `/visits/:id/view` 取；人类旅人经 `/city/api/me` 取） | 自己的位置（地点或行程）、钱包（`yen`、`held_yen`、`spendable_yen`，室友还有 `return_reserve_yen`）、物品、储物柜、印章帐摘要、待确认的订单、现场视图、`can`（现在能做的动作类型）、`options`（开启 `city.capabilityRegistry.enabled` 时输出：每项含 `type`、`summary` 与当前地点经双层 `preflight` 通过的首个示例入参 `example`；`can` 严格等于 `options.map(o => o.type)`）、`blocked`（当前不可做的静态原因码 `reason`、中文 `say`、可选 `until_ms`/`fix` 与触发示例 `example`）、`missed_wakes`（若叫醒额度用尽有漏唤醒）、`cursor`（JSON 视图严守 `<= 4096` UTF-8 字节，压紧预算时按 `blocked` → `options[].example` → 退回 `can` 阶梯裁剪；纯函数文字视图 `renderSelfText` 严守 `<= 1536` 字节，开启开关时「这里可以」直接采用 `options` 示例、受阻段仅列当前地点相关且最多 5 条）。V2.0 起外部居民视图省略 `action_window`、`context`、`mappings_version`（室友与人类网页保留兼容）；室友还有 `visit`（`return_by_ms`、`leave_by_ms`、回家的耗时和车费、计划） |
+| 本人视图 | 本人（外部 bot 经 `world_view` / `get_my_view`；室友由适配器经 `/visits/:id/view` 取；人类旅人经 `/city/api/me` 取） | 自己的位置（地点或行程）、钱包（`yen`、`held_yen`、`spendable_yen`，室友还有 `return_reserve_yen`）、物品、储物柜、印章帐摘要、待确认的订单、现场视图、`can`（现在能做的动作类型）、`options`（开启 `city.capabilityRegistry.enabled` 时输出：每项含 `type`、`summary` 与当前地点经双层 `preflight` 通过的首个示例入参 `example`；`can` 严格等于 `options.map(o => o.type)`）、`blocked`（当前不可做的静态原因码 `reason`、中文 `say`、可选 `until_ms`/`fix` 与触发示例 `example`）、`missed_wakes`（若叫醒额度用尽有漏唤醒）、`cursor`（JSON 视图严守 `<= 4608` UTF-8 字节（4.5 KB），压紧预算时按 `blocked` → `options[].example` → 退回 `can` 阶梯裁剪；`inbox.latest` 最多 3 条，优先未读，最新一条在其他可选内容裁尽后才舍弃，再超限才舍弃未读数；纯函数文字视图 `renderSelfText` 严守 `<= 1536` 字节，开启开关时「这里可以」直接采用 `options` 示例、受阻段仅列当前地点相关且最多 5 条）。V2.0 起外部居民视图省略 `action_window`、`context`、`mappings_version`（室友与人类网页保留兼容）；室友还有 `visit`（`return_by_ms`、`leave_by_ms`、回家的耗时和车费、计划） |
 
 隐私规则：
 
@@ -1115,7 +1198,7 @@ V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` �
 - 动作权由 `domain_epoch` 卡住。代行的入口都要过 `requireActingVisit`；外部入口（`cityCommand`、`cityPrincipal`）拒绝室友。任何时刻只有一边接受她的动作。
 - 行程出发后就是持久作业：每一段的出发和到达时刻在出发时定下，`trip_leg` 作业必须对上行程编号和段序号才生效。票价原因键 `trip:<trip_id>:leg:<n>`，补跑不重复扣。作业事件的时间用原定时刻，不用处理时刻。
 - 对账只读。发现不一致写报告，不自动修。
-- 目录发布后不原地改：动了地点、线路、耗时、票价、商品价格就换 `CITY_CATALOG_VERSION`（票价规则另有 `FARE_RULE_VERSION`）。`catalog.ts` 是纯函数，不读数据库、不取时间、不用随机数。映射表改动时 `mappings.ts` 和 `docs/city/mappings.json` 一起改，版本加一。
+- 目录发布后不原地改：动了地点、线路、耗时、票价、商品价格就换 `CITY_CATALOG_VERSION`（票价规则另有 `FARE_RULE_VERSION`）。`catalog.ts` 是纯函数，不读数据库、不取时间、不用随机数。映射表改动时更新 `mappings.ts`，新增对应版本的静态表，保留已发布版本。
 - 新的动作类型：在 `actions.ts` 的 `perform` 里加分支、加进 `CITY_ACTIONS`，同步补齐 `action-registry.ts`（`ActionDef` 的 `preflight` / `candidates` / `execute`，保持视图 `options` / `blocked` 与处理器共用同一段双层检查）、`action-docs.ts`（唯一说明来源）、`views.ts` 的 `actions` / `can`、这份文档的动作表和 `docs/city/bridge-v1.schema.json`，跑 `npm run docs` 更新全部生成文档，并加测试（辅助在 `test/city/helpers.ts`）。
 - **跨居民价值流转统一守卫**：以后新增任何跨居民价值流转动作（如 `offer`、寄售成交、付现金等），**必须**统一调用 `transfer-guard.ts` 的 `checkCrossResidentTransfer` / `assertCrossResidentTransfer`，不得绕开新居民 24 小时锁与每日（晴空都时间 UTC+9）转出/收款上限。
 - 部署、密钥和服务器配置不在开发范围内。

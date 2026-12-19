@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BRIDGE,
-  MAPPINGS,
   SHOPS,
   abortVisit,
   cityPrincipal,
@@ -495,7 +494,7 @@ describe('F12：随身钱包只剩回程车费', () => {
     expect(commit.payload).toMatchObject({ trip: null, plan_blocked: 'return_fare_reserved' });
     expect(k.records('decision_wake')).toEqual([expect.objectContaining({ reason: 'plan_blocked', why: 'return_fare_reserved', destination: KISSA })]);
     expect(k.view().location).toEqual({ place: HOUSE_ENTRANCE });
-    // 不花钱的地方还是能去（河岸走得到；住宅区打开后日和坂出口更多，默认 4KB 视图下按最近排序，不截断时河岸仍在出口里）
+    // 不花钱的地方还是能去（河岸走得到；住宅区打开后日和坂出口更多，默认 4.5KB 视图下按最近排序，不截断时河岸仍在出口里）
     expect(k.view().here.exits.some((x: any) => x.fare_yen === 0)).toBe(true);
     expect(k.view({ maxBytes: 8192 }).here.exits.find((x: any) => x.id === 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fare_yen: 0 });
     expect(k.act({ type: 'go_home' }).state).toBe('settled');
@@ -597,7 +596,7 @@ describe('出门前的检查', () => {
     const k = t.kernel('nia');
     const base = k.prepareBody({ yen: 1000, to: KISSA });
     rejects(() => prepareVisit(t.c, { ...base, protocol: 'city-bridge/2' }), 'VERSION_MISMATCH', 'protocol');
-    rejects(() => prepareVisit(t.c, { ...base, mappings_version: MAPPINGS.version + 1 }), 'VERSION_MISMATCH', 'mappings_version');
+    rejects(() => prepareVisit(t.c, { ...base, mappings_version: t.c.bridgeMappings.version + 1 }), 'VERSION_MISMATCH', 'mappings_version');
     rejects(() => prepareVisit(t.c, { ...base, actor_id: 'nobody' }), 'NOT_FOUND', 'unknown_actor');
     rejects(() => prepareVisit(t.c, { ...base, carry: { yen: 1000, items: [{ ref: 'res:sword:1', kernel: { kind: 'tool', item: 'sword' }, qty: 1 }] } }), 'PRECONDITION_FAILED', 'item_not_mapped');
     rejects(() => prepareVisit(t.c, { ...base, plan: { ...(base.plan as object), destination: 'mars:base' } }), 'PRECONDITION_FAILED', 'no_such_place');

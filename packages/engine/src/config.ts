@@ -335,8 +335,14 @@ export const configSchema = z.object({
               enabled: z.boolean().default(false),
             })
             .default({ enabled: false }),
+          /** 日和坂第二批（北岸赛艇库与东坡茶亭），默认关，须持久活动生效 */
+          hiyorizakaBatch2: z
+            .object({
+              enabled: z.boolean().default(false),
+            })
+            .default({ enabled: false }),
         })
-        .default({ skyportPier: { enabled: false } }),
+        .default({ skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } }),
       /** 外来者邀请码自助换密钥及流转日限额开关与保守默认规则（V2-PLAN §5.2 / §4.5；默认关） */
       invites: cityInvitesSchema,
       /** 跨居民流转防套利补强开关（LC-S4）：默认关；开启 sameAccount 后对同主人账号名下 bot 互转施加每日总额上限 */
@@ -462,12 +468,16 @@ export const configSchema = z.object({
           enabled: z.boolean().default(false),
         })
         .default({ enabled: false }),
-      /** Wave 2（AD-6）片区骨架扩展开关：默认关；关着时对外目录与三片区现网逐字节一致，开启后 9 个规划新片区以 cataloged 形态出现在地图与公开目录中 */
+      /** Wave 2（AD-6）片区骨架扩展与 Wave 3 Stage A 开关：均默认关；关着时对外目录与三片区现网逐字节一致 */
       expansion: z
         .object({
           catalogedWards: z.boolean().default(false),
+          wave3StageA: z.boolean().default(false),
+          wave3StageARoommates: z.boolean().default(false),
+          wave3StageB: z.boolean().default(false),
+          wave3StageBRoommates: z.boolean().default(false),
         })
-        .default({ catalogedWards: false }),
+        .default({ catalogedWards: false, wave3StageA: false, wave3StageARoommates: false, wave3StageB: false, wave3StageBRoommates: false }),
       /** Wave 2（AD-6）多式联运寻路开关：默认关；关着时仅铁路边参与寻路，开启后允许 ferry / airship 边按开放级别与天气规则参与寻路 */
       transit: z
         .object({
@@ -523,7 +533,7 @@ export const configSchema = z.object({
         openHighTierDistricts: [],
         houseDoor: { enabled: false },
       },
-      wave1: { skyportPier: { enabled: false } },
+      wave1: { skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } },
       invites: {
         enabled: false,
         defaultDays: 14,
@@ -568,7 +578,7 @@ export const configSchema = z.object({
       craft: { enabled: false },
       consignment: { enabled: false },
       trade: { enabled: false },
-      expansion: { catalogedWards: false },
+      expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false, wave3StageB: false, wave3StageBRoommates: false },
       transit: { multimodal: false },
       calendar: { enabled: false },
       appointments: { enabled: false },
@@ -659,6 +669,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_HOUSING_OPEN_DISTRICTS !== undefined ||
     env.BOTGAME_CITY_HOUSE_DOOR !== undefined ||
     env.BOTGAME_CITY_WAVE1_SKYPORT_PIER !== undefined ||
+    env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 !== undefined ||
     env.BOTGAME_CITY_INVITES !== undefined ||
     env.BOTGAME_CITY_TRANSFER_GUARD_SAME_ACCOUNT !== undefined ||
     env.BOTGAME_CITY_PUBLIC_PORTAL !== undefined ||
@@ -695,6 +706,10 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_CONSIGNMENT !== undefined ||
     env.BOTGAME_CITY_TRADE !== undefined ||
     env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B !== undefined ||
+    env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES !== undefined ||
     env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined ||
     env.BOTGAME_CITY_CALENDAR !== undefined ||
     env.BOTGAME_CITY_APPOINTMENTS !== undefined ||
@@ -779,6 +794,15 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         skyportPier: {
           ...(raw.city.wave1?.skyportPier ?? {}),
           enabled: env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === '1' || env.BOTGAME_CITY_WAVE1_SKYPORT_PIER === 'true',
+        },
+      };
+    }
+    if (env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 !== undefined) {
+      raw.city.wave1 = {
+        ...(raw.city.wave1 ?? {}),
+        hiyorizakaBatch2: {
+          ...(raw.city.wave1?.hiyorizakaBatch2 ?? {}),
+          enabled: env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === '1' || env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === 'true',
         },
       };
     }
@@ -970,6 +994,38 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
         catalogedWards:
           env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
           env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageA:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageARoommates:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageB:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B === 'true',
+      };
+    }
+    if (env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES !== undefined) {
+      raw.city.expansion = {
+        ...(raw.city.expansion ?? {}),
+        wave3StageBRoommates:
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES === '1' ||
+          env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_B_ROOMMATES === 'true',
       };
     }
     if (env.BOTGAME_CITY_TRANSIT_MULTIMODAL !== undefined) {

@@ -41,6 +41,7 @@ npm run simulate -- werewolf --players 9 --humans 2 --seed 1   # 离线跑一局
 - 目录（`catalog.ts`）发布后改了地点、票价、时间就换 `CITY_CATALOG_VERSION` / `FARE_RULE_VERSION`。真实世界的数据带来源标注，店铺是虚构的并标明。
 - 天气事件只由状态为 `ok` 的实时数据触发；合成天气不下雨。
 - 时间用 `c.now()`，随机用 `c.rng`；玩家提供的文字和名字先经过 `sanitizeUserText` / `sanitizeName`，进 AI 上下文的聊天文字标 `untrusted`。
+- 本人视图 JSON 上限为 4608 UTF-8 字节（4.5 KB，`SELF_VIEW_MAX_BYTES`，含桥接外层字段），`inbox.latest` 最新一条摘要最后裁剪。`renderSelfText` 仍限 1536 字节，`here.exits` 最多 24 条。
 - 部署、桥接密钥和服务器配置不在开发范围内；上线的每一步先问主人。
 
 ## 代码地图

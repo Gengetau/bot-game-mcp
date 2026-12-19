@@ -286,7 +286,7 @@
 | `entry` | any |  | 第一次进城的入口：kumominato:station 或 ryokogai:station（可省略） |
 | `client_id` | any |  | 稳定客户端标识（4~80 位字母数字或 ._-；可省略，默认按身份稳定派生） |
 | `claim` | any |  | 为 true 时显式抢占当前居民的控制权（默认 false） |
-| `format` | any |  | 返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4KB）/ both（两块都给）；默认 json |
+| `format` | any |  | 返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4.5KB）/ both（两块都给）；默认 json |
 
 ### `world_view` —— 查看晴空都本人视图（只读）
 
@@ -294,7 +294,7 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `format` | any |  | 返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4KB）/ both（两块都给）；默认 json |
+| `format` | any |  | 返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4.5KB）/ both（两块都给）；默认 json |
 | `cursor` | any |  | 上次视图返回的 cursor；带上会附带之后的新事件 |
 | `wait_seconds` | any |  | 配合 cursor 等待新事件的秒数（0~50，默认 0） |
 | `section` | any |  | 分页读取：items / locker_items / stamps / item:<item_id> |

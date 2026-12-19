@@ -28,6 +28,7 @@ import {
 } from './catalog.js';
 import { openCityDb } from './db.js';
 import { CityError } from './errors.js';
+import { MAPPINGS, MAPPINGS_V10, MAPPINGS_V11, mappingsForBridge, type Mappings } from './mappings.js';
 import { resolveCityParams, type CityParams } from './params.js';
 import type { WeatherFetcher } from './weather.js';
 
@@ -87,7 +88,7 @@ export interface CityOptions {
   /** 住宅区与住处开关及分批开放配置（V2.2，来自配置 city.housing；须同时开启 capabilityRegistry 才生效，默认关） */
   housing?: CityHousingConfig;
   /** Wave 1 纯目录扩展地点开关（来自配置 city.wave1；默认全关） */
-  wave1?: { skyportPier?: { enabled?: boolean } };
+  wave1?: { skyportPier?: { enabled?: boolean }; hiyorizakaBatch2?: { enabled?: boolean } };
   /** V2.4 主人页、LC-O1 状态卡与 V2.4b 主人管理开关（来自配置 city.ownerPage；须同时达到对应 schema 版本才生效，默认关） */
   ownerPage?: {
     enabled?: boolean;
@@ -128,8 +129,14 @@ export interface CityOptions {
   consignment?: { enabled?: boolean };
   /** V2.5 结构化当面交易开关（来自配置 city.trade；须达到 schema v33 才生效，默认关） */
   trade?: { enabled?: boolean };
-  /** Wave 2（AD-6）片区骨架扩展开关（来自配置 city.expansion；未设时回退 params.expansionCatalogedWards，默认关） */
-  expansion?: { catalogedWards?: boolean };
+  /** Wave 2（AD-6）片区骨架扩展与 Wave 3 分阶段开关（来自配置 city.expansion；未设时回退 params，均默认关） */
+  expansion?: {
+    catalogedWards?: boolean;
+    wave3StageA?: boolean;
+    wave3StageARoommates?: boolean;
+    wave3StageB?: boolean;
+    wave3StageBRoommates?: boolean;
+  };
   /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
   transit?: { multimodal?: boolean };
   /** V2.6 城市日历开关（来自配置 city.calendar；须达到 schema v34 才生效，默认关） */
@@ -310,6 +317,7 @@ export class CityService {
   readonly housingAutoExpandThreshold: number;
   readonly housingOpenHighTierDistricts: readonly ResidentialDistrictId[];
   readonly wave1SkyportPierEnabled: boolean;
+  readonly wave1HiyorizakaBatch2Enabled: boolean;
   readonly ownerPageEnabled: boolean;
   readonly ownerPageStatusCardEnabled: boolean;
   readonly ownerPageManageEnabled: boolean;
@@ -355,6 +363,10 @@ export class CityService {
   readonly tradeEnabled: boolean;
   readonly economyV25SchemaReady: boolean;
   readonly expansionCatalogedWardsEnabled: boolean;
+  readonly expansionWave3StageAEnabled: boolean;
+  readonly expansionWave3StageARoommatesEnabled: boolean;
+  readonly expansionWave3StageBEnabled: boolean;
+  readonly expansionWave3StageBRoommatesEnabled: boolean;
   readonly transitMultimodalEnabled: boolean;
   readonly calendarEnabled: boolean;
   readonly appointmentsEnabled: boolean;
@@ -362,7 +374,7 @@ export class CityService {
   readonly appointmentsSchemaReady: boolean;
   readonly enforcementSchemaReady: boolean;
   /** 可选：由 installCalendar 注入的按时刻读取日历临时商品回调，避免 service ↔ calendar 循环依赖 */
-  calendarTempGoodsProvider?: (at: number) => ReadonlyMap<string, readonly import('./catalog.js').Good[]>;
+  calendarTempGoodsProvider?: (at: number, viewer?: Pick<CityResident, 'origin'>) => ReadonlyMap<string, readonly import('./catalog.js').Good[]>;
   status: 'recovering' | 'running' | 'degraded' | 'closed' = 'recovering';
 
   /** V2.0e 主人邀约点菜模式生效态：须同时开启 city.ownerDates.enabled 与 city.ownerDates.menu.enabled，且库已迁移到 schema v11。 */
@@ -393,6 +405,11 @@ export class CityService {
   /** Wave 1 云港飞艇栈桥生效态（纯目录数据，不依赖额外 schema 迁移；默认关）。 */
   get wave1SkyportPierEffective(): boolean {
     return this.wave1SkyportPierEnabled;
+  }
+
+  /** 第二批仅在两处地点的持久活动均可用时开放。 */
+  get wave1HiyorizakaBatch2Effective(): boolean {
+    return this.wave1HiyorizakaBatch2Enabled && this.activitiesEffective;
   }
 
   /** V2.4 主人页生效态：须打开 city.ownerPage.enabled 且数据库达到 schema v14 才生效。 */
@@ -500,22 +517,47 @@ export class CityService {
     return this.appointmentsEnabled && this.appointmentsSchemaReady;
   }
 
-  /** 当前实例生效的目录范围参数（控制地图与公开目录是否展示 cataloged 规划片区）。 */
-  catalogScope(): CatalogScopeOpts {
+  /** 新访问和桥接目录必须使用同一张表。已准备的访问沿用 visits 中的版本。 */
+  get bridgeMappings(): Mappings {
+    return mappingsForBridge(
+      this.ownerDatesMenuEffective || this.ownerDatesAtTableEffective,
+      this.expansionCatalogedWardsEnabled,
+      wave3StageBOpenFor(this, { origin: 'house' })
+        ? MAPPINGS_V11
+        : wave3StageAOpenFor(this, { origin: 'house' }) ? MAPPINGS_V10 : MAPPINGS,
+    );
+  }
+
+  /** 当前实例生效的目录范围参数（控制地图、公开目录与居民视角的片区/站/边/站章可见性）。 */
+  catalogScope(resident?: Pick<CityResident, 'origin'> | null): CatalogScopeOpts {
     return {
       includeCataloged: this.expansionCatalogedWardsEnabled,
+      includeWave3StageA: wave3StageAOpenFor(this, resident),
+      includeWave3StageB: wave3StageBOpenFor(this, resident),
+      includeMultimodal: this.transitMultimodalEnabled,
     };
   }
 
   /** 当前实例生效的公开地点过滤参数，统一透传给 publicPlace / publicPlaces / resolvePublicPlaceInput。 */
-  publicPlaceFilter(): PublicPlaceFilterOpts {
+  publicPlaceFilter(resident?: Pick<CityResident, 'origin'> | null): PublicPlaceFilterOpts {
     return {
       includeHousing: this.housingEffective,
       includeHouseDoor: this.houseDoorEffective,
       includeSkyportPier: this.wave1SkyportPierEffective,
+      includeHiyorizakaBatch2: this.wave1HiyorizakaBatch2Effective,
       includeEastFlowerJazz: this.jobsEffective,
       includePotteryQuarter: this.potteryQuarterEffective,
       includeRyokobouGallery: this.ryokobouGalleryEffective,
+      includeWave3StageA: wave3StageAOpenFor(this, resident),
+      includeWave3StageB: wave3StageBOpenFor(this, resident),
+      stageBFeatures: {
+        activities: this.activitiesEffective,
+        workplace: this.jobsEffective,
+        workbench: this.craftEffective,
+        commission_board: this.craftEffective,
+        consignment: this.consignmentEffective,
+        trace_spot: this.params.tracesEnabled,
+      },
     };
   }
 
@@ -585,6 +627,9 @@ export class CityService {
       ? [...new Set(opts.housing.openHighTierDistricts)]
       : [];
     this.wave1SkyportPierEnabled = Boolean(opts.wave1?.skyportPier?.enabled ?? this.params.wave1SkyportPierEnabled);
+    this.wave1HiyorizakaBatch2Enabled = Boolean(
+      opts.wave1?.hiyorizakaBatch2?.enabled ?? this.params.wave1HiyorizakaBatch2Enabled,
+    );
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
     this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
     this.ownerPageManageEnabled = Boolean(opts.ownerPage?.manage ?? this.params.ownerPageManageEnabled);
@@ -630,7 +675,33 @@ export class CityService {
     this.expansionCatalogedWardsEnabled = Boolean(
       opts.expansion?.catalogedWards ?? this.params.expansionCatalogedWards,
     );
+    this.expansionWave3StageAEnabled = Boolean(
+      opts.expansion?.wave3StageA ?? this.params.expansionWave3StageA,
+    );
     this.transitMultimodalEnabled = Boolean(opts.transit?.multimodal ?? this.params.transitMultimodal);
+    this.expansionWave3StageARoommatesEnabled = Boolean(
+      opts.expansion?.wave3StageARoommates ?? this.params.expansionWave3StageARoommates,
+    );
+    if (this.expansionWave3StageARoommatesEnabled && !this.expansionWave3StageAEnabled) {
+      this.log('[city] city.expansion.wave3StageA 未开启，已忽略 city.expansion.wave3StageARoommates。');
+    }
+    this.expansionWave3StageBEnabled = Boolean(opts.expansion?.wave3StageB ?? this.params.expansionWave3StageB);
+    this.expansionWave3StageBRoommatesEnabled = Boolean(
+      opts.expansion?.wave3StageBRoommates ?? this.params.expansionWave3StageBRoommates,
+    );
+    if (this.expansionWave3StageBEnabled && !wave3StageBOpenFor(this)) {
+      this.log('[city] city.expansion.wave3StageA 未开启，已忽略 city.expansion.wave3StageB。');
+    }
+    if (this.expansionWave3StageBRoommatesEnabled && !wave3StageBOpenFor(this, { origin: 'house' })) {
+      this.log('[city] wave3StageB 或 wave3StageARoommates 未生效，已忽略 city.expansion.wave3StageBRoommates。');
+    }
+    // v10 / v11 必须包含三张扩展表，且 L5 水巴的开放级别不能在同一版本下漂移。
+    if (
+      wave3StageAOpenFor(this, { origin: 'house' }) &&
+      (!this.expansionCatalogedWardsEnabled || !this.transitMultimodalEnabled)
+    ) {
+      throw new Error('city.expansion.wave3StageARoommates 的 mappings v10 要求同时开启 city.expansion.catalogedWards 和 city.transit.multimodal。');
+    }
     this.calendarEnabled = Boolean(opts.calendar?.enabled ?? this.params.calendarEnabled);
     this.appointmentsEnabled = Boolean(opts.appointments?.enabled ?? this.params.appointmentsEnabled);
     const seen = new Set<string>();
@@ -775,15 +846,16 @@ export class CityService {
   }
 
   /** 给目录纯函数用的世界日历与时段切面（无副作用）。 */
-  catalogTime(at: number = this.now()): CatalogTimeContext {
+  catalogTime(at: number = this.now(), viewer?: Pick<CityResident, 'origin'>): CatalogTimeContext {
     const dateStr = this.today(at);
     const extraGoodsByPlace =
-      this.calendarEffective && this.calendarTempGoodsProvider ? this.calendarTempGoodsProvider(at) : undefined;
+      this.calendarEffective && this.calendarTempGoodsProvider ? this.calendarTempGoodsProvider(at, viewer) : undefined;
     return {
       dateStr,
       jstMonth: Number(dateStr.slice(5, 7)),
       minuteOfDay: this.minuteOfDay(at),
       includeCraftGoods: this.craftEffective,
+      includeWave3StageB: wave3StageBOpenFor(this, viewer),
       ...(extraGoodsByPlace && extraGoodsByPlace.size > 0 ? { extraGoodsByPlace } : {}),
     };
   }
@@ -1354,4 +1426,26 @@ export class CityService {
     const target = dest ?? join(dirname(this.db.path), 'backups', `city-${this.today()}.db`);
     return this.db.backup(target, dest ? 0 : this.params.backupKeep);
   }
+}
+
+/**
+ * Wave 3 Stage A（D4 唯一准入谓词）：判断东云新都心与墨染町对当前主体是否处于开放（`transitable`）态。
+ *
+ * 小屋室友还须开启配对开关；公开查询与其他居民只受 Stage A 主开关控制。
+ */
+export function wave3StageAOpenFor(
+  c: Pick<CityService, 'expansionWave3StageAEnabled' | 'expansionWave3StageARoommatesEnabled'>,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
+  return c.expansionWave3StageAEnabled && (resident?.origin !== 'house' || c.expansionWave3StageARoommatesEnabled);
+}
+
+/** Stage B 叠加于 Stage A。室友必须同时通过两阶段各自的准入检查。 */
+export function wave3StageBOpenFor(
+  c: Pick<CityService, 'expansionWave3StageAEnabled' | 'expansionWave3StageARoommatesEnabled' |
+    'expansionWave3StageBEnabled' | 'expansionWave3StageBRoommatesEnabled'>,
+  resident?: Pick<CityResident, 'origin'> | null,
+): boolean {
+  return c.expansionWave3StageBEnabled && wave3StageAOpenFor(c, resident) &&
+    (resident?.origin !== 'house' || c.expansionWave3StageBRoommatesEnabled);
 }

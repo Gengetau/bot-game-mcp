@@ -4,6 +4,7 @@ import {
   AUCTION_ESCROW,
   BOARDGAME_CHAYA_ID,
   DAILY_AUCTION_SLOTS,
+  SELF_VIEW_MAX_BYTES,
   accountBalance,
   auctionBusinessDate,
   createVenueAuction,
@@ -19,8 +20,9 @@ import {
   requestDeletionByOwner,
   runReconcile,
   storeToLocker,
+  utf8Bytes,
 } from '../../src/city/index.js';
-import { addPlain } from '../../src/city/ledger.js';
+import { addPlain, addPurchasedInstances } from '../../src/city/ledger.js';
 import { localToUtc } from '../../src/core/time.js';
 import { HOUR, MIN, makeCity, rejects } from './helpers.js';
 
@@ -99,8 +101,25 @@ describe('晴空都 V2.6·引擎 1/2（单 C6-A）：竞拍每日两场 + 去掉
     t2.c.close();
   });
 
-  it('2. 离场与离线不撤标：午间投标后立刻离开茶屋并下线，截标照常中标、有住处进家里储物箱、写信箱 auction_won、未中退押且账平', () => {
-    const t = makeAuctionCity({ at: jst('2026-11-19', 10, 0) });
+  it.each([
+    { activities: true, fullPack: false },
+    { activities: false, fullPack: false },
+    { activities: true, fullPack: true },
+  ])('2. 离场与离线不撤标：午间投标后立刻离开茶屋并下线，截标照常中标、有住处进家里储物箱、写信箱 auction_won、未中退押且账平（活动=$activities，满载=$fullPack）', ({ activities, fullPack }) => {
+    const off = { enabled: false };
+    const t = makeAuctionCity({
+      at: jst('2026-11-19', 10, 0),
+      activities: { enabled: activities },
+      wave1: { skyportPier: { enabled: fullPack }, hiyorizakaBatch2: { enabled: fullPack } },
+      expansion: {
+        catalogedWards: fullPack, wave3StageA: fullPack, wave3StageARoommates: fullPack,
+        wave3StageB: fullPack, wave3StageBRoommates: fullPack,
+      },
+      transit: { multimodal: fullPack },
+      ownerDates: { ...off, menu: off, atTable: off },
+      notices: off, law: off, civic: off, ugc: off, finance: { ...off, houseEnabled: false },
+      jobs: off, craft: off, consignment: off, trade: off, calendar: off, appointments: off,
+    });
     const winner = t.bot('有房藏家', { id: 'c6a-home', entry: 'ryokogai:station', stay: false });
     const loser = t.bot('陪跑藏家', { id: 'c6a-lose', entry: 'ryokogai:station', stay: false });
 
@@ -160,9 +179,18 @@ describe('晴空都 V2.6·引擎 1/2（单 C6-A）：竞拍每日两场 + 去掉
     // 得主回来：信箱与离线摘要有 auction_won
     const pWinner = t.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', winner.principalId)!;
     enterCity(t.c, pWinner);
-    const vBack = winner.view() as any;
+    if (fullPack) {
+      t.c.commit(() => addPurchasedInstances(t.c, winner.id, 'paperback', 12, {}, { title: '满载旧书' }, null));
+      const wide = winner.view({ maxBytes: 32768 });
+      expect(wide.items).toHaveLength(12);
+      expect(utf8Bytes(wide)).toBeGreaterThan(SELF_VIEW_MAX_BYTES);
+    }
+    const vBack = winner.view();
+    expect(utf8Bytes(vBack)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(vBack.inbox?.unread).toBeGreaterThanOrEqual(1);
-    expect(vBack.inbox?.latest?.some((m: any) => m.kind === 'auction_won')).toBe(true);
+    expect(vBack.inbox?.latest?.[0]).toMatchObject({
+      kind: 'auction_won', unread: true, summary: expect.stringContaining(noonSpec.item_name),
+    });
     expect(vBack.while_away?.inbox_new).toBeGreaterThanOrEqual(1);
     const inboxList = queryInbox(t.c, winner.id, {}) as any;
     const wonMail = inboxList.items.find((m: any) => m.kind === 'auction_won');

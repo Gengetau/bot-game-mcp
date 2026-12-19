@@ -9,6 +9,7 @@ import express from 'express';
 import { describe, expect, it } from 'vitest';
 import { mountCity } from '../../src/city/http.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   goodsForPlace,
   issueCityTicket,
   place,
@@ -135,7 +136,7 @@ describe('晴空都 M3-C：时令物候商品（晚间八折 / 冬夏售货机 /
   });
 });
 
-describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护栏', () => {
+describe('晴空都 M3-C：漂流文库本扉页流转与 4.5KB / 防注入硬护栏', () => {
   it('read_item 升级 instance=1 后，经「栞堂」二手架与车站漂流角多次流转，全程保持同一 item_id', () => {
     const t = makeCity({ at: T0 });
     const a = t.bot('甲', { entry: 'ryokogai:station' });
@@ -194,7 +195,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     expect(runReconcile(t.c, 'drift-book').ok).toBe(true);
   });
 
-  it('防膨胀与防注入硬护栏：最多保留最近 5 条 <=50 字批注且标 untrusted，selfView <= 4KB', () => {
+  it('防膨胀与防注入硬护栏：最多保留最近 5 条 <=50 字批注且标 untrusted，selfView <= 4.5KB', () => {
     const t = makeCity({ at: T0 });
     const a = t.bot('多产读者', { entry: 'ryokogai:station' });
     const b = t.bot('窥视者', { entry: 'ryokogai:station' });
@@ -227,12 +228,12 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     expect(detail.meta.flyleaf[4].note).not.toContain('\x00');
     expect(detail.meta.flyleaf.every((e: any) => e.untrusted === true && [...e.note].length <= 50)).toBe(true);
 
-    // 把 1 本放上书架 + 带着其余 4 本去橱窗最满的「铃兰衣橱」校验 selfView <= 4KB
+    // 把 1 本放上书架 + 带着其余 4 本去橱窗最满的「铃兰衣橱」校验 selfView <= 4.5KB
     a.act({ type: 'drift_book', item_id: bookIds[4]! });
     a.go('ryokogai:suzuran-closet');
     const view = a.view();
     const rawJson = JSON.stringify(view);
-    expect(Buffer.byteLength(rawJson, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(rawJson, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     // 常规背包视图绝不展开历任批注内容
     expect(rawJson).not.toContain('墨墨墨');
     expect(rawJson).not.toContain('风风风');
@@ -240,7 +241,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     expect(view.items.find((i: any) => i.item_id === bookIds[0]!).meta.flyleaf_count).toBe(5);
   });
 
-  it('R264-P2-02：买入并阅读 9+ 本文库本及 20 本存柜时在书店与铃兰衣橱均守住 selfView <= 4096 B，且超出首屏物品可翻页与单件查看', () => {
+  it('R264-P2-02：买入并阅读 9+ 本文库本及 20 本存柜时在书店与铃兰衣橱均守住 selfView <= 4608 B，且超出首屏物品可翻页与单件查看', () => {
     const t = makeCity({ at: T0 });
     const nia = t.kernel('nia');
     const niaResidentId = t.residentOf('nia');
@@ -270,15 +271,15 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       readIds.push(res.item_id);
     }
 
-    // 1) 9 本已读文库本在书店视图 <= 4096 B
+    // 1) 9 本已读文库本在书店视图 <= 4608 B
     const shopView9 = nia.view();
-    expect(Buffer.byteLength(JSON.stringify(shopView9), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(shopView9), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
-    // 2) 带着 9 本已读文库本逛橱窗最满的「铃兰衣橱」视图 <= 4096 B
+    // 2) 带着 9 本已读文库本逛橱窗最满的「铃兰衣橱」视图 <= 4608 B
     nia.act({ type: 'travel', to: 'ryokogai:suzuran-closet' });
     t.run(10 * MIN);
     const closetView9 = nia.view();
-    expect(Buffer.byteLength(JSON.stringify(closetView9), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(closetView9), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
     // 3) 校验首屏 + 分页/单件可无损查齐全部 9 本书
     const collected: string[] = [...closetView9.items.map((x: any) => x.item_id)];
@@ -290,7 +291,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       let guard = 0;
       while (next !== null && guard++ < 10) {
         const pageView = (selfView as any)(t.c, t.c.mustResident(niaResidentId), { itemOffset: next });
-        expect(Buffer.byteLength(JSON.stringify(pageView), 'utf8')).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(JSON.stringify(pageView), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
         expect(pageView.items.length).toBeGreaterThan(0);
         for (const it of pageView.items) collected.push(it.item_id);
         next = pageView.items_page?.next_offset ?? null;
@@ -302,7 +303,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
         offset: closetView9.items_page.next_offset,
         limit: 10,
       }).payload as any;
-      expect(Buffer.byteLength(JSON.stringify(actPage), 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(JSON.stringify(actPage), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect([...closetView9.items.map((x: any) => x.item_id), ...actPage.items.map((x: any) => x.item_id)].sort()).toEqual(
         [...readIds].sort(),
       );
@@ -316,7 +317,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     expect(lastDetail.meta.title).toBe('铁道随笔第9卷');
     expect(lastDetail.meta.flyleaf[0].note).toContain('第9卷');
 
-    // 4) 个人储物柜塞入 20 本已读文库本（+ 随身仍有多本）时，首页与 lockerOffset 翻页均 <= 4096 B
+    // 4) 个人储物柜塞入 20 本已读文库本（+ 随身仍有多本）时，首页与 lockerOffset 翻页均 <= 4608 B
     const collector = t.bot('藏书家', { entry: 'ryokogai:station' });
     const lockerBookIds: string[] = [];
     for (let batch = 0; batch < 3; batch++) {
@@ -340,13 +341,13 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     }
     collector.go('ryokogai:suzuran-closet');
     const cView0 = collector.view();
-    expect(Buffer.byteLength(JSON.stringify(cView0), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(cView0), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     const seenLocker: string[] = [...cView0.locker_items.map((x: any) => x.item_id)];
     let lNext: number | null = cView0.locker_page?.next_offset ?? null;
     let lGuard = 0;
     while (lNext !== null && lGuard++ < 10) {
       const lPage = (selfView as any)(t.c, t.c.mustResident(collector.id), { lockerOffset: lNext });
-      expect(Buffer.byteLength(JSON.stringify(lPage), 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(JSON.stringify(lPage), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(lPage.locker_items.length).toBeGreaterThan(0);
       for (const li of lPage.locker_items) seenLocker.push(li.item_id);
       lNext = lPage.locker_page?.next_offset ?? null;
@@ -354,7 +355,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     expect(seenLocker.sort()).toEqual([...lockerBookIds].sort());
   });
 
-  it('R264-P2-02b：MCP get_my_view（item_offset 与 section/page）及桥接 HTTP /visits/:id/view 均守住 4096 B 上限且可翻页查全', async () => {
+  it('R264-P2-02b：MCP get_my_view（item_offset 与 section/page）及桥接 HTTP /visits/:id/view 均守住 4608 B 上限且可翻页查全', async () => {
     const t = makeCity({ at: T0 });
     const nia = t.kernel('nia');
     nia.depart({ yen: 25_000, items: [], to: 'ryokogai:shiorido' });
@@ -368,7 +369,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     nia.act({ type: 'travel', to: 'ryokogai:suzuran-closet' });
     t.run(10 * MIN);
 
-    // 1) 桥接 HTTP /visits/:id/view 完整外层 JSON 严格 <= 4096 B，且可通过 item_offset 翻页取全
+    // 1) 桥接 HTTP /visits/:id/view 完整外层 JSON 严格 <= 4608 B，且可通过 item_offset 翻页取全
     const app = express();
     const bridgeKey = 'bridge-test-secret-key-0123456789';
     mountCity(app, t.c, () => {}, { bridgeKey });
@@ -381,7 +382,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       const r1 = await fetch(`http://127.0.0.1:${port}/city/bridge/v1/visits/${nia.visitId}/view?domain_epoch=${nia.epoch}`, { headers });
       expect(r1.status).toBe(200);
       const raw1 = await r1.text();
-      expect(Buffer.byteLength(raw1, 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(raw1, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       const j1 = JSON.parse(raw1);
       const seenBridge = [...j1.items.map((x: any) => x.item_id)];
       let bNext: number | null = j1.items_page?.next_offset ?? null;
@@ -393,7 +394,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
         );
         expect(r2.status).toBe(200);
         const raw2 = await r2.text();
-        expect(Buffer.byteLength(raw2, 'utf8')).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(raw2, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
         const j2 = JSON.parse(raw2);
         expect(j2.items.length).toBeGreaterThan(0);
         seenBridge.push(...j2.items.map((x: any) => x.item_id));
@@ -405,7 +406,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       await new Promise<void>((r) => srv.close(() => r()));
     }
 
-    // 2) MCP get_my_view 首屏、item_offset 翻页与 section="items"/section="item:<id>" 只读查询全部 <= 4096 B
+    // 2) MCP get_my_view 首屏、item_offset 翻页与 section="items"/section="item:<id>" 只读查询全部 <= 4608 B
     const manager = new GameManager({ registry: createRegistry(), rng: new SeededRng('m3c-mcp') });
     const auth = new Authenticator({ mode: 'keys', adminKeys: [], agents: [{ key: 'k-reader', id: '7777', name: '爱书人' }] }, manager);
     const mcpServer = createMcpServer(
@@ -421,7 +422,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
         const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
         expect(res.isError, res.content[0]?.text).toBeFalsy();
         const parsed = JSON.parse(res.content[0]!.text);
-        expect(Buffer.byteLength(JSON.stringify(parsed), 'utf8')).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(JSON.stringify(parsed), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
         return parsed;
       };
       await mcpCall('enter_world', { world_id: 'city', name: '爱书人', entry: 'ryokogai:station' });
@@ -463,7 +464,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
     }
   });
 
-  it('R264-P2-03：MCP 带 cursor 的 get_my_view 严格守住合并结果 <= 4096 B，且多事件分页绝不跳过未返回事件', async () => {
+  it('R264-P2-03：MCP 带 cursor 的 get_my_view 严格守住合并结果 <= 4608 B，且多事件分页绝不跳过未返回事件', async () => {
     const t = makeCity({ at: T0 });
     const friend = t.bot('同行友', { entry: 'ryokogai:station' });
     friend.go('ryokogai:suzuran-closet');
@@ -487,7 +488,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
         expect(res.isError, res.content[0]?.text).toBeFalsy();
         const parsed = JSON.parse(res.content[0]!.text);
         const bytes = Buffer.byteLength(JSON.stringify(parsed), 'utf8');
-        expect(bytes, `${name}(${JSON.stringify(args)}) returned ${bytes} B > 4096 B`).toBeLessThanOrEqual(4096);
+        expect(bytes, `${name}(${JSON.stringify(args)}) returned ${bytes} B > ${SELF_VIEW_MAX_BYTES} B`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
         return parsed;
       };
 
@@ -513,7 +514,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       t.run(trCloset.trip.ends_at_ms - t.clock.t);
       await mcpCall('enter_world', { world_id: 'city' });
 
-      // 1) 记录同伴说话前的游标，同伴正常说 3 条消息：无游标与带 cursor 均须 <= 4096 B
+      // 1) 记录同伴说话前的游标，同伴正常说 3 条消息：无游标与带 cursor 均须 <= 4608 B
       const beforeChat = await mcpCall('get_my_view', {});
       const cursor0 = beforeChat.cursor as string;
       const threeMsgs = [
@@ -526,10 +527,10 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       }
 
       const noCursorView = await mcpCall('get_my_view', {});
-      expect(Buffer.byteLength(JSON.stringify(noCursorView), 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(JSON.stringify(noCursorView), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
       const withCursorView = await mcpCall('get_my_view', { cursor: cursor0 });
-      expect(Buffer.byteLength(JSON.stringify(withCursorView), 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(JSON.stringify(withCursorView), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
       // 若 3 条事件分多批返回，继续顺着 cursor 拉完并确认不丢任何一条
       const gotThree: string[] = (withCursorView.new_events as any[]).filter((e) => e.type === 'chat').map((e) => e.text);
@@ -544,7 +545,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
       }
       expect(gotThree).toEqual(threeMsgs);
 
-      // 2) 压力场景：同伴连续发出 14 条长消息（事件流本身总字节 > 4096 B，注意推进时钟避开聊天限速），验证分页拉取 0 跳过、0 重复
+      // 2) 压力场景：同伴连续发出 14 条长消息（事件流本身总字节 > 4608 B，注意推进时钟避开聊天限速），验证分页拉取 0 跳过、0 重复
       const burstExpected: string[] = [];
       for (let i = 1; i <= 14; i++) {
         t.run(5 * MIN);
@@ -807,7 +808,7 @@ describe('晴空都 M3-C：漂流文库本扉页流转与 4KB / 防注入硬护�
           const bytes = Buffer.byteLength(rawText, 'utf8');
           apiLog.push({ method: String(init.method ?? 'GET'), path: input, status: res.status, bytes });
           if (input.startsWith('/city/api/me')) {
-            expect(bytes, `${input} returned ${bytes} B > 4096 B`).toBeLessThanOrEqual(4096);
+            expect(bytes, `${input} returned ${bytes} B > ${SELF_VIEW_MAX_BYTES} B`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
           }
           return {
             ok: res.ok,

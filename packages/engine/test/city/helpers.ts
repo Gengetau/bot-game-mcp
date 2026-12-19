@@ -12,7 +12,6 @@ import { SeededRng } from '../../src/core/rng.js';
 import {
   CityError,
   HOUSE_ENTRANCE,
-  MAPPINGS,
   cityCommand,
   cityPrincipal,
   commitVisit,
@@ -189,6 +188,11 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const hasExplicitWave1SkyportPier =
     opts.wave1?.skyportPier !== undefined ||
     (opts.params !== undefined && 'wave1SkyportPierEnabled' in opts.params);
+  const envWave1HiyorizakaBatch2 =
+    process.env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === '1' || process.env.BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2 === 'true';
+  const hasExplicitWave1HiyorizakaBatch2 =
+    opts.wave1?.hiyorizakaBatch2 !== undefined ||
+    (opts.params !== undefined && 'wave1HiyorizakaBatch2Enabled' in opts.params);
   const envOwnerPage =
     process.env.BOTGAME_CITY_OWNER_PAGE === '1' || process.env.BOTGAME_CITY_OWNER_PAGE === 'true';
   const envOwnerPageStatusCard =
@@ -257,9 +261,28 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
   const envExpansionCataloged =
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === '1' ||
     process.env.BOTGAME_CITY_EXPANSION_CATALOGED_WARDS === 'true';
-  const hasExplicitExpansion =
-    opts.expansion !== undefined ||
+  const envExpansionWave3StageA =
+    process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === '1' ||
+    process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A === 'true';
+  const hasExplicitExpansionCataloged =
+    opts.expansion?.catalogedWards !== undefined ||
     (opts.params !== undefined && 'expansionCatalogedWards' in opts.params);
+  const hasExplicitExpansionWave3StageA =
+    opts.expansion?.wave3StageA !== undefined ||
+    (opts.params !== undefined && 'expansionWave3StageA' in opts.params);
+  const envRoommates =
+    opts.expansion?.wave3StageARoommates === undefined &&
+    opts.params?.expansionWave3StageARoommates === undefined &&
+    ['1', 'true'].includes(process.env.BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A_ROOMMATES ?? '');
+  const resolvedExpansion =
+    opts.expansion || envRoommates || (!hasExplicitExpansionCataloged && envExpansionCataloged) || (!hasExplicitExpansionWave3StageA && envExpansionWave3StageA)
+      ? {
+          ...(opts.expansion ?? {}),
+          ...(envRoommates ? { wave3StageARoommates: true } : {}),
+          ...(!hasExplicitExpansionCataloged && envExpansionCataloged ? { catalogedWards: true } : {}),
+          ...(!hasExplicitExpansionWave3StageA && envExpansionWave3StageA ? { wave3StageA: true } : {}),
+        }
+      : undefined;
   const envTransitMultimodal =
     process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === '1' ||
     process.env.BOTGAME_CITY_TRANSIT_MULTIMODAL === 'true';
@@ -302,16 +325,12 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : !hasExplicitHousing && (envHousing || envHouseDoor)
         ? { housing: { enabled: envHousing, ...(envHouseDoor ? { houseDoor: { enabled: true } } : {}) } }
         : {}),
-    ...(opts.wave1
-      ? { wave1: opts.wave1 }
-      : !hasExplicitWave1SkyportPier && envWave1SkyportPier
-        ? { wave1: { skyportPier: { enabled: true } } }
-        : {}),
-    ...(opts.expansion
-      ? { expansion: opts.expansion }
-      : !hasExplicitExpansion && envExpansionCataloged
-        ? { expansion: { catalogedWards: true } }
-        : {}),
+    wave1: {
+      ...opts.wave1,
+      ...(!hasExplicitWave1SkyportPier && envWave1SkyportPier ? { skyportPier: { enabled: true } } : {}),
+      ...(!hasExplicitWave1HiyorizakaBatch2 && envWave1HiyorizakaBatch2 ? { hiyorizakaBatch2: { enabled: true } } : {}),
+    },
+    ...(resolvedExpansion ? { expansion: resolvedExpansion } : {}),
     ...(opts.transit
       ? { transit: opts.transit }
       : !hasExplicitTransit && envTransitMultimodal
@@ -468,7 +487,7 @@ export class FakeKernel {
       request_id: `${this.visitId}:prepare`,
       protocol: 'city-bridge/1',
       vocab_version: 'vocab-test',
-      mappings_version: MAPPINGS.version,
+      mappings_version: this.c.bridgeMappings.version,
       visit_id: this.visitId,
       actor_id: this.actorId,
       carry: { yen: o.yen, items: o.items ?? [] },

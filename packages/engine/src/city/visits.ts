@@ -21,7 +21,6 @@ import {
   clockMinutes,
   findCatalogedAreaTarget,
   goodsForPlace,
-  homeward,
   isCarryHome,
   isTransitLegMode,
   itemName,
@@ -57,11 +56,11 @@ import {
   walletOfAccount,
   type ItemRow,
 } from './ledger.js';
-import { MAPPINGS, engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
+import { engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
 import { runReconcile } from './reconcile.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { announceArrival, placeOpen, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip } from './trips.js';
+import { announceArrival, disabledFallbackStation, houseReturnOptions, placeOpen, planRouteFor, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip, visibleRunningTrip, visitHomeward } from './trips.js';
 import { withdrawAuctionBids } from './venue-games.js';
 import {
   isHouseWalletFrozen,
@@ -144,6 +143,16 @@ export interface VisitPlan {
   station_dwell_minutes?: number;
   errand?: VisitErrand;
   owner_date_id?: string;
+}
+
+/** 只改当前视图的目的地，原始计划和幂等回执保留准备时的事实。 */
+export function visibleVisitPlan(c: CityService, visit: VisitRow): VisitPlan {
+  const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
+  const dest = place(plan.destination);
+  const house = { origin: 'house' } as const;
+  return dest?.wave3StageB && !c.catalogScope(house).includeWave3StageB
+    ? { ...plan, destination: disabledFallbackStation(c, dest, house) }
+    : plan;
 }
 
 export function visitById(c: CityService, visitId: string): VisitRow | undefined {
@@ -499,9 +508,11 @@ export function lastTrainSafeDepartToMs(
   refMs: number = c.now(),
   arrivalAtMs?: number,
   routeOpts?: PlanRouteOptions,
+  resident?: Pick<CityResident, 'origin'> | null,
 ): { departByMs: number; closeMs: number } | null {
   if (fromPlaceId === targetPlaceId) return null;
-  const baseOpts = planRouteOptionsFor(c, routeOpts);
+  const opts = targetPlaceId === HOUSE_ENTRANCE ? { ...routeOpts, ...houseReturnOptions(c) } : routeOpts;
+  const baseOpts = planRouteOptionsFor(c, opts, resident);
   const initialRoute = planRoute(fromPlaceId, targetPlaceId, baseOpts);
   if (!initialRoute) return null;
   const marginMs = Math.max(60_000, c.params.returnMarginMs);
@@ -574,7 +585,7 @@ export function lastTrainSafeDepartMs(
   refMs: number = c.now(),
   arrivalAtMs?: number,
 ): { departByMs: number; closeMs: number } | null {
-  return lastTrainSafeDepartToMs(c, fromPlaceId, HOUSE_ENTRANCE, refMs, arrivalAtMs);
+  return lastTrainSafeDepartToMs(c, fromPlaceId, HOUSE_ENTRANCE, refMs, arrivalAtMs, undefined, { origin: 'house' });
 }
 
 /** 室友访问的实际自动返程截止时刻：min(原访问到期时刻回推, 当日终电前安全返程最晚动身时刻)。 */
@@ -584,7 +595,7 @@ export function effectiveVisitReturnSchedule(
   contextPlaceId: string,
   refMs: number = c.now(),
 ): { dueMs: number; reason: 'return_by' | 'last_train'; lastTrainCloseMs: number | null } {
-  const normalDue = visit.return_by_ms - homeward(contextPlaceId).minutes * 60_000 - c.params.returnMarginMs;
+  const normalDue = visit.return_by_ms - visitHomeward(c, contextPlaceId).minutes * 60_000 - c.params.returnMarginMs;
   const trip = runningTrip(c, visit.resident_id);
   const arrivalAtMs = trip && trip.purpose === 'travel' && trip.to_place === contextPlaceId ? trip.ends_at : undefined;
   const guard = lastTrainSafeDepartMs(c, contextPlaceId, refMs, arrivalAtMs);
@@ -620,10 +631,10 @@ export function beginReturn(c: CityService, visit: VisitRow, reason: string, at:
   if (!fresh || fresh.state !== 'active') return false;
   const r = c.mustResident(fresh.resident_id);
   const departAt = Math.max(at, c.now());
-  const fromPlace = r.place_id ?? runningTrip(c, r.resident_id)?.to_place ?? null;
+  const fromPlace = r.place_id ?? visibleRunningTrip(c, r)?.to_place ?? null;
   let effectiveReason = reason;
   if (fromPlace && fromPlace !== HOUSE_ENTRANCE && reason === 'last_train') {
-    const route = planRoute(fromPlace, HOUSE_ENTRANCE);
+    const route = planRouteFor(c, fromPlace, HOUSE_ENTRANCE, undefined, r);
     if (route && routeReturnMissedLastTrain(c, route, departAt, scheduledAt)) {
       effectiveReason = 'missed_last_train';
     }
@@ -713,7 +724,7 @@ export function executeGroceryErrand(
   }
 
   const dest = place(arriveAt);
-  const open = dest ? placeOpen(c, dest, at) : { open: false as const, why: 'closed_hours' as const };
+  const open = dest ? placeOpen(c, dest, at, { origin: 'house' }) : { open: false as const, why: 'closed_hours' as const };
   const items: Record<string, unknown>[] = [];
   const missing: Record<string, unknown>[] = [];
   const pending: Record<string, unknown>[] = [];
@@ -733,7 +744,7 @@ export function executeGroceryErrand(
       });
     }
   } else {
-    const goods = goodsForPlace(dest, c.catalogTime(at));
+    const goods = goodsForPlace(dest, c.catalogTime(at, { origin: 'house' }));
     for (let lineIndex = 0; lineIndex < errand.items.length; lineIndex++) {
       const req = errand.items[lineIndex]!;
       const good =
@@ -1262,8 +1273,9 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     if (c.db.get('SELECT 1 AS x FROM business_keys WHERE key = ?', `visit-aborted:${visitId}`)) throw cityConflict('这次访问已经取消了。', 'visit_aborted');
     if (visitById(c, visitId)) throw cityConflict('这个 visit_id 已经用过了。', 'visit_exists');
     if (body.protocol !== BRIDGE_PROTOCOL) throw new CityError('VERSION_MISMATCH', `协议版本不对，这里是 ${BRIDGE_PROTOCOL}。`, 'protocol', { protocol: BRIDGE_PROTOCOL });
-    if (body.mappings_version !== MAPPINGS.version) {
-      throw new CityError('VERSION_MISMATCH', '物品与效果映射表的版本不一致。', 'mappings_version', { mappings_version: MAPPINGS.version, city_catalog_version: CITY_CATALOG_VERSION });
+    const mappingsVersion = c.bridgeMappings.version;
+    if (body.mappings_version !== mappingsVersion) {
+      throw new CityError('VERSION_MISMATCH', '物品与效果映射表的版本不一致。', 'mappings_version', { mappings_version: mappingsVersion, city_catalog_version: CITY_CATALOG_VERSION });
     }
     const member = memberOf(c, body.actor_id);
     assertResidentAction(c, c.mustResident(member.resident_id));
@@ -1286,13 +1298,14 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       items.push({ ref, kernel: { kind: String(kernel.kind), item: String(kernel.item) }, qty: raw.qty, engine_type: engineType, ...(meta ? { meta } : {}) });
     }
     const plan = (body.plan ?? {}) as Record<string, unknown>;
+    const houseScope = c.catalogScope({ origin: 'house' });
     const dest =
       typeof plan.destination === 'string'
-        ? publicPlace(plan.destination, c.publicPlaceFilter())
+        ? publicPlace(plan.destination, c.publicPlaceFilter({ origin: 'house' }))
         : undefined;
     if (!dest) {
       if (c.expansionCatalogedWardsEnabled && typeof plan.destination === 'string') {
-        const catArea = findCatalogedAreaTarget(plan.destination);
+        const catArea = findCatalogedAreaTarget(plan.destination, houseScope);
         if (catArea) throw areaNotOpenError(catArea);
       }
       throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
@@ -1496,7 +1509,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       BRIDGE_PROTOCOL,
       typeof body.vocab_version === 'string' ? body.vocab_version.slice(0, 80) : null,
       CITY_CATALOG_VERSION,
-      MAPPINGS.version,
+      mappingsVersion,
       carry.yen,
       JSON.stringify(items),
       JSON.stringify(storedPlan),
@@ -1518,7 +1531,7 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
       state: 'prepared',
       payload: {
         city_catalog_version: CITY_CATALOG_VERSION,
-        mappings_version: MAPPINGS.version,
+        mappings_version: mappingsVersion,
         carry_yen: carry.yen,
         funding_mode: fundingMode,
         payer: fundingPayer,
@@ -1620,10 +1633,15 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
     } catch (e) {
       if (!(e instanceof CityError)) throw e;
       planBlocked = e.reason ?? e.code;
+      // 旧访问保留准备版本与原计划，关闸后新发的通知不再指向室友不可见的支路。
+      const hiddenBranch = place(plan.destination)?.wave3StageB && !c.catalogScope(r).includeWave3StageB;
       if (plan.errand?.kind === 'grocery') {
-        executeGroceryErrand(c, c.mustResident(r.resident_id), active, plan.errand, plan.destination, now, planBlocked, { deferReturn: true });
+        const here = hiddenBranch ? HOUSE_ENTRANCE : plan.destination;
+        executeGroceryErrand(c, c.mustResident(r.resident_id), active, plan.errand, here, now, planBlocked, { deferReturn: true });
       } else {
-        wake(c, active, 'plan_blocked', now, { destination: plan.destination, reason: planBlocked, message: e.message });
+        wake(c, active, 'plan_blocked', now, {
+          ...(!hiddenBranch ? { destination: plan.destination } : {}), reason: planBlocked, message: e.message,
+        });
       }
     }
     return {
@@ -1636,7 +1654,7 @@ export function commitVisit(c: CityService, visitId: string, body: Record<string
         payer: fb.payer,
         funding_account: fb.funding_account,
         ...(fb.funding_mode === 'city_personal' ? { wallet_projection: walletProjectionOf(c, r.resident_id, now) } : {}),
-        return_reserve_yen: homeward(trip ? plan.destination : HOUSE_ENTRANCE).fareYen,
+        return_reserve_yen: visitHomeward(c, trip ? plan.destination : HOUSE_ENTRANCE).fareYen,
         items: carried,
         trip,
         ...(planBlocked ? { plan_blocked: planBlocked } : {}),
@@ -1729,7 +1747,7 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
   }
   const r = c.mustResident(visit.resident_id);
   const fb = visitFundingOf(c, visit);
-  const trip = runningTrip(c, r.resident_id);
+  const trip = visibleRunningTrip(c, r);
   const inCity = visit.state === 'active' || visit.state === 'returning';
   return {
     visit_id: visit.visit_id,
@@ -1745,7 +1763,7 @@ export function describeVisit(c: CityService, visitId: string): Record<string, u
     funding_mode: fb.funding_mode,
     payer: fb.payer,
     funding_account: fb.funding_account,
-    plan: parseJson(visit.plan_json, {}),
+    plan: visibleVisitPlan(c, visit),
     return_by_ms: visit.return_by_ms,
     return_reason: visit.return_reason,
     ...(inCity ? { location: trip ? { in_transit: true, to: trip.to_place, eta_ms: trip.ends_at } : { place: r.place_id }, purse_yen: walletOfAccount(c, fb.funding_account).balance } : {}),

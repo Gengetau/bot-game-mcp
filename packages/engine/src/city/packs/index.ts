@@ -3,9 +3,39 @@
  */
 import type { CityContentPack } from './types.js';
 import { CATALOGED_WARD_PACKS, CORE_CATALOGED_SUB_STATIONS, TRANSIT_LINES, type TransitLineSpec } from './cataloged-wards.js';
+import {
+  WAVE3_STAGE_A_ALLOWED_CAPABILITIES,
+  WAVE3_STAGE_A_AREA_IDS,
+  WAVE3_STAGE_A_EDGE_IDS,
+  WAVE3_STAGE_A_NEIGHBORHOODS,
+  WAVE3_STAGE_A_OVERLAYS,
+  WAVE3_STAGE_A_PLACES,
+  WAVE3_STAGE_A_PLACE_IDS,
+  WAVE3_STAGE_A_STAMP_IDS,
+  WAVE3_STAGE_A_STATION_IDS,
+  wave3StageAEvacuationPlace,
+  type Wave3StageADistrictOverlay,
+} from './wave3-stage-a.js';
 
 export * from './types.js';
-export { CATALOGED_WARD_PACKS, CORE_CATALOGED_SUB_STATIONS, TRANSIT_LINES, type TransitLineSpec };
+export * from './wave3-stage-b.js';
+export {
+  CATALOGED_WARD_PACKS,
+  CORE_CATALOGED_SUB_STATIONS,
+  TRANSIT_LINES,
+  WAVE3_STAGE_A_ALLOWED_CAPABILITIES,
+  WAVE3_STAGE_A_AREA_IDS,
+  WAVE3_STAGE_A_EDGE_IDS,
+  WAVE3_STAGE_A_NEIGHBORHOODS,
+  WAVE3_STAGE_A_OVERLAYS,
+  WAVE3_STAGE_A_PLACES,
+  WAVE3_STAGE_A_PLACE_IDS,
+  WAVE3_STAGE_A_STAMP_IDS,
+  WAVE3_STAGE_A_STATION_IDS,
+  wave3StageAEvacuationPlace,
+  type TransitLineSpec,
+  type Wave3StageADistrictOverlay,
+};
 
 /** 当前已开放（transitable / livable）挂载的标准街区内容包列表（Wave 2 新增 9 片区处于 cataloged 骨架态，见 CATALOGED_WARD_PACKS）。 */
 export const MOUNTED_CONTENT_PACKS: readonly CityContentPack[] = [];

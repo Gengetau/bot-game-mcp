@@ -13,6 +13,7 @@
 import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { findActivityDef } from './activity-catalog.js';
+import { calendarActivityVisible, calendarPlaceFilter } from './calendar.js';
 import { place, placeHasCapability, publicPlace } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { formatSignedKongbi } from './currency.js';
@@ -349,9 +350,11 @@ function publicPlaceNameOf(placeId: string | null | undefined): string | null {
     includeHousing: true,
     includeHouseDoor: true,
     includeSkyportPier: true,
+    includeHiyorizakaBatch2: true,
     includePotteryQuarter: true,
     includeRyokobouGallery: true,
     includeEastFlowerJazz: true,
+    includeWave3StageA: true,
   });
   if (pub) return pub.name;
   const p = place(placeId);
@@ -1174,6 +1177,16 @@ function countVisibleUnread(c: CityService, residentId: string): number {
   );
 }
 
+/** 关闸不改写历史和已读状态。旧日历活动收件仅保留完成提示，不透出地点、场次和正文。 */
+function inboxProjection(c: CityService, row: InboxItemRow): InboxItemRow {
+  if (row.kind !== 'activity_result' || !row.place_id || !row.ref_id) return row;
+  const viewer = c.resident(row.resident_id);
+  if (calendarPlaceFilter(c, viewer)(row.place_id)) return row;
+  const act = c.db.get<{ def_id: string }>('SELECT def_id FROM activities WHERE activity_id = ?', row.ref_id);
+  if (!act || calendarActivityVisible(c, act.def_id, viewer, row.place_id)) return row;
+  return { ...row, place_id: null, summary: '一项活动已完成。', body_text: null };
+}
+
 function toLatestSummary(row: {
   item_id: string;
   kind: InboxItemKind;
@@ -1204,7 +1217,7 @@ export function inboxSummaryFor(c: CityService, residentId: string): InboxSelfVi
   if (!c.inboxSchemaReady) return { unread: 0, latest: [] };
   const unread = countVisibleUnread(c, residentId);
   const rows = c.db.all<InboxItemRow & Row>(
-    `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
+    `SELECT i.item_id, i.resident_id, i.place_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
      FROM inbox_items i
      WHERE i.resident_id = ?
        AND i.hidden = 0
@@ -1215,7 +1228,7 @@ export function inboxSummaryFor(c: CityService, residentId: string): InboxSelfVi
   );
   return {
     unread,
-    latest: rows.map(toLatestSummary),
+    latest: rows.map(row => toLatestSummary(inboxProjection(c, row))),
   };
 }
 
@@ -1341,7 +1354,7 @@ export function queryInbox(c: CityService, residentId: string, opts: QueryInboxO
   }
 
   if (targetId) {
-    const row = c.db.get<InboxItemRow & Row>(
+    const raw = c.db.get<InboxItemRow & Row>(
       `SELECT * FROM inbox_items
        WHERE resident_id = ?
          AND (item_id = ? OR (ref_kind = 'letter' AND ref_id = ?))
@@ -1351,9 +1364,10 @@ export function queryInbox(c: CityService, residentId: string, opts: QueryInboxO
       targetId,
       targetId,
     );
-    if (!row) {
+    if (!raw) {
       throw new CityError('NOT_FOUND', '找不到这条收件箱记录。', 'inbox_item_not_found');
     }
+    const row = inboxProjection(c, raw);
     const resolved = resolveInboxItemBody(c, row);
     if (resolved.hidden) {
       throw new CityError('NOT_FOUND', '找不到这条收件箱记录。', 'inbox_item_not_found');
@@ -1423,7 +1437,8 @@ export function queryInbox(c: CityService, residentId: string, opts: QueryInboxO
   );
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
-  const items: InboxListItemView[] = page.map((row) => {
+  const items: InboxListItemView[] = page.map((raw) => {
+    const row = inboxProjection(c, raw);
     const isUntrusted = Number(row.untrusted) === 1 || row.kind === 'letter' || row.kind === 'door_note';
     const placeName = publicPlaceNameOf(row.place_id);
     const fromName = row.from_name ? sanitizeSingleLineText(row.from_name) : undefined;
@@ -1476,7 +1491,8 @@ export function ownerInboxViewFor(c: CityService, residentId: string): OwnerInbo
   );
   const items: OwnerInboxItemView[] = [];
   let unread = 0;
-  for (const row of rows) {
+  for (const raw of rows) {
+    const row = inboxProjection(c, raw);
     const resolved = resolveInboxItemBody(c, row);
     if (resolved.hidden) continue;
     const isRead = row.read_at !== null && row.read_at !== undefined;
@@ -1968,6 +1984,7 @@ export function deliverLetter(c: CityService, letterId: string, at: number = c.n
             includeHousing: true,
             includeHouseDoor: true,
             includeSkyportPier: true,
+            includeHiyorizakaBatch2: true,
             includePotteryQuarter: true,
             includeRyokobouGallery: true,
             includeEastFlowerJazz: true,
@@ -2141,7 +2158,7 @@ export function buildWhileAway(
   const inboxRows =
     until !== null
       ? c.db.all<InboxItemRow & Row>(
-          `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
+          `SELECT i.item_id, i.resident_id, i.place_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
            FROM inbox_items i
            WHERE i.resident_id = ?
              AND i.hidden = 0
@@ -2156,7 +2173,7 @@ export function buildWhileAway(
           until,
         )
       : c.db.all<InboxItemRow & Row>(
-          `SELECT i.item_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
+          `SELECT i.item_id, i.resident_id, i.place_id, i.kind, i.from_name, i.summary, i.ref_kind, i.ref_id, i.untrusted, i.read_at, i.created_at
            FROM inbox_items i
            WHERE i.resident_id = ?
              AND i.hidden = 0
@@ -2168,7 +2185,7 @@ export function buildWhileAway(
           resident.resident_id,
           since,
         );
-  const inboxLatest = inboxRows.map(toLatestSummary);
+  const inboxLatest = inboxRows.map(row => toLatestSummary(inboxProjection(c, row)));
 
   const activities: WhileAwayActivitySummary[] = [];
   if (c.activitiesSchemaReady) {
@@ -2213,6 +2230,7 @@ export function buildWhileAway(
             since,
           );
     for (const row of actRows) {
+      if (!calendarActivityVisible(c, row.def_id, resident, row.place_id)) continue;
       const parsed = parseJson<{ name?: string; text?: string; earned_yen?: number }>(row.result_json, {});
       const def = findActivityDef(String(row.def_id)) ?? findJobDef(String(row.def_id)) ?? findRecipeDef(String(row.def_id));
       const name = def?.name ?? (typeof parsed.name === 'string' && parsed.name ? parsed.name : String(row.def_id));

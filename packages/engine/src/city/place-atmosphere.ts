@@ -102,6 +102,28 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
     regularBlurb: '走熟了的浮光川河堤，连哪一段石阶坐着最看得到铁桥、几点风会转凉都记得清清楚楚。',
   },
   {
+    placeId: 'hiyorizaka:north-boathouse',
+    scenes: [
+      { when: { rain: true }, text: '雨点打湿了伸进浮光川的木栈桥，岸边和艇库都挂起了暂停开放的木牌。' },
+      { when: { timeOfDay: ['morning'] }, text: '艇库的卷门升到顶，桨架旁传来晨练队员抬艇时短促的口令。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '河面反光晃过木桩，几支刚洗好的长桨斜靠在石砌驳岸旁。' },
+      { when: { timeOfDay: ['evening'] }, text: '收艇的哨声从桥洞下传回来，余晖只照亮了桨叶的尖端。' },
+      { text: '水波拍着驳岸下沿，系在栈桥边的赛艇轻轻碰着软垫。' },
+    ],
+    regularBlurb: '你知道哪块栈板踩上去会响，也记得驳岸尽头那片最适合打水漂的静水。',
+  },
+  {
+    placeId: 'hiyorizaka:east-teahouse',
+    scenes: [
+      { when: { rain: true }, text: '雨水从宽檐垂成细帘，亭里的茶座依然干爽，壶嘴冒着热气。' },
+      { when: { timeOfDay: ['morning'] }, text: '山坡上的薄雾渐渐散开，望远镜的铜镜筒映出一线晨光。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '竹帘把午后的阳光筛成细条，正落在摊开的茶亭芳名帖上。' },
+      { when: { timeOfDay: ['evening'] }, text: '山影爬上东坡，亭下的人转着望远镜寻找第一盏桥灯。' },
+      { text: '檐下茶香很淡，从栏边望去，层层屋顶一直铺到浮光川。' },
+    ],
+    regularBlurb: '靠栏那把竹椅还在老地方，你熟门熟路地落座，伸手就能摸到茶壶的藤把。',
+  },
+  {
     placeId: 'hiyorizaka:bookshop',
     scenes: [
       { when: { rain: true }, text: '玻璃门外雨丝细密，店里纸墨味和暖黄灯光让人忍不住多翻两页。' },
@@ -613,8 +635,131 @@ export const PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
   },
 ];
 
+/** Wave 3 Stage A（东云新都心 + 墨染町）5 处公开地点的现场感描写与熟客文案。 */
+export const WAVE3_STAGE_A_PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
+  {
+    placeId: 'shinonome:station',
+    scenes: [
+      { when: { rain: true }, text: '玻璃穹顶外雨珠顺着钢梁滑落，深层地铁出站口依旧明亮干爽。' },
+      { when: { weather: ['fog'] }, text: '海雾掠过高挑站厅外墙，扶梯出口泛着清冽柔和的白光。' },
+      { when: { timeOfDay: ['morning'] }, text: '晨光穿过高挑玻璃幕墙照亮站厅，紫星地铁的报站声清晰利落。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后站厅开阔通透，偶尔有旅人在光翼双塔印章台前停步盖章。' },
+      { when: { timeOfDay: ['evening'] }, text: '晚霞把站厅玻璃染成淡金，自动售货机与投币储物柜旁灯火通明。' },
+      { when: { timeOfDay: ['night'] }, text: '夜里的玻璃站厅静谧高阔，远处海湾航标灯在玻璃外微微闪烁。' },
+      { text: '高挑通透的玻璃站厅干净整洁，印章台、储物柜与售货机沿墙排开。' },
+    ],
+    regularBlurb: '走熟了的东云新都心玻璃站厅，一出紫星地铁扶梯就能顺手找到印章台、储物柜与热饮售货机。',
+  },
+  {
+    placeId: 'shinonome:twin-towers-observatory',
+    scenes: [
+      { when: { rain: true }, text: '细密雨丝斜掠过 310 米高空落地玻璃，云雾在楼宇间缓缓翻涌。' },
+      { when: { weather: ['fog'] }, text: '浓雾漫到窗外，整座展望厅仿佛浮在柔软云海之上。' },
+      { when: { timeOfDay: ['morning'] }, text: '上午刚开厅时玻璃纤尘不染，远方海湾与跨区铁道轮廓一览无余。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后高空日照清澈，不少访客靠着窗台翻看展望留言簿远眺全城。' },
+      { when: { timeOfDay: ['evening'] }, text: '落日把海面与双塔连桥镀成琥珀色，整座晴空都渐次亮起灯火。' },
+      { when: { timeOfDay: ['night'] }, text: '临近闭厅前的夜色澄明深邃，脚下车流与海湾灯线织成星河。' },
+      { text: '三百一十米高空的免费市民展望厅开阔安静，环景玻璃映着流云与天际线。' },
+    ],
+    regularBlurb: '来熟了的双塔市民展望厅，哪一扇窗正对着日落海湾、留言簿放在哪截窗台边你都熟记于心。',
+  },
+  {
+    placeId: 'shinonome:mirror-plaza',
+    scenes: [
+      { when: { rain: true }, text: '雨点在浅水镜面敲出层层圆纹，双塔倒影随涟漪轻轻晃动。' },
+      { when: { breezy: true }, text: '清爽海风拂过草坪与浅水池面，卷起细碎银亮的水光。' },
+      { when: { timeOfDay: ['morning'] }, text: '清晨浅水如镜，把蓝白流云与高楼玻璃完整收进水池之中。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后广场宽敞明朗，阳光照在浅水石阶上泛着干净的白光。' },
+      { when: { timeOfDay: ['evening'] }, text: '暮蓝天色倒映在镜面水池里，海风轻柔，双塔轮廓渐渐亮起。' },
+      { when: { timeOfDay: ['night'] }, text: '夜里的浅水映着四周灯火，草坪边安静得只听得见微微风声。' },
+      { text: '双塔脚下的浅水镜面水池与海风草坪开阔舒展，倒映着流动天光。' },
+    ],
+    regularBlurb: '走熟了的天空镜面水池，傍晚哪一侧石阶最适合吹海风看倒影，你闭着眼都能挑准位置。',
+  },
+  {
+    placeId: 'sumizomecho:station',
+    scenes: [
+      { when: { rain: true }, text: '细雨滴答敲在木构站檐上，检票口内飘着淡淡潮润的木香。' },
+      { when: { weather: ['fog'] }, text: '运河晨雾轻漫到站前青砖阶边，站厅暖灯在薄雾里柔和发亮。' },
+      { when: { timeOfDay: ['morning'] }, text: '清晨晴环线电车轻缓进站，阳光落在青砖地与古籍印章台上。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后站厅悠闲安静，偶有旅人在墨染町印章台前细细印下一枚蓝墨站章。' },
+      { when: { timeOfDay: ['evening'] }, text: '暮色漫上飞檐，暖黄站灯映着出站口的运河石桥方向。' },
+      { when: { timeOfDay: ['night'] }, text: '夜里的本町站厅静谧温润，木梁与投币储物柜在暖灯下显得格外安稳。' },
+      { text: '木构飞檐与青砖相映的车站大厅安稳雅致，印章台与储物柜整齐候在检票口旁。' },
+    ],
+    regularBlurb: '熟悉的墨染町本町站厅，踏出检票口闻见木檐与水岸气息，印章台和储物柜的位置早已熟门熟路。',
+  },
+  {
+    placeId: 'sumizomecho:canal-pier',
+    scenes: [
+      { when: { rain: true }, text: '细雨落进古运河漾开细圈，木栈码头湿润发亮，水巴按天气规程暂缓靠岸。' },
+      { when: { weather: ['fog'] }, text: '轻雾贴着运河水面缓缓漂浮，石拱桥影与木牌在雾气里若隐若现。' },
+      { when: { breezy: true }, text: '运河风沿着石岸轻拂，带起一丝湿润水汽，木牌系绳轻轻摇晃。' },
+      { when: { timeOfDay: ['morning'] }, text: '清晨运河水色清澈，阳光斜照在石拱桥与亲水木栈上，偶见水鸟掠过。' },
+      { when: { timeOfDay: ['afternoon'] }, text: '午后波光粼粼，浮光川水上巴士缓缓驶过石桥，岸边木牌挂着旅人手记。' },
+      { when: { timeOfDay: ['evening'] }, text: '黄昏灯笼与水波相互映照，木栈码头微风习习，古运河一片温润暮色。' },
+      { when: { timeOfDay: ['night'] }, text: '夜里的运河水声轻柔，桥洞暖灯倒映在水面上缓缓荡开。' },
+      { text: '古运河石拱桥畔的亲水木栈码头清净开阔，石栏边挂着写满旅人手记的木牌。' },
+    ],
+    regularBlurb: '常来吹风的染织运河码头，哪块木阶看石拱桥倒影最好、水巴几点收班，你早就了然于胸。',
+  },
+];
+
+export const ALL_PLACE_ATMOSPHERES: readonly PlaceAtmosphereDef[] = [
+  ...PLACE_ATMOSPHERES,
+  ...WAVE3_STAGE_A_PLACE_ATMOSPHERES,
+  {
+    placeId: 'shinonome:crystal-exchange',
+    scenes: [
+      { when: { timeOfDay: ['morning'] }, text: '推车沿着连桥鱼贯而来，接待台上摞起一叠新单据。' },
+      { text: '样品袋的封口沙沙作响，软木板的角上还剩几枚图钉。' },
+    ],
+    regularBlurb: '你熟门熟路地穿过中庭，先去软木板前看看今天商户们缺什么。',
+  },
+  {
+    placeId: 'shinonome:sky-conbini',
+    scenes: [
+      { when: { rain: true }, text: '门边的伞架上滴着水，脚垫旁立起了小心地滑的黄牌。' },
+      { text: '自动门叮咚一响，冷柜的嗡嗡声里混进了站口的报站声。' },
+    ],
+    regularBlurb: '窗边靠墙的座位正对站口，从这里抬头就能看见下一班车的发车牌。',
+  },
+  {
+    placeId: 'sumizomecho:grand-theater',
+    scenes: [
+      { when: { timeOfDay: ['evening'] }, text: '拱廊里的壁灯次第亮起，门厅地毯上落下一道道金光。' },
+      { text: '隔着排练厅的厚门，能听见几把提琴在调弦。' },
+    ],
+    regularBlurb: '你知道后排靠过道的木椅听得最清楚，落座时还得轻轻托住椅面。',
+  },
+  {
+    placeId: 'sumizomecho:dye-workshop',
+    scenes: [
+      { when: { rain: true }, text: '檐外的蓝布收进了廊下，空气里有一股湿棉线的气味。' },
+      { text: '布帘一掀，河面的反光在架上的陶杯间闪了一下。' },
+    ],
+    regularBlurb: '你掀开熟悉的蓝帘，看看寄售架上添了哪些新作，再翻到手记上次读过的那页。',
+  },
+  {
+    placeId: 'sumizomecho:bokkodo',
+    scenes: [
+      { when: { timeOfDay: ['afternoon'] }, text: '斜阳照亮柜台上的装订线，书页翻动时扬起几点浮尘。' },
+      { text: '书架间只容一人侧身而过，抽出的旧书带着淡淡的纸香。' },
+    ],
+    regularBlurb: '楼梯下那排旧书又换了几本，你一眼认出夹在书脊间的新价签。',
+  },
+  {
+    placeId: 'sumizomecho:kohakutei',
+    scenes: [
+      { when: { timeOfDay: ['night'] }, text: '运河对岸的灯影摇进彩窗，角落的客人还在低声谈书。' },
+      { text: '吧台传来磨豆声，几只纸船静静泊在书角的窗台上。' },
+    ],
+    regularBlurb: '你拉开纸舟书角旁的旧藤椅，扶手上那块磨亮的地方恰好托住手肘。',
+  },
+];
+
 const ATMOSPHERE_BY_PLACE_ID = new Map<string, PlaceAtmosphereDef>(
-  PLACE_ATMOSPHERES.map((def) => [def.placeId, def]),
+  ALL_PLACE_ATMOSPHERES.map((def) => [def.placeId, def]),
 );
 
 export function findPlaceAtmosphere(placeId: string): PlaceAtmosphereDef | undefined {
@@ -680,7 +825,7 @@ export function validatePlaceAtmospheres(places: readonly Place[]): string[] {
   const placeMap = new Map(places.map((p) => [p.id, p]));
   const seen = new Set<string>();
 
-  for (const def of PLACE_ATMOSPHERES) {
+  for (const def of ALL_PLACE_ATMOSPHERES) {
     if (seen.has(def.placeId)) {
       problems.push(`地点现场感目录重复：${def.placeId}`);
       continue;

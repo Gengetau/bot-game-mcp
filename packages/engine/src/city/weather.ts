@@ -16,11 +16,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc } from '../core/time.js';
 import {
+  ALL_AREAS,
+  ALL_PLACES,
   AREAS,
-  PLACES,
   area as areaOf,
   place,
   station,
+  visibleAreas,
   type Area,
   type AreaId,
   type TransitEdge,
@@ -448,7 +450,7 @@ function synthetic(c: CityService, a: AreaId, at: number): Omit<WeatherReading, 
   const day = Number(p.date.slice(8, 10));
   const base = MONTH_TEMP[month - 1] ?? 15;
   const swing = Math.cos(((p.hour - 14) / 24) * 2 * Math.PI) * 3.5;
-  const areaIdx = Math.max(0, AREAS.findIndex((x) => x.id === a));
+  const areaIdx = Math.max(0, ALL_AREAS.findIndex((x) => x.id === a));
   const code = [1, 2, 3, 2][(day + areaIdx) % 4]!;
   return { observed_at_ms: at, code, temp_c: Math.round((base + swing) * 10) / 10, precip_mm: 0, hourly: [] };
 }
@@ -706,8 +708,17 @@ export function weatherOf(c: CityService, a: string): WeatherSnapshot | undefine
   };
 }
 
-export function allWeather(c: CityService): WeatherSnapshot[] {
-  return AREAS.map((a) => weatherOf(c, a.id)).filter((s): s is WeatherSnapshot => Boolean(s));
+/** 当前实例需要抓取/计算天气的已开放片区列表（关 Wave 3 Stage A 时仅核心三区，开时含东云/墨染町）。 */
+function weatherAreas(c: CityService): readonly Area[] {
+  return visibleAreas({ includeWave3StageA: c.expansionWave3StageAEnabled });
+}
+
+export function allWeather(
+  c: CityService,
+  opts?: { includeWave3StageA?: boolean },
+): WeatherSnapshot[] {
+  const list = opts?.includeWave3StageA === false ? AREAS : weatherAreas(c);
+  return list.map((a) => weatherOf(c, a.id)).filter((s): s is WeatherSnapshot => Boolean(s));
 }
 
 /** 这一片此刻是不是在下雨（按快照）。合成天气永远不下雨。 */
@@ -782,7 +793,7 @@ function addEvent(c: CityService, def: string, a: AreaId, placeId: string | null
 /** 这一片里此刻在场的人（站在这一片的某个公开地点）。 */
 function residentsInArea(c: CityService, a: AreaId, outdoorOnly: boolean): string[] {
   const ids: string[] = [];
-  for (const p of PLACES) {
+  for (const p of ALL_PLACES) {
     if (p.area !== a || p.hidden || (outdoorOnly && p.indoor)) continue;
     for (const r of c.presentAt(p.id)) ids.push(r.resident_id);
   }
@@ -819,7 +830,7 @@ function emitWeatherEvents(c: CityService, a: Area, prev: Row | undefined, next:
   }
   // ③ 云港微气候海风微事件（自研天象模式）
   if (isQingkongMode(c) && a.id === 'kumominato' && !next.rain && next.breeze_level === 'gusty') {
-    const harborPlace = PLACES.find((p) => p.area === 'kumominato' && !p.indoor)?.id ?? null;
+    const harborPlace = ALL_PLACES.find((p) => p.area === 'kumominato' && !p.indoor)?.id ?? null;
     const ev = addEvent(c, 'harbor_breeze', 'kumominato', harborPlace, '云港的海风', '云港码头今天吹起清爽的海风，港口上空开阔晴朗，沿堤散步很舒服。', at, at + 120 * 60_000);
     if (ev) events.push(ev);
   }
@@ -832,7 +843,7 @@ function emitWeatherEvents(c: CityService, a: Area, prev: Row | undefined, next:
  */
 export function applyWeather(c: CityService, readings: readonly WeatherReading[] | null, at: number): CityEvent[] {
   const events: CityEvent[] = [];
-  for (const a of AREAS) {
+  for (const a of weatherAreas(c)) {
     const prev = c.db.get<Row>('SELECT * FROM weather_snapshots WHERE area = ?', a.id);
     const got = readings?.find((r) => r.area === a.id) ?? null;
     let next: { observed: number; code: number; temp: number; precip: number; rain: boolean; source: string; status: WeatherSnapshot['status']; lastOk: number | null; hourly: HourlyPoint[] };
@@ -871,7 +882,7 @@ export function applyQingkongWeather(c: CityService, at: number): CityEvent[] {
   ensureWeatherSeedForTx(c);
   c.db.run('DELETE FROM weather_overrides WHERE expires_at_ms <= ?', at);
   const events: CityEvent[] = [];
-  for (const a of AREAS) {
+  for (const a of weatherAreas(c)) {
     const prev = c.db.get<Row>('SELECT * FROM weather_snapshots WHERE area = ?', a.id);
     const ov = c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', a.id) ?? null;
     const snap = buildQingkongSnapshotData(c, a.id, at, ov);
@@ -918,7 +929,7 @@ export async function refreshWeather(c: CityService): Promise<void> {
   let readings: WeatherReading[] | null = null;
   if (c.fetchWeather) {
     try {
-      const got = await c.fetchWeather(AREAS);
+      const got = await c.fetchWeather(weatherAreas(c));
       readings = got.length > 0 ? got : null;
     } catch (e) {
       c.log(`[city] 天气没抓到：${e instanceof Error ? e.message : String(e)}`);
@@ -959,7 +970,7 @@ export function installWeather(c: CityService): void {
       if (c.fetchWeather) needsLegacyFlushRefresh = true;
       return;
     }
-    const missing = AREAS.some((a) => !c.db.get('SELECT 1 AS x FROM weather_snapshots WHERE area = ?', a.id));
+    const missing = weatherAreas(c).some((a) => !c.db.get('SELECT 1 AS x FROM weather_snapshots WHERE area = ?', a.id));
     const last = Number(c.db.getMeta('weather_last_attempt') ?? 0);
     if (missing || now - last > c.params.weatherFallbackAfterMs) applyWeather(c, null, now);
   });
@@ -1030,13 +1041,14 @@ function requireRequestId(raw: unknown): string {
   return raw.trim();
 }
 
-function parseAreaTarget(raw: unknown): AreaId[] {
-  if (raw === 'all') return AREAS.map((a) => a.id);
+function parseAreaTarget(c: CityService, raw: unknown): AreaId[] {
+  const openAreas = weatherAreas(c);
+  if (raw === 'all') return openAreas.map((a) => a.id);
   if (typeof raw === 'string') {
-    const found = AREAS.find((a) => a.id === raw);
+    const found = openAreas.find((a) => a.id === raw);
     if (found) return [found.id];
   }
-  const openIds = AREAS.map((a) => a.id).join('、');
+  const openIds = openAreas.map((a) => a.id).join('、');
   throw cityBadRequest(`area 必须是 all 或已开放片区（${openIds}）。`, 'bad_area');
 }
 
@@ -1107,7 +1119,7 @@ export function adminSetWeatherOverride(c: CityService, body: Record<string, unk
     throw cityConflict('当前未切换至自研天象引擎，天象拨盘尚未启用。', 'weather_cutover_inactive');
   }
   const requestId = requireRequestId(body.request_id);
-  const targets = parseAreaTarget(body.area);
+  const targets = parseAreaTarget(c, body.area);
   if (typeof body.preset !== 'string' || !VALID_PRESETS.has(body.preset as WeatherPreset)) {
     throw cityBadRequest('preset 无效。', 'bad_preset');
   }
@@ -1191,7 +1203,7 @@ export function adminSetWeatherOverride(c: CityService, body: Record<string, unk
 
 export function adminClearWeatherOverride(c: CityService, body: Record<string, unknown>, adminKey: string): Record<string, unknown> {
   const requestId = requireRequestId(body.request_id);
-  const targets = parseAreaTarget(body.area);
+  const targets = parseAreaTarget(c, body.area);
   const payloadHash = sha256Hex(canonicalJson({ action: 'clear', area: body.area }));
   const replay = readReceipt(c, requestId, payloadHash);
   if (replay) return replay;

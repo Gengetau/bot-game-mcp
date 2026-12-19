@@ -12,7 +12,13 @@ import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
 import { sha256 } from '../core/ids.js';
-import { ENTRY_PLACES, findCatalogedAreaTarget, place, publicPlace } from './catalog.js';
+import {
+  ENTRY_PLACES,
+  HOUSE_STATION,
+  findCatalogedAreaTarget,
+  place,
+  publicPlace,
+} from './catalog.js';
 import { recordPlaceVisit } from './activities.js';
 import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
 import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
@@ -20,7 +26,8 @@ import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
-import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
+import { disabledFallbackStation } from './trips.js';
+import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 
@@ -489,6 +496,8 @@ export function enterCity(
       } else if (savedPlace?.wave1SkyportPier && !c.wave1SkyportPierEffective) {
         // Wave 1 云港飞艇栈桥开关关闭后，上次停留在栈桥的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
+      } else if (savedPlace?.wave1HiyorizakaBatch2 && !c.wave1HiyorizakaBatch2Effective) {
+        placeId = HOUSE_STATION;
       } else if (savedPlace?.wave1EastFlowerJazz && !c.jobsEffective) {
         // Wave 1 花房与爵士黑胶行开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
@@ -498,13 +507,16 @@ export function enterCity(
       } else if (savedPlace?.wave1RyokobouGallery && !c.ryokobouGalleryEffective) {
         // Wave 1 棱光坊画廊副馆开关关闭后，上次停留在此处的居民重新进城时安全回退至默认入口车站
         placeId = c.params.entryPlace;
+      } else if ((savedPlace?.wave3StageA && !wave3StageAOpenFor(c, r)) ||
+                 (savedPlace?.wave3StageB && !wave3StageBOpenFor(c, r))) {
+        placeId = disabledFallbackStation(c, savedPlace, r);
       }
     }
     if (!placeId && !r.trip_id) {
       const entry = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
       if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) {
         if (c.expansionCatalogedWardsEnabled) {
-          const catArea = findCatalogedAreaTarget(entry);
+          const catArea = findCatalogedAreaTarget(entry, c.catalogScope(r));
           if (catArea) throw areaNotOpenError(catArea);
         }
         throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');

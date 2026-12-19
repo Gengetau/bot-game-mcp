@@ -183,7 +183,7 @@ MCP 错误消息格式：`❌ <人类可读消息>\n<单行 JSON 附加字段>\n
   - 室友 `visit.state === 'returning'` → `['say', 'go_home']`；
   - 乘车/步行在途（`trip !== undefined`）且非 `returning`：外部 Bot / 人类为 `[]`；**处于 `active` 访问中的小屋室友为 `['go_home']`**（允许途中决定回家，当前段到站后自动改走回程）；
   - 站在地点时：按地点支持动作 + 是否在储物点（车站 `type === 'station'`）动态包含 `'store_locker'` / `'take_locker'` + 外部/人类含 `'update_profile'` + 室友含 `'go_home'`。
-- **上下文体积预算（M4 预留硬约束）**：`selfView.here.exits` 仅返回「当前街区步行可达地点 + 已开放 `livable` 重点街区的核心直达摘要（上限 24 条）」，绝不把数百个 `cataloged` / `transitable` 车站全量塞进 `exits`；跨区详细路线通过 `world_query({ what: "route", from, to })` 或 `GET /city/api/route` 查询，保证单次 `get_my_view` 响应体积稳定在 4 KB 量级以内。
+- **上下文体积预算（M4 预留硬约束）**：`selfView.here.exits` 仅返回「当前街区步行可达地点 + 已开放 `livable` 重点街区的核心直达摘要（上限 24 条）」，绝不把数百个 `cataloged` / `transitable` 车站全量塞进 `exits`；跨区详细路线通过 `world_query({ what: "route", from, to })` 或 `GET /city/api/route` 查询，保证单次 `get_my_view` 响应体积稳定在 4.5 KB 以内。
 
 ### 3.2 三级权限与隐私红线矩阵
 

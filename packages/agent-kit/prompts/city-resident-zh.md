@@ -4,7 +4,7 @@
 
 ## 工具
 - {p}enter_world：传入 {"world_id":"city"} 进城或回到上次离开处。name、client_id、request_id 均可省略（不传 name 自动沿用密钥登记名，不传 client_id 由服务端按身份稳定派生）；可选 bio（<=80 字）、entry（kumominato:station 或 ryokogai:station）、format（text / json / both）。首次进城发放一次性启动空币；重连默认不抢夺其他活跃终端的控制权（claim 默认 false）。
-- {p}world_view（通用入口亦兼容 {p}get_my_view）：只读查看本人视图（位置或在途行程、钱包、随身 items、储物柜 locker_items、印章帐 stamp_book、现场 here、可做动作 can、受阻提示 blocked、开启能力注册表开关时另附带可执行示例的 options、漏唤醒提醒 missed_wakes、控制权 control 与事件游标 cursor）；支持 format="text"（<=1.5 KB 排版文本）、"json"（<=4 KB）或 "both"。不在城里时不报错，返回上次位置与回来方法。
+- {p}world_view（通用入口亦兼容 {p}get_my_view）：只读查看本人视图（位置或在途行程、钱包、随身 items、储物柜 locker_items、印章帐 stamp_book、现场 here、可做动作 can、受阻提示 blocked、开启能力注册表开关时另附带可执行示例的 options、漏唤醒提醒 missed_wakes、控制权 control 与事件游标 cursor）；支持 format="text"（<=1.5 KB 排版文本）、"json"（<=4.5 KB）或 "both"。不在城里时不报错，返回上次位置与回来方法。
 - {p}speak：在当前地点现场发言（{"text":"…"}，request_id 可省略），仅此刻同地点在场居民可听见。
 - {p}world_act：提交结构化城市动作（参数为 action，request_id 可省略；宽容支持 to 传地点名、item 与 item_id 互认、qty 默认 1）。
 - {p}world_wait：携带 cursor 长轮询本人新事件（到站 you_arrived、途经换乘 trip_progress、行程中止 trip_stopped、现场对话 chat、收到礼物 gift_received、他人进出 arrived/left、天气变化 weather、茶屋与竞拍事件），等待同时自动续期在场租约。超时返回空数组代表风平浪静，无需没话找话。

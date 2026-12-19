@@ -12,7 +12,7 @@ import {
   CITY_SCHEMA_VERSION,
   HOME_KITCHEN_RECIPE_IDS,
   JOBS,
-  PLACES,
+  ALL_PLACES,
   POTTERY_QUARTER,
   RECIPES_CATALOG,
   RYOKOBOU_GALLERY,
@@ -157,10 +157,10 @@ describe('V2.5 开关默认关、目录自检与 Wave 1 陶艺工坊/画廊副�
 
   it('目录与配方自检零错误、Wave 1 支路挂接守 exits<=24、零 R0/R1 禁用词', () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.9');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(validateCatalog()).toEqual([]);
-    expect(validateRecipesCatalog(PLACES, (t) => Boolean(itemType(t)))).toEqual([]);
-    expect(RECIPES_CATALOG).toHaveLength(8);
+    expect(validateRecipesCatalog(ALL_PLACES, (t) => Boolean(itemType(t)))).toEqual([]);
+    expect(RECIPES_CATALOG).toHaveLength(10);
     expect(HOME_KITCHEN_RECIPE_IDS).toEqual(['recipe:homemade_bento', 'recipe:hand_drip_coffee']);
 
     const pottery = place(POTTERY_QUARTER)!;
@@ -181,6 +181,7 @@ describe('V2.5 开关默认关、目录自检与 Wave 1 陶艺工坊/画廊副�
       includeHousing: true,
       includeHouseDoor: true,
       includeSkyportPier: true,
+      includeHiyorizakaBatch2: true,
       includePotteryQuarter: true,
       includeRyokobouGallery: true,
       includeEastFlowerJazz: true,
@@ -570,7 +571,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     }
   });
 
-  it('高压满载视图预算守卫：selfView <= 4KB、renderSelfText <= 1.5KB、Wave 1 关开关疏散', () => {
+  it('高压满载视图预算守卫：selfView <= 4.5KB、renderSelfText <= 1.5KB、Wave 1 关开关疏散', () => {
     const dirCity = makeCraftCity();
     const viewer = dirCity.bot('视图压测', { entry: 'ryokogai:station', stay: true });
     viewer.go(RYOKOBOU_GALLERY);
@@ -593,7 +594,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     expect(publicPlace(POTTERY_QUARTER, dirCity.c.publicPlaceFilter())).toBeDefined();
   });
 
-  it('三项经济开关全开时，栞堂 selfView 保留 here.jobs、画廊副馆 selfView 保留 here.commissions，且严守 <= 4KB', () => {
+  it('三项经济开关全开时，栞堂 selfView 保留 here.jobs、画廊副馆 selfView 保留 here.commissions，且严守 <= 4.5KB', () => {
     const t = makeCraftCity({
       at: jst('2026-12-16', 13, 0),
       housing: { enabled: true, openDistricts: ['south-alley', 'terrace-south'], houseDoor: { enabled: true } },
@@ -644,7 +645,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
         prettyIndent > 0 ? JSON.stringify(sv, null, prettyIndent) : JSON.stringify(sv),
         'utf8',
       );
-      expect(bytes, `${pid} (res=${resId}, indent=${prettyIndent}) 超出 4KB`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+      expect(bytes, `${pid} (res=${resId}, indent=${prettyIndent}) 超出 4.5KB`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(utf8Bytes(sv)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       const txt = renderSelfText(sv, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
       expect(Buffer.byteLength(txt, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
@@ -690,7 +691,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
       }
     }
 
-    // 3) 棱光坊画廊副馆上架 4 件寄售物 + 同场访客：here.commissions 与 here.consignments 同时可见且严守 <= 4KB
+    // 3) 棱光坊画廊副馆上架 4 件寄售物 + 同场访客：here.commissions 与 here.consignments 同时可见且严守 <= 4.5KB
     seller.go(RYOKOBOU_GALLERY);
     seller2.go(RYOKOBOU_GALLERY);
     t.c.commit(() => {

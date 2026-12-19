@@ -44,7 +44,7 @@ describe('city 配置', () => {
         openHighTierDistricts: [],
         houseDoor: { enabled: false },
       },
-      wave1: { skyportPier: { enabled: false } },
+      wave1: { skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } },
       publicPortal: { enabled: false },
       transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false, manage: false },
@@ -229,18 +229,24 @@ describe('city 配置', () => {
     expect(load({ city: { activities: { enabled: true } } }, { BOTGAME_CITY_ACTIVITIES: 'false' }).city.activities).toEqual({
       enabled: false,
     });
-    expect(load({}, {}).city.wave1).toEqual({ skyportPier: { enabled: false } });
+    expect(load({}, {}).city.wave1).toEqual({ skyportPier: { enabled: false }, hiyorizakaBatch2: { enabled: false } });
     expect(load({ city: { wave1: { skyportPier: { enabled: true } } } }, {}).city.wave1).toEqual({
       skyportPier: { enabled: true },
+      hiyorizakaBatch2: { enabled: false },
     });
     expect(load({}, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '1' }).city.wave1).toEqual({
       skyportPier: { enabled: true },
+      hiyorizakaBatch2: { enabled: false },
     });
     expect(
       load({ city: { wave1: { skyportPier: { enabled: true } } } }, { BOTGAME_CITY_WAVE1_SKYPORT_PIER: '0' }).city.wave1,
     ).toEqual({
       skyportPier: { enabled: false },
+      hiyorizakaBatch2: { enabled: false },
     });
+    const batch2 = { city: { wave1: { hiyorizakaBatch2: { enabled: true } } } };
+    expect(load(batch2).city.wave1.hiyorizakaBatch2.enabled).toBe(true);
+    expect(load(batch2, { BOTGAME_CITY_WAVE1_HIYORIZAKA_BATCH2: '0' }).city.wave1.hiyorizakaBatch2.enabled).toBe(false);
   });
 
   it('对外门户开关 city.publicPortal、主人页开关 city.ownerPage 与市政公告开关 city.notices 默认关，支持配置与环境变量覆盖', () => {

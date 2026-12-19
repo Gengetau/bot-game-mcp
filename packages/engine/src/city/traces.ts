@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
-import { area as areaOf, findCapability, place, placesWithCapability } from './catalog.js';
+import { WAVE3_STAGE_A_AREA_IDS, WAVE3_STAGE_B_PLACE_IDS, area as areaOf, findCapability, place, placesWithCapability, publicPlace, type PublicPlaceFilterOpts } from './catalog.js';
 import { calendarPulseView, type CityPulseCalendar } from './calendar.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
@@ -65,15 +65,9 @@ export const TRACE_SPOTS: readonly TraceSpotSpec[] = placesWithCapability('trace
 
 export function isTraceSpot(
   placeId: string | null | undefined,
-  opts?: { includeHousing?: boolean; includeSkyportPier?: boolean; includeRyokobouGallery?: boolean },
+  opts?: PublicPlaceFilterOpts,
 ): boolean {
-  if (typeof placeId !== 'string') return false;
-  const p = place(placeId);
-  if (!p || findCapability(p, 'trace_spot') === undefined) return false;
-  if (p.residentialDistrict && !opts?.includeHousing) return false;
-  if (p.wave1SkyportPier && !opts?.includeSkyportPier) return false;
-  if (p.wave1RyokobouGallery && !opts?.includeRyokobouGallery) return false;
-  return true;
+  return typeof placeId === 'string' && findCapability(publicPlace(placeId, opts), 'trace_spot') !== undefined;
 }
 
 export function traceSpotLabel(placeId: string): string | undefined {
@@ -92,15 +86,7 @@ function isResidentialBoardEnabledAt(c: CityService, placeId: string | null | un
 export function canLeaveTraceForViewer(c: CityService, viewer: Pick<CityResident, 'origin'>, placeId: string): boolean {
   const atHubBoard = isResidentialBoardEnabledAt(c, placeId);
   if (!atHubBoard && !c.params.tracesEnabled) return false;
-  if (
-    !isTraceSpot(placeId, {
-      includeHousing: c.housingEffective,
-      includeSkyportPier: c.wave1SkyportPierEffective,
-      includeRyokobouGallery: c.ryokobouGalleryEffective,
-    })
-  ) {
-    return false;
-  }
+  if (!isTraceSpot(placeId, c.publicPlaceFilter(viewer))) return false;
   if (viewer.origin === 'house') return Boolean(c.params.houseViewTraces);
   if (viewer.origin === 'human') return Boolean(c.params.allowHumanTraces);
   return true;
@@ -207,7 +193,7 @@ export function preflightLeaveTrace(
   if (r.origin === 'human' && !c.params.allowHumanTraces) {
     return { code: 'FORBIDDEN', reason: 'human_trace_disabled', say: '网页端当前仅开放只读浏览，暂未开放留痕写入。' };
   }
-  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective, includeRyokobouGallery: c.ryokobouGalleryEffective })) {
+  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, c.publicPlaceFilter(r))) {
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'not_at_trace_spot',
@@ -312,7 +298,7 @@ export function doLeaveTrace(
   if (r.origin === 'human' && !c.params.allowHumanTraces) {
     throw new CityError('FORBIDDEN', '网页端当前仅开放只读浏览，暂未开放留痕写入。', 'human_trace_disabled');
   }
-  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective, includeRyokobouGallery: c.ryokobouGalleryEffective })) {
+  if (!r.in_city || r.trip_id !== null || !r.place_id || !isTraceSpot(r.place_id, c.publicPlaceFilter(r))) {
     throw cityPrecondition('需要停在设有留言簿、寄语牌或住宅区邻里板的指定地点才能写便签。', 'not_at_trace_spot');
   }
 
@@ -489,7 +475,7 @@ export function projectPlaceTraces(
   includeTraces?: boolean,
 ): PlaceTraceViewItem[] | undefined {
   const atHubBoard = isResidentialBoardEnabledAt(c, placeId);
-  if ((!atHubBoard && !c.params.tracesEnabled) || includeTraces === false || !isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective, includeRyokobouGallery: c.ryokobouGalleryEffective })) {
+  if ((!atHubBoard && !c.params.tracesEnabled) || includeTraces === false || !isTraceSpot(placeId, c.publicPlaceFilter(viewer))) {
     return undefined;
   }
   if (viewer.origin === 'house' && !c.params.houseViewTraces) return undefined;
@@ -534,7 +520,7 @@ export interface WakeTraceSummaryItem {
 }
 
 export function wakeTracesSummary(c: CityService, placeId: string, at: number): WakeTraceSummaryItem[] | undefined {
-  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, { includeHousing: c.housingEffective, includeSkyportPier: c.wave1SkyportPierEffective, includeRyokobouGallery: c.ryokobouGalleryEffective })) return undefined;
+  if (!areHouseTracesEnabled(c) || !isTraceSpot(placeId, c.publicPlaceFilter({ origin: 'house' }))) return undefined;
   const cut = at - c.params.eventRetentionMs;
   const rows = c.db.all<Row>(
     `SELECT trace_id, author_name, author_origin, body, created_at_ms
@@ -576,6 +562,13 @@ export interface TraceReplyItem {
   untrusted: true;
 }
 
+// 在 LIMIT 前剔除室友不可见的支路，避免高频新留言把原有地点挤出脉搏。
+function houseTraceFilter(opts: PublicPlaceFilterOpts): { sql: string; ids: string[] } {
+  if (opts.includeWave3StageB) return { sql: '', ids: [] };
+  const ids = [...WAVE3_STAGE_B_PLACE_IDS];
+  return { sql: `AND place_id NOT IN (${ids.map(() => '?').join(',')})`, ids };
+}
+
 export function readTraceReplies(
   c: CityService,
   afterSeq: number,
@@ -584,14 +577,16 @@ export function readTraceReplies(
   if (!areHouseTracesEnabled(c)) {
     return { replies: [], next_after_seq: afterSeq };
   }
+  const hidden = houseTraceFilter(c.publicPlaceFilter({ origin: 'house' }));
   const rows = c.db.all<Row>(
     `SELECT reply_seq, target_actor_id, trace_id, reply_trace_id, place_id, place_name,
             reply_author_name, reply_origin, excerpt, created_at_ms
      FROM house_trace_replies
-     WHERE reply_seq > ? AND NOT EXISTS (SELECT 1 FROM place_traces t WHERE length(t.body) = 0 AND t.trace_id IN (house_trace_replies.trace_id, house_trace_replies.reply_trace_id))
+     WHERE reply_seq > ? ${hidden.sql} AND NOT EXISTS (SELECT 1 FROM place_traces t WHERE length(t.body) = 0 AND t.trace_id IN (house_trace_replies.trace_id, house_trace_replies.reply_trace_id))
      ORDER BY reply_seq ASC
      LIMIT ?`,
     afterSeq,
+    ...hidden.ids,
     limit,
   );
   const replies: TraceReplyItem[] = rows.map((row) => ({
@@ -634,7 +629,9 @@ export interface CityPulseResponse {
 
 export function cityPulseView(c: CityService): CityPulseResponse {
   const at = c.now();
-  const snaps = allWeather(c);
+  const houseSpotFilter = c.publicPlaceFilter({ origin: 'house' });
+  const hidden = houseTraceFilter(houseSpotFilter);
+  const snaps = allWeather(c, houseSpotFilter);
   const weather_summary =
     snaps.length > 0
       ? snaps
@@ -642,7 +639,7 @@ export function cityPulseView(c: CityService): CityPulseResponse {
           .join('；')
       : '晴空都气象同步中';
   const highlights = eventsToday(c, at)
-    .filter((ev) => ev.ends_at_ms > at)
+    .filter((ev) => ev.ends_at_ms > at && (houseSpotFilter.includeWave3StageA || !WAVE3_STAGE_A_AREA_IDS.has(ev.area)))
     .slice(0, 3)
     .map((ev) => excerptOf(`${areaOf(ev.area as any)?.name ?? ev.area}·${ev.title}`, 48));
 
@@ -652,18 +649,13 @@ export function cityPulseView(c: CityService): CityPulseResponse {
         .all<Row>(
           `SELECT trace_id, place_id, author_name, author_origin, body, created_at_ms
            FROM place_traces
-           WHERE length(body) > 0 AND ${traceVisibleSince(c)} > ?
+           WHERE length(body) > 0 AND ${traceVisibleSince(c)} > ? ${hidden.sql}
            ORDER BY ${traceVisibleSince(c)} DESC, rowid DESC
            LIMIT 20`,
           at - 24 * 3600_000,
+          ...hidden.ids,
         )
-        .filter((row) =>
-          isTraceSpot(String(row.place_id), {
-            includeHousing: c.housingEffective,
-            includeSkyportPier: c.wave1SkyportPierEffective,
-            includeRyokobouGallery: c.ryokobouGalleryEffective,
-          }),
-        )
+        .filter((row) => isTraceSpot(String(row.place_id), houseSpotFilter))
         .slice(0, 5)
         .map((row) => {
           const pid = String(row.place_id);
@@ -681,17 +673,28 @@ export function cityPulseView(c: CityService): CityPulseResponse {
     : [];
 
   const recent_external_names: string[] = houseTracesOpen
-    ? c.db
-        .all<Row>(
-          `SELECT author_name, MAX(created_at_ms) AS latest_at
+    ? (() => {
+        const rows = c.db.all<Row>(
+          `SELECT author_name, place_id, created_at_ms
            FROM place_traces
-           WHERE length(body) > 0 AND author_origin = 'external' AND created_at_ms > ?
-           GROUP BY author_name
-           ORDER BY latest_at DESC
-           LIMIT 6`,
+           WHERE length(body) > 0 AND author_origin = 'external' AND created_at_ms > ? ${hidden.sql}
+           ORDER BY created_at_ms DESC, rowid DESC
+           LIMIT 60`,
           at - 12 * 3600_000,
-        )
-        .map((row) => String(row.author_name))
+          ...hidden.ids,
+        );
+        const seen = new Set<string>();
+        const names: string[] = [];
+        for (const row of rows) {
+          if (!isTraceSpot(String(row.place_id), houseSpotFilter)) continue;
+          const name = String(row.author_name);
+          if (seen.has(name)) continue;
+          seen.add(name);
+          names.push(name);
+          if (names.length >= 6) break;
+        }
+        return names;
+      })()
     : [];
 
   const out: CityPulseResponse = {
@@ -706,8 +709,13 @@ export function cityPulseView(c: CityService): CityPulseResponse {
   while (Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
     if (out.recent_traces.length > 0) out.recent_traces.pop();
     else if (out.recent_external_names.length > 0) out.recent_external_names.pop();
-    else if (out.calendar && out.calendar.tomorrow.length > 0) out.calendar.tomorrow.pop();
-    else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
+    else if (out.calendar && out.calendar.tomorrow.length > 0) {
+      // 仍按原顺序从末尾裁剪，优先保留次日的 Stage B 场次，避免晚场总被截掉。
+      const items = out.calendar.tomorrow;
+      let i = items.length - 1;
+      while (i > 0 && WAVE3_STAGE_B_PLACE_IDS.has(items[i]!.place_id)) i--;
+      items.splice(i, 1);
+    } else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
     else if (out.highlights.length > 0) out.highlights.pop();
     else {
       out.weather_summary = excerptOf(out.weather_summary, 40);
@@ -721,7 +729,14 @@ export function pruneTraces(c: CityService, now: number): void {
   // Recovery can run before overdue prune jobs. Use the same row age window.
   const traceCut = now - S2_TRACE_RETENTION_MS;
   c.db.run(`DELETE FROM place_traces WHERE length(body) > 0 AND ${traceVisibleSince(c)} <= ?`, traceCut);
-  const allSpots = placesWithCapability('trace_spot', { includeHousing: true, includeSkyportPier: true, includeRyokobouGallery: true });
+  const allSpots = placesWithCapability('trace_spot', {
+    includeHousing: true,
+    includeSkyportPier: true,
+    includeHiyorizakaBatch2: true,
+    includeRyokobouGallery: true,
+    includeWave3StageA: true,
+    includeWave3StageB: true,
+  });
   for (const spot of allSpots) {
     c.db.run(
       `DELETE FROM place_traces

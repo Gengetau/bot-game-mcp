@@ -69,6 +69,7 @@ import {
 import {
   BOOK_SHELF_BUYBACK_YEN,
   BOOK_SHELF_RESALE_YEN,
+  bookCornerMode,
   findBridgeActivity,
   findCatalogedAreaTarget,
   findGoodAtPlace,
@@ -253,10 +254,10 @@ function assertNotHouseErrandPersonalAction(c: CityService, visit: VisitRow | nu
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
   // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
-  const resolved = resolvePublicPlaceInput(str(a.to), c.publicPlaceFilter());
+  const resolved = resolvePublicPlaceInput(str(a.to), c.publicPlaceFilter(r));
   if (!resolved) {
     if (c.expansionCatalogedWardsEnabled) {
-      const catArea = findCatalogedAreaTarget(str(a.to));
+      const catArea = findCatalogedAreaTarget(str(a.to), c.catalogScope(r));
       if (catArea) throw areaNotOpenError(catArea);
     }
     throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
@@ -332,7 +333,7 @@ function doBuy(c: CityService, r: CityResident, a: Action, at: number, visit: Vi
   assertNotHouseErrandPersonalAction(c, visit, '家用差事访问使用隔离家用资金，禁止手动个人购买或跨账户挪用。');
   const placeId = mustBeAtPlace(r);
   const p = place(placeId)!;
-  const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at), false);
+  const good = findGoodAtPlace(placeId, str(a.sku), c.catalogTime(at, r), false);
   if (!good) throw cityPrecondition('这里不卖这个。看视图里 here.goods。', 'no_such_good');
   if (!placeOpen(c, p, at).open) throw cityPrecondition(`${p.name}现在不营业。`, 'place_closed');
   const qty = qtyOf(a.qty, 9);
@@ -712,7 +713,7 @@ function doInspectItem(c: CityService, r: CityResident, a: Action): Record<strin
     const held = heldItems(c, r.resident_id).filter((i) => i.type === raw);
     const locker = lockerItems(c, r.resident_id).filter((i) => i.type === raw);
     const p = r.place_id && !r.trip_id ? place(r.place_id) : undefined;
-    const cornerMode = p?.id === 'ryokogai:shiorido' ? 'shelf' : p?.type === 'station' ? 'drift' : null;
+    const cornerMode = bookCornerMode(p);
     const corner = cornerMode && p ? cornerBooksAt(c, cornerMode, p.id, 5).filter((i) => i.type === raw) : [];
     const consignAtHere =
       c.consignmentEffective && p && hasConsignmentOrOpenShelfAtPlace(c, p, c.now())
@@ -770,7 +771,7 @@ function doDriftBook(c: CityService, r: CityResident, a: Action, at: number, vis
       purse_yen: wallet(c, r.resident_id).balance,
     };
   }
-  if (p.type === 'station') {
+  if (bookCornerMode(p) === 'drift') {
     const res = driftBookToCorner(
       c,
       r.resident_id,
@@ -869,7 +870,7 @@ function doTakeBook(
       purse_yen: wallet(c, r.resident_id).balance,
     };
   }
-  if (p.type === 'station') {
+  if (bookCornerMode(p) === 'drift') {
     const itemId = resolveBookId('drift');
     const taken = takeBookFromCorner(c, r.resident_id, itemId, 'drift', placeId, visit?.visit_id ?? null, at);
     return {

@@ -11,12 +11,12 @@ import {
   CITY_CATALOG_VERSION,
   FARE_RULE_VERSION,
   MOUNTED_CONTENT_PACKS,
-  STATIONS,
-  STATION_STAMPS,
   area,
+  collectibleStamps,
   publicPlaces,
   station,
   stationStampAtPlace,
+  visibleStations,
   type StationStampSpec,
 } from './catalog.js';
 import { cityPrecondition } from './errors.js';
@@ -52,11 +52,14 @@ export interface StampBookView {
 
 /** 启动恢复时记录当前生效的目录版本摘要（CONTENT-PACK-SPEC §4.2.3）。 */
 export function recordCatalogActivation(c: CityService, at: number): void {
+  const scope = c.catalogScope();
+  const openStations = visibleStations({ includeWave3StageA: scope.includeWave3StageA });
+  const activeStamps = collectibleStamps(scope);
   const summary = {
     packs: MOUNTED_CONTENT_PACKS.map((p) => ({ pack_id: p.packId, version: p.version, district_id: p.district.id })),
-    stations: STATIONS.length,
+    stations: openStations.length,
     places: publicPlaces(c.publicPlaceFilter()).length,
-    stamps: STATION_STAMPS.length,
+    stamps: activeStamps.length,
   };
   c.db.run(
     `INSERT INTO catalog_versions(catalog_version, fare_rule_version, summary_json, activated_at)
@@ -69,23 +72,34 @@ export function recordCatalogActivation(c: CityService, at: number): void {
   );
 }
 
-/** 给 selfView 用的超精炼摘要（约 45~65 字节，严守 <= 4 KB 预算）。 */
+/** 给 selfView 用的超精炼摘要（约 45~65 字节，严守 <= 4.5 KB 预算）。 */
 export function stampSummary(c: CityService, residentId: string, currentPlaceId: string | null): StampSummary {
-  const collected = c.db.scalar('SELECT COUNT(*) FROM resident_stamps WHERE resident_id = ?', residentId);
-  const hereSpec = currentPlaceId ? stationStampAtPlace(currentPlaceId) : undefined;
+  const resident = c.resident(residentId);
+  const scope = c.catalogScope(resident);
+  const activeStamps = collectibleStamps(scope);
+  const activeStationIds = new Set(activeStamps.map((s) => s.stationId));
+  const collectedRows = c.db.all<{ station_id: string }>(
+    'SELECT station_id FROM resident_stamps WHERE resident_id = ?',
+    residentId,
+  );
+  const collected = collectedRows.filter((row) => activeStationIds.has(String(row.station_id))).length;
+  const hereSpec = currentPlaceId ? stationStampAtPlace(currentPlaceId, scope) : undefined;
   if (!hereSpec) {
-    return { collected, total: STATION_STAMPS.length };
+    return { collected, total: activeStamps.length };
   }
-  const hit = c.db.get('SELECT 1 AS x FROM resident_stamps WHERE resident_id = ? AND station_id = ?', residentId, hereSpec.stationId);
+  const hit = collectedRows.some((row) => String(row.station_id) === hereSpec.stationId);
   return {
     collected,
-    total: STATION_STAMPS.length,
-    here_stamped: Boolean(hit),
+    total: activeStamps.length,
+    here_stamped: hit,
   };
 }
 
-/** 按需读取这位居民的完整站章帐明细（仅含本人盖章记录与公开站章目录，零他人信息）。 */
+/** 按需读取这位居民的完整站章帐明细（仅含本人盖章记录与当前作用域可见站章目录，零他人信息）。 */
 export function stampBookView(c: CityService, residentId: string): StampBookView {
+  const resident = c.resident(residentId);
+  const scope = c.catalogScope(resident);
+  const activeStamps = collectibleStamps(scope);
   const rows = c.db.all<Row>(
     'SELECT station_id, stamped_at FROM resident_stamps WHERE resident_id = ?',
     residentId,
@@ -94,7 +108,7 @@ export function stampBookView(c: CityService, residentId: string): StampBookView
   for (const row of rows) {
     byStation.set(String(row.station_id), Number(row.stamped_at));
   }
-  const stamps: StampBookEntry[] = STATION_STAMPS.map((spec) => {
+  const stamps: StampBookEntry[] = activeStamps.map((spec) => {
     const st = station(spec.stationId);
     const a = st ? area(st.area) : undefined;
     const stampedAt = byStation.get(spec.stationId) ?? null;
@@ -128,7 +142,7 @@ export function stampAtStation(
   at: number,
   visitId: string | null,
 ): Record<string, unknown> {
-  const spec = stationStampAtPlace(placeId);
+  const spec = stationStampAtPlace(placeId, c.catalogScope(r));
   if (!spec) {
     throw cityPrecondition('这里没有车站印章台，请先前往开放车站的大厅。', 'not_at_stamp_desk');
   }

@@ -7,7 +7,7 @@
  *     幂等重连与隐藏地点（小屋门口/私有住处/预约包间）不计数，here.familiarity 只给两个数，
  *     来过 5 次以后 here.place.blurb 切熟客变体，publicCityView 仍用原 blurb，视图严格只读不写库；
  *  3. 地点现场感：覆盖全部 40 处非隐藏公开地点，每句单行 <= 60 字、零旧词，按时段与天气确定性挑选、不消耗 c.rng，
- *     文字视图与 JSON 视图严守 1.5 KB / 4 KB 预算；
+ *     文字视图与 JSON 视图严守 1.5 KB / 4.5 KB 预算；
  *  4. 路上瞬时动作与室友 returning：电车与步行途中放开 consume / read_item / inspect_item（options/can/文字视图同步暴露），
  *     read_item 扉页批注改记线路或公开步行路段、隐藏端点仅记片区步行途中绝不泄露隐私；
  *     室友 returning 途中放开 consume / read_item / inspect_item / auction_view 且正常结算过 Ajv 与对账，
@@ -321,10 +321,10 @@ describe('晴空都 V2.3 2/2：熟客记录与视图投影', () => {
 // ───────────────────────── 3. 地点现场感（place-atmosphere / here.ambiance） ─────────────────────────
 
 describe('晴空都 V2.3 2/2：地点现场感（按时段与天气）', () => {
-  it('覆盖全部 44 处非隐藏公开地点（含 Wave 1 试点、花房黑胶行、陶艺工坊与画廊副馆），每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
+  it('覆盖全部 46 处非隐藏公开地点（含 Wave 1 两批支路），每句 <= 60 字、单行、零旧词，validateCatalog 全绿', () => {
     expect(validateCatalog()).toEqual([]);
     const nonHidden = PLACES.filter((p) => !p.hidden);
-    expect(nonHidden).toHaveLength(44);
+    expect(nonHidden).toHaveLength(46);
     expect(PLACE_ATMOSPHERES).toHaveLength(nonHidden.length);
 
     const covered = new Set(PLACE_ATMOSPHERES.map((d) => d.placeId));
@@ -354,7 +354,7 @@ describe('晴空都 V2.3 2/2：地点现场感（按时段与天气）', () => {
     }
   });
 
-  it('here.ambiance 按时段与天气切换且不消耗 c.rng；JSON <= 4 KB、文字 <= 1.5 KB 预算均成立', () => {
+  it('here.ambiance 按时段与天气切换且不消耗 c.rng；JSON <= 4.5 KB、文字 <= 1.5 KB 预算均成立', () => {
     const t = makeV23City({ at: jst('2026-11-17', 8, 30), seed: 'amb-1' });
     const bot = t.bot('观景客', { entry: 'ryokogai:station', stay: true });
     bot.go(KISSA);
@@ -416,7 +416,7 @@ describe('晴空都 V2.3 2/2：地点现场感（按时段与天气）', () => {
     }
     expect(tA.c.rng.int(1_000_000)).toBe(tB.c.rng.int(1_000_000));
 
-    // 重载场景预算守门：多件物品 + 聊天 + 现场句 + 熟客计数，检查 JSON <= 4 KB 且文字 <= 1.5 KB
+    // 重载场景预算守门：多件物品 + 聊天 + 现场句 + 熟客计数，检查 JSON <= 4.5 KB 且文字 <= 1.5 KB
     bot.go(KISSA);
     bot.act({ type: 'say', text: '下午来坐一会儿，窗外风很轻。' });
     const heavyView = bot.view();
