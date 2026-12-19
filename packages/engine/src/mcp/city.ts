@@ -473,7 +473,7 @@ function formatViewOutput(
   if (format === 'json') return jsonPayload;
   const text = renderSelfText(viewForText, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled });
   if (format === 'text') return rawToolResult([text]);
-  // format === 'both'：两块独立预算（JSON <= 4KB，文字 <= 1.5KB），互不挤压
+  // format === 'both'：两块独立预算（JSON <= 4.5KB，文字 <= 1.5KB），互不挤压
   return rawToolResult([JSON.stringify(jsonPayload, null, 2), text]);
 }
 
@@ -538,7 +538,7 @@ function enter(
     return formatViewOutput('text', viewForText, viewForText, c.capabilityRegistryEnabled);
   }
 
-  // JSON 块严守 <= 4096 UTF-8 字节（含首次进城的 welcome 与可能的引导字段）；优先保留现场在场人，避免 welcome 挤掉 here.people
+  // JSON 块严守 <= 4608 UTF-8 字节（含首次进城的 welcome 与可能的引导字段）；优先保留现场在场人，避免 welcome 挤掉 here.people
   const baseNoWelcome: Record<string, unknown> = {
     ok: true,
     world_id: c.worldId,
@@ -1599,7 +1599,7 @@ export function registerCityTools(
         entry: z.any().optional().describe(`第一次进城的入口：${ENTRY_PLACES.join(' 或 ')}（可省略）`),
         client_id: z.any().optional().describe('稳定客户端标识（4~80 位字母数字或 ._-；可省略，默认按身份稳定派生）'),
         claim: z.any().optional().describe('为 true 时显式抢占当前居民的控制权（默认 false）'),
-        format: z.any().optional().describe(`返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4KB）/ both（两块都给）；默认 ${defaultFormat}`),
+        format: z.any().optional().describe(`返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=${SELF_VIEW_MAX_BYTES / 1024}KB）/ both（两块都给）；默认 ${defaultFormat}`),
       },
       // 首次调用会创建居民并发放启动资金，不再标 idempotent: true
       idempotent: false,
@@ -1613,7 +1613,7 @@ export function registerCityTools(
       title: '查看晴空都本人视图',
       description: `只读查看你在晴空都的当前状态（位置、钱包、随身物品、此刻现场、能做什么与为什么不行）。人不在城里时不报错，会返回上次位置、在途行程和怎么回来。支持 format="text"|"json"|"both"（默认 ${defaultFormat}），也支持 section="items"|"locker_items"|"stamps"|"item:<id>" 分页。`,
       inputSchema: {
-        format: z.any().optional().describe(`返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=4KB）/ both（两块都给）；默认 ${defaultFormat}`),
+        format: z.any().optional().describe(`返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=${SELF_VIEW_MAX_BYTES / 1024}KB）/ both（两块都给）；默认 ${defaultFormat}`),
         cursor: z.any().optional().describe('上次视图返回的 cursor；带上会附带之后的新事件'),
         wait_seconds: z.any().optional().describe(`配合 cursor 等待新事件的秒数（0~${MAX_WAIT_SECONDS}，默认 0）`),
         section: z.any().optional().describe('分页读取：items / locker_items / stamps / item:<item_id>'),

@@ -72,7 +72,7 @@ export function recordCatalogActivation(c: CityService, at: number): void {
   );
 }
 
-/** 给 selfView 用的超精炼摘要（约 45~65 字节，严守 <= 4 KB 预算）。 */
+/** 给 selfView 用的超精炼摘要（约 45~65 字节，严守 <= 4.5 KB 预算）。 */
 export function stampSummary(c: CityService, residentId: string, currentPlaceId: string | null): StampSummary {
   const resident = c.resident(residentId);
   const scope = c.catalogScope(resident);

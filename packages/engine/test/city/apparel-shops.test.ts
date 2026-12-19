@@ -1,5 +1,6 @@
 import express from 'express';
 import { describe, expect, it } from 'vitest';
+import { SELF_VIEW_MAX_BYTES } from '../../src/city/views.js';
 import { mountCity } from '../../src/city/http.js';
 import { APPAREL_CATALOG, apparelWindowForPlace } from '../../src/city/apparel-catalog.js';
 import { resolvePendingOrder } from '../../src/city/actions.js';
@@ -7,7 +8,7 @@ import { runReconcile } from '../../src/city/reconcile.js';
 import { HOUR, MIN, makeCity } from './helpers.js';
 
 describe('晴空都服饰买手店与 mappings v3 返家入柜闭环 (#260)', () => {
-  it('全量收录 1,407 套服饰（SFW 1,068 + 私密 339），三家店按日确定性轮换且单次视图不超 4 KB', () => {
+  it('全量收录 1,407 套服饰（SFW 1,068 + 私密 339），三家店按日确定性轮换且单次视图不超 4.5 KB', () => {
     expect(APPAREL_CATALOG).toHaveLength(1407);
     expect(APPAREL_CATALOG.filter((x) => x.tier === 'sfw')).toHaveLength(1068);
     expect(APPAREL_CATALOG.filter((x) => x.tier === 'intimate')).toHaveLength(339);
@@ -23,7 +24,7 @@ describe('晴空都服饰买手店与 mappings v3 返家入柜闭环 (#260)', ()
     b.act({ type: 'travel', to: 'ryokogai:suzuran-closet' });
     t.run(10 * MIN);
     const viewBytes = Buffer.byteLength(JSON.stringify(b.view()), 'utf8');
-    expect(viewBytes).toBeLessThan(4096);
+    expect(viewBytes).toBeLessThan(SELF_VIEW_MAX_BYTES);
   });
 
   it('室友自购服饰 + 收到外部 Bot 买衣送礼（含私密店礼盒）-> 返家 Settlement 标 fate=back 携带可信 asset_id，防 meta 伪造', () => {

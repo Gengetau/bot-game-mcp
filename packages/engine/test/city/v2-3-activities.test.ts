@@ -9,7 +9,7 @@
  *  4. 同处同做时间重叠：双方结果各多一句 together.text 并记「遇到过」（室友 outbox 仅带 { name } 不泄露 resident_id，且不伪造 she_spoke/other_spoke）；
  *  5. 租约与专注态：活动续租到 ends_at、五处续租（cityCommand / enterCity / touchPresence / cityHeartbeat / claimCityControl）均 Math.max 不截短、
  *     没挂 world_wait 标「专注某事中（未必立刻回话）」、say 回执区分实时听众与专注留话且不扣叫醒令牌、单店离线活动 75% 容量上限；
- *  6. activity_finish 优先级 1 与 MUST_COMPLETE_JOBS（同毫秒先结算再离场/回程）、停机重启补跑按 ends_at 取时段文案、本人视图与文字视图持久提示（严守 4 KB / 1.5 KB 预算）；
+ *  6. activity_finish 优先级 1 与 MUST_COMPLETE_JOBS（同毫秒先结算再离场/回程）、停机重启补跑按 ends_at 取时段文案、本人视图与文字视图持久提示（严守 4.5 KB / 1.5 KB 预算）；
  *  7. 室友：preflight 严查 ends_at <= effectiveVisitReturnSchedule.dueMs（leave_by_ms，不是 return_by_ms）、提前召回记 interrupted、
  *     activity_finish 进 bridge_outbox（绑 visit_id、过 bridge-v1.schema.json Ajv 校验、零隐私泄露）、全链路对账 ok=true。
  */
@@ -745,7 +745,7 @@ describe('晴空都 V2.3：停机重启补跑按 ends_at 结算与本人视图�
     expect(res.text).toContain('午后');
     expect(res.text).not.toContain('夕阳');
 
-    // 重新进城后，本人视图 JSON（<=4 KB）与文字视图（<=1.5 KB）持续显示活动完成提示
+    // 重新进城后，本人视图 JSON（<=4.5 KB）与文字视图（<=1.5 KB）持续显示活动完成提示
     const pBot = t2.c.db.get<any>('SELECT * FROM principals WHERE principal_id = ?', bot.principalId);
     enterCity(t2.c, pBot);
     const view1 = selfView(t2.c, t2.c.mustResident(bot.id));

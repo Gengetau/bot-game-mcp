@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { selfBuffs } from '../../src/city/buffs.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   addPlain,
   CITY_SCHEMA_VERSION,
   createCity,
@@ -486,7 +487,7 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
     }
   });
 
-  it('视图预算：极端负载下 selfView ≤4096 B、纯文本 ≤1536 B，且遵守裁剪顺序', () => {
+  it('视图预算：极端负载下 selfView ≤4608 B、纯文本 ≤1536 B，且遵守裁剪顺序', () => {
     const t = makeCity({
       at: DAY_TIME,
       capabilityRegistry: { enabled: true },
@@ -507,7 +508,7 @@ describe('LC-E1 L1 个人微事件与纪念小物', () => {
     const view = a.view();
     expect(view.micro).toBeDefined();
     expect(view.outfit).toBeDefined();
-    expect(Buffer.byteLength(JSON.stringify(view), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(view), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     const text = renderSelfText(view);
     expect(text).toContain('彩蛋：');
     expect(text).toContain('穿着：');

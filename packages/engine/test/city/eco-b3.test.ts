@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOARDGAME_CHAYA_ID, ledgerImbalance, renderSelfText } from '../../src/city/index.js';
+import { SELF_VIEW_MAX_BYTES, BOARDGAME_CHAYA_ID, ledgerImbalance, renderSelfText } from '../../src/city/index.js';
 import { HOUR, MIN, makeCity, rejects } from './helpers.js';
 
 describe('茶屋规则陪练 EFL-B3', () => {
@@ -37,7 +37,7 @@ describe('茶屋规则陪练 EFL-B3', () => {
           a.act({ type: 'game_act', input: todo.includes('challenge') ? { action: 'challenge' } : { action: 'bid', quantity: 2, face: 2 } });
           expect(record().phase?.pending?.[String(practice.seat)]?.done ?? true).toBe(true);
         }
-        expect(Buffer.byteLength(JSON.stringify(a.view()))).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(JSON.stringify(a.view()))).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
         expect(Buffer.byteLength(renderSelfText(a.view()))).toBeLessThanOrEqual(1536);
       });
     }

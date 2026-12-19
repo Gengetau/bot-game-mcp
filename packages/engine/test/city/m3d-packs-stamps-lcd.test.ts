@@ -3,7 +3,7 @@
  *  1. R0 内容包暂卸隔离（MOUNTED_CONTENT_PACKS === []，暂卸包零出现在目录/路由/印章/公开视图）与
  *     架空 CityContentPack 规范（ward:<slug> + 内部 prototype）自检；
  *  2. 车站印章帐（Eki-Stamp）：三站唯一印章、同站重复盖章幂等、非车站 422 拒绝、零占背包/储物柜槽位、按需查询明细；
- *  3. 高压满载下的 selfView <= 4 KB（4096 UTF-8 字节）与 here.exits <= 24 守门（含带 cursor 合并事件零跳漏）；
+ *  3. 高压满载下的 selfView <= 4.5 KB（4608 UTF-8 字节）与 here.exits <= 24 守门（含带 cursor 合并事件零跳漏）；
  *  4. 人类网页端 /city/play/ 车门液晶牌、微缩天气×昼夜窗景、三站呼吸拓扑、动效暂停按钮、CSP 安全及严格信息对等。
  */
 import { readFileSync } from 'node:fs';
@@ -314,8 +314,8 @@ describe('车站印章帐（Eki-Stamp）幂等、零占包与按需查询 (#265)
   });
 });
 
-describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契约验证 (#265 / #277)', () => {
-  it('高压满载（站章 + 12 具名背包件 + 12 储物柜件 + 同场人群 + 长聊天 + 待读事件）下 selfView 与 get_my_view 严守 <= 4096 B 且游标不漏事件', async () => {
+describe('三片街区高压满载 selfView <= 4.5 KB 与网页端 /city/play/ 契约验证 (#265 / #277)', () => {
+  it('高压满载（站章 + 12 具名背包件 + 12 储物柜件 + 同场人群 + 长聊天 + 待读事件）下 selfView 与 get_my_view 严守 <= 4608 B 且游标不漏事件', async () => {
     const h = await createIsolatedCityHarness();
     try {
       const auth = new Authenticator(
@@ -342,7 +342,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       const entered = await callJson('enter_world', {
         world_id: 'city',
         name: '满载测算员',
-        bio: '在三片街区满载旧书与明信片验证四千字节契约上限的旅人',
+        bio: '在三片街区满载旧书与明信片验证本人视图契约上限的旅人',
         entry: 'kumominato:station',
         client_id: 'm3d_budget_cli',
       });
@@ -431,7 +431,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
         }
       }
 
-      // 1) 极端满载下不带 cursor 的 get_my_view 依然严格 <= 4096 B，且保底保留本街区枢纽站出口
+      // 1) 极端满载下不带 cursor 的 get_my_view 依然严格 <= 4608 B，且保底保留本街区枢纽站出口
       const vPlain = await callJson('get_my_view', {});
       expect(vPlain.bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(vPlain.data.here.exits.length).toBeLessThanOrEqual(24);
@@ -439,7 +439,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       expect(exitIds).toContain('ryokogai:station');
       expect(vPlain.data.stamp_book).toEqual({ collected: 2, total: 3 });
 
-      // 2) 带旧 cursor 的 get_my_view 合并 new_events 时同样 <= 4096 B，且分页读取完整找回全部 10 条 chat 事件零跳漏
+      // 2) 带旧 cursor 的 get_my_view 合并 new_events 时同样 <= 4608 B，且分页读取完整找回全部 10 条 chat 事件零跳漏
       const seenChatMsgs = new Set<number>();
       let cur = baseCursor;
       for (let guard = 0; guard < 20; guard++) {
@@ -464,7 +464,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
     }
   });
 
-  it('R265-01 & R265-02 回归：双会话在云港流光工坊满载 12 件独立服饰背包 + 12 件柜件 + 80 字简介 + 300 字聊天时严守 <= 4096 B，且分段/offset 完整枚举 12/12', async () => {
+  it('R265-01 & R265-02 回归：双会话在云港流光工坊满载 12 件独立服饰背包 + 12 件柜件 + 80 字简介 + 300 字聊天时严守 <= 4608 B，且分段/offset 完整枚举 12/12', async () => {
     const h = await createIsolatedCityHarness({ cityParams: { transferLock24hEnabled: false } });
     try {
       const auth = new Authenticator(
@@ -575,7 +575,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
         bagExpectedIds.push(itemId);
       }
 
-      // ── 验证 R265-01a：同处满载 12 背包服饰 + 12 柜件服饰 + 双人 80 字简介时，get_my_view 与重连 enter_world 均 <= 4096 B ──
+      // ── 验证 R265-01a：同处满载 12 背包服饰 + 12 柜件服饰 + 双人 80 字简介时，get_my_view 与重连 enter_world 均 <= 4608 B ──
       const fullPlain = await sessA.call('get_my_view', {});
       expect(fullPlain.bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       const baseCursor = fullPlain.data.cursor as string;
@@ -586,7 +586,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       });
       expect(reEnter.bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
-      // ── 验证 R265-01b：同伴正常发 300 字长聊天（连发 2 条）后从旧游标读取，每页 <= 4096 B 且可续游标零漏事件 ──
+      // ── 验证 R265-01b：同伴正常发 300 字长聊天（连发 2 条）后从旧游标读取，每页 <= 4608 B 且可续游标零漏事件 ──
       const chat300_1 = '今天流光工坊橱窗里的礼服裙摆层次感真好，从云港南口一路走过来正好赶上换季陈列，每一套缎面与蕾丝的配色都很适合带回小屋衣柜珍藏。'.repeat(6).slice(0, 300);
       const chat300_2 = '等会儿逛完云港我们还可以乘晴环线去棱光街书店淘两本旧诗集，顺便在车站大厅把纪念印章也盖进印章帐里，傍晚再去浮光川河岸散步。'.repeat(6).slice(0, 300);
       expect([...chat300_1]).toHaveLength(300);
@@ -681,7 +681,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       }
       expect(seenFullLockerOffsets.size).toBe(12);
 
-      // ── 验证极端边界 1：超长单事件（> 3.2 KB 文本 & 巨型非文本载荷）依然 <= 4096 B 且保留可续游标零漏事件 ──
+      // ── 验证极端边界 1：超长单事件（> 3.2 KB 文本 & 巨型非文本载荷）依然 <= 4608 B 且保留可续游标零漏事件 ──
       const beforeOversizeCur = (await sessA.call('get_my_view', {})).data.cursor as string;
       h.city.commit(() => {
         h.city.emitTo(
@@ -725,7 +725,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
       expect(waitedHuge.data.events).toHaveLength(1);
       expect(waitedHuge.data.events[0].type).toBe('custom_huge');
 
-      // ── 验证极端边界 2：当 12 件实例均携带 300 字长 summary 时，section 分页自动收紧一致 page_size 且 <= 4096 B 完整枚举 ──
+      // ── 验证极端边界 2：当 12 件实例均携带 300 字长 summary 时，section 分页自动收紧一致 page_size 且 <= 4608 B 完整枚举 ──
       h.city.commit(() => {
         for (const id of bagExpectedIds) {
           h.city.db.run(
@@ -869,7 +869,7 @@ describe('三片街区高压满载 selfView <= 4 KB 与网页端 /city/play/ 契
         emblem: 'owl',
       });
 
-      // 塞入 12 件具名服饰礼盒进储物柜 + 8 件随身：验证首屏 <=4096 B 截断后，网页 /me?locker_offset=... 能完整遍历并取出非首屏物品
+      // 塞入 12 件具名服饰礼盒进储物柜 + 8 件随身：验证首屏 <=4608 B 截断后，网页 /me?locker_offset=... 能完整遍历并取出非首屏物品
       h.city.commit(() => {
         const meId = String(entered.body.resident_id);
         for (let idx = 1; idx <= 12; idx++) {

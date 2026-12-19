@@ -693,7 +693,7 @@ describe('V2.0 residents.ts & views.ts（默认 client_id、重名候选、视�
     expect(typeof humanView.mappings_version).toBe('number');
   });
 
-  it('blocked 覆盖在路上、打烊、雨天关闭与夜间停运，且 enforceSelfViewBudget 先裁减 blocked 保 <= 4 KB', () => {
+  it('blocked 覆盖在路上、打烊、雨天关闭与夜间停运，且 enforceSelfViewBudget 先裁减 blocked 保 <= 4.5 KB', () => {
     // 1) 夜间 01:30 JST：电车停运 + 店铺打烊
     const tNight = makeCity({ at: Date.UTC(2026, 10, 16, 16, 30, 0) }); // 2026-11-17 01:30 JST
     const bNight = tNight.bot('夜行甲', { entry: 'ryokogai:station' });
@@ -748,7 +748,7 @@ describe('V2.0 residents.ts & views.ts（默认 client_id、重名候选、视�
     });
     expect(typeof (vTransit.blocked as Array<{ until_ms?: number }>)[0]!.until_ms).toBe('number');
 
-    // 3) enforceSelfViewBudget 压缩/裁减 blocked 保证 <= 4096 B
+    // 3) enforceSelfViewBudget 压缩/裁减 blocked 保证 <= 4608 B
     const bloated: Record<string, unknown> = {
       ...vRain,
       blocked: Array.from({ length: 60 }, (_, i) => ({

@@ -150,6 +150,7 @@ import {
   type InboxSelfView,
   type WhileAwaySummary,
 } from './inbox.js';
+import { SELF_VIEW_MAX_BYTES } from './view-budget.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
   id: 'qingkong-weather',
@@ -160,9 +161,7 @@ const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
 
 /** 交给 world_act 的占位窗口：城市世界不用动作窗口，保留这个字段以兼容客户端的工具签名。 */
 export const CITY_ACTION_WINDOW = 'city';
-/** 本人视图 UTF-8 JSON 字节硬上限（4 KB）。 */
-export const MAX_SELF_VIEW_BYTES = 4096;
-export const SELF_VIEW_MAX_BYTES = 4096;
+export { SELF_VIEW_MAX_BYTES, SELF_VIEW_MAX_BYTES as MAX_SELF_VIEW_BYTES };
 
 export interface CityBlocker {
   action: string;
@@ -304,7 +303,7 @@ const PREFERRED_WELCOME_NEARBY: Readonly<Record<string, string>> = {
   'ryokogai:station': 'ryokogai:kissa-tomoshibi',
 };
 
-/** 首次进城欢迎摘要（V2.0 5.4）：精简控制在 ~500 B（pretty JSON），避免挤占首次进城 4 KB 视图预算。 */
+/** 首次进城欢迎摘要（V2.0 5.4）：精简控制在 ~500 B（pretty JSON），避免挤占首次进城 4.5 KB 视图预算。 */
 export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedYen: number): Record<string, unknown> {
   const here = r.place_id ? publicPlace(r.place_id) : undefined;
   const placeId = here?.id ?? c.params.entryPlace;
@@ -349,7 +348,7 @@ function placeCard(c: CityService, p: Place, at: number, viewer?: Pick<CityResid
   };
 }
 
-/** 常规背包/储物柜列表视图绝不展开历任扉页批注或风物手账正文，仅保留轻量摘要以防撑破 4 KB。 */
+/** 常规背包/储物柜列表视图绝不展开历任扉页批注或风物手账正文，仅保留轻量摘要以防撑破 4.5 KB。 */
 export function compactViewMeta(raw: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!raw) return null;
   if ('entries' in raw || raw.readonly === true) {
@@ -428,7 +427,7 @@ export function cityItemsPage(
   scope: 'held' | 'locker' | 'home',
   offset: number,
   limit: number,
-  maxBytes = MAX_SELF_VIEW_BYTES,
+  maxBytes = SELF_VIEW_MAX_BYTES,
 ): Record<string, unknown> {
   const rows =
     scope === 'locker'
@@ -1849,6 +1848,7 @@ export function selfView(
       // while_away.inbox_latest 与顶层 inbox.latest 重复，预算紧张时优先裁剪，保留 inbox_new 计数
       whileAwayInboxLatestCap = 0;
     } else if (rawInbox && !dropInbox && inboxLatestCap > 1) {
+      // 最新一条留到 enforceSelfViewBudget 裁完其余可选字段后再处理。
       inboxLatestCap = 1;
     } else if (upcomingCap > 1) {
       // V2.6：视图预算紧张时优先收紧城市日历 upcoming（完整日程可走 world_query what=calendar），避免挤掉地点配方、专注态与 V2.1 options/blocked
@@ -1915,9 +1915,6 @@ export function selfView(
       compactPeople = true;
     } else if (useCapRegistry && !compactMeBio) {
       compactMeBio = true;
-    } else if (rawInbox && !dropInbox && inboxLatestCap > 0) {
-      // 保留顶层 inbox.unread 提示未读条数（全文可走 world_query what=inbox），避免 latest 挤占现场留痕与 V2.1 options
-      inboxLatestCap = 0;
     } else if (useCapRegistry && tracesCap > 1) {
       tracesCap = 1;
     } else if (atPrivateHome && doorKnocksCap > 1) {
@@ -2106,8 +2103,6 @@ export function selfView(
       lockerCap = 0;
     } else if (itemCap > 0) {
       itemCap = 0;
-    } else if (rawInbox && !dropInbox) {
-      dropInbox = true;
     } else {
       break;
     }
@@ -2226,7 +2221,7 @@ export function enforceSelfViewBudget(
     }
   }
 
-  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后收紧 inbox.latest 与 while_away 明细，再剥离 options[].example、必要时退回 can
+  // V2.0 / V2.1（§6）：优先压缩再裁减 blocked，随后收紧 while_away 明细，再剥离 options[].example、必要时退回 can
   if (Array.isArray(out.blocked) && out.blocked.length > 0) {
     out.blocked = (out.blocked as Array<Record<string, unknown>>).map((b) => {
       if (!b || typeof b !== 'object') return b;
@@ -2244,14 +2239,6 @@ export function enforceSelfViewBudget(
     if (bytes(out) <= maxBytes) return out;
   }
 
-  if (out.inbox && typeof out.inbox === 'object') {
-    const inb: Record<string, unknown> = { ...(out.inbox as Record<string, unknown>) };
-    if (Array.isArray(inb.latest) && inb.latest.length > 0) {
-      inb.latest = [];
-      out.inbox = inb;
-      if (bytes(out) <= maxBytes) return out;
-    }
-  }
   if (out.while_away && typeof out.while_away === 'object') {
     const wa: Record<string, unknown> = { ...(out.while_away as Record<string, unknown>) };
     out.while_away = wa;
@@ -2571,10 +2558,6 @@ export function enforceSelfViewBudget(
     delete out.upcoming;
     if (bytes(out) <= maxBytes) return out;
   }
-  if ('inbox' in out && bytes(out) > maxBytes) {
-    delete out.inbox;
-    if (bytes(out) <= maxBytes) return out;
-  }
   if (here) {
     if (Array.isArray(here.consignments) && here.consignments.length > 0) {
       delete here.consignments;
@@ -2592,7 +2575,17 @@ export function enforceSelfViewBudget(
     }
     if (Array.isArray(here.jobs) && here.jobs.length > 0) {
       delete here.jobs;
+      if (bytes(out) <= maxBytes) return out;
     }
   }
+  // 最后才放弃最新一条摘要，仍超限时再放弃未读数。
+  if (out.inbox && typeof out.inbox === 'object') {
+    const inb = out.inbox as Record<string, unknown>;
+    if (Array.isArray(inb.latest) && inb.latest.length > 0) {
+      out.inbox = { ...inb, latest: [] };
+      if (bytes(out) <= maxBytes) return out;
+    }
+  }
+  delete out.inbox;
   return out;
 }

@@ -308,7 +308,7 @@ export function projectPlaceJobs(
       const issue = checkJobEnvAndSlots(c, p, def, at, viewer);
       if (issue) blockedReason = issue.reason;
     }
-    // 与 PlaceActivitySummary 一致省略长 blurb 以守护 4KB 视图预算；完整岗位说明见 world_query(what="jobs")
+    // 与 PlaceActivitySummary 一致省略长 blurb 以守护 4.5KB 视图预算；完整岗位说明见 world_query(what="jobs")
     return {
       id: def.id,
       name: def.name,

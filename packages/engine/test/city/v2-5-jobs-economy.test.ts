@@ -202,7 +202,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
     expect(settled.payload.income_summary).toBeUndefined();
   });
 
-  it('2. 目录、岗位与 Wave 1 花房与爵士黑胶行：自检全绿、零旧词/现实地名、+X 朝向、支路挂接 exits<=24 与 selfView<=4KB', () => {
+  it('2. 目录、岗位与 Wave 1 花房与爵士黑胶行：自检全绿、零旧词/现实地名、+X 朝向、支路挂接 exits<=24 与 selfView<=4.5KB', () => {
     expect(validateCatalog()).toEqual([]);
     expect(JOBS_CATALOG.length).toBe(8);
 
@@ -760,7 +760,7 @@ describe('晴空都 V2.5 · 引擎 1/2（#1068）', () => {
       const back = JSON.parse(backRes.content[0].text);
       expect(back.while_away).toBeDefined();
       expect(back.while_away.inbox_new).toBeGreaterThanOrEqual(1);
-      // 核对原始 buildWhileAway 摘要同时包含已完工的打工条目与 +¥750（4KB 预算裁剪前）
+      // 核对原始 buildWhileAway 摘要同时包含已完工的打工条目与 +¥750（4.5KB 预算裁剪前）
       const rawWa = buildWhileAway(t.c, t.c.mustResident(resId), t.c.now());
       expect(rawWa?.activities?.some((a) => a.def_id === 'kumominato:station-guide' && a.earned_yen === 750)).toBe(true);
       // 用 world_query(what="inbox") 读到完整打工结果信箱条目

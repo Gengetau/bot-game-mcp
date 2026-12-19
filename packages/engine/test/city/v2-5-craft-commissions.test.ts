@@ -571,7 +571,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     }
   });
 
-  it('高压满载视图预算守卫：selfView <= 4KB、renderSelfText <= 1.5KB、Wave 1 关开关疏散', () => {
+  it('高压满载视图预算守卫：selfView <= 4.5KB、renderSelfText <= 1.5KB、Wave 1 关开关疏散', () => {
     const dirCity = makeCraftCity();
     const viewer = dirCity.bot('视图压测', { entry: 'ryokogai:station', stay: true });
     viewer.go(RYOKOBOU_GALLERY);
@@ -594,7 +594,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
     expect(publicPlace(POTTERY_QUARTER, dirCity.c.publicPlaceFilter())).toBeDefined();
   });
 
-  it('三项经济开关全开时，栞堂 selfView 保留 here.jobs、画廊副馆 selfView 保留 here.commissions，且严守 <= 4KB', () => {
+  it('三项经济开关全开时，栞堂 selfView 保留 here.jobs、画廊副馆 selfView 保留 here.commissions，且严守 <= 4.5KB', () => {
     const t = makeCraftCity({
       at: jst('2026-12-16', 13, 0),
       housing: { enabled: true, openDistricts: ['south-alley', 'terrace-south'], houseDoor: { enabled: true } },
@@ -645,7 +645,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
         prettyIndent > 0 ? JSON.stringify(sv, null, prettyIndent) : JSON.stringify(sv),
         'utf8',
       );
-      expect(bytes, `${pid} (res=${resId}, indent=${prettyIndent}) 超出 4KB`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+      expect(bytes, `${pid} (res=${resId}, indent=${prettyIndent}) 超出 4.5KB`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(utf8Bytes(sv)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       const txt = renderSelfText(sv, SELF_TEXT_MAX_BYTES, { capabilityRegistryEnabled: true });
       expect(Buffer.byteLength(txt, 'utf8')).toBeLessThanOrEqual(SELF_TEXT_MAX_BYTES);
@@ -691,7 +691,7 @@ describe('V2.5 制作（craft）+ 家里小厨房 + 离线完成 + 委托板交�
       }
     }
 
-    // 3) 棱光坊画廊副馆上架 4 件寄售物 + 同场访客：here.commissions 与 here.consignments 同时可见且严守 <= 4KB
+    // 3) 棱光坊画廊副馆上架 4 件寄售物 + 同场访客：here.commissions 与 here.consignments 同时可见且严守 <= 4.5KB
     seller.go(RYOKOBOU_GALLERY);
     seller2.go(RYOKOBOU_GALLERY);
     t.c.commit(() => {

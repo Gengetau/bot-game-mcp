@@ -63,7 +63,7 @@ function dateSeed(dateStr: string, salt: string): number {
 }
 
 /**
- * 按晴空都世界日（YYYY-MM-DD）确定性选出当期橱窗（默认 6 款），严守 get_my_view <= 4 KB 上下文预算，
+ * 按晴空都世界日（YYYY-MM-DD）确定性选出当期橱窗（默认 6 款），严守 get_my_view <= 4.5 KB 上下文预算，
  * 同时随日期推进覆盖全量 1,407 套服饰资产。
  */
 export function apparelWindowForPlace(placeId: string, dateStr = '2026-11-18', count = 6): ApparelCatalogEntry[] {

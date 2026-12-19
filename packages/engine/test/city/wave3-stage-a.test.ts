@@ -8,7 +8,7 @@
  *  4. 城域居民端到端（L4 紫星深层地铁、L1 晴环线、多式联运 L5 水上巴士、单段幂等扣费、双站印章、留痕、车站储物柜、自动贩卖机、水巴时段/强风停航切铁道兜底、展望台营业时段）；
  *  5. 室友访问（origin='house'）在 Stage A 开启时全部视图与回复与关闭态一致（D4），桥接 /catalog /weather /pulse 与 bridge_outbox 逐字节不变（D5），邀约与代存不泄露 Stage A 地点；
  *  6. 其余 7 个规划片区、st:shinonome-north 及仍关闭的规划边（含连到 shinonome/sumizomecho 的其余未开边）不可用、不泄露；
- *  7. 全三开关开启时 5 处新地点严守 D6 预算（exits <= 24，selfView <= 4 KB，renderSelfText <= 1.5 KB）且零 R0/R1 禁词；
+ *  7. 全三开关开启时 5 处新地点严守 D6 预算（exits <= 24，selfView <= 4.5 KB，renderSelfText <= 1.5 KB）且零 R0/R1 禁词；
  *  8. D7 关开关重启撤离（5 处地点逐一撤离、免费、you_arrived + diverted_from + place_disabled；在途行程干净结束不重复扣费不丢钱；储物柜与站章持久化）；
  *  9. 环线状态：deriveLoopOperationalState('L1_seikan_loop') 与 ('A1_skyport_ring') 仍为 false。
  */
@@ -32,6 +32,7 @@ import {
   MAPPINGS,
   PLACE_ATMOSPHERES,
   PLACES,
+  SELF_VIEW_MAX_BYTES,
   STATION_STAMPS,
   STATIONS,
   TRANSIT_EDGES,
@@ -677,7 +678,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
     }
   });
 
-  it('7. D6 预算压测（全三开关开，5 处新地点 exits <= 24 / selfView <= 4KB / renderSelfText <= 1.5KB）与零 R0/R1 禁词', () => {
+  it('7. D6 预算压测（全三开关开，5 处新地点 exits <= 24 / selfView <= 4.5KB / renderSelfText <= 1.5KB）与零 R0/R1 禁词', () => {
     const t = makeCity({
       at: jst('2026-11-17', 12, 0),
       expansion: { catalogedWards: true, wave3StageA: true },
@@ -697,7 +698,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
       expect(v.here.exits.length, `${pid} exits`).toBeLessThanOrEqual(24);
       const jsonBytes = Buffer.byteLength(JSON.stringify(v), 'utf8');
       const textBytes = Buffer.byteLength(renderSelfText(v), 'utf8');
-      expect(jsonBytes, `${pid} selfView bytes=${jsonBytes}`).toBeLessThanOrEqual(4096);
+      expect(jsonBytes, `${pid} selfView bytes=${jsonBytes}`).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
       expect(textBytes, `${pid} renderSelfText bytes=${textBytes}`).toBeLessThanOrEqual(1536);
     }
 
