@@ -57,7 +57,7 @@ afterEach(() => {
 
 describe('V2.6 Schema v33 ↔ v34 升降级与 --to 33 保留表降级闭环', () => {
   it('v33 → v34 → 门禁拦阻未结邀约与日历活动 → 排空降级至 v33（保留两表）→ 真实 v33 对账全绿 → 重升 v34', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(34);
+    expect(CITY_SCHEMA_VERSION).toBe(35);
     const dir = makeTmpDir('v26-cal-apt-downgrade-');
     const file = join(dir, 'city.db');
     const t0 = jst('2026-12-16', 19, 15); // 周三爵士夜时段

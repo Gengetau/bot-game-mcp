@@ -433,6 +433,7 @@ describe('晴空金库 B2b：微型周转贷与生活悬赏托管', () => {
       expect(runReconcile(t.c, 'restored').ok).toBe(true);
 
       // 有未结贷款与悬赏时拒绝降级（先由 v32 栈顶降至 v26）
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '34'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '33'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '32'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbPath, '--to', '31'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

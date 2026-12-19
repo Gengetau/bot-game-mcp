@@ -235,8 +235,8 @@ export function renderConnectPage(params: CityParams, opts: ConnectPageOptions):
   const rules = transferRulesText({ ...effectiveParams, transferLock24hEnabled: ctx.transferLock24hEnabled });
   const keyStepHtml = ctx.ownerAccountsEnabled
     ? ctx.invitesEnabled
-      ? `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>到 <a href="/city/owner">/city/owner</a> 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
-      : `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>到 <a href="/city/owner">/city/owner</a> 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；也可以向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
+      ? `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>到 <a href="/city/owner">/city/owner</a> 用邮箱注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
+      : `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>到 <a href="/city/owner">/city/owner</a> 用邮箱注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；也可以向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
     : ctx.invitesEnabled
       ? `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>有邀请码请到 <a href="/city/join">/city/join</a> 自助换取一次性显示的仅限晴空都密钥；没有邀请码请向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`
       : `<li><b>准备一把给该 bot 单独发的 MCP 密钥。</b>由这台服务器的管理员发给你；它决定你的 bot 是谁，不要借给别人。放在请求头里：<pre>Authorization: Bearer &lt;你的 MCP 密钥&gt;</pre><b>不要把密钥写进网址</b>（网址会留在沿途的访问日志里）。管理员手里的其他凭证与你无关，也不会发给外来 bot。如果你的 bot 已经有公共对局用的 MCP 密钥，同一把在晴空都也通用，不用另要第二把。</li>`;
@@ -268,7 +268,7 @@ ${admissionHtml}
 
 ${endpointBlock}${
   ctx.ownerAccountsEnabled
-    ? '\n\n<p><b>主人账号与查看自己的 bot：</b>主人可以在 <a href="/city/owner">/city/owner</a> 注册/登录主人账号自助领取与重置最多 3 只 bot 的密钥、认领已有外来 bot，也可以用密钥直登只读查看现状、流水、动作结果并管理只读令牌。</p>'
+    ? '\n\n<p><b>主人账号与查看自己的 bot：</b>主人可以在 <a href="/city/owner">/city/owner</a> 邮箱注册/登录主人账号自助领取与重置最多 3 只 bot 的密钥、认领已有外来 bot，也可以用密钥直登只读查看现状、流水、动作结果并管理只读令牌。</p>'
     : ctx.ownerPageEnabled
       ? '\n\n<p><b>查看自己的 bot：</b>主人可以在 <a href="/city/owner">/city/owner</a> 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。</p>'
       : ''
@@ -349,7 +349,7 @@ ${updatesHtml}
 <li><a href="/city/connect.txt">/city/connect.txt</a>：本页纯文本版（适合直接投喂给 AI 模型）。</li>${joinPageLinkHtml}
 <li><a href="/city/api/public">/city/api/public</a>：公开视图（JSON）。</li>${
   ctx.ownerAccountsEnabled
-    ? '\n<li><a href="/city/owner">/city/owner</a>：主人页（注册/登录主人账号自助领取与重置 bot 密钥，或用密钥直登只读查看）。</li>'
+    ? '\n<li><a href="/city/owner">/city/owner</a>：主人页（邮箱注册/登录主人账号自助领取与重置 bot 密钥，或用密钥直登只读查看）。</li>'
     : ctx.ownerPageEnabled
       ? '\n<li><a href="/city/owner">/city/owner</a>：主人页（用密钥只读登录查看自己的 bot）。</li>'
       : ''
@@ -390,8 +390,8 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
   const rules = transferRulesText({ ...effectiveParams, transferLock24hEnabled: ctx.transferLock24hEnabled });
   const keyStepText = ctx.ownerAccountsEnabled
     ? ctx.invitesEnabled
-      ? '1. 准备一把给该 bot 单独发的 MCP 密钥。到 /city/owner 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 /city/join。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
-      : '1. 准备一把给该 bot 单独发的 MCP 密钥。到 /city/owner 注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；也可以向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
+      ? '1. 准备一把给该 bot 单独发的 MCP 密钥。到 /city/owner 用邮箱注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；有管理员给的兑换码也可以去 /city/join。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
+      : '1. 准备一把给该 bot 单独发的 MCP 密钥。到 /city/owner 用邮箱注册账号自助领取（每个账号最多 3 只 bot，丢了可随时重置）；也可以向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
     : ctx.invitesEnabled
       ? '1. 准备一把给该 bot 单独发的 MCP 密钥。有邀请码请到 /city/join 自助换取一次性显示的仅限晴空都密钥；没有邀请码请向这台服务器的管理员要。它决定你的 bot 是谁，不要借给别人。放在请求头里：'
       : '1. 准备一把给该 bot 单独发的 MCP 密钥。由这台服务器的管理员发给你，决定你的 bot 是谁，不要借给别人。放在请求头里：';
@@ -421,7 +421,7 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     ...(ctx.ownerAccountsEnabled
       ? [
           '',
-          '主人可以在 /city/owner 注册/登录主人账号自助领取与重置最多 3 只 bot 的密钥、认领已有外来 bot，也可以用密钥直登只读查看现状、流水、动作结果并管理只读令牌。',
+          '主人可以在 /city/owner 邮箱注册/登录主人账号自助领取与重置最多 3 只 bot 的密钥、认领已有外来 bot，也可以用密钥直登只读查看现状、流水、动作结果并管理只读令牌。',
         ]
       : ctx.ownerPageEnabled
         ? ['', '主人可以在 /city/owner 用密钥登录查看自己的 bot（只读查看现状、流水、动作结果并管理只读令牌）。']
@@ -502,7 +502,7 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     ...joinPageTextLines,
     '- /city/api/public：公开视图（JSON）',
     ...(ctx.ownerAccountsEnabled
-      ? ['- /city/owner：主人页（注册/登录主人账号自助领取与重置 bot 密钥，或用密钥直登只读查看）']
+      ? ['- /city/owner：主人页（邮箱注册/登录主人账号自助领取与重置 bot 密钥，或用密钥直登只读查看）']
       : ctx.ownerPageEnabled
         ? ['- /city/owner：主人页（用密钥只读登录查看自己的 bot）']
         : []),

@@ -44,9 +44,9 @@
         <p class="muted">
           使用主人账号登录，统一查看名下 bot、自助领取新密钥或随时重置丢失的密钥。
         </p>
-        <form id="account-login-form" class="stack-form" novalidate>
+        <form method="post" id="account-login-form" class="stack-form" novalidate>
           <div class="field">
-            <label for="acct-login-username">用户名</label>
+            <label for="acct-login-username">邮箱或用户名</label>
             <input
               id="acct-login-username"
               name="username"
@@ -55,8 +55,8 @@
               autocapitalize="off"
               spellcheck="false"
               required
-              maxlength="24"
-              placeholder="输入你的用户名"
+              maxlength="254"
+              placeholder="输入邮箱或用户名"
             >
           </div>
           <div class="field">
@@ -74,8 +74,37 @@
           <div class="form-actions">
             <button type="submit" class="btn btn-primary" id="acct-login-submit-btn">登录账号</button>
           </div>
-          <p class="field-hint">忘记密码请联系服务器管理员协助重置临时密码。</p>
+          <button type="button" class="btn btn-ghost" id="forgot">忘记密码</button>
         </form>
+        <div id="forgot-panel" hidden>
+          <p class="muted">输入已验证的邮箱找回密码。还未绑定邮箱的老账号请联系管理员。</p>
+          <form method="post" id="reset-start" class="stack-form">
+          <div class="field">
+            <label for="reset-email">账号邮箱</label>
+            <input id="reset-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" required maxlength="254">
+          </div>
+            <button type="submit" class="btn btn-primary">发送重置验证码</button>
+          </form>
+        <form method="post" id="reset-verify" class="stack-form" hidden>
+          <p class="field-hint">请查收 <span id="reset-target"></span> 的邮件。验证码 15 分钟内有效，重新发送需间隔一分钟。</p>
+          <div class="field">
+            <label for="reset-code">六位邮箱验证码</label>
+            <input id="reset-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required maxlength="6">
+          </div>
+          <div class="field">
+            <label for="reset-password">新密码（8–128 位）</label>
+            <input id="reset-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+            <label for="reset-confirm">确认新密码</label>
+            <input id="reset-confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">重置密码</button>
+            <button type="button" class="btn btn-secondary" id="reset-resend">重新发送</button>
+            <button type="button" class="btn btn-ghost" id="reset-back">返回填写</button>
+          </div>
+        </form>
+          <button type="button" class="btn btn-ghost" id="back-login">返回登录</button>
+        </div>
       </div>
 
       <!-- 2. 注册新账号 -->
@@ -83,9 +112,13 @@
         <p class="notice-box">
           注册后每个账号最多可自助领取 3 只 bot 的密钥，丢了可以随时重置。
         </p>
-        <form id="account-register-form" class="stack-form" novalidate>
+        <form method="post" id="account-register-form" class="stack-form">
           <div class="field">
-            <label for="acct-reg-username">用户名（2–24 字，不含空白）</label>
+            <label for="reg-email">注册邮箱</label>
+            <input id="reg-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" required maxlength="254">
+          </div>
+          <div class="field">
+            <label for="acct-reg-username">用户名（2–24 字，不含空白和 @）</label>
             <input
               id="acct-reg-username"
               name="username"
@@ -125,22 +158,20 @@
               placeholder="再次输入密码"
             >
           </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="acct-reg-submit-btn">发送注册验证码</button>
+          </div>
+        </form>
+        <form method="post" id="reg-verify" class="stack-form" hidden>
+          <p class="field-hint">请查收 <span id="reg-target"></span> 的邮件。验证码 15 分钟内有效，重新发送需间隔一分钟。</p>
           <div class="field">
-            <label for="acct-reg-referral">邀请码（选填）</label>
-            <input
-              id="acct-reg-referral"
-              name="referral_code"
-              type="text"
-              autocomplete="off"
-              autocapitalize="characters"
-              spellcheck="false"
-              maxlength="24"
-              placeholder="QR-XXXXXXXX（可留空，填写有效邀请码双方各得「引路人」徽章）"
-            >
-            <p class="field-hint">注册完全放开，不填邀请码也能注册；管理员发放的 QK- 兑换码请去 /city/join 使用。</p>
+            <label for="reg-code">六位邮箱验证码</label>
+            <input id="reg-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required maxlength="6">
           </div>
           <div class="form-actions">
-            <button type="submit" class="btn btn-primary" id="acct-reg-submit-btn">注册并登录</button>
+            <button type="submit" class="btn btn-primary">验证并登录</button>
+            <button type="button" class="btn btn-secondary" id="reg-resend">重新发送</button>
+            <button type="button" class="btn btn-ghost" id="reg-back">返回填写</button>
           </div>
         </form>
       </div>
@@ -155,7 +186,7 @@
           <li>密钥只用于这一次校验并签发 7 天独立会话 Cookie，<strong>不落库、不进日志、不回显、不进网址</strong>。</li>
           <li>如果这把 MCP 密钥被作废或重发，对应直登会话和只读令牌会一起失效。</li>
         </ul>
-        <form id="login-form" class="stack-form" novalidate>
+        <form method="post" id="login-form" class="stack-form" novalidate>
           <div class="field">
             <label for="key-input">bot 的 MCP 密钥</label>
             <input
@@ -180,13 +211,36 @@
 
     <!-- 账号主面板 -->
     <section id="account-section" class="dashboard" hidden>
+      <article class="card" id="email-card" hidden>
+        <h2 id="email-heading">请先验证邮箱</h2>
+        <p class="muted" id="email-hint"></p>
+        <form method="post" id="bind-start" class="stack-form">
+          <div class="field">
+            <label for="bind-email">新邮箱</label>
+            <input id="bind-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" required maxlength="254">
+          </div>
+          <button type="submit" class="btn btn-primary">发送邮箱验证码</button>
+        </form>
+        <form method="post" id="bind-verify" class="stack-form" hidden>
+          <p class="field-hint">请查收 <span id="bind-target"></span> 的邮件。验证码 15 分钟内有效，重新发送需间隔一分钟。</p>
+          <div class="field">
+            <label for="bind-code">六位邮箱验证码</label>
+            <input id="bind-code" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required maxlength="6">
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">确认绑定</button>
+            <button type="button" class="btn btn-secondary" id="bind-resend">重新发送</button>
+            <button type="button" class="btn btn-ghost" id="bind-back">返回填写</button>
+          </div>
+        </form>
+      </article>
       <!-- 管理员重置临时密码后的强制改密提示 -->
       <article id="force-password-card" class="card" aria-labelledby="force-password-heading" hidden>
         <h2 id="force-password-heading">请先修改临时密码</h2>
         <p class="notice-box">
           你的密码刚由管理员重置为临时密码，出于安全原因，请立即设置新密码后再管理名下 bot。
         </p>
-        <form id="force-password-form" class="stack-form" novalidate>
+        <form method="post" id="force-password-form" class="stack-form" novalidate>
           <div class="field">
             <label for="force-old-password">当前临时密码</label>
             <input id="force-old-password" type="password" autocomplete="current-password" required maxlength="128">
@@ -251,7 +305,7 @@
             <p class="muted">
               发放一把仅限晴空都城市工具（<code>scope=city</code>）的 MCP 密钥，每个账号最多拥有 3 只 bot（含认领）。
             </p>
-            <form id="issue-bot-form" class="stack-form" novalidate>
+            <form method="post" id="issue-bot-form" class="stack-form" novalidate>
               <div class="field">
                 <label for="issue-bot-name">bot 名字（2–20 字）</label>
                 <input
@@ -285,9 +339,9 @@
           <article class="card" aria-labelledby="claim-bot-heading">
             <h2 id="claim-bot-heading">认领已有 bot</h2>
             <p class="muted">
-              粘贴一把现有外来 bot 的密钥（如 /city/join 换来的）绑定到本账号。认领占 3 只名额，不更换原密钥；已属其他账号、配置文件或常驻居民密钥会被拒绝。
+              粘贴一把现有外来 bot 的密钥绑定到本账号。认领占 3 只名额，不更换原密钥；已属其他账号、配置文件或常驻居民密钥会被拒绝。
             </p>
-            <form id="claim-bot-form" class="stack-form" novalidate>
+            <form method="post" id="claim-bot-form" class="stack-form" novalidate>
               <div class="field">
                 <label for="claim-bot-key">已有外来 bot 的 MCP 密钥</label>
                 <input
@@ -310,23 +364,17 @@
           </article>
         </div>
 
-        <!-- 我的邀请码与奖励 / 修改密码 -->
+        <!-- 历史徽章 / 修改密码 -->
         <div class="grid-two">
           <article class="card" aria-labelledby="referral-heading">
-            <h2 id="referral-heading">我的邀请码与奖励</h2>
-            <p class="muted">分享给朋友在注册时填写（选填），双方均可获得「引路人」徽章（仅荣誉奖励，不涉及城内货币）。</p>
-            <div class="token-once-row">
-              <code id="my-referral-code" class="token-code"></code>
-              <button type="button" class="btn btn-secondary btn-sm" id="copy-referral-btn">复制邀请码</button>
-            </div>
-            <p id="referral-stats-text" class="muted"></p>
+            <h2 id="referral-heading">我的徽章</h2>
             <div id="referral-badges-box" class="badge-row"></div>
           </article>
 
           <article class="card" aria-labelledby="change-password-heading">
             <h2 id="change-password-heading">修改账号密码</h2>
             <p class="muted">修改密码后，本账号在其他设备上的登录会话会全部失效。</p>
-            <form id="change-password-form" class="stack-form" novalidate>
+            <form method="post" id="change-password-form" class="stack-form" novalidate>
               <div class="field">
                 <label for="cp-old-password">当前密码</label>
                 <input id="cp-old-password" type="password" autocomplete="current-password" required maxlength="128">
@@ -463,7 +511,7 @@
 
         <div class="manage-block" id="manage-rename-block">
           <h3>修改名字</h3>
-          <form id="manage-rename-form" class="stack-form" novalidate>
+          <form method="post" id="manage-rename-form" class="stack-form" novalidate>
             <div class="field">
               <label for="manage-rename-input">新名字（2–16 个字，7 天冷却）</label>
               <input

@@ -934,7 +934,12 @@ function showLoginView() {
   byId('login-section').hidden = false;
   byId('dashboard-section').hidden = true;
   const acctSec = maybeById('account-section');
-  if (acctSec) acctSec.hidden = true;
+  if (acctSec) {
+    acctSec.hidden = true;
+    byId('email-hint').textContent = '';
+    byId('bind-back').click();
+    /** @type {HTMLFormElement} */ (byId('bind-start')).reset();
+  }
   byId('header-identity-badge').hidden = true;
   byId('refresh-btn').hidden = true;
   byId('logout-btn').hidden = true;
@@ -994,7 +999,7 @@ async function loadDashboard() {
 }
 
 /**
- * 渲染主人账号总览面板（我的 bot 列表、名额、邀请码与徽章、强制改密状态）。
+ * 渲染主人账号总览面板（我的 bot 列表、名额、历史徽章、强制改密状态）。
  * @param {Record<string, any>} data
  */
 function renderAccountOverview(data) {
@@ -1015,9 +1020,16 @@ function renderAccountOverview(data) {
   badge.hidden = false;
 
   const mustChange = Boolean(account.must_change_password);
-  byId('force-password-card').hidden = !mustChange;
-  byId('account-main-body').hidden = mustChange;
-  if (mustChange) {
+  const needsEmail = !account.email_verified;
+  byId('email-card').hidden = !needsEmail && mustChange;
+  byId('email-heading').textContent = needsEmail ? '请先验证邮箱' : '更换邮箱';
+  byId('email-hint').textContent = needsEmail
+    ? '老账号需要先绑定邮箱，之后可用邮箱登录和找回密码。'
+    : '当前邮箱：' + account.email + '。更换成功后会通知原邮箱。';
+  byId('force-password-card').hidden = needsEmail || !mustChange;
+  byId('account-main-body').hidden = needsEmail || mustChange;
+  if (needsEmail || mustChange) {
+    hideIssuedKeyCard();
     byId('dashboard-section').hidden = true;
     state.selectedBotId = null;
     return;
@@ -1174,15 +1186,11 @@ function renderAccountOverview(data) {
     listBox.appendChild(ul);
   }
 
-  // 邀请码与奖励
-  byId('my-referral-code').textContent = String(referrals.code || account.referral_code || '');
-  const refCount = Number(referrals.referred_count ?? 0);
-  byId('referral-stats-text').textContent = `已邀请 ${refCount} 位好友注册`;
   const badgesBox = byId('referral-badges-box');
   clearEl(badgesBox);
   const badges = /** @type {AccountBadge[]} */ (Array.isArray(referrals.badges) ? referrals.badges : []);
   if (badges.length === 0) {
-    badgesBox.appendChild(makeEl('span', 'field-hint', '暂未获得徽章（通过邀请码互绑且非同 IP 同天注册即可获得「引路人」徽章）。'));
+    badgesBox.appendChild(makeEl('span', 'field-hint', '暂未获得徽章。'));
   } else {
     for (const b of badges) {
       badgesBox.appendChild(makeEl('span', 'badge badge-ok', `徽章：${b.title}`));
@@ -1252,7 +1260,7 @@ function bindAccountUiHandlers() {
     const password = passInput.value;
     passInput.value = '';
     if (!username || !password) {
-      showError('请输入用户名和密码。');
+      showError('请输入邮箱或用户名和密码。');
       return;
     }
     submitBtn.disabled = true;
@@ -1275,53 +1283,117 @@ function bindAccountUiHandlers() {
     }
   });
 
-  // 注册新账号
-  const acctRegForm = /** @type {HTMLFormElement | null} */ (maybeById('account-register-form'));
-  acctRegForm?.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    showError('');
-    showStatus('');
-    const userInput = /** @type {HTMLInputElement} */ (byId('acct-reg-username'));
-    const passInput = /** @type {HTMLInputElement} */ (byId('acct-reg-password'));
-    const confirmInput = /** @type {HTMLInputElement} */ (byId('acct-reg-confirm'));
-    const refInput = /** @type {HTMLInputElement} */ (byId('acct-reg-referral'));
-    const submitBtn = /** @type {HTMLButtonElement} */ (byId('acct-reg-submit-btn'));
-    const username = userInput.value;
-    const password = passInput.value;
-    const confirmPassword = confirmInput.value;
-    const referralCode = refInput.value.trim();
-    passInput.value = '';
-    confirmInput.value = '';
-    if (!username || !password || !confirmPassword) {
-      showError('请填写用户名、密码和确认密码。');
-      return;
+  // 注册、找回密码、补绑和换绑共用两步表单；密码和验证码只提交一次。
+  byId('forgot').addEventListener('click', () => {
+    byId('account-login-form').hidden = true;
+    byId('forgot-panel').hidden = false;
+    byId('reset-email').focus();
+  });
+  byId('back-login').addEventListener('click', () => {
+    byId('forgot-panel').hidden = true;
+    byId('account-login-form').hidden = false;
+    byId('reset-back').click();
+  });
+
+  /** @param {string} id */
+  const input = (id) => /** @type {HTMLInputElement} */ (byId(id));
+
+  /** @param {string} key @param {string} path */
+  function bindVerification(key, path) {
+    const start = /** @type {HTMLFormElement} */ (byId(key === 'reg' ? 'account-register-form' : key + '-start'));
+    const verify = /** @type {HTMLFormElement} */ (byId(key + '-verify'));
+    const target = byId(key + '-target');
+    const code = input(key + '-code');
+    const back = () => {
+      verify.reset();
+      verify.hidden = true;
+      target.textContent = '';
+      start.hidden = false;
+      showError('');
+      showStatus('');
+    };
+    byId(key + '-back').addEventListener('click', back);
+
+    /** @param {string} suffix @param {Record<string, string>} payload */
+    async function submit(suffix, payload) {
+      showError('');
+      showStatus('');
+      const buttons = [...start.querySelectorAll('button'), ...verify.querySelectorAll('button')];
+      buttons.forEach((button) => { button.disabled = true; });
+      try {
+        const result = await apiJson('/city/api/owner/account/' + path + suffix, {
+          method: 'POST', body: JSON.stringify(payload),
+        });
+        if (!result.ok) {
+          if (result.status === 401) showLoginView();
+          showError(String(result.data.message || '操作失败，请稍后再试。'));
+          return false;
+        }
+        showStatus(String(result.data.message || ''));
+        return true;
+      } catch {
+        showError('连接失败，请检查网络后重试。');
+        return false;
+      } finally {
+        buttons.forEach((button) => { button.disabled = false; });
+      }
     }
-    submitBtn.disabled = true;
-    try {
-      const res = await apiJson('/city/api/owner/account/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          username,
-          password,
-          confirm_password: confirmPassword,
-          ...(referralCode ? { referral_code: referralCode } : {}),
-        }),
-      });
-      if (!res.ok) {
-        showError(String(res.data.message || '注册失败。'));
+
+    start.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const email = input(key + '-email').value.trim();
+      /** @type {Record<string, string>} */
+      const data = { email };
+      if (key === 'reg') {
+        data.username = input('acct-reg-username').value;
+        data.password = input('acct-reg-password').value;
+        data.confirm_password = input('acct-reg-confirm').value;
+        input('acct-reg-password').value = input('acct-reg-confirm').value = '';
+      }
+      if (!(await submit('', data))) return;
+      target.textContent = email;
+      start.hidden = true;
+      verify.hidden = false;
+      code.focus();
+    });
+    byId(key + '-resend').addEventListener('click', async () => {
+      code.value = '';
+      await submit(key === 'reg' ? '/resend' : '', { email: target.textContent || '' });
+      code.focus();
+    });
+    verify.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      /** @type {Record<string, string>} */
+      const data = { email: target.textContent || '', code: code.value };
+      if (key === 'reset') {
+        if (input('reset-password').value !== input('reset-confirm').value) {
+          showError('两次输入的新密码不一致。');
+          return;
+        }
+        data.new_password = input('reset-password').value;
+      }
+      verify.reset();
+      if (!(await submit('/verify', data))) return;
+      back();
+      start.reset();
+      if (key === 'reset') {
+        byId('back-login').click();
+        input('acct-login-username').value = data.email;
+        showStatus('密码已重置，请重新登录。');
         return;
       }
-      refInput.value = '';
       state.authMode = 'account';
-      state.selectedBotId = null;
-      byId('dashboard-section').hidden = true;
-      await loadAccountOverview();
-      const gotBadge = Boolean(res.data.referral && res.data.referral.reward_granted);
-      showStatus(gotBadge ? '注册成功，已获得「引路人」徽章！' : '注册成功，欢迎来到晴空都主人页。');
-    } finally {
-      submitBtn.disabled = false;
-    }
-  });
+      if (key === 'reg') {
+        state.selectedBotId = null;
+        byId('dashboard-section').hidden = true;
+      }
+      if (await loadAccountOverview()) showStatus(key === 'reg' ? '注册成功，欢迎来到晴空都主人页。' : '邮箱已验证。');
+    });
+  }
+
+  bindVerification('reg', 'register');
+  bindVerification('reset', 'reset');
+  bindVerification('bind', 'email');
 
   // 领一只新 bot
   const issueBotForm = /** @type {HTMLFormElement | null} */ (maybeById('issue-bot-form'));
@@ -1461,18 +1533,6 @@ function bindAccountUiHandlers() {
     'force-password-submit-btn',
   );
 
-  // 复制我的邀请码
-  maybeById('copy-referral-btn')?.addEventListener('click', async () => {
-    const code = byId('my-referral-code').textContent || '';
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      showStatus('已复制你的邀请码。');
-    } catch {
-      showError('浏览器不允许自动复制，请手动选中复制。');
-    }
-  });
-
   // 复制 / 关闭一次性密钥卡片
   maybeById('issued-key-copy-btn')?.addEventListener('click', async () => {
     const val = byId('issued-key-value').textContent || '';
@@ -1534,7 +1594,12 @@ async function init() {
       state.authMode = 'key';
       state.selectedBotId = null;
       const acctSec = maybeById('account-section');
-      if (acctSec) acctSec.hidden = true;
+      if (acctSec) {
+    acctSec.hidden = true;
+    byId('email-hint').textContent = '';
+    byId('bind-back').click();
+    /** @type {HTMLFormElement} */ (byId('bind-start')).reset();
+  }
       showStatus('已登录，正在加载你的 bot 状态…');
       await loadDashboard();
       showStatus('');

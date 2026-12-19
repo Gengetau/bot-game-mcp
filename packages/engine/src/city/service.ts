@@ -644,6 +644,7 @@ export class CityService {
     this.ownerAccountsEnabled = Boolean(opts.ownerAccounts?.enabled ?? this.params.ownerAccountsEnabled);
     this.ownerAccountsConfig = {
       enabled: this.ownerAccountsEnabled,
+      mail: opts.ownerAccounts?.mail ?? { enabled: true, dailyLimit: 150, recipientDailyLimit: 5 },
       maxBotsPerAccount: opts.ownerAccounts?.maxBotsPerAccount ?? 3,
       maxDailyIssuesPerAccount: opts.ownerAccounts?.maxDailyIssuesPerAccount ?? 3,
       maxKeyResetsPerHour: opts.ownerAccounts?.maxKeyResetsPerHour ?? 3,

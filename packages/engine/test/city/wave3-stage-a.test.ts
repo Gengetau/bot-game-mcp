@@ -145,7 +145,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
   }
 
   it('1. 开关默认关闭、环境变量解析生效、版本与静态基线守恒、validateCatalog 零错误', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(34);
+    expect(CITY_SCHEMA_VERSION).toBe(35);
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(FARE_RULE_VERSION).toBe('sim-2026-11');
     expect(MAPPINGS.version).toBe(9);
