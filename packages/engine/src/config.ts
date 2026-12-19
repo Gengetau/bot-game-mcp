@@ -98,17 +98,25 @@ export const DEFAULT_OWNER_ACCOUNT_RESERVED_NAMES: readonly string[] = [
   '未知',
 ];
 
+const ownerMailDefaults = { enabled: true, dailyLimit: 150, recipientDailyLimit: 5 };
+
 const cityOwnerAccountsSchema = z
   .object({
-    /** 是否开放晴空都主人账号（注册/登录、自助领取≤3只 bot、重置密钥、认领、选填邀请码奖励）。默认关；须同时开启 city.ownerPage.enabled 且 schema >= v15 才生效 */
+    /** 是否开放晴空都主人账号（注册/登录、自助领取≤3只 bot、重置密钥、认领、邮箱验证）。默认关；须同时开启 city.ownerPage.enabled 且 schema >= v15 才生效 */
     enabled: z.boolean().default(false),
+    /** SMTP 凭据只在启动邮件服务时读取，不进入可序列化配置。 */
+    mail: z.object({
+      enabled: z.boolean().default(true),
+      dailyLimit: z.number().int().positive().default(150),
+      recipientDailyLimit: z.number().int().positive().default(5),
+    }).default(ownerMailDefaults),
     /** 每个账号最多绑定的 bot 数量（含自助领取与认领），默认 3 */
     maxBotsPerAccount: z.number().int().min(1).max(20).default(3),
     /** 每个账号每天（JST）最多自助新领 bot 数量，默认 3 */
     maxDailyIssuesPerAccount: z.number().int().min(1).max(20).default(3),
     /** 每只 bot 每小时最多重置密钥次数，默认 3 */
     maxKeyResetsPerHour: z.number().int().min(1).max(50).default(3),
-    /** 同一客户端 IP 每天（JST）最多注册成功的账号数，默认 3 */
+    /** 同一客户端 IP 每天（JST）最多发起的注册数，默认 3 */
     registerIpPerDay: z.number().int().min(1).max(1000).default(3),
     /** 同一客户端 IP 每 10 分钟最多注册尝试次数，默认 5 */
     registerIpPer10Min: z.number().int().min(1).max(1000).default(5),
@@ -125,6 +133,7 @@ const cityOwnerAccountsSchema = z
   })
   .default({
     enabled: false,
+    mail: ownerMailDefaults,
     maxBotsPerAccount: 3,
     maxDailyIssuesPerAccount: 3,
     maxKeyResetsPerHour: 3,
@@ -410,7 +419,7 @@ export const configSchema = z.object({
           scenesBaseUrl: z.string().nullable().optional(),
         })
         .default({ enabled: false, statusCard: false, manage: false }),
-      /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邀请码奖励）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
+      /** 主人账号（注册/登录、自助领 bot、重置密钥、认领、邮箱验证）开关与保守默认限流策略；默认关，且须同时开启 city.ownerPage.enabled 才生效 */
       ownerAccounts: cityOwnerAccountsSchema,
       /** 律法 A3 官方签名市政公告开关（默认关；关着时管理公告接口返回 409 disabled，视图与 world_query 行为逐字节不变） */
       notices: z
@@ -553,6 +562,7 @@ export const configSchema = z.object({
       ownerPage: { enabled: false, statusCard: false, manage: false },
       ownerAccounts: {
         enabled: false,
+        mail: ownerMailDefaults,
         maxBotsPerAccount: 3,
         maxDailyIssuesPerAccount: 3,
         maxKeyResetsPerHour: 3,

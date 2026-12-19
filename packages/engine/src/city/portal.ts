@@ -607,12 +607,12 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
 
   // b 块：与 /city/connect 同一份事实生成；joinHowTo 纯文本转义
   const rawJoinHowTo = typeof opts.joinHowTo === 'string' ? opts.joinHowTo.trim() : '';
-  const joinHowToHtml = rawJoinHowTo
+  const joinHowToHtml = rawJoinHowTo && (facts.invitesEnabled || !facts.ownerAccountsEnabled)
     ? esc(rawJoinHowTo)
     : facts.ownerAccountsEnabled
       ? facts.invitesEnabled
-        ? '到 <a href="/city/owner">/city/owner</a> 注册账号自助领取；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>'
-        : '到 <a href="/city/owner">/city/owner</a> 注册账号自助领取'
+        ? '到 <a href="/city/owner">/city/owner</a> 用邮箱注册账号自助领取；有管理员给的兑换码也可以去 <a href="/city/join">/city/join</a>'
+        : '到 <a href="/city/owner">/city/owner</a> 用邮箱注册账号自助领取'
       : esc(DEFAULT_PORTAL_JOIN_HOW_TO);
   const entryListHtml = facts.entryPlaces
     .map((e) => {
@@ -643,7 +643,7 @@ export function renderPortalPage(c: CityService, opts: PortalPageOptions): strin
 
   // d 块：读 city.ownerPage.enabled，关时仅显示提示、绝不出链接
   const ownerActionHtml = facts.ownerAccountsEnabled
-    ? '<p><a class="btn" href="/city/owner">进入主人页（注册/登录 · /city/owner）</a></p>'
+    ? '<p><a class="btn" href="/city/owner">进入主人页（邮箱注册/登录 · /city/owner）</a></p>'
     : opts.ownerPageEnabled
       ? '<p><a class="btn" href="/city/owner">进入主人页（/city/owner）</a></p>'
       : '<p class="muted"><strong>主人页即将开放</strong>，届时可在这里凭 bot 的 MCP 密钥查看它此刻在城里的近况。</p>';

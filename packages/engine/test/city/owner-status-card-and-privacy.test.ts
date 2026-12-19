@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APPAREL_CATALOG } from '../../src/city/apparel-catalog.js';
+import { registerWithMail } from './owner-mail-helper.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
 import {
   OWNER_ACCOUNT_SESSION_COOKIE,
@@ -144,8 +145,7 @@ async function mountTestServer(opts: {
   }
 
   async function registerAccount(username: string, password: string): Promise<{ cookie: string }> {
-    const res = await fetch(`${base}/city/api/owner/account/register`, {
-      method: 'POST',
+    const res = await registerWithMail(`${base}/city/api/owner/account/register`, {
       headers: sameOriginHeaders(),
       body: JSON.stringify({ username, password, confirm_password: password }),
     });

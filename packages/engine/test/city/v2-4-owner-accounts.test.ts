@@ -1,5 +1,5 @@
 /**
- * 晴空都 V2.4 主人账号（/city/owner 注册/登录 + 自助领取与重置 bot 密钥 ≤3 + 认领 + 选填 QR- 邀请码奖励 + CLI）
+ * 晴空都 V2.4 主人账号（/city/owner 注册/登录 + 自助领取与重置 bot 密钥 ≤3 + 认领 + 邮箱验证 + CLI）
  * 完整回归与安全红线测试（看板 #923）：
  *  1. 开关门控（ownerAccounts.enabled 默认关、依赖 ownerPage.enabled：关时新路由 404，/city/owner 逐字节同 owner.html，
  *     门户/接入页/兑换页不变，v15 五表保持空白）；
@@ -11,8 +11,7 @@
  *  6. 重置密钥（旧 MCP 密钥 + 该 bot 密钥直登会话 + 只读 owner_token 立刻失效，账号会话不掉；每 bot 每小时 ≤3 次）；
  *  7. 认领已有外来 bot（不换密钥、占 3 只名额、可继续查看与重置；拒已认领/室友/配置内置/真人/管理员）；
  *  8. 跨账号零越权与 #913 只读视图/通知/owner_token 联动；
- *  9. 选填 QR- 邀请码（留空可注册、错码提示留空、QK- 码提示去 /city/join、禁自邀、正常互邀双方得「引路人」徽章且零货币变动、
- *     同 IP 当日互邀记关系不发徽章、hooks.ownerReferralReward 扩展点）；
+ *  9. 旧邀请码字段忽略，历史关系与徽章仍可查看。
  * 10. 改密码撤销本账号其他会话保留当前会话、退出清会话；
  * 11. 宿主机 CLI owner-accounts（list 不输出密码哈希、disable 踢会话但 bot 密钥照常可用、enable 恢复、reset-password 强制改密）；
  * 12. 零新增 MCP 工具、DB 与日志零明文秘密审计、新居民 24 小时流转锁（室友豁免）、开关开时门户/connect/join 联动。
@@ -28,6 +27,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
+import { registerWithMail } from './owner-mail-helper.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
 import {
   HOUSE_ENTRANCE,
@@ -234,8 +234,7 @@ async function mountAccountServer(opts: TestHarnessOpts = {}) {
       ...(extra.ip ? { 'x-forwarded-for': extra.ip } : {}),
       ...(extra.cookie ? { cookie: extra.cookie } : {}),
     });
-    const r = await fetch(`${base}/city/api/owner/account/register`, {
-      method: 'POST',
+    const r = await registerWithMail(`${base}/city/api/owner/account/register`, {
       headers,
       body: JSON.stringify({
         username,
@@ -449,7 +448,8 @@ describe('主人账号 2：注册校验、scrypt 存储、Cookie 安全属性与
     expect(ok.setCookie).toContain('Path=/city');
     expect(ok.setCookie).toContain('Max-Age=604800');
     expect(ok.body.account.username).toBe('Alice_旅人');
-    expect(ok.body.account.referral_code).toMatch(/^QR-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
+    expect(ok.body.account.referral_code).toBeUndefined();
+    expect(ok.body.account.email_verified).toBe(true);
 
     // 数据库中只存自描述 scrypt 哈希，不含明文密码
     const row = h.t.c.db.get<{ password_hash: string; username_norm: string }>(
@@ -950,8 +950,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     ).toBe(404);
 
     // 注册主人账号，检查 /me 共享计数为 2/3
-    const regRes = await fetch(`${base2}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regRes = await registerWithMail(`${base2}/city/api/owner/account/register`, {
       headers: sameOrigin2({ 'x-forwarded-for': '203.0.113.180' }),
       body: JSON.stringify({ username: 'cross_toggle_u', password: 'TogglePass#2026', confirm_password: 'TogglePass#2026' }),
     });
@@ -1031,8 +1030,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     const baseDefault = new URL(httpDefault.url).origin;
     const hdrDefault = { origin: baseDefault, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
     expect((await fetch(`${baseDefault}/city/join`)).status).toBe(404);
-    const regDef = await fetch(`${baseDefault}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regDef = await registerWithMail(`${baseDefault}/city/api/owner/account/register`, {
       headers: { ...hdrDefault, 'x-forwarded-for': '203.0.113.181' },
       body: JSON.stringify({ username: 'default_path_u', password: 'DefaultPass#2026', confirm_password: 'DefaultPass#2026' }),
     });
@@ -1072,8 +1070,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
       await new Promise<void>((r) => srvDefDirect.close(() => r()));
     });
     const baseDefDirect = `http://127.0.0.1:${(srvDefDirect.address() as AddressInfo).port}`;
-    const regDefDirect = await fetch(`${baseDefDirect}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regDefDirect = await registerWithMail(`${baseDefDirect}/city/api/owner/account/register`, {
       headers: {
         origin: baseDefDirect,
         'sec-fetch-site': 'same-origin',
@@ -1132,8 +1129,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     });
     const baseNull = new URL(httpNull.url).origin;
     const hdrNull = { origin: baseNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
-    const regRt = await fetch(`${baseNull}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regRt = await registerWithMail(`${baseNull}/city/api/owner/account/register`, {
       headers: { ...hdrNull, 'x-forwarded-for': '203.0.113.190' },
       body: JSON.stringify({ username: 'null_rt_owner', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
     });
@@ -1182,8 +1178,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     });
     const baseDirectNull = `http://127.0.0.1:${(srvDirectNull.address() as AddressInfo).port}`;
     const hdrDirectNull = { origin: baseDirectNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
-    const regDirectNull = await fetch(`${baseDirectNull}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regDirectNull = await registerWithMail(`${baseDirectNull}/city/api/owner/account/register`, {
       headers: { ...hdrDirectNull, 'x-forwarded-for': '203.0.113.191' },
       body: JSON.stringify({ username: 'null_direct_u', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
     });
@@ -1263,8 +1258,7 @@ describe('主人账号 4–5：自助领取 bot（每账号 ≤3）+ 与 /city/j
     });
     const baseStaleNull = `http://127.0.0.1:${(srvStaleNull.address() as AddressInfo).port}`;
     const hdrStaleNull = { origin: baseStaleNull, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
-    const regStaleNull = await fetch(`${baseStaleNull}/city/api/owner/account/register`, {
-      method: 'POST',
+    const regStaleNull = await registerWithMail(`${baseStaleNull}/city/api/owner/account/register`, {
       headers: { ...hdrStaleNull, 'x-forwarded-for': '203.0.113.192' },
       body: JSON.stringify({ username: 'null_stale_u', password: 'NullInvites#2026', confirm_password: 'NullInvites#2026' }),
     });
@@ -1518,10 +1512,10 @@ describe('主人账号 6–8：重置密钥联动失效与频控、认领边界�
   });
 });
 
-// ───────────────────────── 9. 选填 QR- 邀请码与「引路人」非货币奖励钩子 ─────────────────────────
+// ───────────────────────── 9. 历史邀请关系与「引路人」非货币奖励钩子 ─────────────────────────
 
-describe('主人账号 9：选填邀请码（QR-）只做「引路人」徽章奖励、错码/QK- 码/自邀/同 IP 防刷与钩子扩展', () => {
-  it('留空可注册；错码提示可留空；QK- 码提示去 /city/join；禁自邀；正常互邀双方得徽章零货币变动；同 IP 当日不发徽章', async () => {
+describe('主人账号 9：忽略邀请字段，保留历史奖励', () => {
+  it('各种旧码不影响注册，不自动发奖，历史钩子和徽章仍然有效', async () => {
     const h = await mountAccountServer({ ownerAccountsEnabled: true, invitesEnabled: true });
 
     // 挂一个自定义奖励钩子监听器，验证钩子只对 reward_eligible=true 的互邀触发
@@ -1533,36 +1527,33 @@ describe('主人账号 9：选填邀请码（QR-）只做「引路人」徽章�
     // 1) 账号 1 留空邀请码注册成功，自带 QR- 邀请码，初始无徽章
     const u1 = await h.registerAccount('guide_one', 'GuidePass#2026', { ip: '203.0.113.101' });
     expect(u1.status).toBe(201);
-    const refCode1 = String(u1.body.account.referral_code);
+    const refCode1 = h.t.c.db.get<{ referral_code: string }>(
+      'SELECT referral_code FROM owner_accounts WHERE account_id=?', u1.body.account.account_id,
+    )!.referral_code;
     expect(refCode1).toMatch(/^QR-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
-    expect(u1.body.referral).toEqual({ applied: false, reward_granted: false, ineligible_reason: null });
+    expect(u1.body.referral).toBeUndefined();
 
-    // 2) 错码拒绝注册并提示「邀请码不对，可以留空」
+    // 2) 错码被忽略
     const badCode = await h.registerAccount('bad_ref_user', 'GuidePass#2026', {
       referral_code: 'QR-22222222',
       ip: '203.0.113.102',
     });
-    expect(badCode.status).toBe(400);
-    expect(badCode.body.reason).toBe('invalid_referral_code');
-    expect(badCode.body.message).toContain('邀请码不对，可以留空');
+    expect(badCode.status).toBe(201);
 
-    // 3) 误填 QK- 兑换码拒绝注册并提示去 /city/join
+    // 3) 误填兑换码被忽略
     const qkCode = await h.registerAccount('qk_ref_user', 'GuidePass#2026', {
       referral_code: 'QK-2345-6789',
       ip: '203.0.113.103',
     });
-    expect(qkCode.status).toBe(400);
-    expect(qkCode.body.reason).toBe('referral_is_qk_invite');
-    expect(qkCode.body.message).toContain('/city/join');
+    expect(qkCode.status).toBe(201);
 
-    // 4) 拒绝自邀（已登录 u1 携带自己的 cookie 填自己的 QR- 码 + 直接调用 recordOwnerReferral 自邀）
+    // 4) 忽略自己的码，历史钩子仍拒绝自邀
     const selfHttp = await h.registerAccount('self_clone', 'GuidePass#2026', {
       referral_code: refCode1,
       cookie: u1.cookie,
       ip: '203.0.113.104',
     });
-    expect(selfHttp.status).toBe(400);
-    expect(selfHttp.body.reason).toBe('self_referral_forbidden');
+    expect(selfHttp.status).toBe(201);
     expect(() =>
       recordOwnerReferral(h.t.c, {
         referrerAccountId: u1.body.account.account_id,
@@ -1575,7 +1566,7 @@ describe('主人账号 9：选填邀请码（QR-）只做「引路人」徽章�
       }),
     ).toThrow(/不能填写自己的邀请码/);
 
-    // 5) 不同 IP 填写 u1 的邀请码（大小写与缺连字符宽容归一化）→ 双方得「引路人」徽章，零货币变动
+    // 5) 即使旧码有效也不创建关系；直接写入历史记录，验证奖励与经济隔离。
     const ledgerBefore = h.t.c.db.scalar('SELECT COUNT(*) FROM ledger_transactions');
     const itemsBefore = h.t.c.db.scalar('SELECT COUNT(*) FROM items');
     const u2 = await h.registerAccount('newcomer_two', 'GuidePass#2026', {
@@ -1583,7 +1574,18 @@ describe('主人账号 9：选填邀请码（QR-）只做「引路人」徽章�
       ip: '203.0.113.105',
     });
     expect(u2.status).toBe(201);
-    expect(u2.body.referral).toEqual({ applied: true, reward_granted: true, ineligible_reason: null });
+    expect(u2.body.referral).toBeUndefined();
+    expect(h.t.c.db.scalar('SELECT COUNT(*) FROM owner_referrals')).toBe(0);
+    expect(hookEvents).toHaveLength(0);
+    const recordHistory = (refereeAccountId: string, same: boolean) => h.t.c.commit(() => {
+      h.t.c.db.run('UPDATE owner_accounts SET referred_by=? WHERE account_id=?', u1.body.account.account_id, refereeAccountId);
+      recordOwnerReferral(h.t.c, {
+        referrerAccountId: u1.body.account.account_id, refereeAccountId,
+        referrerRegisterIpHash: 'a', refereeRegisterIpHash: same ? 'a' : 'b',
+        referrerRegisterDate: 'today', refereeRegisterDate: 'today', now: h.t.clock.t,
+      });
+    });
+    recordHistory(u2.body.account.account_id, false);
 
     // 验证绝对不动货币/物品
     expect(h.t.c.db.scalar('SELECT COUNT(*) FROM ledger_transactions')).toBe(ledgerBefore);
@@ -1604,11 +1606,8 @@ describe('主人账号 9：选填邀请码（QR-）只做「引路人」徽章�
       ip: '203.0.113.101', // 与 u1 同 IP 同日
     });
     expect(u3.status).toBe(201);
-    expect(u3.body.referral).toEqual({
-      applied: true,
-      reward_granted: false,
-      ineligible_reason: 'same_ip_same_day',
-    });
+    expect(u3.body.referral).toBeUndefined();
+    recordHistory(u3.body.account.account_id, true);
     expect(hookEvents).toHaveLength(1); // 未触发
     const me1After = await (await fetch(`${h.base}/city/api/owner/account/me`, { headers: { cookie: u1.cookie } })).json() as any;
     const me3 = await (await fetch(`${h.base}/city/api/owner/account/me`, { headers: { cookie: u3.cookie } })).json() as any;
@@ -1876,17 +1875,17 @@ describe('主人账号 12：零新增 MCP 工具、秘密零泄露审计、24h �
 
     const plainPwd1 = 'AuditSecretPwd_9911';
     const plainPwd2 = 'AuditSecretPwd_9922';
-    const reg1 = await fetch(`${base}/city/api/owner/account/register`, {
-      method: 'POST',
+    const reg1 = await registerWithMail(`${base}/city/api/owner/account/register`, {
       headers,
       body: JSON.stringify({ username: 'audit_u1', password: plainPwd1, confirm_password: plainPwd1 }),
     });
     expect(reg1.status).toBe(201);
     const reg1Body = await reg1.json() as any;
-    const refCode = String(reg1Body.account.referral_code);
+    const refCode = rt.city!.db.get<{ referral_code: string }>(
+      'SELECT referral_code FROM owner_accounts WHERE account_id=?', reg1Body.account.account_id,
+    )!.referral_code;
 
-    const reg2 = await fetch(`${base}/city/api/owner/account/register`, {
-      method: 'POST',
+    const reg2 = await registerWithMail(`${base}/city/api/owner/account/register`, {
       headers: { ...headers, 'x-forwarded-for': '203.0.113.199' },
       body: JSON.stringify({
         username: 'audit_u2',

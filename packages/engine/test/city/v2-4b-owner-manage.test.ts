@@ -23,6 +23,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
+import { registerWithMail } from './owner-mail-helper.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
 import {
   AUCTION_ESCROW,
@@ -191,8 +192,7 @@ async function mountTestServer(opts: {
   };
 
   const registerAccount = async (username: string, password: string, ip = '203.0.113.10') => {
-    const res = await fetch(`${base}/city/api/owner/account/register`, {
-      method: 'POST',
+    const res = await registerWithMail(`${base}/city/api/owner/account/register`, {
       headers: sameOriginHeaders({ 'x-forwarded-for': ip }),
       body: JSON.stringify({ username, password, confirm_password: password }),
     });
@@ -236,7 +236,7 @@ function enterExternalBot(c: CityService, id: string, name: string, opts: { bio?
 
 describe('V2.4b 主人管理 1：开关门控（city.ownerPage.manage 默认关）', () => {
   it('配置、环境变量与参数默认关闭；关开关时全部管理端点返回 404 且既有视图不含管理字段', async () => {
-    expect(CITY_SCHEMA_VERSION).toBe(34);
+    expect(CITY_SCHEMA_VERSION).toBe(35);
     expect(configSchema.parse({}).city.ownerPage.manage).toBe(false);
     expect(loadConfig(undefined, {}).city.ownerPage.manage).toBe(false);
     expect(loadConfig(undefined, { BOTGAME_CITY_OWNER_PAGE_MANAGE: '1' }).city.ownerPage.manage).toBe(true);

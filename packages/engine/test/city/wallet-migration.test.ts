@@ -129,7 +129,7 @@ async function mountBridgeServer(c: CityService): Promise<{ base: string; call: 
 
 describe('室友钱包迁移 1：配置、金融资格与迁移凭证幂等/冲突/撤销', () => {
   it('city.finance.houseEnabled 默认关，支持环境变量覆盖；金融资格须同时满足开关与单户已迁移', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(34);
+    expect(CITY_SCHEMA_VERSION).toBe(35);
     expect(resolveCityParams({}).financeHouseEnabled).toBe(false);
     expect(loadConfig(undefined, {}).city.finance).toEqual({ enabled: false, houseEnabled: false });
     expect(loadConfig(undefined, { BOTGAME_CITY_FINANCE_HOUSE_ENABLED: '1' }).city.finance).toEqual({ enabled: false, houseEnabled: true });
@@ -1010,6 +1010,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     };
 
     const stepToV23 = (dbFile: string): void => {
+      execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '34'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '33'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '32'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync(process.execPath, [DOWNGRADE_SCRIPT, '--db', dbFile, '--to', '31'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1045,7 +1046,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
       finance: { enabled: true, houseEnabled: true },
     });
     cErrand.startSync();
-    expect(cErrand.db.userVersion()).toBe(34);
+    expect(cErrand.db.userVersion()).toBe(35);
     creditWalletMigration(cErrand, { voucher_id: 'wallet-migration:e1:nia', actor_id: 'nia', amount_yen: 10_000 });
     const nowErrand = cErrand.now();
     prepareVisit(cErrand, {
@@ -1212,7 +1213,7 @@ describe('室友钱包迁移 4：HTTP 桥接接口与 Schema v23 栈顶降级 --
     });
     cRe.startSync();
     cleanups.push(() => cRe.close());
-    expect(cRe.db.userVersion()).toBe(34);
+    expect(cRe.db.userVersion()).toBe(35);
     expect(isHouseWalletMigrated(cRe, 'nia')).toBe(false);
     expect(describeHouseWallet(cRe, 'nia').migration_status).toBe('rolled_back');
     expect(getMigrationVoucher(cRe, 'wallet-migration:e1:nia').amount_yen).toBe(10_000);

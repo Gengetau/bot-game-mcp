@@ -2300,6 +2300,43 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS idx_appointments_status_time
     ON appointments(status, scheduled_at, window_end_at);
   `,
+  // v35（主人账号邮箱验证）：独立附表，回退仅回拨版本，重升保留邮箱、会话与限额。
+  `
+  CREATE TABLE IF NOT EXISTS owner_emails (
+    account_id TEXT PRIMARY KEY REFERENCES owner_accounts(account_id),
+    email TEXT NOT NULL UNIQUE,
+    verified_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS owner_pending_signups (
+    email TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    username_norm TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    ip_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS owner_email_codes (
+    purpose TEXT NOT NULL CHECK (purpose IN ('register','reset','bind')),
+    subject TEXT NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (purpose, subject)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS owner_mail_usage (
+    recipient_hash TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    signup_ip_hash TEXT,
+    recipient_only INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS owner_mail_time ON owner_mail_usage(sent_at);
+  CREATE INDEX IF NOT EXISTS owner_mail_recipient ON owner_mail_usage(recipient_hash, sent_at);
+  CREATE INDEX IF NOT EXISTS owner_mail_signup ON owner_mail_usage(signup_ip_hash, sent_at);
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };

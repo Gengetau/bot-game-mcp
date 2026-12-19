@@ -1,12 +1,12 @@
 /**
  * 晴空都主人账号（并入 /city/owner，受 city.ownerAccounts.enabled 与 city.ownerPage.enabled 双开关 + schema v15 门控）：
- *  - 注册完全放开（用户名 + 密码 + 选填 QR- 邀请码），不依赖邀请码即可注册；
+ *  - 邮箱验证通过后才创建账号；老账号先补绑邮箱；
  *  - 每个账号最多绑定 3 只外来 bot（含自助领取与认领已有外来 bot），随时可重置密钥（旧密钥及该 bot 的密钥直登会话、只读令牌立失效，账号会话不掉）；
  *  - 每天（JST）全服新建外来身份上限与 /city/join 兑换码共用同一计数（city.invites.maxDailyRedemptions，默认 10）；
- *  - 邀请码（QR- + 8 位 Crockford Base32）只发账号层「引路人」徽章并记录邀请人数，奖励做成可扩展钩子，绝不动货币/账本规则；
+ *  - 保留历史邀请关系与徽章，新注册不再触发奖励；
  *  - 密码采用每账号随机盐的自描述 scrypt 哈希，会话与 IP 只存哈希/HMAC 摘要；零新增 MCP 工具，密钥/密码/邀请码明文不落库、不进日志、不进网址。
  */
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
 import { sha256 } from '../core/ids.js';
 import { loadSqlite, type Row, type SqliteDb } from '../core/sqlite.js';
@@ -15,6 +15,7 @@ import type { Identity } from '../core/types.js';
 import type { Authenticator } from '../mcp/auth.js';
 import { CROCKFORD_BASE32, validateInviteBio, validateInviteBotName } from '../mcp/invites.js';
 import { CityError, cityBadRequest } from './errors.js';
+import { normalizeEmail, reserveMail, type Mail } from './mail.js';
 import { occupiedResidentAndIdentityNames } from './owner-manage.js';
 import {
   ownerNowView,
@@ -32,7 +33,6 @@ export const REFERRAL_CODE_BODY_LEN = 8;
 export const DEFAULT_REFERRAL_BADGE_KIND = 'guide_badge';
 export const DEFAULT_REFERRAL_BADGE_TITLE = '引路人';
 
-const REFERRAL_BODY_RE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
 const USERNAME_WHITESPACE_RE = /\s/u;
 const USERNAME_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 const USERNAME_FORMAT_RE = /\p{Cf}/u;
@@ -222,47 +222,6 @@ export function generateReferralCode(): string {
   return `${REFERRAL_CODE_PREFIX}${randomCrockford(REFERRAL_CODE_BODY_LEN)}`;
 }
 
-export type ReferralCodeParseResult =
-  | { kind: 'empty' }
-  | { kind: 'valid'; code: string }
-  | { kind: 'qk_invite'; reason: 'referral_is_qk_invite'; message: string }
-  | { kind: 'invalid'; reason: 'invalid_referral_code'; message: string };
-
-/**
- * 解析注册表单里的选填邀请码：
- *  - 留空：不绑定邀请关系；
- *  - QK- 开头：提示这是管理员发放的兑换码，请到 /city/join 使用或留空；
- *  - QR- + 8 位 Crockford Base32（允许中间带可选连字符）：返回规范码；
- *  - 其他非法串：明确报错「邀请码不对，可以留空。」避免打错字白白丢掉奖励。
- */
-export function parseReferralCodeInput(raw: unknown): ReferralCodeParseResult {
-  if (raw === undefined || raw === null) return { kind: 'empty' };
-  if (typeof raw !== 'string') {
-    return { kind: 'invalid', reason: 'invalid_referral_code', message: '邀请码不对，可以留空。' };
-  }
-  const compact = raw.trim().toUpperCase().replace(/\s+/g, '');
-  if (!compact) return { kind: 'empty' };
-  const stripped = compact.replace(/-/g, '');
-  if (compact.startsWith('QK-') || /^QK[0-9A-Z]{8,}$/.test(stripped)) {
-    return {
-      kind: 'qk_invite',
-      reason: 'referral_is_qk_invite',
-      message: '这是兑换码，请到 /city/join 使用，或者这里留空。',
-    };
-  }
-  const hasQrPrefix = compact.startsWith(REFERRAL_CODE_PREFIX) || /^QR[0-9A-Z]{8}$/.test(stripped);
-  if (!hasQrPrefix) {
-    return { kind: 'invalid', reason: 'invalid_referral_code', message: '邀请码不对，可以留空。' };
-  }
-  const body = compact.startsWith(REFERRAL_CODE_PREFIX)
-    ? compact.slice(REFERRAL_CODE_PREFIX.length).replace(/-/g, '')
-    : stripped.slice(2);
-  if (!REFERRAL_BODY_RE.test(body)) {
-    return { kind: 'invalid', reason: 'invalid_referral_code', message: '邀请码不对，可以留空。' };
-  }
-  return { kind: 'valid', code: `${REFERRAL_CODE_PREFIX}${body}` };
-}
-
 /** 汇总运行期主人账号用户名保留名表（复用 city.invites.reservedNames + city.ownerAccounts.reservedNames + 室友名与 actorId）。 */
 export function collectOwnerAccountReservedNames(
   c: CityService,
@@ -286,7 +245,7 @@ interface RateLockState {
 }
 
 /**
- * 注册尝试按 IP 的 10 分钟滑动窗口限流器（每 IP 每天成功数由 owner_accounts 持久化核对，重启不丢）。
+ * 注册尝试按 IP 的 10 分钟滑动窗口限流器（每 IP 每天发起数由 owner_mail_usage 持久化核对，重启不丢）。
  */
 export class OwnerAccountRegisterGuard {
   private readonly states = new Map<string, number[]>();
@@ -575,7 +534,7 @@ export interface OwnerAccountSessionContext {
   tokenHash: string;
   accountId: string;
   username: string;
-  referralCode: string;
+  email: string | null;
   mustChangePassword: boolean;
   expiresAtMs: number;
 }
@@ -615,15 +574,16 @@ export function authenticateOwnerAccountSession(
     {
       account_id: string;
       username: string;
-      referral_code: string;
+      email: string | null;
       must_change_password: number;
       expires_at: number;
       disabled_at: number | null;
     } & Row
   >(
-    `SELECT a.account_id, a.username, a.referral_code, a.must_change_password, s.expires_at, a.disabled_at
+    `SELECT a.account_id, a.username, e.email, a.must_change_password, s.expires_at, a.disabled_at
      FROM owner_account_sessions s
      JOIN owner_accounts a ON a.account_id = s.account_id
+     LEFT JOIN owner_emails e ON e.account_id = a.account_id
      WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?`,
     tokenHash,
     now,
@@ -634,7 +594,7 @@ export function authenticateOwnerAccountSession(
     tokenHash,
     accountId: String(row.account_id),
     username: String(row.username),
-    referralCode: String(row.referral_code),
+    email: row.email,
     mustChangePassword: Number(row.must_change_password) === 1,
     expiresAtMs: Number(row.expires_at),
   };
@@ -651,240 +611,247 @@ export function logoutOwnerAccountSession(c: CityService, rawSessionToken: strin
 
 // ───────────────────────── 注册、登录与改密码 ─────────────────────────
 
-export interface RegisterOwnerAccountInput {
-  username: unknown;
-  password: unknown;
-  confirmPassword: unknown;
-  referralCode?: unknown;
-  clientIp: string;
-  /** 若调用方当前已登录某账号，传入该 accountId 用于拦截填写自己的邀请码 */
-  currentAccountId?: string | null;
-  extraReservedNames?: readonly string[];
+type Purpose = 'register' | 'reset' | 'bind';
+const purposes = { register: '注册', reset: '重置密码', bind: '绑定邮箱' };
+const invalidCode = () => cityBadRequest('验证码无效或已过期，请检查或重新发送。', 'invalid_email_code');
+const taken = () => new CityError('CONFLICT', '这个用户名已被使用，请换一个。', 'username_taken');
+
+function checkedEmail(raw: unknown): string {
+  const email = normalizeEmail(raw);
+  if (!email) throw cityBadRequest('请填写有效的邮箱地址。', 'bad_email');
+  return email;
 }
 
-export interface RegisterOwnerAccountResult {
-  sessionToken: string;
-  expiresAtMs: number;
-  account: {
-    account_id: string;
-    username: string;
-    referral_code: string;
-    must_change_password: false;
-  };
-  referral: {
-    applied: boolean;
-    reward_granted: boolean;
-    ineligible_reason: string | null;
-  };
+function pruneExpired(c: CityService): void {
+  c.db.run('DELETE FROM owner_pending_signups WHERE expires_at<=?', c.now());
+  c.db.run('DELETE FROM owner_email_codes WHERE expires_at<=?', c.now());
 }
 
-/** 注册新的主人账号（放开注册，邀请码选填只发徽章奖励；密码 scrypt 哈希；自动签发 7 天账号会话）。 */
-export async function registerOwnerAccount(
-  c: CityService,
-  input: RegisterOwnerAccountInput,
-): Promise<RegisterOwnerAccountResult> {
-  if (!c.ownerAccountsEffective) {
-    throw new CityError('NOT_FOUND', '没有这个接口。');
-  }
-  const reservedNames = collectOwnerAccountReservedNames(c, input.extraReservedNames);
-  const userCheck = validateOwnerUsername(input.username, { reservedNames });
-  if (!userCheck.ok) {
-    throw cityBadRequest(userCheck.message, userCheck.reason);
-  }
-  const passCheck = validateOwnerPassword(input.password);
-  if (!passCheck.ok) {
-    throw cityBadRequest(passCheck.message, passCheck.reason);
-  }
-  if (typeof input.confirmPassword !== 'string' || input.confirmPassword !== passCheck.password) {
-    throw cityBadRequest('两次输入的密码不一致。', 'password_mismatch');
-  }
-
-  const refParsed = parseReferralCodeInput(input.referralCode);
-  if (refParsed.kind === 'qk_invite') {
-    throw cityBadRequest(refParsed.message, refParsed.reason);
-  }
-  if (refParsed.kind === 'invalid') {
-    throw cityBadRequest(refParsed.message, refParsed.reason);
-  }
-
-  // 在执行昂贵的 scrypt 之前先做快速只读预检（事务内再做一次严格原子复检）
-  const preNow = c.now();
-  const { today: preToday, dayEndMs: preDayEndMs } = jstDayBounds(c.params.timezone, preNow);
-  const ipHash = c.ownerIpHash(input.clientIp);
-  const ipCountToday = c.db.scalar(
-    'SELECT COUNT(*) FROM owner_accounts WHERE register_ip_hash = ? AND register_date = ?',
-    ipHash,
-    preToday,
+function makeCode(c: CityService, purpose: Purpose, subject: string, email: string): Mail {
+  const previous = c.db.get<{ code_hash: string }>(
+    'SELECT code_hash FROM owner_email_codes WHERE purpose=? AND subject=?', purpose, subject,
   );
-  if (ipCountToday >= c.ownerAccountsConfig.registerIpPerDay) {
-    const retryAfterMs = Math.max(1000, preDayEndMs - preNow);
-    throw new CityError(
-      'RATE_LIMITED',
-      `当前网络今天注册账号数已达上限（每天最多 ${c.ownerAccountsConfig.registerIpPerDay} 个），请明天再试。`,
-      'register_ip_daily_limit',
-      { retryAfterMs, retry_at_ms: preDayEndMs },
-    );
-  }
-  if (c.db.get('SELECT 1 AS x FROM owner_accounts WHERE username_norm = ?', userCheck.usernameNorm)) {
-    throw new CityError('CONFLICT', '这个用户名已经被注册了，请换一个。', 'username_taken');
-  }
-  if (refParsed.kind === 'valid') {
-    const preRef = c.db.get<{ account_id: string; username_norm: string; disabled_at: number | null } & Row>(
-      'SELECT account_id, username_norm, disabled_at FROM owner_accounts WHERE referral_code = ?',
-      refParsed.code,
-    );
-    if (!preRef || preRef.disabled_at !== null) {
-      throw cityBadRequest('邀请码不对，可以留空。', 'invalid_referral_code');
-    }
-    if (
-      (input.currentAccountId && String(preRef.account_id) === input.currentAccountId) ||
-      String(preRef.username_norm) === userCheck.usernameNorm
-    ) {
-      throw cityBadRequest('不能填写自己的邀请码。', 'self_referral_forbidden');
-    }
-  }
+  const [priorNonce, priorHash] = previous?.code_hash.split(':') ?? [];
+  let code: string;
+  do {
+    code = String(randomInt(1_000_000)).padStart(6, '0');
+  } while (priorHash && c.hmacHex('owner-code:' + priorNonce + ':' + code) === priorHash);
+  const nonce = randomBytes(16).toString('hex');
+  const hash = nonce + ':' + c.hmacHex('owner-code:' + nonce + ':' + code);
+  c.db.run(
+    `INSERT OR REPLACE INTO owner_email_codes(purpose,subject,email,code_hash,tries,expires_at)
+     VALUES (?,?,?,?,0,?)`, purpose, subject, email, hash, c.now() + 15 * MINUTE_MS,
+  );
+  const subjectLine = '晴空都' + purposes[purpose] + '验证码';
+  return { to: email, subject: subjectLine, body: subjectLine + '是 ' + code + '，15 分钟内有效。请勿转发。若非本人操作，请忽略此邮件。' };
+}
 
-  const passwordHash = await hashOwnerPassword(passCheck.password);
+/** 猜错时返回空值，由事务外抛错，确保失败次数不会随异常回滚。 */
+function matchCode(c: CityService, purpose: Purpose, subject: string, email: string, code: unknown): string | null {
+  const row = c.db.get<{ code_hash: string }>(
+    'SELECT code_hash FROM owner_email_codes WHERE purpose=? AND subject=? AND email=? AND expires_at>? AND tries<5',
+    purpose, subject, email, c.now(),
+  );
+  if (!row) return null;
+  const [nonce, hash] = row.code_hash.split(':');
+  if (typeof code === 'string' && /^\d{6}$/.test(code) &&
+      timingSafeEqual(Buffer.from(hash), Buffer.from(c.hmacHex('owner-code:' + nonce + ':' + code)))) {
+    return row.code_hash;
+  }
+  c.db.run('UPDATE owner_email_codes SET tries=tries+1 WHERE purpose=? AND subject=?', purpose, subject);
+  return null;
+}
 
+function clearSignup(c: CityService, email: string): void {
+  c.db.run('DELETE FROM owner_pending_signups WHERE email=?', email);
+  c.db.run("DELETE FROM owner_email_codes WHERE purpose='register' AND subject=?", email);
+}
+
+function registrationMail(c: CityService, email: string): Mail {
+  if (c.db.get('SELECT 1 FROM owner_emails WHERE email=?', email)) {
+    return {
+      to: email, subject: '晴空都注册提醒',
+      body: '有人尝试用此邮箱注册晴空都。你已有账号，可以直接登录或通过邮箱重置密码。若非本人操作，请忽略此邮件。',
+    };
+  }
+  return makeCode(c, 'register', email, email);
+}
+
+export async function startOwnerRegistration(c: CityService, input: {
+  email: unknown; username: unknown; password: unknown; confirmPassword: unknown;
+  clientIp: string; extraReservedNames?: readonly string[];
+}): Promise<Mail> {
+  const email = checkedEmail(input.email);
+  const user = validateOwnerUsername(input.username, { reservedNames: collectOwnerAccountReservedNames(c, input.extraReservedNames) });
+  if (!user.ok) throw cityBadRequest(user.message, user.reason);
+  if (user.usernameNorm.includes('@')) throw cityBadRequest('用户名不能包含 @。', 'bad_username');
+  const pass = validateOwnerPassword(input.password);
+  if (!pass.ok) throw cityBadRequest(pass.message, pass.reason);
+  if (input.confirmPassword !== pass.password) throw cityBadRequest('两次输入的密码不一致。', 'password_mismatch');
+  const ip = c.ownerIpHash(input.clientIp);
+  const check = () => {
+    c.assertRunning();
+    const { dayStartMs, dayEndMs } = jstDayBounds('Asia/Tokyo', c.now());
+    if (c.db.scalar('SELECT COUNT(*) FROM owner_mail_usage WHERE signup_ip_hash=? AND sent_at>=?', ip, dayStartMs)
+        >= c.ownerAccountsConfig.registerIpPerDay) {
+      throw new CityError('RATE_LIMITED', '当前网络今天发起注册次数已达上限，请明天再试。', 'register_ip_daily_limit',
+        { retryAfterMs: dayEndMs - c.now(), retry_at_ms: dayEndMs });
+    }
+    if (c.db.get('SELECT 1 FROM owner_accounts WHERE username_norm=?', user.usernameNorm) ||
+        c.db.get('SELECT 1 FROM owner_pending_signups WHERE username_norm=? AND email<>? AND expires_at>?', user.usernameNorm, email, c.now())) {
+      throw taken();
+    }
+  };
+  check();
+  const passwordHash = await hashOwnerPassword(pass.password);
+  return c.commit(() => {
+    check();
+    pruneExpired(c);
+    reserveMail(c, email, ip);
+    // 已有账号也暂留用户名，避免通过二次注册、重发或限额探测邮箱是否存在。
+    clearSignup(c, email);
+    c.db.run(
+      'INSERT INTO owner_pending_signups(email,username,username_norm,password_hash,ip_hash,expires_at) VALUES (?,?,?,?,?,?)',
+      email, user.username, user.usernameNorm, passwordHash, ip, c.now() + 24 * HOUR_MS,
+    );
+    return registrationMail(c, email);
+  });
+}
+
+export function resendOwnerRegistration(c: CityService, raw: unknown): Mail {
+  const email = checkedEmail(raw);
   return c.commit(() => {
     c.assertRunning();
+    pruneExpired(c);
+    if (!c.db.get('SELECT 1 FROM owner_pending_signups WHERE email=?', email)) {
+      throw cityBadRequest('请重新填写注册信息。', 'signup_expired');
+    }
+    reserveMail(c, email);
+    return registrationMail(c, email);
+  });
+}
+
+export function verifyOwnerRegistration(c: CityService, raw: unknown, code: unknown) {
+  const email = checkedEmail(raw);
+  const result = c.commit(() => {
+    c.assertRunning();
     const now = c.now();
-    const { today, dayEndMs } = jstDayBounds(c.params.timezone, now);
-
-    const ipRegs = c.db.scalar(
-      'SELECT COUNT(*) FROM owner_accounts WHERE register_ip_hash = ? AND register_date = ?',
-      ipHash,
-      today,
+    pruneExpired(c);
+    const pending = c.db.get<{ username: string; username_norm: string; password_hash: string; ip_hash: string }>(
+      'SELECT * FROM owner_pending_signups WHERE email=?', email,
     );
-    if (ipRegs >= c.ownerAccountsConfig.registerIpPerDay) {
-      const retryAfterMs = Math.max(1000, dayEndMs - now);
-      throw new CityError(
-        'RATE_LIMITED',
-        `当前网络今天注册账号数已达上限（每天最多 ${c.ownerAccountsConfig.registerIpPerDay} 个），请明天再试。`,
-        'register_ip_daily_limit',
-        { retryAfterMs, retry_at_ms: dayEndMs },
-      );
-    }
-
-    if (c.db.get('SELECT 1 AS x FROM owner_accounts WHERE username_norm = ?', userCheck.usernameNorm)) {
-      throw new CityError('CONFLICT', '这个用户名已经被注册了，请换一个。', 'username_taken');
-    }
-
-    let referrer:
-      | { account_id: string; username_norm: string; register_ip_hash: string | null; register_date: string | null }
-      | null = null;
-    if (refParsed.kind === 'valid') {
-      const row = c.db.get<
-        {
-          account_id: string;
-          username_norm: string;
-          register_ip_hash: string | null;
-          register_date: string | null;
-          disabled_at: number | null;
-        } & Row
-      >(
-        'SELECT account_id, username_norm, register_ip_hash, register_date, disabled_at FROM owner_accounts WHERE referral_code = ?',
-        refParsed.code,
-      );
-      if (!row || row.disabled_at !== null) {
-        throw cityBadRequest('邀请码不对，可以留空。', 'invalid_referral_code');
-      }
-      if (
-        (input.currentAccountId && String(row.account_id) === input.currentAccountId) ||
-        String(row.username_norm) === userCheck.usernameNorm
-      ) {
-        throw cityBadRequest('不能填写自己的邀请码。', 'self_referral_forbidden');
-      }
-      referrer = {
-        account_id: String(row.account_id),
-        username_norm: String(row.username_norm),
-        register_ip_hash: row.register_ip_hash ? String(row.register_ip_hash) : null,
-        register_date: row.register_date ? String(row.register_date) : null,
-      };
-    }
-
-    // account_id 控制在 15 字符内（oa_ + 12），确保 issueKey 的 owner="account:<account_id>" 始终满足 <=32 字符约束
-    let accountId = '';
-    for (let i = 0; i < 16; i++) {
-      const cand = `oa_${randomBytes(6).toString('hex')}`;
-      if (!c.db.get('SELECT 1 AS x FROM owner_accounts WHERE account_id = ?', cand)) {
-        accountId = cand;
-        break;
-      }
-    }
-    if (!accountId) {
-      throw new CityError('INTERNAL', '暂时无法生成账号编号，请稍后重试。', 'id_generation_failed');
-    }
-
-    let ownReferralCode = '';
-    for (let i = 0; i < 16; i++) {
-      const cand = generateReferralCode();
-      if (
-        cand !== (refParsed.kind === 'valid' ? refParsed.code : '') &&
-        !c.db.get('SELECT 1 AS x FROM owner_accounts WHERE referral_code = ?', cand)
-      ) {
-        ownReferralCode = cand;
-        break;
-      }
-    }
-    if (!ownReferralCode) {
-      throw new CityError('INTERNAL', '暂时无法生成专属邀请码，请稍后重试。', 'referral_generation_failed');
-    }
-
+    if (!pending || !matchCode(c, 'register', email, email, code) || c.db.get('SELECT 1 FROM owner_emails WHERE email=?', email)) return null;
+    if (c.db.get('SELECT 1 FROM owner_accounts WHERE username_norm=?', pending.username_norm)) throw taken();
+    // 保留原有账号编号长度及历史专属码列，不再建立邀请关系。
+    const accountId = 'oa_' + randomBytes(6).toString('hex');
+    let referral = generateReferralCode();
+    while (c.db.get('SELECT 1 FROM owner_accounts WHERE referral_code=?', referral)) referral = generateReferralCode();
     c.db.run(
-      `INSERT INTO owner_accounts(
-         account_id, username, username_norm, password_hash, referral_code, referred_by,
-         must_change_password, register_ip_hash, register_date,
-         created_at, last_login_at, password_changed_at, disabled_at
-       ) VALUES (?,?,?,?,?,?,0,?,?,?,?,?,NULL)`,
-      accountId,
-      userCheck.username,
-      userCheck.usernameNorm,
-      passwordHash,
-      ownReferralCode,
-      referrer ? referrer.account_id : null,
-      ipHash,
-      today,
-      now,
-      now,
-      now,
+      `INSERT INTO owner_accounts(account_id, username, username_norm, password_hash, referral_code,
+       register_ip_hash, register_date, created_at, last_login_at, password_changed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      accountId, pending.username, pending.username_norm, pending.password_hash, referral, pending.ip_hash,
+      businessDate('Asia/Tokyo', now), now, now, now,
     );
-
-    let referralOutcome: { applied: boolean; reward_granted: boolean; ineligible_reason: string | null } = {
-      applied: false,
-      reward_granted: false,
-      ineligible_reason: null,
-    };
-    if (referrer) {
-      const rec = recordOwnerReferral(c, {
-        referrerAccountId: referrer.account_id,
-        refereeAccountId: accountId,
-        referrerRegisterIpHash: referrer.register_ip_hash,
-        referrerRegisterDate: referrer.register_date,
-        refereeRegisterIpHash: ipHash,
-        refereeRegisterDate: today,
-        now,
-      });
-      referralOutcome = {
-        applied: true,
-        reward_granted: rec.rewardEligible,
-        ineligible_reason: rec.ineligibleReason,
-      };
-    }
-
-    const { sessionToken, expiresAtMs } = createAccountSessionInTx(c, accountId, now);
+    c.db.run('INSERT INTO owner_emails(account_id,email,verified_at) VALUES (?,?,?)', accountId, email, now);
+    clearSignup(c, email);
     return {
-      sessionToken,
-      expiresAtMs,
-      account: {
-        account_id: accountId,
-        username: userCheck.username,
-        referral_code: ownReferralCode,
-        must_change_password: false,
-      },
-      referral: referralOutcome,
+      ...createAccountSessionInTx(c, accountId, now),
+      account: { account_id: accountId, username: pending.username, email, email_verified: true, must_change_password: false },
     };
   });
+  if (!result) throw invalidCode();
+  return result;
+}
+
+function resetAccount(c: CityService, email: string) {
+  return c.db.get<{ account_id: string; password_hash: string; must_change_password: number }>(
+    `SELECT a.account_id,a.password_hash,a.must_change_password FROM owner_accounts a
+     JOIN owner_emails e USING(account_id) WHERE e.email=? AND a.disabled_at IS NULL`, email,
+  );
+}
+
+export function requestOwnerReset(c: CityService, raw: unknown): Mail | null {
+  const email = normalizeEmail(raw);
+  if (!email) return null;
+  return c.commit(() => {
+    c.assertRunning();
+    pruneExpired(c);
+    const account = resetAccount(c, email);
+    // 未注册邮箱也记录地址频控，防止通过随后注册能否立即发信来探测；不占全站中继额度。
+    reserveMail(c, email, null, !account);
+    return account ? makeCode(c, 'reset', account.account_id, email) : null;
+  });
+}
+
+export async function resetOwnerPassword(c: CityService, raw: unknown, code: unknown, password: unknown) {
+  const email = checkedEmail(raw);
+  const pass = validateOwnerPassword(password);
+  if (!pass.ok) throw cityBadRequest(pass.message, pass.reason);
+  const account = resetAccount(c, email);
+  if (!account) throw invalidCode();
+  const id = account.account_id;
+  const tag = c.commit(() => matchCode(c, 'reset', id, email, code));
+  if (!tag) throw invalidCode();
+  if (account.must_change_password && await verifyOwnerPassword(pass.password, account.password_hash)) {
+    throw cityBadRequest('新密码不能与临时密码相同。', 'new_password_same_as_old');
+  }
+  const hash = await hashOwnerPassword(pass.password);
+  c.commit(() => {
+    c.assertRunning();
+    const fresh = resetAccount(c, email);
+    if (fresh?.account_id !== id || fresh.password_hash !== account.password_hash ||
+        !c.db.run("DELETE FROM owner_email_codes WHERE purpose='reset' AND subject=? AND code_hash=? AND tries<5 AND expires_at>?",
+          id, tag, c.now()).changes) throw invalidCode();
+    c.db.run('UPDATE owner_accounts SET password_hash=?,password_changed_at=?,must_change_password=0 WHERE account_id=?', hash, c.now(), id);
+    c.db.run('UPDATE owner_account_sessions SET revoked_at=? WHERE account_id=? AND revoked_at IS NULL', c.now(), id);
+    c.db.run("DELETE FROM owner_email_codes WHERE purpose='bind' AND subject=?", id);
+  });
+}
+
+export function requestOwnerEmail(c: CityService, session: OwnerAccountSessionContext, raw: unknown): Mail {
+  const email = checkedEmail(raw);
+  if (session.email) assertAccountPasswordChanged(session);
+  return c.commit(() => {
+    c.assertRunning();
+    pruneExpired(c);
+    reserveMail(c, email);
+    return makeCode(c, 'bind', session.accountId, email);
+  });
+}
+
+export function verifyOwnerEmail(c: CityService, session: OwnerAccountSessionContext, raw: unknown, code: unknown): Mail | null {
+  const email = checkedEmail(raw);
+  if (session.email) assertAccountPasswordChanged(session);
+  const id = session.accountId;
+  const ok = c.commit(() => {
+    c.assertRunning();
+    if (!matchCode(c, 'bind', id, email, code)) return false;
+    if (c.db.get('SELECT 1 FROM owner_emails WHERE email=?', email)) {
+      throw new CityError('CONFLICT', '此邮箱已经绑定，请换一个。', 'email_taken');
+    }
+    if (session.email) reserveMail(c, session.email);
+    c.db.run(`INSERT INTO owner_emails(account_id,email,verified_at) VALUES (?,?,?)
+      ON CONFLICT(account_id) DO UPDATE SET email=excluded.email, verified_at=excluded.verified_at`, id, email, c.now());
+    c.db.run("DELETE FROM owner_email_codes WHERE purpose IN ('reset','bind') AND subject=?", id);
+    clearSignup(c, email);
+    return true;
+  });
+  if (!ok) throw invalidCode();
+  return session.email ? {
+    to: session.email, subject: '晴空都邮箱变更提醒',
+    body: '你的晴空都主人账号已更换邮箱。若非本人操作，请立即联系管理员。',
+  } : null;
+}
+
+// 两个登录入口共用同一账号的限流桶；保留旧用户名的优先级。
+export function ownerLoginKey(c: CityService, input: string): string {
+  const norm = normalizeOwnerUsername(input);
+  const email = normalizeEmail(input);
+  if (!email || c.db.get('SELECT 1 FROM owner_accounts WHERE username_norm=?', norm)) return norm;
+  return c.db.get<{ username_norm: string }>(
+    'SELECT username_norm FROM owner_accounts JOIN owner_emails USING(account_id) WHERE email=?', email,
+  )?.username_norm ?? norm;
 }
 
 export interface LoginOwnerAccountResult {
@@ -893,7 +860,8 @@ export interface LoginOwnerAccountResult {
   account: {
     account_id: string;
     username: string;
-    referral_code: string;
+    email: string | null;
+    email_verified: boolean;
     must_change_password: boolean;
   };
 }
@@ -920,8 +888,13 @@ export async function loginOwnerAccount(
     throw new CityError('UNAUTHENTICATED', '用户名或密码错误。', 'invalid_credentials');
   }
   const usernameNorm = normalizeOwnerUsername(usernameStr);
-  const row =
-    c.db.get<OwnerAccountRow & Row>('SELECT * FROM owner_accounts WHERE username_norm = ?', usernameNorm) ?? null;
+  // 老账号可能使用形似邮箱的用户名，原用户名优先。新用户名不再允许 @。
+  const row = c.db.get<OwnerAccountRow & Row>(
+    `SELECT a.*,e.email FROM owner_accounts a LEFT JOIN owner_emails e USING(account_id)
+     WHERE a.account_id=COALESCE((SELECT account_id FROM owner_accounts WHERE username_norm=?),
+                                 (SELECT account_id FROM owner_emails WHERE email=?))`,
+    usernameNorm, normalizeEmail(usernameStr),
+  );
 
   const passwordOk = await verifyOwnerPassword(passwordStr, row?.password_hash ?? null);
   if (!row || !passwordOk) {
@@ -934,11 +907,14 @@ export async function loginOwnerAccount(
   return c.commit(() => {
     c.assertRunning();
     const fresh = c.db.get<OwnerAccountRow & Row>(
-      'SELECT * FROM owner_accounts WHERE account_id = ?',
+      'SELECT a.*,e.email FROM owner_accounts a LEFT JOIN owner_emails e USING(account_id) WHERE a.account_id = ?',
       String(row.account_id),
     );
     if (!fresh || fresh.disabled_at !== null) {
       throw new CityError('FORBIDDEN', '该账号已被管理员禁用，请联系管理员。', 'account_disabled');
+    }
+    if (fresh.password_hash !== row.password_hash || fresh.email !== row.email) {
+      throw new CityError('UNAUTHENTICATED', '用户名或密码错误。', 'invalid_credentials');
     }
     const now = c.now();
     c.db.run('UPDATE owner_accounts SET last_login_at = ? WHERE account_id = ?', now, String(fresh.account_id));
@@ -949,7 +925,8 @@ export async function loginOwnerAccount(
       account: {
         account_id: String(fresh.account_id),
         username: String(fresh.username),
-        referral_code: String(fresh.referral_code),
+        email: fresh.email,
+        email_verified: !!fresh.email,
         must_change_password: Number(fresh.must_change_password) === 1,
       },
     };
@@ -967,6 +944,7 @@ export async function changeOwnerAccountPassword(
   if (!c.ownerAccountsEffective) {
     throw new CityError('NOT_FOUND', '没有这个接口。');
   }
+  assertEmailVerified(session);
   const oldPass = typeof input.oldPassword === 'string' ? input.oldPassword : '';
   const newCheck = validateOwnerPassword(input.newPassword);
   if (!newCheck.ok) {
@@ -996,6 +974,12 @@ export async function changeOwnerAccountPassword(
   return c.commit(() => {
     c.assertRunning();
     const now = c.now();
+    if (!c.db.get(`SELECT 1 FROM owner_account_sessions s JOIN owner_accounts a USING(account_id)
+        WHERE token_hash=? AND revoked_at IS NULL AND expires_at>? AND password_hash=? AND disabled_at IS NULL`,
+        session.tokenHash, now, row.password_hash)) {
+      throw new CityError('UNAUTHENTICATED', '账号会话已失效，请重新登录。', 'owner_session_expired');
+    }
+    c.db.run("DELETE FROM owner_email_codes WHERE purpose IN ('reset','bind') AND subject=?", session.accountId);
     c.db.run(
       'UPDATE owner_accounts SET password_hash = ?, password_changed_at = ?, must_change_password = 0 WHERE account_id = ?',
       nextHash,
@@ -1029,8 +1013,13 @@ export function countAccountIssuedIdentitiesToday(c: CityService, at: number = c
   );
 }
 
+function assertEmailVerified(session: OwnerAccountSessionContext): void {
+  if (!session.email) throw new CityError('FORBIDDEN', '请先到 /city/owner 验证邮箱。', 'email_verification_required');
+}
+
 /** 要求账号已完成强制改密（管理员重置后的临时密码登录后必须先改密才能操作 bot）。 */
 export function assertAccountPasswordChanged(session: OwnerAccountSessionContext): void {
+  assertEmailVerified(session);
   if (session.mustChangePassword) {
     throw new CityError(
       'FORBIDDEN',
@@ -1093,7 +1082,7 @@ export function buildAccountBotAuthContext(
   };
 }
 
-/** 获取主人账号总览（账号信息、名下 bot 列表及现状、名额与每日额度、邀请码与徽章）。 */
+/** 获取主人账号总览（账号信息、名下 bot 列表及现状、名额与每日额度、历史徽章）。 */
 export function getOwnerAccountOverview(
   c: CityService,
   verifier: OwnerKeyVerifier | undefined,
@@ -1139,7 +1128,7 @@ export function getOwnerAccountOverview(
   );
 
   // 未修改管理员临时密码前，不展开名下 bot 详情，强制先改密
-  const bots = session.mustChangePassword
+  const bots = !session.email || session.mustChangePassword
     ? []
     : botRows.map((row) => {
         const identityId = String(row.identity_id);
@@ -1167,7 +1156,8 @@ export function getOwnerAccountOverview(
     account: {
       account_id: String(acct.account_id),
       username: String(acct.username),
-      referral_code: String(acct.referral_code),
+      email: session.email,
+      email_verified: !!session.email,
       must_change_password: Number(acct.must_change_password) === 1,
       created_at_ms: Number(acct.created_at),
       last_login_at_ms: acct.last_login_at === null ? null : Number(acct.last_login_at),
@@ -1182,7 +1172,6 @@ export function getOwnerAccountOverview(
       global_daily_new_identity_limit: opts.globalDailyNewIdentityLimit,
     },
     referrals: {
-      code: String(acct.referral_code),
       referred_count: referredCount,
       eligible_referred_count: eligibleReferredCount,
       referred_by_applied: acct.referred_by !== null,
@@ -1719,6 +1708,9 @@ export async function cliResetOwnerAccountPassword(
     );
     if (!row) throw new Error(`找不到主人账号：${clean}`);
     const accountId = String(row.account_id);
+    if (db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owner_email_codes'")) {
+      db.run("DELETE FROM owner_email_codes WHERE purpose IN ('reset','bind') AND subject=?", accountId);
+    }
     db.run(
       'UPDATE owner_accounts SET password_hash = ?, password_changed_at = ?, must_change_password = 1 WHERE account_id = ?',
       nextHash,
