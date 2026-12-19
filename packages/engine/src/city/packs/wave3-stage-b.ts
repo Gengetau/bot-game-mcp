@@ -6,7 +6,7 @@ export const WAVE3_STAGE_B_ALLOWED_CAPABILITIES: ReadonlyMap<string, readonly Ca
   ['shinonome:crystal-exchange', ['workplace', 'commission_board']],
   ['shinonome:sky-conbini', ['shop']],
   ['sumizomecho:grand-theater', ['activities']],
-  ['sumizomecho:dye-workshop', ['consignment', 'trace_spot']],
+  ['sumizomecho:dye-workshop', ['shop', 'workbench', 'consignment', 'trace_spot']],
   ['sumizomecho:bokkodo', ['shop', 'book_corner']],
   ['sumizomecho:kohakutei', ['shop', 'activities', 'book_corner']],
 ]);
@@ -81,16 +81,26 @@ export const WAVE3_STAGE_B_PLACES: readonly Place[] = [
     hours: { open: '09:00', close: '18:00' },
     capacity: 36,
     walkMinutes: 5,
-    goods: [],
+    goods: [
+      { sku: 'undyed_cotton', type: 'undyed_cotton', name: '素棉布', priceYen: 380, craftOnly: true },
+      { sku: 'indigo_dye', type: 'indigo_dye', name: '靛蓝染料包', priceYen: 260, craftOnly: true },
+      { sku: 'wooden_tray_blank', type: 'wooden_tray_blank', name: '托盘木胎', priceYen: 660, craftOnly: true },
+      { sku: 'lacquer_paint', type: 'lacquer_paint', name: '朱漆包', priceYen: 300, craftOnly: true },
+    ],
     capabilities: [
+      { kind: 'shop' },
+      { kind: 'workbench', recipes: ['recipe:indigo_handkerchief', 'recipe:lacquer_tray'] },
       {
         kind: 'consignment',
-        types: ['ceramic_tea_cup', 'ceramic_vase', 'handpainted_postcard_set', 'indie_zine', 'vinyl_coaster_set'],
+        types: [
+          'ceramic_tea_cup', 'ceramic_vase', 'handpainted_postcard_set', 'indie_zine', 'vinyl_coaster_set',
+          'indigo_handkerchief', 'lacquer_tray',
+        ],
         feePct: 10,
       },
       { kind: 'trace_spot', label: '百工市集手记' },
     ],
-    actions: [...PACK_BASE_ACTIONS],
+    actions: [...PACK_BASE_ACTIONS, 'buy'],
     blurb: '长屋檐下晾着深浅不一的蓝布，穿过布帘就是百工市集。临河的木架代售手作，旁边摊着一本市集手记。',
   },
   {

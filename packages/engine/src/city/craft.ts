@@ -20,6 +20,7 @@ import {
 } from './activities.js';
 import {
   findCapability,
+  isStageBCraftItem,
   itemName,
   place,
   placesWithCapability,
@@ -347,7 +348,7 @@ export function preflightCraft(
     }
   }
 
-  const wb = checkWorkbenchAtPlace(c, who, place(who.place_id));
+  const wb = checkWorkbenchAtPlace(c, who, place(who.place_id, c.publicPlaceFilter(who)));
   if (!wb.ok) return wb.issue;
   const p = wb.place;
 
@@ -380,7 +381,7 @@ export function preflightCraft(
   if (input && input.recipe !== undefined) {
     const rid = input.recipe.trim();
     def = rid ? findRecipeDef(rid) : undefined;
-    if (!def) {
+    if (!def || (isStageBCraftItem(def.output.type) && !c.catalogScope(who).includeWave3StageB)) {
       return {
         code: 'BAD_REQUEST',
         reason: 'unknown_recipe',
@@ -635,7 +636,7 @@ export function projectPlaceRecipes(p: Place | undefined): PlaceRecipeSummary[] 
 }
 
 /** world_query what="recipes"：列出全部制作配方及对应工坊地点。 */
-export function queryRecipes(c: CityService, areaFilter?: string): {
+export function queryRecipes(c: CityService, areaFilter?: string, viewer?: Pick<CityResident, 'origin'>): {
   recipes: Array<
     PlaceRecipeSummary & {
       category: RecipeDef['category'];
@@ -646,7 +647,7 @@ export function queryRecipes(c: CityService, areaFilter?: string): {
     }
   >;
 } {
-  const filter = c.publicPlaceFilter();
+  const filter = c.publicPlaceFilter(viewer);
   const wbPlaces = placesWithCapability('workbench', filter);
   const byRecipe = new Map<string, { id: string; name: string; area: string }[]>();
   for (const { place: p, capability } of wbPlaces) {
@@ -658,7 +659,10 @@ export function queryRecipes(c: CityService, areaFilter?: string): {
       byRecipe.set(rid, list);
     }
   }
-  const recipes = RECIPES_CATALOG.filter((def) => !areaFilter || (byRecipe.get(def.id)?.length ?? 0) > 0 || (def.category === 'kitchen' && c.housingEffective)).map((def) => ({
+  const recipes = RECIPES_CATALOG.filter((def) =>
+    byRecipe.has(def.id) || (!areaFilter && !isStageBCraftItem(def.output.type)) ||
+    (def.category === 'kitchen' && c.housingEffective),
+  ).map((def) => ({
     id: def.id,
     name: def.name,
     category: def.category,

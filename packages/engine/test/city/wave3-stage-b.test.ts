@@ -171,7 +171,7 @@ describe('Wave 3 Stage B', () => {
 
   it('仅两区、三站、三边升格，六处支路必须经过本区主站，回家只走铁道和步行', () => {
     const { c } = city();
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(validateCatalog()).toEqual([]);
     const scope = c.catalogScope();
     for (const id of ['shinonome', 'sumizomecho']) {

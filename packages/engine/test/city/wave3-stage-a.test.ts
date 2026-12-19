@@ -2,7 +2,7 @@
  * 晴空都 Wave 3 · Stage A 引擎 1/2（东云新都心 shinonome + 墨染町 sumizomecho 升 transitable）全链路测试。
  *
  * 覆盖核心门禁：
- *  1. 开关默认关闭（city.expansion.wave3StageA / BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A），不升 schema（v34）、不升票价版本、mappings 保持 v9，目录版本升至 toto-p3.12；
+ *  1. 开关默认关闭（city.expansion.wave3StageA / BOTGAME_CITY_EXPANSION_WAVE3_STAGE_A），不升 schema（v34）、不升票价版本、mappings 保持 v9，目录版本升至 toto-p3.13；
  *  2. D1 四行组合真值表全接口验证（travel / route / enter_world / housing / exits / options / stamp_book / connect.txt / portal / config / public / /city/）；
  *  3. 核心三区路线、票价与末班车在开关前后逐字节不变；开关关闭态在 catalogedWards 开关两态下逐字节不变；
  *  4. 城域居民端到端（L4 紫星深层地铁、L1 晴环线、多式联运 L5 水上巴士、单段幂等扣费、双站印章、留痕、车站储物柜、自动贩卖机、水巴时段/强风停航切铁道兜底、展望台营业时段）；
@@ -145,7 +145,7 @@ describe('Wave 3 · Stage A 引擎 1/2（shinonome + sumizomecho 升 transitable
 
   it('1. 开关默认关闭、环境变量解析生效、版本与静态基线守恒、validateCatalog 零错误', () => {
     expect(CITY_SCHEMA_VERSION).toBe(34);
-    expect(CITY_CATALOG_VERSION).toBe('toto-p3.12');
+    expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(FARE_RULE_VERSION).toBe('sim-2026-11');
     expect(MAPPINGS.version).toBe(9);
     expect(ENTRY_PLACES).toEqual(['kumominato:station', 'ryokogai:station']);

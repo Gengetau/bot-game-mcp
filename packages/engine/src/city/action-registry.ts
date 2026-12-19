@@ -1405,8 +1405,8 @@ const buyDef: ActionDef<BuyInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
-    const p = place(placeId)!;
-    if (!placeHasAnyCapability(p, ['shop', 'vending'])) {
+    const p = place(placeId, c.city.publicPlaceFilter(who));
+    if (!p || !placeHasAnyCapability(p, ['shop', 'vending'])) {
       return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
     }
     if (input === undefined) {
@@ -5406,7 +5406,7 @@ export function evaluateViewCapabilities(
   }
 
   if (!who.place_id) return { options: [], blocked: [] };
-  const herePlace = place(who.place_id);
+  const herePlace = place(who.place_id, c.publicPlaceFilter(who));
   if (!herePlace) return { options: [], blocked: [] };
 
   // 2) 确定当前地点需要做双层检查的动作集合（严格遵循能力声明与受众可见性）

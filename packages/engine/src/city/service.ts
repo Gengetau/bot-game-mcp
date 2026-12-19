@@ -553,6 +553,7 @@ export class CityService {
       stageBFeatures: {
         activities: this.activitiesEffective,
         workplace: this.jobsEffective,
+        workbench: this.craftEffective,
         commission_board: this.craftEffective,
         consignment: this.consignmentEffective,
         trace_spot: this.params.tracesEnabled,
@@ -854,6 +855,7 @@ export class CityService {
       jstMonth: Number(dateStr.slice(5, 7)),
       minuteOfDay: this.minuteOfDay(at),
       includeCraftGoods: this.craftEffective,
+      includeWave3StageB: wave3StageBOpenFor(this, viewer),
       ...(extraGoodsByPlace && extraGoodsByPlace.size > 0 ? { extraGoodsByPlace } : {}),
     };
   }

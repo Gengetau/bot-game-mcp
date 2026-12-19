@@ -175,6 +175,36 @@ export const RECIPES_CATALOG: readonly RecipeDef[] = [
     resultText: '花器出窑时带着淡淡窑变纹理，收口利落，正好能插一枝季节花材。',
     togetherText: '工坊里一起看窑的同伴帮忙拿了隔热垫。',
   },
+  {
+    id: 'recipe:indigo_handkerchief',
+    name: '扎染靛蓝手帕',
+    category: 'workshop',
+    minutes: 25,
+    ingredients: [
+      { type: 'undyed_cotton', qty: 1 },
+      { type: 'indigo_dye', qty: 1 },
+    ],
+    output: { type: 'indigo_handkerchief', qty: 1, instance: true },
+    unitRefPriceYen: 1120,
+    blurb: '把素棉布扎成小束，浸染后拆线晾干，做成一方署名的蓝染手帕。',
+    resultText: '拆开棉线，靛蓝里露出一圈圈白花，像雨点落在运河上。',
+    togetherText: '邻座把手帕挨着你的挂上竹竿，比较起两块布上的花纹。',
+  },
+  {
+    id: 'recipe:lacquer_tray',
+    name: '描绘漆器小托盘',
+    category: 'workshop',
+    minutes: 30,
+    ingredients: [
+      { type: 'wooden_tray_blank', qty: 1 },
+      { type: 'lacquer_paint', qty: 1 },
+    ],
+    output: { type: 'lacquer_tray', qty: 1, instance: true },
+    unitRefPriceYen: 1580,
+    blurb: '在上好底漆的木胎上用朱漆描出水纹，制成一件署名的漆器小托盘。',
+    resultText: '沿着盘缘收住最后一道朱线，在盘底落了款。',
+    togetherText: '同桌的伙伴帮忙转了转托盘，迎着窗光看水纹是否首尾相接。',
+  },
 ];
 
 const RECIPE_BY_ID = new Map<string, RecipeDef>(RECIPES_CATALOG.map((r) => [r.id, r]));

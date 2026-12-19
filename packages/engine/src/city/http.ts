@@ -81,6 +81,7 @@ import {
   effectiveStationOpenness,
   goodsForPlace,
   isCarryHome,
+  isStageBCraftItem,
   isStorable,
   place,
   publicPlaces,
@@ -2967,6 +2968,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     '/catalog',
     sync(() => {
       const ct = c.catalogTime(c.now(), { origin: 'house' });
+      const showStageBCraft = ct.includeCraftGoods && ct.includeWave3StageB;
       const homeward = (id: string) => {
         const { fareYen, minutes } = visitHomeward(c, id);
         return { fare_yen: fareYen, minutes };
@@ -2983,7 +2985,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       },
       mappings: c.bridgeMappings,
       handover_node: HOUSE_ENTRANCE,
-      item_types: ITEM_TYPES.map((i) => ({
+      item_types: ITEM_TYPES.filter((i) => showStageBCraft || !isStageBCraftItem(i.type)).map((i) => ({
         type: i.type,
         name: i.name,
         kind: i.kind,

@@ -1216,7 +1216,7 @@ function query(
     }
     if (what === 'recipes' && c.craftEffective) {
       const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'recipes', area: 'hiyorizaka' }, 'bad_area');
-      return queryRecipes(c, areaFilter);
+      return queryRecipes(c, areaFilter, publicViewer());
     }
     if (what === 'commissions' && c.craftEffective) {
       const placeFilter = parseOptionalString(rawArgs.place_id, 'place_id', 80, { what: 'commissions', place_id: 'ryokogai:ryokobou-gallery' }, 'bad_place_id');

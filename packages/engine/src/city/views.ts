@@ -210,7 +210,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
     ];
   }
   if (!r.place_id) return [];
-  const here = place(r.place_id);
+  const here = place(r.place_id, c.publicPlaceFilter(r));
   if (!here) return [];
 
   const out: CityBlocker[] = [];
@@ -775,7 +775,8 @@ export function sceneView(
     noticesCap?: number;
   } = {},
 ): Record<string, unknown> {
-  const p = place(placeId)!;
+  const p = place(placeId, c.publicPlaceFilter(viewer));
+  if (!p) return {};
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
   // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接 + AD-6 selectBoundedExits 保跨区主站：常规地点含同区公开地点 + 其他开放街区代表车站（上限 <= 24）
   const viewerScope = c.catalogScope(viewer);
@@ -1440,7 +1441,8 @@ export function selfView(
     actions = allOptions.map((o) => o.type);
     allBlocked = evaluated.blocked;
   } else {
-    const placeActions = r.place_id ? (place(r.place_id)?.actions ?? ['travel']) : ['travel'];
+    const herePlaceLegacy = r.place_id ? place(r.place_id, c.publicPlaceFilter(r)) : undefined;
+    const placeActions = herePlaceLegacy?.actions ?? ['travel'];
     const withTraceActions =
       r.place_id === HOUSE_ENTRANCE
         ? ['say', 'travel']
@@ -1461,7 +1463,6 @@ export function selfView(
         : hereActions;
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
-    const herePlaceLegacy = r.place_id ? place(r.place_id) : undefined;
     const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now, r).length > 0;
     const canLegacyCraft = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'workbench');
     const canLegacyDeliver = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'commission_board');
