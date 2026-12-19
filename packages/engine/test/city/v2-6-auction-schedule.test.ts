@@ -100,7 +100,8 @@ describe('晴空都 V2.6·引擎 1/2（单 C6-A）：竞拍每日两场 + 去掉
   });
 
   it('2. 离场与离线不撤标：午间投标后立刻离开茶屋并下线，截标照常中标、有住处进家里储物箱、写信箱 auction_won、未中退押且账平', () => {
-    const t = makeAuctionCity({ at: jst('2026-11-19', 10, 0) });
+    // 本例断言 4 KB 本人视图里的 inbox.latest；开启活动后预算不足时可只保留未读数。
+    const t = makeAuctionCity({ at: jst('2026-11-19', 10, 0), activities: { enabled: false } });
     const winner = t.bot('有房藏家', { id: 'c6a-home', entry: 'ryokogai:station', stay: false });
     const loser = t.bot('陪跑藏家', { id: 'c6a-lose', entry: 'ryokogai:station', stay: false });
 
