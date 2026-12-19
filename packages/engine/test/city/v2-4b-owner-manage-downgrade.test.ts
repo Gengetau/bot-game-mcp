@@ -84,7 +84,7 @@ afterEach(() => {
 
 describe('V2.4b 主人管理 Schema v31 ↔ v32 升降级与 --to 31 真实 v31 回放闭环', () => {
   it('v31 → v32（pending_deletion / paused / deleted 门禁）→ --to 31 降级 → 真实 v31 对账全绿 → 重升 v32 无损可用', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(34);
+    expect(CITY_SCHEMA_VERSION).toBe(35);
 
     const dir = makeTmpDir('v24b-manage-downgrade-');
     const file = join(dir, 'city.db');

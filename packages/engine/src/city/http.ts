@@ -96,6 +96,7 @@ import { formatKongbi } from './currency.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { clientSnippets, renderConnectPage, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
+import { createMailTransport, dispatchMail, normalizeEmail } from './mail.js';
 import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import {
@@ -136,8 +137,14 @@ import {
   issueBotForOwnerAccount,
   loginOwnerAccount,
   logoutOwnerAccountSession,
-  normalizeOwnerUsername,
-  registerOwnerAccount,
+  ownerLoginKey,
+  startOwnerRegistration,
+  resendOwnerRegistration,
+  verifyOwnerRegistration,
+  requestOwnerReset,
+  resetOwnerPassword,
+  requestOwnerEmail,
+  verifyOwnerEmail,
   resetBotKeyForOwnerAccount,
   type OwnerAccountSessionContext,
 } from './owner-accounts.js';
@@ -663,6 +670,13 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   const allowAuth = rateLimiter(opts.authRequestsPerMinute ?? 20);
   const ownerLoginGuard = new OwnerLoginGuard(() => c.now());
   const ownerClaimGuard = new OwnerLoginGuard(() => c.now());
+  const mail = createMailTransport(c.ownerAccountsConfig.mail.enabled, log);
+  const mailGuard = (ratePerMinute: number) => new OwnerAccountLoginGuard(() => c.now(), {
+    ratePerMinute, lockAfterFailures: 10, lockMs: 15 * 60_000,
+  });
+  const resetGuard = mailGuard(5);
+  const resetVerifyGuard = mailGuard(10);
+  const emailGuard = mailGuard(5);
   const ownerAccountRegisterGuard = new OwnerAccountRegisterGuard(
     () => c.now(),
     c.ownerAccountsConfig.registerIpPer10Min,
@@ -909,6 +923,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       req.query.key !== undefined ||
       (c.ownerAccountsEffective &&
         (req.query.password !== undefined ||
+          req.query.new_password !== undefined ||
+          req.query.confirm_password !== undefined ||
+          req.query.old_password !== undefined ||
+          req.query.email !== undefined ||
           req.query.token !== undefined ||
           req.query.code !== undefined ||
           req.query.referral_code !== undefined))
@@ -918,7 +936,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         .type('text/plain; charset=utf-8')
         .send(
           c.ownerAccountsEffective
-            ? '请勿将密钥、密码或邀请码写入网址，请打开 /city/owner 在页面输入框提交。'
+            ? '请勿将密钥、密码、邮箱或验证码写入网址，请打开 /city/owner 在页面输入框提交。'
             : '请勿将密钥写入网址，请打开 /city/owner 在页面输入框粘贴。',
         );
       return;
@@ -1734,6 +1752,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       req.query.key !== undefined ||
       (c.ownerAccountsEffective &&
         (req.query.password !== undefined ||
+          req.query.new_password !== undefined ||
+          req.query.confirm_password !== undefined ||
+          req.query.old_password !== undefined ||
+          req.query.email !== undefined ||
           req.query.token !== undefined ||
           req.query.code !== undefined ||
           req.query.referral_code !== undefined))
@@ -1742,7 +1764,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         error: 'BAD_REQUEST',
         reason: 'key_in_url_forbidden',
         message: c.ownerAccountsEffective
-          ? '不要把密钥、密码或邀请码写进网址，请通过请求体提交。'
+          ? '不要把密钥、密码、邮箱或验证码写进网址，请通过请求体提交。'
           : '不要把密钥写进网址，请通过请求体提交。',
       });
       return;
@@ -1857,7 +1879,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
             account: {
               account_id: acctSess.accountId,
               username: acctSess.username,
-              referral_code: acctSess.referralCode,
+              email: acctSess.email,
+              email_verified: !!acctSess.email,
               must_change_password: acctSess.mustChangePassword,
               bot_count: botCount,
               max_bots: c.ownerAccountsConfig.maxBotsPerAccount,
@@ -2144,40 +2167,94 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     };
   };
 
+  const requireMail = () => {
+    if (!mail) throw new CityError('RECOVERING', '注册暂时不可用，邮箱服务尚未配置。', 'mail_unavailable');
+    return mail;
+  };
+  const registrationReply = { ok: true, message: '请查看邮箱中的注册邮件，验证码 15 分钟内有效。' };
   ownerAccountApi.post(
     '/register',
-    apiAsync(async (req, res) => {
+    apiAsync(async (req) => {
       requireOwnerSameOrigin(req, { requireJson: true });
+      const send = requireMail();
       const ip = clientIp(req);
       ownerAccountRegisterGuard.checkAndConsume(ip);
       const b = jsonObj(req);
-      const currentSess = authenticateOwnerAccountSession(c, readCookie(req, OWNER_ACCOUNT_SESSION_COOKIE));
-      const out = await registerOwnerAccount(c, {
+      const message = await startOwnerRegistration(c, {
+        email: b.email,
         username: b.username,
         password: b.password,
         confirmPassword: b.confirm_password,
-        referralCode: b.referral_code,
         clientIp: ip,
-        currentAccountId: currentSess?.accountId ?? null,
         extraReservedNames: ownerAccountInviteReservedNames,
       });
-      writeOwnerAccountSessionCookie(
-        res,
-        out.sessionToken,
-        Math.floor(c.ownerAccountsConfig.sessionTtlMs / 1000),
-        Boolean(readCookie(req, OWNER_SESSION_COOKIE)),
-      );
-      log(
-        `[city:owner-account] register ok account=${out.account.account_id} referral=${out.referral.applied ? (out.referral.reward_granted ? 'rewarded' : `recorded:${out.referral.ineligible_reason ?? 'none'}`) : 'none'}`,
-      );
-      res.status(201).json({
-        ok: true,
-        expires_at_ms: out.expiresAtMs,
-        account: out.account,
-        referral: out.referral,
-      });
+      dispatchMail(send, message, log);
+      return registrationReply;
     }),
   );
+
+  ownerAccountApi.post('/register/resend', apiSync((req) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const send = requireMail();
+    ownerAccountRegisterGuard.checkAndConsume(clientIp(req));
+    dispatchMail(send, resendOwnerRegistration(c, jsonObj(req).email), log);
+    return registrationReply;
+  }));
+
+  ownerAccountApi.post('/register/verify', apiSync((req, res) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    requireMail();
+    const b = jsonObj(req);
+    const out = verifyOwnerRegistration(c, b.email, b.code);
+    writeOwnerAccountSessionCookie(
+      res, out.sessionToken, Math.floor(c.ownerAccountsConfig.sessionTtlMs / 1000), Boolean(readCookie(req, OWNER_SESSION_COOKIE)),
+    );
+    res.status(201).json({ ok: true, expires_at_ms: out.expiresAtMs, account: out.account });
+  }));
+
+  // 未知地址、暂时不可用、超额和正常投递返回相同文案，避免找回密码接口泄露账号。
+  const resetReply = { ok: true, message: '若邮箱已验证且未超出发送限额，请查收重置密码验证码。请间隔一分钟再试，每日额度用完后请明天再试。' };
+  ownerAccountApi.post('/reset', apiSync((req) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const email = normalizeEmail(jsonObj(req).email);
+    try {
+      resetGuard.checkAndConsume(clientIp(req), email ?? '');
+      if (mail && email) {
+        const message = requestOwnerReset(c, email);
+        if (message) dispatchMail(mail, message, log);
+      }
+    } catch (e) {
+      if (!(e instanceof CityError && e.code === 'RATE_LIMITED')) throw e;
+    }
+    return resetReply;
+  }));
+
+  ownerAccountApi.post('/reset/verify', apiAsync(async (req) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const b = jsonObj(req);
+    resetVerifyGuard.checkAndConsume(clientIp(req), normalizeEmail(b.email) ?? '');
+    await resetOwnerPassword(c, b.email, b.code, b.new_password);
+    return { ok: true, message: '密码已重置，请重新登录。' };
+  }));
+
+  ownerAccountApi.post('/email', apiSync((req) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const session = requireOwnerAccountSession(req);
+    const send = requireMail();
+    emailGuard.checkAndConsume(clientIp(req), session.accountId);
+    dispatchMail(send, requestOwnerEmail(c, session, jsonObj(req).email), log);
+    return { ok: true, message: '请查收邮箱验证码，15 分钟内有效。' };
+  }));
+
+  ownerAccountApi.post('/email/verify', apiSync((req) => {
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const session = requireOwnerAccountSession(req);
+    const send = requireMail();
+    const b = jsonObj(req);
+    const notice = verifyOwnerEmail(c, session, b.email, b.code);
+    if (notice) dispatchMail(send, notice, log);
+    return { ok: true, email_verified: true };
+  }));
 
   ownerAccountApi.post(
     '/login',
@@ -2186,7 +2263,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       const ip = clientIp(req);
       const b = jsonObj(req);
       const rawUser = typeof b.username === 'string' ? b.username.trim() : '';
-      const userNorm = rawUser ? normalizeOwnerUsername(rawUser) : '';
+      const userNorm = ownerLoginKey(c, rawUser);
       ownerAccountLoginGuard.checkAndConsume(ip, userNorm);
       try {
         const out = await loginOwnerAccount(c, b.username, b.password);
