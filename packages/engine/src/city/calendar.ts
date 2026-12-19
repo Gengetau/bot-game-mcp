@@ -5,7 +5,7 @@
  *  - 受开关 city.calendar.enabled + schema v34（calendarEffective）双重控制；关着时公开视图、本人视图、pulse、店铺/岗位/寄售零变化；
  *  - 定时任务 calendar_tick 按世界时区每日 00:00 触发，确定性幂等展开当天与次日实例写入 calendar_instances（同天重复跑绝不重复写）；
  *  - 所有视图查询（calendarWeekView / calendarUpcomingForSelf / calendarPulseView / queryCalendar）严格只读不写库；
- *  - 本人视图 upcoming 严格上限 2 条，字段紧凑以守护 4KB 预算；
+ *  - 本人视图 upcoming 严格上限 2 条，字段紧凑以守护 4.5KB 预算；
  *  - 桥接 pulse 返回今天与明天两日日历（字段名对齐 docs/city/bridge-v1.schema.json）。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -394,7 +394,7 @@ export function calendarWeekView(c: CityService, now: number = c.now(), days = 7
 
 /**
  * 本人视图 upcoming 日历摘要：最多 2 条，涵盖今明两天内尚未结束的场次（正在进行或即将开始）。
- * 字段尽量紧凑，守护本人视图 4KB 硬预算。
+ * 字段尽量紧凑，守护本人视图 4.5KB 硬预算。
  */
 export function calendarUpcomingForSelf(
   c: CityService,

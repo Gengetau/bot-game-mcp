@@ -601,7 +601,7 @@ export function grantCraftOutputs(
   return results;
 }
 
-/** 投影某地点的紧凑配方卡片（给 sceneView.here.recipes 守护 4KB 预算；完整原料与说明见 world_query what="recipes"）。 */
+/** 投影某地点的紧凑配方卡片（给 sceneView.here.recipes 守护 4.5KB 预算；完整原料与说明见 world_query what="recipes"）。 */
 export function projectPlaceRecipesCompact(
   p: Place | undefined,
 ): Array<{ id: string; name: string; minutes: number; output_name: string; output_qty: number }> {

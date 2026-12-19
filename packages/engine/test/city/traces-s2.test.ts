@@ -11,6 +11,7 @@ import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountCity } from '../../src/city/http.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   AUCTION_ESCROW,
   BOARDGAME_CHAYA_ID,
   CITY_SCHEMA_VERSION,
@@ -365,7 +366,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     expect(b.act({ type: 'leave_trace', text: '隔天清早站在河堤木牌边透气。' }).status).toBe('completed');
   });
 
-  it('real UTF-8 字节实算裁剪（<=600B / <=4096B / <=2048B）与双开后桥接视图/脉搏正常输出', async () => {
+  it('real UTF-8 字节实算裁剪（<=600B / <=4608B / <=2048B）与双开后桥接视图/脉搏正常输出', async () => {
     const t = makeCity({ at: T0, params: { tracesEnabled: true, houseViewTraces: true } });
     const authors = [0, 1, 2].map((i) => t.bot(`文豪${i}`, { id: `800${i}`, entry: 'ryokogai:station' }));
     for (const [i, a] of authors.entries()) {
@@ -379,9 +380,9 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     expect(vExt.here.traces.length).toBeLessThanOrEqual(2);
     expect(vExt.here.traces.length).toBeGreaterThanOrEqual(1);
     expect(Buffer.byteLength(JSON.stringify(vExt.here.traces), 'utf8')).toBeLessThanOrEqual(600);
-    expect(Buffer.byteLength(JSON.stringify(vExt), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(vExt), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
-    // 给小B买满杂物以验证极端高压 selfView <= 4096B
+    // 给小B买满杂物以验证极端高压 selfView <= 4608B
     const k = t.kernel('nia');
     k.depart({ yen: 15000, to: SPOT_KISSA });
     t.run(40 * MIN);
@@ -395,7 +396,7 @@ describe('S2 晴空都异步留痕（traces-s2）', () => {
     expect(hv.status).toBe(200);
     expect(hv.body.here.traces.length).toBeGreaterThanOrEqual(1);
     expect(Buffer.byteLength(JSON.stringify(hv.body.here.traces), 'utf8')).toBeLessThanOrEqual(600);
-    expect(Buffer.byteLength(JSON.stringify(hv.body), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(hv.body), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 
     const pulse = await bridge('GET', '/pulse');
     expect(pulse.status).toBe(200);

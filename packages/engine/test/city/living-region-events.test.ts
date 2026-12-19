@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createCity, ledgerImbalance, accountBalance, purseOf, renderSelfText, enforceSelfViewBudget } from '../../src/city/index.js';
+import { SELF_VIEW_MAX_BYTES, createCity, ledgerImbalance, accountBalance, purseOf, renderSelfText, enforceSelfViewBudget } from '../../src/city/index.js';
 import { applyWeather, evalNaturalAt, eventsToday, rainStoppedAgoMin } from '../../src/city/weather.js';
 import { activeEventHooksAt, cancelRegionEvent, listRegionEvents, regionHere, regionRoll, tickRegionEvents } from '../../src/city/region-events.js';
 import { mkdtempSync } from 'node:fs';
@@ -81,7 +81,7 @@ it('试吃摊只降级一次，原地活动与车站动态板一致，结束即�
     untrusted: true, place: 'hiyorizaka:station',
   });
   expect(renderSelfText(a.view())).toContain('日和坂傍晚试吃摊');
-  expect(Buffer.byteLength(JSON.stringify(a.view()))).toBeLessThanOrEqual(4096);
+  expect(Buffer.byteLength(JSON.stringify(a.view()))).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
   expect(Buffer.byteLength(renderSelfText(a.view()))).toBeLessThanOrEqual(1536);
   writeWeather(t.c,['hiyorizaka'],false); t.run(MIN);
   writeWeather(t.c,['hiyorizaka'],true); t.run(MIN);

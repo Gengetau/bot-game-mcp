@@ -494,7 +494,7 @@ describe('F12：随身钱包只剩回程车费', () => {
     expect(commit.payload).toMatchObject({ trip: null, plan_blocked: 'return_fare_reserved' });
     expect(k.records('decision_wake')).toEqual([expect.objectContaining({ reason: 'plan_blocked', why: 'return_fare_reserved', destination: KISSA })]);
     expect(k.view().location).toEqual({ place: HOUSE_ENTRANCE });
-    // 不花钱的地方还是能去（河岸走得到；住宅区打开后日和坂出口更多，默认 4KB 视图下按最近排序，不截断时河岸仍在出口里）
+    // 不花钱的地方还是能去（河岸走得到；住宅区打开后日和坂出口更多，默认 4.5KB 视图下按最近排序，不截断时河岸仍在出口里）
     expect(k.view().here.exits.some((x: any) => x.fare_yen === 0)).toBe(true);
     expect(k.view({ maxBytes: 8192 }).here.exits.find((x: any) => x.id === 'hiyorizaka:fukogawa-riverbank')).toMatchObject({ minutes: 9, fare_yen: 0 });
     expect(k.act({ type: 'go_home' }).state).toBe('settled');

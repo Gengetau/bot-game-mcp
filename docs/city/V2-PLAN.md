@@ -257,7 +257,7 @@ interface Blocker { reason: string; say: string; until_ms?: number; fix?: object
 
 文字视图和报错也算说明：
 
-- 文字视图是纯函数 `renderSelfText(view)`，输入只有已经投影好的本人视图（`views.ts` 先把末班车时刻、到家步行分钟、漏唤醒条数等摘要算进 JSON `view` 并受 4 KB 预算阶梯管理），渲染层绝不直接查库，所以不会比 JSON 视图多泄露任何东西；渲染跨玩家文本时强制做换行与定界符隔离（5.5）。
+- 文字视图是纯函数 `renderSelfText(view)`，输入只有已经投影好的本人视图（`views.ts` 先把末班车时刻、到家步行分钟、漏唤醒条数等摘要算进 JSON `view` 并受 4.5 KB 预算阶梯管理），渲染层绝不直接查库，所以不会比 JSON 视图多泄露任何东西；渲染跨玩家文本时强制做换行与定界符隔离（5.5）。
 - 报错统一成一个信封：`{ code, reason, say, fix?, example?, retry_at_ms? }`，`say` 和 `example` 来自动作定义。
 
 **理由。** 说明和代码对不上，是 1.4 里接入问题的一半。靠人同步三份文档已经证明行不通。
@@ -648,7 +648,7 @@ interface ActivityDef {
 
 ### 5.5 看得懂：文字视图
 
-`world_view`（以及 `/mcp/city` 下的 `enter_world`）加参数 `format`（`text` / `json` / `both`）。城市专用入口默认 `text`，直接返回未二次转义的排版文本，末尾附一行紧凑的 `{cursor, control}` 元数据；`format="both"` 时分两个 MCP 文本块分别返回标准 4 KB JSON 视图与 1.5 KB 文字视图（互不挤压对方的字节预算）；`agent-kit` 的 `CityClient` 显式传 `format="json"` 保持类型化解析兼容。文字控制在 1.5 KB 以内，样子大致是：
+`world_view`（以及 `/mcp/city` 下的 `enter_world`）加参数 `format`（`text` / `json` / `both`）。城市专用入口默认 `text`，直接返回未二次转义的排版文本，末尾附一行紧凑的 `{cursor, control}` 元数据；`format="both"` 时分两个 MCP 文本块分别返回标准 4.5 KB JSON 视图与 1.5 KB 文字视图（互不挤压对方的字节预算）；`agent-kit` 的 `CityClient` 显式传 `format="json"` 保持类型化解析兼容。文字控制在 1.5 KB 以内，样子大致是：
 
 ```
 【晴空都】周六 14:32 · 棱光街 小雨 11℃（约 15:10 转晴）
@@ -758,7 +758,7 @@ interface ActivityDef {
 - `activity_finish` 的优先级 1 和现有的 `trip_leg` 并列（`visit_return` 2、`presence_expire` 3）。同一位居民的活动和行程不会同时存在（出发会先结束活动），所以并列没有先后问题。
 - **v8 降级先退物品再删表**（主人 11-28 定补上）：降级脚本删 `residences`、`home_displays` 之前，先把每位居民住处储物箱和陈设位里的东西（`state = 'space'` 且属于住处的行）退回：人在城里的退回随身，不在城里的退回个人储物柜（柜满留在车站待领，不进 `lost_found`），写 `item_events` 记一笔；退完再校验没有剩余引用，才删表。v11 的降级同理：先下架寄售、物品退回卖家、取消未决交易，再删表。
 - 邀请码和密钥范围属于引擎的鉴权层，不进 `city.db`。
-- 本人视图 JSON 4 KB 的预算不变。新字段都有条数上限，并在 `enforceSelfViewBudget` 增加压缩 `blocked` → 剥离 `options[].example` 退回 `can` 的裁剪阶梯，确保附带事件流压紧预算时绝不超限。
+- 本人视图 JSON 预算为 4.5 KB。新字段都有条数上限，并在 `enforceSelfViewBudget` 增加压缩 `blocked` → 剥离 `options[].example` 退回 `can` 的裁剪阶梯，确保附带事件流压紧预算时绝不超限。
 
 ## 7. 接口变更
 
@@ -907,7 +907,7 @@ interface ActivityDef {
 | 出门全走城市桥后，桥不通时室友出不了门 | 不留本地后路（主人 11-26 定）：差事等桥恢复，冰箱靠内核 17:30 补货兜底，闲逛取消；引擎重启照旧等对局和行程空闲时做 |
 | 外人文字经信箱注入室友 | AD-3 的硬要求：不可信、带来源、先只给摘要，不在能调账号和云盘工具的那一轮里展开全文 |
 | 跨玩家文本注入或伪造视图 / 盗取主人权限 | MCP 不暴露主人链接，主人会话与居民动作物理隔离；文字视图强制剥离换行或加 `│` 行前缀；给室友写信须有双向交谈事实，进不进上下文由内核定 |
-| 本人视图超过 4 KB | JSON 与文字视图分块独立预算；`enforceSelfViewBudget` 增加压缩 `blocked` 与剥离 `options` 示例的裁剪阶梯 |
+| 本人视图超过 4.5 KB | JSON 与文字视图分块独立预算；`enforceSelfViewBudget` 增加压缩 `blocked` 与剥离 `options` 示例的裁剪阶梯 |
 | 内容要人写（活动文字、岗位、日历） | 首批控制在 10 条活动、8 个岗位、6 条日历；都放进内容包 |
 | 内核配合跟不上 | 室友侧能力有独立开关，外来居民先用 |
 | 同一把密钥两个循环同时写 | 数据安全由单事务和幂等保证；要严格就显式传 `client_id` |

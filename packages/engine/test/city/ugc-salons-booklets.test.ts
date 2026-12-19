@@ -782,7 +782,7 @@ describe('生态 C2：声明式 UGC（公开沙龙 host_salon + 风物手账小�
     expect((b1.item as any).entry_count).toBe(4);
     expect((b1.item as any).untrusted).toBe(true);
 
-    // 检查 selfView 紧凑摘要不塞完整正文、守 4096B 预算；inspect_item 见完整只读快照
+    // 检查 selfView 紧凑摘要不塞完整正文、守 4608B 预算；inspect_item 见完整只读快照
     const sv = author.view();
     expect(utf8Bytes(sv)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     const heldBooklet = (sv.items as any[]).find((x) => x.item_id === booklet1Id);

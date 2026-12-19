@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { deriveNpcState, npcMomentsFor, npcPresenceAt } from '../../src/city/npcs.js';
 import { RYOKOGAI_NPC_PACK } from '../../src/city/packs/npcs-ryokogai.js';
-import { cityDirectory, publicCityView, selfView } from '../../src/city/views.js';
+import { SELF_VIEW_MAX_BYTES, cityDirectory, publicCityView, selfView } from '../../src/city/views.js';
 import { renderSelfText } from '../../src/city/text-view.js';
 import { makeCity, MIN, rejects } from './helpers.js';
 
@@ -103,7 +103,7 @@ describe('棱光坊固定台词 NPC', () => {
     const body = renderSelfText(rich);
     expect(body).toContain('NPC：棱光街站务员（店员 NPC）');
     expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(1536);
-    expect(Buffer.byteLength(JSON.stringify(c.view()), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(JSON.stringify(c.view()), 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(JSON.stringify(c.view({ maxBytes: 1600 })), 'utf8')).toBeLessThanOrEqual(1600);
     expect(npcPresenceAt(on.c, station, Date.parse('2026-12-12T03:00:00+09:00'))).toEqual([]);
   });

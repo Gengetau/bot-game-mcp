@@ -123,7 +123,7 @@ const DAILY_INGREDIENTS = [
   'melon_soda',
 ] as const;
 
-describe('V2.0b 1：日和坂目录、营业时间、星期公休、堂食与 4KB 视图预算', () => {
+describe('V2.0b 1：日和坂目录、营业时间、星期公休、堂食与 4.5KB 视图预算', () => {
   it('11 处日和坂新地点对齐 §3.1，总公开地点 35，validateCatalog() 零错误，货架按规格售卖', () => {
     expect(CITY_CATALOG_VERSION).toBe('toto-p3.13');
     expect(HOUSE_STATION).toBe('hiyorizaka:station');
@@ -277,7 +277,7 @@ describe('V2.0b 1：日和坂目录、营业时间、星期公休、堂食与 4K
     expect(runReconcile(t.c, 'v20b-dinein').ok).toBe(true);
   });
 
-  it('站在 32 件商品的超市时 selfView 严格 <= 4096 字节（室友与外部 bot 均满足）', () => {
+  it('站在 32 件商品的超市时 selfView 严格 <= 4608 字节（室友与外部 bot 均满足）', () => {
     const t = makeCity({ at: jst('2026-11-17', 10, 0) });
     const bot = t.bot('超市常客', { entry: 'ryokogai:station' });
     bot.go('hiyorizaka:supermarket');

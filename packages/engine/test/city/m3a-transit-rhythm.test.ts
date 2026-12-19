@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localToUtc } from '../../src/core/time.js';
 import {
+  SELF_VIEW_MAX_BYTES,
   CITY_CATALOG_VERSION,
   HOUSE_ENTRANCE,
   TRANSIT_EDGES,
@@ -300,8 +301,8 @@ describe('M3-A 2：小屋室友终电归家护栏（23:30 后进城、跨午夜�
   });
 });
 
-describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔离、selfView <= 4KB）', () => {
-  it('仅统计同线路同方向重叠时间窗内的在城乘车人数，绝不暴露他人身份/姓名/上下车站且字节数 <= 4KB', () => {
+describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔离、selfView <= 4.5KB）', () => {
+  it('仅统计同线路同方向重叠时间窗内的在城乘车人数，绝不暴露他人身份/姓名/上下车站且字节数 <= 4.5KB', () => {
     const t = makeCity({ at: jst('2026-11-18', 17, 40) });
     const sameDirBot = t.bot('同向神秘乘客葵', { entry: 'ryokogai:station' });
     const offlineBot = t.bot('中途下线客', { entry: 'ryokogai:station' });
@@ -347,7 +348,7 @@ describe('M3-A 3：同车厢短暂同行只读切片（匿名计数、隐私隔�
     // 严查隐私边界与不开放车厢群聊：本人视图序列化后不含任何他人的 id / 姓名 / 简介 / 他人上下车目的地，且无 say 动作
     expect(niaView.can).not.toContain('say');
     const raw = JSON.stringify(niaView);
-    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     for (const forbidden of [
       t.residentOf('claire'),
       '克蕾雅',

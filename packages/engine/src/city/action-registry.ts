@@ -5646,7 +5646,7 @@ export function evaluateViewCapabilities(
     }
   }
 
-  // 按优先级排序、去重、按桶限额并限制总量（<= 5 条，与文字视图上限及 4 KB 预算对齐）
+  // 按优先级排序、去重、按桶限额并限制总量（<= 5 条，与文字视图上限及 4.5 KB 预算对齐）
   rawBlocked.sort((a, b) => a.priority - b.priority);
   const seenKeys = new Set<string>();
   const bucketCounts = new Map<string, number>();

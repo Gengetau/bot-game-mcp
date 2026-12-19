@@ -10,7 +10,7 @@
  *     - can === options.map(o => o.type) 向后兼容；
  *     - 四条专项场景：打烊买东西、钱不够（含室友回程预留）、下雨河岸关闭、过了末班车跨区（含夜间停运与室友终电保护）；
  *     - 文字视图「这里可以」照抄 options.example 能成，在面包店不会给出买咖啡，受阻段只列当前地点相关且最多 5 条；
- *     - 4 KB JSON 预算与 1.5 KB 文字视图预算（含 enforceSelfViewBudget 的 blocked → options.example → can 阶梯）；
+ *     - 4.5 KB JSON 预算与 1.5 KB 文字视图预算（含 enforceSelfViewBudget 的 blocked → options.example → can 阶梯）；
  *  3. 全局不变量测试：对覆盖 test/city 各类典型场景的每一份视图，
  *     - options 里的每个 example 原样提交 perform（cityCommand / visitAct）均不静态失败（PRECONDITION_FAILED / BAD_REQUEST）；
  *     - blocked 里的每项 example 原样提交 perform 均得到同一个 reason；
@@ -320,7 +320,7 @@ describe('V2.1 #757：双层 preflight 与四类典型阻断场景', () => {
   });
 });
 
-describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多 5 条）与 4 KB 预算阶梯', () => {
+describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多 5 条）与 4.5 KB 预算阶梯', () => {
   it('在面包店文字视图「这里可以」用 options 示例（绝不给买咖啡），且受阻段最多 5 条', () => {
     const t = makeCity({ at: jst('2026-11-17', 10, 0), capabilityRegistry: { enabled: true } });
     const b = t.bot('面包客', { entry: 'kumominato:station' });
@@ -364,7 +364,7 @@ describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多
     expect(blkItems.length).toBeGreaterThan(0);
   });
 
-  it('enforceSelfViewBudget 压紧预算时依次压缩 blocked → 剥离 options[].example → 退回 can，严守 <= 4 KB', () => {
+  it('enforceSelfViewBudget 压紧预算时依次压缩 blocked → 剥离 options[].example → 退回 can，严守 <= 4.5 KB', () => {
     const t = makeCity({ at: T0, capabilityRegistry: { enabled: true } });
     const b = t.bot('预算测试', { entry: 'ryokogai:station' });
     const base = b.view();
@@ -408,7 +408,7 @@ describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多
       return { t, b };
     };
 
-    // 1) 宽预算（4 KB）：开启注册表时给出通过预检的 postcard（¥150），照抄必成功
+    // 1) 宽预算（4.5 KB）：开启注册表时给出通过预检的 postcard（¥150），照抄必成功
     const wide = setupShop(true);
     const vWide = wide.b.view();
     expect(Array.isArray(vWide.options)).toBe(true);
@@ -591,7 +591,7 @@ describe('V2.1 #757：文字视图（options 示例照抄能成 + blocked 最多
     expect(waitText).not.toContain('"sku":"paperback"');
     const waitTextExamples = extractCanSectionExamples(waitText);
 
-    // 2) format="both" 带 cursor 等待回包：JSON <= 4 KB、文字 <= 1.5 KB，文字块同样绝不出现 paperback
+    // 2) format="both" 带 cursor 等待回包：JSON <= 4.5 KB、文字 <= 1.5 KB，文字块同样绝不出现 paperback
     const waitBothRes = (await reader.callTool({
       name: 'world_view',
       arguments: { format: 'both', cursor: oldCursor, wait_seconds: 0 },

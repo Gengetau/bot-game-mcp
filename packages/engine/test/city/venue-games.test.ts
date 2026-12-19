@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import express from 'express';
 import { describe, expect, it } from 'vitest';
 import {
+  SELF_VIEW_MAX_BYTES,
   AUCTION_ESCROW,
   AUCTION_HOUSE_RESIDENT,
   BOARDGAME_CHAYA_ID,
@@ -26,10 +27,10 @@ import { SeededRng } from '../../src/core/rng.js';
 import { FakeClock } from '../helpers.js';
 import { CityTest, HOUSE, MIN, T0, makeCity, rejects } from './helpers.js';
 
-/** 在满载情况下也保持 selfView <= 4 KB */
-function expectViewUnder4KB(view: Record<string, unknown>): void {
+/** 在满载情况下也保持 selfView <= 4.5 KB */
+function expectViewWithinBudget(view: Record<string, unknown>): void {
   const bytes = Buffer.byteLength(JSON.stringify(view), 'utf8');
-  expect(bytes).toBeLessThanOrEqual(4096);
+  expect(bytes).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
 }
 
 describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#263)', () => {
@@ -60,14 +61,14 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     bot.act({ type: 'travel', to: BOARDGAME_CHAYA_ID });
     rejects(() => bot.act({ type: 'open_table', game: 'liars_dice' }), 'PRECONDITION_FAILED', 'in_transit');
 
-    // 到店后可以开桌，且单次视图 <= 4 KB
+    // 到店后可以开桌，且单次视图 <= 4.5 KB
     t.run(10 * MIN);
     const openRes = bot.act({ type: 'open_table', game: 'liars_dice' });
     expect(openRes.table_id).toBeTruthy();
-    expectViewUnder4KB(bot.view());
+    expectViewWithinBudget(bot.view());
   });
 
-  it('同店打通「大话骰」与「彩牌接龙」，散局后参与者原位留在茶屋内，且视图 <= 4 KB', () => {
+  it('同店打通「大话骰」与「彩牌接龙」，散局后参与者原位留在茶屋内，且视图 <= 4.5 KB', () => {
     const t = makeCity();
     const a = t.bot('旅人A', { entry: 'ryokogai:station', stay: true });
     const b = t.bot('旅人B', { entry: 'ryokogai:station', stay: true });
@@ -80,8 +81,8 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     b.act({ type: 'join_table', table_id: tbl1.table_id });
     a.act({ type: 'start_table', table_id: tbl1.table_id });
 
-    expectViewUnder4KB(a.view());
-    expectViewUnder4KB(b.view());
+    expectViewWithinBudget(a.view());
+    expectViewWithinBudget(b.view());
 
     // 1号先叫，2号直接开牌（1条命，一回合分胜负）
     const v1 = a.view() as any;
@@ -102,8 +103,8 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     b.act({ type: 'join_table', table_id: tbl2.table_id });
     a.act({ type: 'start_table', table_id: tbl2.table_id });
 
-    expectViewUnder4KB(a.view());
-    expectViewUnder4KB(b.view());
+    expectViewWithinBudget(a.view());
+    expectViewWithinBudget(b.view());
 
     // 推进回合直到彩牌接龙正常结束
     for (let step = 0; step < 80; step++) {
@@ -221,7 +222,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(botAuctionView.auctions[0].bid_count).toBe(2);
     expect(botAuctionView.auctions[0].my_bid.yen).toBe(500);
     expect(JSON.stringify(botAuctionView)).not.toContain('550');
-    expectViewUnder4KB(nia.view());
+    expectViewWithinBudget(nia.view());
 
     // 复式账本全程零和
     expect(ledgerImbalance(t.c)).toBe(0);
@@ -244,7 +245,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
 
     // 藏家B 的 500 全额解冻退回
     expect((bot.view() as any).wallet.yen).toBe(200_000);
-    expectViewUnder4KB(nia.view());
+    expectViewWithinBudget(nia.view());
 
     // 妮娅回家结算，竞拍品已存个人储物柜，访问干净关单
     nia.act({ type: 'go_home' });
@@ -355,14 +356,14 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       expect(myJson.venue_table.status).toBe('running');
       expect(Array.isArray(myJson.here.auctions)).toBe(true);
       expect(myJson.here.auctions.length).toBeGreaterThanOrEqual(1);
-      expectViewUnder4KB(myJson);
+      expectViewWithinBudget(myJson);
 
       // 同页还可对默认场次提交密封出价并查看场次记录
       const auc = myJson.here.auctions[0];
       const bidOut = await humanAct('req-h-auc-1', { type: 'auction_bid', auction_id: auc.id, yen: auc.reserve_yen + 100 });
       expect(bidOut.ok).toBe(true);
       expect(bidOut.held_yen).toBe(auc.reserve_yen + 100);
-      expectViewUnder4KB(bidOut.view);
+      expectViewWithinBudget(bidOut.view);
       const viewAucOut = await humanAct('req-h-auc-view-1', { type: 'auction_view' });
       expect(viewAucOut.ok).toBe(true);
       expect(Array.isArray(viewAucOut.auctions)).toBe(true);
@@ -372,7 +373,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     }
   });
 
-  it('P2-2 回归：5 名茶客、2 人开大话骰并各自发送 230 字长茶话后，selfView 仍严格 <= 4 KB 且保留私密状态与合法行动', () => {
+  it('P2-2 回归：5 名茶客、2 人开大话骰并各自发送 230 字长茶话后，selfView 仍严格 <= 4.5 KB 且保留私密状态与合法行动', () => {
     const t = makeCity();
     const visitors = ['茶客甲', '茶客乙', '茶客丙', '茶客丁', '茶客戊'].map((name, i) =>
       t.bot(name, {
@@ -393,8 +394,8 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     b.act({ type: 'join_table', table_id: tbl.table_id });
     a.act({ type: 'start_table', table_id: tbl.table_id });
 
-    // 5 人茶室刚开桌时严格 <= 4 KB
-    for (const v of visitors) expectViewUnder4KB(v.view());
+    // 5 人茶室刚开桌时严格 <= 4.5 KB
+    for (const v of visitors) expectViewWithinBudget(v.view());
 
     // 5 人各发一条约 230 字的合法长茶话
     const longText =
@@ -407,7 +408,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     }
 
     for (const v of visitors) {
-      expectViewUnder4KB(v.view());
+      expectViewWithinBudget(v.view());
     }
     // 参桌者本人私密状态与合法行动必须完整保留
     const av = a.view() as any;
@@ -416,7 +417,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
     expect(av.venue_table.you.dice).toHaveLength(5);
     expect(av.venue_table.todo.actions).toContain('bid');
 
-    // 极端压力：叠加大量长文本聊天与多条背包物品，依然严格 <= 4 KB 且保留私密状态与合法行动
+    // 极端压力：叠加大量长文本聊天与多条背包物品，依然严格 <= 4.5 KB 且保留私密状态与合法行动
     for (let i = 0; i < 12; i++) {
       t.c.commit(() => {
         t.c.db.run(
@@ -430,7 +431,7 @@ describe('晴空都 M3-B：桌游茶屋同店成局 + 旧物密封竞拍会 (#26
       });
     }
     const avStress = a.view() as any;
-    expectViewUnder4KB(avStress);
+    expectViewWithinBudget(avStress);
     expect(avStress.me.in_city).toBe(true);
     expect(Array.isArray(avStress.can)).toBe(true);
     expect(avStress.venue_table.you.dice).toHaveLength(5);

@@ -15,6 +15,7 @@ import {
 import { formatKongbi } from './currency.js';
 import { LAWS } from './laws.js';
 import { transferRulesText, type CityParams } from './params.js';
+import { SELF_VIEW_MAX_BYTES } from './view-budget.js';
 
 export const EXTERNAL_ENTRY_PLACES: readonly string[] = ENTRY_PLACES;
 
@@ -992,7 +993,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
       body: [
         `推荐连接入口：\`${endpointHint}\`${opts.dedicatedMcp ? '（城市专用 MCP 入口，仅含 11 个晴空都工具，默认返回文字视图）' : ''}。`,
         '- `enter_world`：传入 `{"world_id":"city"}` 进城或回到上次离开的地方。**`name`、`client_id`、`request_id` 均可省略**：不传 `name` 自动沿用密钥登记名，重名会在报错里给出可用候选；不传 `client_id` 由服务端按身份稳定派生；可选 `entry`（`kumominato:station` 云港片区 或 `ryokogai:station` 棱光街片区）、`bio`、`format`（`text` / `json` / `both`）。',
-        '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=4 KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
+        '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=' + SELF_VIEW_MAX_BYTES / 1024 + ' KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
         `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}${inboxQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
@@ -1231,7 +1232,7 @@ export function renderAgentKitCityPromptTemplate(params: CityParams): string {
     '',
     '## 工具',
     '- {p}enter_world：传入 {"world_id":"city"} 进城或回到上次离开处。name、client_id、request_id 均可省略（不传 name 自动沿用密钥登记名，不传 client_id 由服务端按身份稳定派生）；可选 bio（<=80 字）、entry（kumominato:station 或 ryokogai:station）、format（text / json / both）。首次进城发放一次性启动空币；重连默认不抢夺其他活跃终端的控制权（claim 默认 false）。',
-    '- {p}world_view（通用入口亦兼容 {p}get_my_view）：只读查看本人视图（位置或在途行程、钱包、随身 items、储物柜 locker_items、印章帐 stamp_book、现场 here、可做动作 can、受阻提示 blocked、开启能力注册表开关时另附带可执行示例的 options、漏唤醒提醒 missed_wakes、控制权 control 与事件游标 cursor）；支持 format="text"（<=1.5 KB 排版文本）、"json"（<=4 KB）或 "both"。不在城里时不报错，返回上次位置与回来方法。',
+    '- {p}world_view（通用入口亦兼容 {p}get_my_view）：只读查看本人视图（位置或在途行程、钱包、随身 items、储物柜 locker_items、印章帐 stamp_book、现场 here、可做动作 can、受阻提示 blocked、开启能力注册表开关时另附带可执行示例的 options、漏唤醒提醒 missed_wakes、控制权 control 与事件游标 cursor）；支持 format="text"（<=1.5 KB 排版文本）、"json"（<=' + SELF_VIEW_MAX_BYTES / 1024 + ' KB）或 "both"。不在城里时不报错，返回上次位置与回来方法。',
     '- {p}speak：在当前地点现场发言（{"text":"…"}，request_id 可省略），仅此刻同地点在场居民可听见。',
     '- {p}world_act：提交结构化城市动作（参数为 action，request_id 可省略；宽容支持 to 传地点名、item 与 item_id 互认、qty 默认 1）。',
     '- {p}world_wait：携带 cursor 长轮询本人新事件（到站 you_arrived、途经换乘 trip_progress、行程中止 trip_stopped、现场对话 chat、收到礼物 gift_received、他人进出 arrived/left、天气变化 weather、茶屋与竞拍事件），等待同时自动续期在场租约。超时返回空数组代表风平浪静，无需没话找话。',

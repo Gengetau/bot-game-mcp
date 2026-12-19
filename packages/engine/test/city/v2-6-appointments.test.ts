@@ -8,7 +8,7 @@
  *  4. 屏蔽（set_social block/unblock）与收件偏好（mail_policy none/talked/all），且不依赖 inbox.enabled；禁止自由文本附言；
  *  5. 涉及室友的邀约写 house_inbox kind='appointment'（过 bridge-v1.schema.json Ajv 校验、绝不带外部 resident_id/principal_id、
  *     不写 bridge_outbox），室友经桥接执行 propose/accept/decline/cancel；
- *  6. 居民注销清理未结邀约与作业、4KB/1.5KB 预算守恒与全链路对账 ok=true。
+ *  6. 居民注销清理未结邀约与作业、4.5KB/1.5KB 预算守恒与全链路对账 ok=true。
  */
 import Ajv2020Module from 'ajv/dist/2020.js';
 import { readFileSync } from 'node:fs';
@@ -186,7 +186,7 @@ describe('V2.6 跨时间结构化邀约（§4.6）', () => {
     const apt2Id = String(prop2.appointment_id);
     expect(b.act({ type: 'accept_meet', appointment_id: apt2Id }).appointment_status).toBe('accepted');
 
-    // 确认本人视图与文字视图带邀约且守住 4KB / 1.5KB 硬预算（4KB 预算裁剪下保留最近邀约，world_query 返回全量 2 条）
+    // 确认本人视图与文字视图带邀约且守住 4.5KB / 1.5KB 硬预算（4.5KB 预算裁剪下保留最近邀约，world_query 返回全量 2 条）
     const svA = a.view() as Record<string, any>;
     expect(Array.isArray(svA.appointments)).toBe(true);
     expect(svA.appointments.length).toBeGreaterThanOrEqual(1);

@@ -16,6 +16,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SELF_VIEW_MAX_BYTES } from '../../src/city/views.js';
 import { configSchema } from '../../src/config.js';
 import { GameManager } from '../../src/core/manager.js';
 import { SeededRng } from '../../src/core/rng.js';
@@ -550,7 +551,7 @@ describe('晴空都 V2.0：world_view、format（text/json/both）与 welcome', 
     expect(enterBoth.isError).toBeFalsy();
     expect(enterBoth.content).toHaveLength(2);
     const enterJson = JSON.parse(enterBoth.content[0]!.text);
-    expect(Buffer.byteLength(enterBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(enterBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(enterBoth.content[1]!.text, 'utf8')).toBeLessThanOrEqual(1536);
     expect(enterJson).toMatchObject({ ok: true, created: true, granted_yen: 200_000 });
     expect(enterJson.welcome).toBeTruthy();
@@ -560,7 +561,7 @@ describe('晴空都 V2.0：world_view、format（text/json/both）与 welcome', 
     const viewBoth = await callRaw(bCity, 'world_view', { format: 'both' });
     expect(viewBoth.isError).toBeFalsy();
     expect(viewBoth.content).toHaveLength(2);
-    expect(Buffer.byteLength(viewBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(viewBoth.content[0]!.text, 'utf8')).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
     expect(Buffer.byteLength(viewBoth.content[1]!.text, 'utf8')).toBeLessThanOrEqual(1536);
     expect(() => JSON.parse(viewBoth.content[0]!.text)).not.toThrow();
     // text 块直接未二次转义

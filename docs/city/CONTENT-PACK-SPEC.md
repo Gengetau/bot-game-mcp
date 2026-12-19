@@ -59,7 +59,7 @@
    - 当前所在街区（`p.area` / `p.districtId`）内步行可达的全部公开地点；
    - 其他 `openness === 'livable'` 街区的代表车站直达摘要（如日和坂站、棱光街站、云港站）。
 2. 前往其他街区内部具体店铺，既可直接提交 `travel { to: "<目标 PlaceId>" }`（服务端 `planRoute` 全图寻路支持任意公开可达 `PlaceId`，不受 `exits` 摘要截断影响），也可先调 `world_query({ what: "route", from, to })` 或 `GET /city/api/route` 预览分段耗时与车费。
-3. 验收门禁：全部生活街区挂载后，单次 `get_my_view` JSON 响应体积保持在 **4 KB 量级以内**。
+3. 验收门禁：全部生活街区挂载后，单次 `get_my_view` JSON 响应体积保持在 **4.5 KB 以内**。
 
 ---
 
