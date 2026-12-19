@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MAPPINGS, ledgerImbalance } from '../../src/city/index.js';
 import { COOKIE, HOUR, KISSA, MIN } from './helpers.js';
 import { createIsolatedCityHarness, type IsolatedCityHarness } from './test-harness.js';
+import { fetchForRestart } from '../restart-http.js';
 
 const Ajv2020: new (opts: Record<string, unknown>) => any = (Ajv2020Module as any).default ?? Ajv2020Module;
 const DOCS_DIR = new URL('../../../../docs/city/', import.meta.url);
@@ -137,7 +138,7 @@ describe('隔离联调测试环境与确定性故障注入脚手架', () => {
   });
 
   async function bridgeCall(h: IsolatedCityHarness, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
-    const res = await fetch(`${h.bridgeUrl}${path}`, {
+    const res = await fetchForRestart(`${h.bridgeUrl}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${h.bridgeKey}`,
