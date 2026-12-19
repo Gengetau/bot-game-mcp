@@ -167,6 +167,24 @@ export const CALENDAR_EXTRA_ACTIVITIES: readonly ActivityDef[] = [
     yields: [{ type: 'bookmark_leaf', chance: 0.3 }],
     together: { text: '书桌对面也有人在翻同一套旧刊，两人顺口聊了几句各自的旧书偏爱。' },
   },
+  {
+    id: 'theater:canal-concert',
+    name: '听运河夜曲',
+    minutes: 15,
+    results: [
+      { text: '双簧管吹出一声长长的船笛，弦乐接着荡开一圈圈水纹。最后一个音落下，满厅响起掌声。' },
+    ],
+    together: { text: '散场时，你们一路哼着刚才的返场曲，走到拱廊下才发现哼的是不同声部。' },
+  },
+  {
+    id: 'theater:matinee-listen',
+    name: '旁听午场合排',
+    minutes: 15,
+    results: [
+      { text: '指挥请乐手们从换景处再来一遍。这回木管收住尾音的那一刻，幕布恰好升到最高处。' },
+    ],
+    together: { text: '你们在后排跟着指挥默数拍子，一起等到了铜管响起的那一拍。' },
+  },
 ];
 
 const CALENDAR_ACTIVITY_BY_ID = new Map(CALENDAR_EXTRA_ACTIVITIES.map((a) => [a.id, a]));
@@ -205,7 +223,7 @@ export function findCalendarJobDef(id: string): JobDef | undefined {
   return CALENDAR_JOB_BY_ID.get(id);
 }
 
-// ───────────────────────── 首批 6 项日历目录 ─────────────────────────
+// ───────────────────────── 日历目录 ─────────────────────────
 
 export const CALENDAR_CATALOG: readonly CalendarEventDef[] = [
   // 1. 每天 07:00 麦之灯面包出炉 + 早班岗位
@@ -329,6 +347,26 @@ export const CALENDAR_CATALOG: readonly CalendarEventDef[] = [
       jobSlotBonus: { jobId: 'ryokogai:shiorido-shelve', bonusSlots: 2 },
       note: '古书市供应限定诗集与铜版藏书票，栞堂理书岗位名额 +2。',
     },
+  },
+  {
+    id: 'theater-weekend-concert',
+    title: '运河夜曲音乐会',
+    summary: '每周六 19:00–21:00，晴空大剧院免费上演运河组曲。',
+    placeId: 'sumizomecho:grand-theater',
+    recurrence: { kind: 'weekly', weekdays: [6] },
+    startClock: '19:00',
+    endClock: '21:00',
+    effects: { tempActivities: ['theater:canal-concert'] },
+  },
+  {
+    id: 'theater-matinee',
+    title: '午场公开合排',
+    summary: '每周四 14:00–16:00，晴空大剧院后排开放免费旁听。',
+    placeId: 'sumizomecho:grand-theater',
+    recurrence: { kind: 'weekly', weekdays: [4] },
+    startClock: '14:00',
+    endClock: '16:00',
+    effects: { tempActivities: ['theater:matinee-listen'] },
   },
 ];
 

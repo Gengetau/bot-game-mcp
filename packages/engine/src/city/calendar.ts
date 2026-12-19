@@ -12,6 +12,7 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { localClock, localToUtc, nextDate } from '../core/time.js';
 import type { ActivityDef } from './activity-catalog.js';
 import {
+  CALENDAR_CATALOG,
   expandCalendarDaySpecs,
   findCalendarActivityDef,
   findCalendarDef,
@@ -20,9 +21,9 @@ import {
   type CalendarEffects,
   type ExpandedCalendarSpec,
 } from './calendar-catalog.js';
-import { place, type Good, type Place } from './catalog.js';
+import { place, publicPlace, type Good, type Place } from './catalog.js';
 import type { JobDef } from './job-catalog.js';
-import type { CityService } from './service.js';
+import type { CityResident, CityService } from './service.js';
 
 export interface CalendarInstanceRow {
   instance_id: string;
@@ -92,6 +93,25 @@ export interface CityPulseCalendar {
 export const CALENDAR_TICK_DEDUPE_KEY = 'calendar_tick:daily';
 export const SELF_UPCOMING_MAX_ITEMS = 2;
 
+type CalendarViewer = Pick<CityResident, 'origin'>;
+
+/** 展开按城域准入，读取时按查看者重新判定（含旧实例与手动场次）。 */
+export function calendarPlaceFilter(c: CityService, viewer?: CalendarViewer) {
+  const filter = c.publicPlaceFilter(viewer);
+  return (placeId: string) => Boolean(publicPlace(placeId, filter));
+}
+
+/** 已开始的日历活动按实际地点判断；具名 do 在解析参数时尚无实例，按目录检查，防止报错透露活动名。 */
+export function calendarActivityVisible(
+  c: CityService, id: string, viewer?: CalendarViewer, placeId?: string,
+): boolean {
+  if (!findCalendarActivityDef(id) && !findCalendarJobDef(id)) return true;
+  const visible = calendarPlaceFilter(c, viewer);
+  if (placeId) return visible(placeId);
+  return CALENDAR_CATALOG.some(({ effects, placeId }) =>
+    (effects.tempActivities?.includes(id) || effects.extraJobs?.includes(id)) && visible(placeId));
+}
+
 function parseInstanceRow(row: Row): CalendarInstanceRow {
   return {
     instance_id: String(row.instance_id),
@@ -133,10 +153,12 @@ export function expandCalendarDay(
   at: number = c.now(),
 ): CalendarInstanceRow[] {
   if (!c.calendarSchemaReady) return [];
+  const visible = calendarPlaceFilter(c);
   const specs = expandCalendarDaySpecs(businessDate, c.params.timezone);
   const ts = Math.round(at);
   c.commit(() => {
     for (const spec of specs) {
+      if (!visible(spec.placeId)) continue;
       c.db.run(
         `INSERT OR IGNORE INTO calendar_instances(
            instance_id, def_id, business_date, place_id, title, summary,
@@ -161,11 +183,14 @@ export function expandCalendarDay(
       'SELECT * FROM calendar_instances WHERE business_date = ? ORDER BY starts_at ASC, ends_at ASC, instance_id ASC',
       businessDate,
     )
-    .map(parseInstanceRow);
+    .map(parseInstanceRow)
+    .filter((row) => visible(row.place_id));
 }
 
 /** 只读获取指定业务日期的日历实例：已落库的直接读表（含可能的手动活动），未落库的按目录纯函数确定性投影。 */
-export function readCalendarDaySpecs(c: CityService, businessDate: string): ExpandedCalendarSpec[] {
+export function readCalendarDaySpecs(
+  c: CityService, businessDate: string, viewer?: CalendarViewer,
+): ExpandedCalendarSpec[] {
   if (!c.calendarEffective) return [];
   const rows = c.db
     .all<Row>(
@@ -174,24 +199,26 @@ export function readCalendarDaySpecs(c: CityService, businessDate: string): Expa
     )
     .map(parseInstanceRow);
   const catalogSpecs = expandCalendarDaySpecs(businessDate, c.params.timezone);
-  if (rows.length === 0) return catalogSpecs;
+  const visible = calendarPlaceFilter(c, viewer);
+  if (rows.length === 0) return catalogSpecs.filter((s) => visible(s.placeId));
   const byDef = new Map<string, ExpandedCalendarSpec>();
   for (const r of rows) byDef.set(r.def_id, rowToSpec(r));
   for (const s of catalogSpecs) {
     if (!byDef.has(s.defId)) byDef.set(s.defId, s);
   }
-  return [...byDef.values()].sort(
+  // 先合并再过滤，避免被手动实例覆盖的同名目录项重新出现。
+  return [...byDef.values()].filter((s) => visible(s.placeId)).sort(
     (a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt || a.instanceId.localeCompare(b.instanceId),
   );
 }
 
 /** 查询某一时刻正在生效中的日历实例（startsAt <= at < endsAt，只读）。 */
-export function activeCalendarInstancesAt(c: CityService, at: number = c.now()): ExpandedCalendarSpec[] {
+export function activeCalendarInstancesAt(c: CityService, at: number = c.now(), viewer?: CalendarViewer): ExpandedCalendarSpec[] {
   if (!c.calendarEffective) return [];
   const today = c.today(at);
   const yesterday = nextDate(today, -1);
   // 兼顾跨午夜活动：检查昨天和今天的展开实例
-  const combined = [...readCalendarDaySpecs(c, yesterday), ...readCalendarDaySpecs(c, today)];
+  const combined = [...readCalendarDaySpecs(c, yesterday, viewer), ...readCalendarDaySpecs(c, today, viewer)];
   const seen = new Set<string>();
   const out: ExpandedCalendarSpec[] = [];
   for (const inst of combined) {
@@ -205,10 +232,10 @@ export function activeCalendarInstancesAt(c: CityService, at: number = c.now()):
 }
 
 /** 计算某一时刻各公开地点因活跃日历实例新增的临时商品映射（供 service.catalogTime 注入 goodsForPlace）。 */
-export function calendarTempGoodsByPlaceAt(c: CityService, at: number): Map<string, readonly Good[]> {
+export function calendarTempGoodsByPlaceAt(c: CityService, at: number, viewer?: CalendarViewer): Map<string, readonly Good[]> {
   const out = new Map<string, Good[]>();
   if (!c.calendarEffective) return out;
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     const goods = inst.effects.tempGoods;
     if (!goods || goods.length === 0) continue;
     const list = out.get(inst.placeId) ?? [];
@@ -221,20 +248,24 @@ export function calendarTempGoodsByPlaceAt(c: CityService, at: number): Map<stri
 }
 
 /** 查询某地点在 at 时刻是否因活跃日历实例获得临时开门放行（例如麦之灯每天 07:00–09:00 早班/出炉）。 */
-export function hasCalendarOpenOverrideAt(c: CityService, placeId: string, at: number): boolean {
+export function hasCalendarOpenOverrideAt(
+  c: CityService, placeId: string, at: number, viewer?: CalendarViewer,
+): boolean {
   if (!c.calendarEffective) return false;
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     if (inst.placeId === placeId && inst.effects.openOverride) return true;
   }
   return false;
 }
 
 /** 查询某地点在 at 时刻因活跃日历实例额外开放的临时活动定义列表。 */
-export function calendarExtraActivitiesAtPlace(c: CityService, placeId: string, at: number): ActivityDef[] {
+export function calendarExtraActivitiesAtPlace(
+  c: CityService, placeId: string, at: number, viewer?: CalendarViewer,
+): ActivityDef[] {
   if (!c.calendarEffective) return [];
   const out: ActivityDef[] = [];
   const seen = new Set<string>();
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     if (inst.placeId !== placeId || !inst.effects.tempActivities) continue;
     for (const actId of inst.effects.tempActivities) {
       if (seen.has(actId)) continue;
@@ -249,11 +280,13 @@ export function calendarExtraActivitiesAtPlace(c: CityService, placeId: string, 
 }
 
 /** 查询某地点在 at 时刻因活跃日历实例额外开放的临时打工岗位定义列表（如麦之灯早班岗位）。 */
-export function calendarExtraJobsAtPlace(c: CityService, placeId: string, at: number): JobDef[] {
+export function calendarExtraJobsAtPlace(
+  c: CityService, placeId: string, at: number, viewer?: CalendarViewer,
+): JobDef[] {
   if (!c.calendarEffective) return [];
   const out: JobDef[] = [];
   const seen = new Set<string>();
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     if (inst.placeId !== placeId || !inst.effects.extraJobs) continue;
     for (const jobId of inst.effects.extraJobs) {
       if (seen.has(jobId)) continue;
@@ -268,10 +301,12 @@ export function calendarExtraJobsAtPlace(c: CityService, placeId: string, at: nu
 }
 
 /** 查询某岗位在 at 时刻因活跃日历实例获得的额外每班名额加成（如古书市栞堂 +2、麦之灯早班 +1）。 */
-export function calendarJobSlotBonusAt(c: CityService, placeId: string, jobId: string, at: number): number {
+export function calendarJobSlotBonusAt(
+  c: CityService, placeId: string, jobId: string, at: number, viewer?: CalendarViewer,
+): number {
   if (!c.calendarEffective) return 0;
   let bonus = 0;
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     if (inst.placeId !== placeId || !inst.effects.jobSlotBonus) continue;
     const b = inst.effects.jobSlotBonus;
     if (!b.jobId || b.jobId === jobId) {
@@ -286,11 +321,12 @@ export function calendarConsignmentBonusAt(
   c: CityService,
   placeId: string,
   at: number,
+  viewer?: CalendarViewer,
 ): CalendarConsignmentSlotBonusEffect | null {
   if (!c.calendarEffective) return null;
   let totalSlots = 0;
   let feePct: number | undefined;
-  for (const inst of activeCalendarInstancesAt(c, at)) {
+  for (const inst of activeCalendarInstancesAt(c, at, viewer)) {
     if (inst.placeId !== placeId || !inst.effects.consignmentSlotBonus) continue;
     const b = inst.effects.consignmentSlotBonus;
     totalSlots += Math.max(0, Math.floor(b.bonusSlots));
@@ -342,14 +378,14 @@ function toPulseItem(spec: ExpandedCalendarSpec, now: number): CityPulseCalendar
 }
 
 /** 公开视图与 /city 首页「本周」日历（从今天起连续 7 天，只读）。 */
-export function calendarWeekView(c: CityService, now: number = c.now(), days = 7): CalendarPublicItem[] {
+export function calendarWeekView(c: CityService, now: number = c.now(), days = 7, viewer?: CalendarViewer): CalendarPublicItem[] {
   if (!c.calendarEffective) return [];
   const count = Math.max(1, Math.min(14, Math.floor(days)));
   const startDay = c.today(now);
   const items: CalendarPublicItem[] = [];
   for (let i = 0; i < count; i++) {
     const day = i === 0 ? startDay : nextDate(startDay, i);
-    for (const spec of readCalendarDaySpecs(c, day)) {
+    for (const spec of readCalendarDaySpecs(c, day, viewer)) {
       items.push(toPublicItem(c, spec, now));
     }
   }
@@ -364,13 +400,14 @@ export function calendarUpcomingForSelf(
   c: CityService,
   now: number = c.now(),
   maxItems = SELF_UPCOMING_MAX_ITEMS,
+  viewer?: CalendarViewer,
 ): CalendarSelfUpcomingItem[] {
   if (!c.calendarEffective) return [];
   const cap = Math.max(0, Math.min(SELF_UPCOMING_MAX_ITEMS, Math.floor(maxItems)));
   if (cap === 0) return [];
   const today = c.today(now);
   const tomorrow = nextDate(today, 1);
-  const candidates = [...readCalendarDaySpecs(c, today), ...readCalendarDaySpecs(c, tomorrow)].filter(
+  const candidates = [...readCalendarDaySpecs(c, today, viewer), ...readCalendarDaySpecs(c, tomorrow, viewer)].filter(
     (s) => s.endsAt > now,
   );
   const isSpecial = (s: ExpandedCalendarSpec): number => {
@@ -402,11 +439,12 @@ export function calendarUpcomingForSelf(
 
 /** 桥接 GET /city/bridge/v1/pulse 携带的今天和明天两天日历（只读；关开关时由调用方省略该字段）。 */
 export function calendarPulseView(c: CityService, now: number = c.now()): CityPulseCalendar {
+  const viewer = { origin: 'house' } as const;
   const today = c.today(now);
   const tomorrow = nextDate(today, 1);
   return {
-    today: readCalendarDaySpecs(c, today).map((s) => toPulseItem(s, now)),
-    tomorrow: readCalendarDaySpecs(c, tomorrow).map((s) => toPulseItem(s, now)),
+    today: readCalendarDaySpecs(c, today, viewer).map((s) => toPulseItem(s, now)),
+    tomorrow: readCalendarDaySpecs(c, tomorrow, viewer).map((s) => toPulseItem(s, now)),
   };
 }
 
@@ -415,10 +453,11 @@ export function queryCalendar(
   c: CityService,
   opts: { days?: number; date?: string } = {},
   now: number = c.now(),
+  viewer?: CalendarViewer,
 ): Record<string, unknown> {
   const today = c.today(now);
   if (opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) {
-    const items = readCalendarDaySpecs(c, opts.date).map((s) => toPublicItem(c, s, now));
+    const items = readCalendarDaySpecs(c, opts.date, viewer).map((s) => toPublicItem(c, s, now));
     return {
       at_ms: now,
       date: opts.date,
@@ -427,12 +466,12 @@ export function queryCalendar(
     };
   }
   const days = opts.days !== undefined ? Math.max(1, Math.min(14, Math.floor(opts.days))) : 7;
-  const items = calendarWeekView(c, now, days);
+  const items = calendarWeekView(c, now, days, viewer);
   return {
     at_ms: now,
     today,
     days,
-    upcoming: calendarUpcomingForSelf(c, now),
+    upcoming: calendarUpcomingForSelf(c, now, SELF_UPCOMING_MAX_ITEMS, viewer),
     items,
     total: items.length,
   };
@@ -470,7 +509,7 @@ export function checkCalendarReconcile(
 
 /** 挂载日历模块：注册临时商品提供器、calendar_tick 作业处理器与启动恢复展开钩子。 */
 export function installCalendar(c: CityService): void {
-  c.calendarTempGoodsProvider = (at) => calendarTempGoodsByPlaceAt(c, at);
+  c.calendarTempGoodsProvider = (at, viewer) => calendarTempGoodsByPlaceAt(c, at, viewer);
   c.jobHandlers.set('calendar_tick', (_payload, _job, now) => {
     if (!c.calendarEffective) return;
     runCalendarTick(c, now);

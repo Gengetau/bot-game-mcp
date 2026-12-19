@@ -162,15 +162,16 @@ export function effectiveConsignmentAtPlace(
   c: CityService,
   p: Place | undefined,
   at: number = c.now(),
+  viewer?: Pick<CityResident, 'origin'>,
 ): { feePct: number; types: readonly string[] | null; maxPerPlace: number; temporary: boolean } | null {
   if (!p) return null;
   const placeDisabled =
-    (p.wave3StageB && (!c.consignmentEffective || !c.catalogScope().includeWave3StageB)) ||
+    (p.wave3StageB && (!c.consignmentEffective || !c.catalogScope(viewer).includeWave3StageB)) ||
     (p.wave1PotteryQuarter && !c.potteryQuarterEffective) ||
     (p.wave1RyokobouGallery && !c.ryokobouGalleryEffective);
   if (placeDisabled) return null;
   const cap = findCapability(p, 'consignment');
-  const bonus = calendarConsignmentBonusAt(c, p.id, at);
+  const bonus = calendarConsignmentBonusAt(c, p.id, at, viewer);
   if (cap) {
     return {
       feePct: cap.feePct,
@@ -195,9 +196,10 @@ export function hasConsignmentOrOpenShelfAtPlace(
   c: CityService,
   p: Place | undefined,
   at: number = c.now(),
+  viewer?: Pick<CityResident, 'origin'>,
 ): boolean {
-  if (!p || !c.consignmentEffective || (p.wave3StageB && !c.catalogScope().includeWave3StageB)) return false;
-  if (effectiveConsignmentAtPlace(c, p, at)) return true;
+  if (!p || !c.consignmentEffective || (p.wave3StageB && !c.catalogScope(viewer).includeWave3StageB)) return false;
+  if (effectiveConsignmentAtPlace(c, p, at, viewer)) return true;
   if (!c.economyV25SchemaReady) return false;
   return Boolean(
     c.db.get(
@@ -1247,7 +1249,7 @@ export function queryConsignments(
   for (const { place: p, capability } of capPlaces) {
     if (placeFilter && p.id !== placeFilter && p.area !== placeFilter) continue;
     seenIds.add(p.id);
-    const eff = effectiveConsignmentAtPlace(c, p, now);
+    const eff = effectiveConsignmentAtPlace(c, p, now, viewer);
     const maxSlots = eff?.maxPerPlace ?? c.params.consignmentMaxPerPlace;
     shops.push({
       place_id: p.id,
@@ -1260,11 +1262,11 @@ export function queryConsignments(
     });
   }
   if (c.calendarEffective) {
-    for (const inst of activeCalendarInstancesAt(c, now)) {
+    for (const inst of activeCalendarInstancesAt(c, now, viewer)) {
       if (!inst.effects.consignmentSlotBonus || seenIds.has(inst.placeId)) continue;
       const p = place(inst.placeId);
       if (!p || (placeFilter && p.id !== placeFilter && p.area !== placeFilter)) continue;
-      const eff = effectiveConsignmentAtPlace(c, p, now);
+      const eff = effectiveConsignmentAtPlace(c, p, now, viewer);
       if (!eff) continue;
       seenIds.add(p.id);
       shops.push({

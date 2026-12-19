@@ -215,7 +215,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
 
   const out: CityBlocker[] = [];
   if (!here.hidden) {
-    const hereOpen = placeOpen(c, here, at);
+    const hereOpen = placeOpen(c, here, at, r);
     if (!hereOpen.open) {
       if (hereOpen.why === 'closed_rain') {
         const until = nextRainClearMs(c, here.area, at);
@@ -259,7 +259,7 @@ function computeBlockers(c: CityService, r: CityResident, trip: TripRow | undefi
       continue;
     }
     const arriveAt = at + route.minutes * 60_000;
-    const o = placeOpen(c, x, arriveAt);
+    const o = placeOpen(c, x, arriveAt, r);
     if (!o.open) {
       if (o.why === 'closed_rain') {
         const until = nextRainClearMs(c, x.area, at);
@@ -333,8 +333,8 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
   };
 }
 
-function placeCard(c: CityService, p: Place, at: number): Record<string, unknown> {
-  const o = placeOpen(c, p, at);
+function placeCard(c: CityService, p: Place, at: number, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
+  const o = placeOpen(c, p, at, viewer);
   return {
     id: p.id,
     name: p.name,
@@ -479,7 +479,7 @@ export interface SelfViewOptions {
 
 export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
   const now = c.now();
-  const ct = c.catalogTime(now);
+  const ct = c.catalogTime(now, viewer);
   const places = publicPlaces(c.publicPlaceFilter(viewer));
   const includeCataloged = c.expansionCatalogedWardsEnabled;
   const scope = c.catalogScope(viewer);
@@ -520,7 +520,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
           : places
               .filter((p) => p.area === a.id)
               .map((p) => ({
-                ...placeCard(c, p, now),
+                ...placeCard(c, p, now, viewer),
                 blurb: p.blurb,
                 walk_minutes_from_station: p.walkMinutes,
                 rain_policy: p.rain,
@@ -618,7 +618,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
       starts_at: c.isoTime(e.starts_at_ms),
       ends_at: c.isoTime(e.ends_at_ms),
     })),
-    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now) } : {}),
+    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now, 7, viewer) } : {}),
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
       ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
       : {}),
@@ -783,7 +783,7 @@ export function sceneView(
     .filter((x) => isExitVisible(p, x, viewerScope))
     .map((x) => {
       const route = planRouteAt(c, placeId, x.id, at, undefined, viewer);
-      const o = placeOpen(c, x, at);
+      const o = placeOpen(c, x, at, viewer);
       if (!route) return null;
       const transitOk = routeTransitCheck(c, route, at).ok;
       return {
@@ -908,7 +908,7 @@ export function sceneView(
     }
     return { place: { id: p.id, name: p.name, area: p.area, type: p.type }, people: [], goods: [], exits, recent_chat: [], weather };
   }
-  const ct = c.catalogTime(at);
+  const ct = c.catalogTime(at, viewer);
   const cornerMode = bookCornerMode(p);
   const allBooks = cornerMode
     ? cornerBooksAt(c, cornerMode, p.id, 5).map((b) => {
@@ -966,7 +966,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceJobs(c, p, at)
+      ? projectPlaceJobs(c, p, at, viewer)
       : [];
   const placeJobs = opts.compactJobs
     ? rawPlaceJobs.map((j) => compactJobCard(j as unknown as Record<string, unknown>))
@@ -998,7 +998,7 @@ export function sceneView(
   const allPlaceConsignments =
     c.consignmentEffective &&
     !opts.dropConsignments &&
-    hasConsignmentOrOpenShelfAtPlace(c, p, at) &&
+    hasConsignmentOrOpenShelfAtPlace(c, p, at, viewer) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? listConsignmentsAtPlace(c, p.id, viewer.resident_id, 6)
@@ -1094,7 +1094,7 @@ export function sceneView(
       : p.blurb;
   return {
     place: {
-      ...placeCard(c, p, at),
+      ...placeCard(c, p, at, viewer),
       ...(opts.compactPlace ? {} : { blurb: placeBlurb }),
       ...(p.rain === 'notice' ? { rain_notice: '露天，下雨会淋到。' } : {}),
       ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
@@ -1208,7 +1208,7 @@ export function routePreview(
   const toId = to.id;
   const now = c.now();
   if (fromId === toId) {
-    const o = placeOpen(c, to, now);
+    const o = placeOpen(c, to, now, viewer);
     return {
       from: fromId,
       to: toId,
@@ -1225,7 +1225,7 @@ export function routePreview(
   const r = planRouteAt(c, fromId, toId, now, undefined, viewer);
   if (!r) throw new CityError('NOT_FOUND', '这两个地点之间没有可达路线。', 'no_route');
   const transitCheck = routeTransitCheck(c, r, now);
-  const o = placeOpen(c, to, now + r.minutes * 60_000);
+  const o = placeOpen(c, to, now + r.minutes * 60_000, viewer);
   return {
     from: r.from,
     to: r.to,
@@ -1462,13 +1462,13 @@ export function selfView(
     const canBridgeDo =
       r.origin === 'house' && Boolean(visit) && Boolean(r.place_id) && bridgeActivitiesAtPlace(r.place_id!).length > 0;
     const herePlaceLegacy = r.place_id ? place(r.place_id) : undefined;
-    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now).length > 0;
+    const canLegacyWork = c.jobsEffective && Boolean(herePlaceLegacy) && effectiveJobsAtPlace(c, herePlaceLegacy, now, r).length > 0;
     const canLegacyCraft = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'workbench');
     const canLegacyDeliver = c.craftEffective && Boolean(herePlaceLegacy) && placeHasCapability(herePlaceLegacy, 'commission_board');
     const canLegacyConsign =
-      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && Boolean(effectiveConsignmentAtPlace(c, herePlaceLegacy, now));
+      c.consignmentEffective && r.origin === 'external' && Boolean(herePlaceLegacy) && Boolean(effectiveConsignmentAtPlace(c, herePlaceLegacy, now, r));
     const canLegacyTakeShelf =
-      c.consignmentEffective && Boolean(herePlaceLegacy) && hasConsignmentOrOpenShelfAtPlace(c, herePlaceLegacy, now);
+      c.consignmentEffective && Boolean(herePlaceLegacy) && hasConsignmentOrOpenShelfAtPlace(c, herePlaceLegacy, now, r);
     const canLegacyAuctionPickup =
       Boolean(herePlaceLegacy) &&
       placeHasCapability(herePlaceLegacy, 'auction_house') &&
@@ -1550,7 +1550,7 @@ export function selfView(
   const hasExplicitItemOffset = opts.itemOffset !== undefined;
   const hasExplicitLockerOffset = opts.lockerOffset !== undefined;
   const herePlaceObj = inCity && r.place_id && !trip ? place(r.place_id) : undefined;
-  const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now)).length : 0;
+  const hereGoodsTotal = herePlaceObj && !herePlaceObj.hidden ? goodsForPlace(herePlaceObj, c.catalogTime(now, r)).length : 0;
   const venueSelf = inCity && r.place_id && !trip ? venueSelfProjection(c, r, now) : {};
   const inVenueTable = 'venue_table' in venueSelf;
   const buffs = selfBuffs(c, r.resident_id, now);
@@ -1578,7 +1578,7 @@ export function selfView(
 
   const rawTradeOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
   let tradeOffersCap = rawTradeOffers.length;
-  const rawUpcoming = c.calendarEffective ? calendarUpcomingForSelf(c, now) : [];
+  const rawUpcoming = c.calendarEffective ? calendarUpcomingForSelf(c, now, undefined, r) : [];
   let upcomingCap = rawUpcoming.length;
   const rawAppointments = c.appointmentsEffective ? appointmentsSelfView(c, r, 3) : [];
   let appointmentsCap = rawAppointments.length;

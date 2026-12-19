@@ -2966,7 +2966,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   bridge.get(
     '/catalog',
     sync(() => {
-      const ct = c.catalogTime(c.now());
+      const ct = c.catalogTime(c.now(), { origin: 'house' });
       const homeward = (id: string) => {
         const { fareYen, minutes } = visitHomeward(c, id);
         return { fare_yen: fareYen, minutes };

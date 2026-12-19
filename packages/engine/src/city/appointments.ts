@@ -722,7 +722,7 @@ function checkProposeMeet(
   // 校验约定时刻目标地点按常规营业时间（或激活日历覆盖）是否开放
   const lp = localParts(c.params.timezone, scheduledAt);
   const minuteOfDay = lp.hour * 60 + lp.minute;
-  if (!openAt(targetPlace, minuteOfDay, lp.weekday) && !hasCalendarOpenOverrideAt(c, targetPlace.id, scheduledAt)) {
+  if (!openAt(targetPlace, minuteOfDay, lp.weekday) && !hasCalendarOpenOverrideAt(c, targetPlace.id, scheduledAt, who)) {
     return {
       ok: false,
       issue: {
@@ -1834,7 +1834,7 @@ export function proposeMeetCandidates(
     !herePlace.hidden &&
     !herePlace.reservation?.reservationOnly &&
     herePlace.id !== HOUSE_ENTRANCE &&
-    (openAt(herePlace, minuteOfDay, lp.weekday) || hasCalendarOpenOverrideAt(c, herePlace.id, candidateAtMs))
+    (openAt(herePlace, minuteOfDay, lp.weekday) || hasCalendarOpenOverrideAt(c, herePlace.id, candidateAtMs, who))
   ) {
     targetPlaceId = herePlace.id;
   }

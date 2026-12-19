@@ -1416,7 +1416,7 @@ const buyDef: ActionDef<BuyInput> = {
       }
       return [];
     }
-    const good = findGoodAtPlace(placeId, input.sku ?? '', c.city.catalogTime(c.at), false);
+    const good = findGoodAtPlace(placeId, input.sku ?? '', c.city.catalogTime(c.at, who), false);
     if (!good) return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
     if (!placeOpen(c.city, p, c.at).open) {
       const until = nextPlaceOpenMs(c.city, p, c.at);
@@ -1444,13 +1444,13 @@ const buyDef: ActionDef<BuyInput> = {
     }
     return [];
   },
-  candidates(c, _who, p) {
+  candidates(c, who, p) {
     if (!placeHasAnyCapability(p, ['shop', 'vending'])) return [];
-    return goodsForPlace(p, c.city.catalogTime(c.at)).map((g) => ({ sku: g.sku }));
+    return goodsForPlace(p, c.city.catalogTime(c.at, who)).map((g) => ({ sku: g.sku }));
   },
   execute(c, who, input) {
     const placeId = who.place_id!;
-    const good = findGoodAtPlace(placeId, input.sku, c.city.catalogTime(c.at), false)!;
+    const good = findGoodAtPlace(placeId, input.sku, c.city.catalogTime(c.at, who), false)!;
     const qty = parseQtyStrict(input.rawQty, 9);
     const total = good.priceYen * qty;
     const fb = c.visit
@@ -3181,8 +3181,8 @@ const workDef: ActionDef<WorkInput> = {
       }),
     ];
   },
-  candidates(c, _who, p) {
-    return effectiveJobsAtPlace(c.city, p, c.at).map((def) => ({ job: def.id }));
+  candidates(c, who, p) {
+    return effectiveJobsAtPlace(c.city, p, c.at, who).map((def) => ({ job: def.id }));
   },
   execute(c, who, input) {
     return executeWork(c.city, who, c.visit, c.at, input);
@@ -5116,7 +5116,7 @@ function formatCandidateBlockerSay(
       return `去${dest.name}：${b.say}`;
     }
   } else if (type === 'buy' && typeof cand.sku === 'string') {
-    const good = findGoodAtPlace(herePlace.id, cand.sku, c.catalogTime(at), false);
+    const good = findGoodAtPlace(herePlace.id, cand.sku, c.catalogTime(at, who), false);
     if (good && !b.say.includes(good.name)) {
       return `买${good.name}（${formatKongbi(good.priceYen)}）：${b.say}`;
     }
@@ -5448,7 +5448,7 @@ export function evaluateViewCapabilities(
     ) {
       actionNames.push('do');
     }
-    if (c.jobsEffective && effectiveJobsAtPlace(c, herePlace, at).length > 0) {
+    if (c.jobsEffective && effectiveJobsAtPlace(c, herePlace, at, who).length > 0) {
       actionNames.push('work');
     }
     if (c.craftEffective && placeHasCapability(herePlace, 'workbench')) {

@@ -709,8 +709,13 @@ export function cityPulseView(c: CityService): CityPulseResponse {
   while (Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
     if (out.recent_traces.length > 0) out.recent_traces.pop();
     else if (out.recent_external_names.length > 0) out.recent_external_names.pop();
-    else if (out.calendar && out.calendar.tomorrow.length > 0) out.calendar.tomorrow.pop();
-    else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
+    else if (out.calendar && out.calendar.tomorrow.length > 0) {
+      // 仍按原顺序从末尾裁剪，优先保留次日的 Stage B 场次，避免晚场总被截掉。
+      const items = out.calendar.tomorrow;
+      let i = items.length - 1;
+      while (i > 0 && WAVE3_STAGE_B_PLACE_IDS.has(items[i]!.place_id)) i--;
+      items.splice(i, 1);
+    } else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
     else if (out.highlights.length > 0) out.highlights.pop();
     else {
       out.weather_summary = excerptOf(out.weather_summary, 40);
