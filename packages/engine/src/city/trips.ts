@@ -8,6 +8,7 @@
  *
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
+import { advanceOnboarding } from './onboarding.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { hasCalendarOpenOverrideAt } from './calendar.js';
 import { formatKongbi } from './currency.js';
@@ -1046,6 +1047,7 @@ export function installTrips(c: CityService): void {
       }
     }
     const r = finishTrip(c, trip, status, at, arriveAt, diverted);
+    if (status === 'arrived') advanceOnboarding(c, r, at, { from: trip.from_place, to: arriveAt });
     if (trip.purpose === 'travel' && status !== 'diverted' && !matchedOwnerDateReservationId && !place(arriveAt)?.hidden) {
       noteMicroEvent(c, r.resident_id, `arrival:${trip.trip_id}`, 'arrival');
     }

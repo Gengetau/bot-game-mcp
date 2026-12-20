@@ -9,6 +9,7 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { executeOnboarding, onboardingActions, onboardingIssue, startFundAvailable, type OnboardingAction } from './onboarding.js';
 import {
   executeSetSocial,
   executeWriteLetter,
@@ -377,6 +378,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'store_locker',
   'take_locker',
   'stamp_station',
+  'get_phone_number', 'collect_start_fund',
   'leave_trace',
   'update_profile',
   'feedback',
@@ -450,6 +452,8 @@ export function blockerToCityError(b: Blocker): CityError {
 
 function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
+    if (x === 'get_phone_number') return !house && c.onboardingEffective;
+    if (x === 'collect_start_fund') return !house && startFundAvailable(c);
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (
@@ -2467,6 +2471,21 @@ const stampStationDef: ActionDef<EmptyInput> = {
     return stampAtStation(c.city, who, who.place_id!, c.at, c.visit?.visit_id ?? null);
   },
 };
+
+function onboardingDef(type: OnboardingAction): ActionDef<EmptyInput> {
+  return {
+    type,
+    audience: 'external',
+    enabled: c => type === 'get_phone_number' ? c.onboardingEffective : startFundAvailable(c),
+    doc: docFor(type, { summary: '在车站大厅办理入城手续。', example: { type } }),
+    input: { parse: () => ({}) },
+    preflight({ city }, who) {
+      const issue = onboardingIssue(city, who, type);
+      return issue ? [issue] : [];
+    },
+    execute: ({ city }, who) => executeOnboarding(city, who, type),
+  };
+}
 
 // 13. leave_trace
 interface LeaveTraceInput {
@@ -4782,6 +4801,8 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   storeLockerDef,
   takeLockerDef,
   stampStationDef,
+  onboardingDef('get_phone_number'),
+  onboardingDef('collect_start_fund'),
   leaveTraceDef,
   updateProfileDef,
   feedbackDef,
@@ -4874,6 +4895,7 @@ export function performViaRegistry(
     !def ||
     (def.enabled && !def.enabled(c)) ||
     (def.audience === 'house' && !visit) ||
+    ((type === 'get_phone_number' || type === 'collect_start_fund') && (visit || r.origin === 'house')) ||
     ((type === 'unpack_bundle' || type === 'wear_outfit') && (visit !== null || !wardrobeAvailable(c, r))) ||
     (def.type === 'do' && !visit && !c.activitiesEffective) ||
     (def.type === 'go_home' && !visit && !c.housingEffective)
@@ -4942,6 +4964,8 @@ const VIEW_OPTION_SUMMARIES: Readonly<Record<string, string>> = {
   store_locker: '存储物柜',
   take_locker: '取储物柜',
   stamp_station: '盖站章',
+  get_phone_number: '免费办手机号',
+  collect_start_fund: '领启动资金',
   leave_trace: '留下痕迹',
   update_profile: '改名片',
   file_report: '举报违规',
@@ -5483,6 +5507,7 @@ export function evaluateViewCapabilities(
       if (myOffers.some((o) => o.role === 'proposer')) actionNames.push('cancel_offer');
     }
     if (placeHasCapability(herePlace, 'locker')) actionNames.push('store_locker', 'take_locker');
+    actionNames.push(...onboardingActions(c, who));
     if (placeHasCapability(herePlace, 'stamp_desk')) actionNames.push('stamp_station');
     if (
       c.inboxEffective &&

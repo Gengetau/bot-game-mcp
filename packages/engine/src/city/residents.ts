@@ -24,7 +24,8 @@ import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
 import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
-import { MINT, ensurePurse, ledger, purseOf } from './ledger.js';
+import { ensurePurse } from './ledger.js';
+import { grantOnEntry } from './onboarding.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { disabledFallbackStation } from './trips.js';
 import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
@@ -461,8 +462,7 @@ export function enterCity(
         c.db.run('UPDATE residents SET bio = ?, revision = revision + 1 WHERE resident_id = ?', nextBio, r.resident_id);
       }
     }
-    // 启动资金：每个主体只发一次（原因键永久唯一），之后没有任何持续收入
-    const granted = ledger(c, `grant:first-entry:${principal.principal_id}`, 'grant', '进城启动资金', [[MINT, -c.params.firstEntryGrantYen], [purseOf(r.resident_id), c.params.firstEntryGrantYen]]);
+    const granted = grantOnEntry(c, r, created, now);
     const wasPresent = r.in_city === 1;
     const prevLastSeenAt = !created && !wasPresent ? r.last_seen_at : null;
     const wasActive = r.in_city === 1 && r.present_until > now;
@@ -565,7 +565,7 @@ export function enterCity(
     return {
       resident: fresh,
       created,
-      granted_yen: granted ? c.params.firstEntryGrantYen : 0,
+      granted_yen: granted,
       control: { epoch: fresh.control_epoch, mine: input.clientId ? fresh.controller_id === input.clientId : true },
     };
   });

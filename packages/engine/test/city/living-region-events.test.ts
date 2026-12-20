@@ -218,6 +218,7 @@ it('恢复不补开错过的场次；降级保留历史并清除定时作业', (
   expect(c.db.scalar("SELECT COUNT(*) FROM city_events WHERE def_id LIKE 'region:%'")).toBe(0);
   c.close();
   const script=new URL('../../../../scripts/city-schema-downgrade.mjs',import.meta.url);
+  expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','35'],{encoding:'utf8'}))).toMatchObject({from_version:36,to_version:35});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','34'],{encoding:'utf8'}))).toMatchObject({from_version:35,to_version:34});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','33'],{encoding:'utf8'}))).toMatchObject({from_version:34,to_version:33});
   expect(JSON.parse(execFileSync(process.execPath,[script.pathname,'--db',dbPath,'--to','32'],{encoding:'utf8'}))).toMatchObject({from_version:33,to_version:32});
@@ -286,7 +287,8 @@ it('v28 栈顶门禁拒绝未结活动，退款后逐层回退且历史保留', 
   const script = new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url);
   const downgradeTo = (to: string, ...args: string[]) => execFileSync(process.execPath,
     [script.pathname, '--db', dbPath, '--to', to, ...args], { encoding:'utf8', stdio:['ignore','pipe','pipe'] });
-  expect(t.c.db.userVersion()).toBe(35);
+  expect(t.c.db.userVersion()).toBe(36);
+  expect(JSON.parse(downgradeTo('35'))).toMatchObject({ from_version:36, to_version:35 });
   expect(JSON.parse(downgradeTo('34'))).toMatchObject({ from_version:35, to_version:34 });
   expect(JSON.parse(downgradeTo('33'))).toMatchObject({ from_version:34, to_version:33 });
   expect(JSON.parse(downgradeTo('32'))).toMatchObject({ from_version:33, to_version:32 });
@@ -303,7 +305,7 @@ it('v28 栈顶门禁拒绝未结活动，退款后逐层回退且历史保留', 
   expect(JSON.parse(downgradeTo('27'))).toMatchObject({ from_version:28, to_version:27, region_history_preserved:true });
   const re = createCity({ dbPath, fetchWeather:async()=>[], now:()=>when(19,4), params });
   re.startSync();
-  expect(re.db.userVersion()).toBe(35);
+  expect(re.db.userVersion()).toBe(36);
   expect(listRegionEvents(re).events[0]?.status).toBe('cancelled');
   expect(accountBalance(re, purseOf(a.id))).toBe(balance);
   expect(ledgerImbalance(re)).toBe(0);

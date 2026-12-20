@@ -223,7 +223,7 @@ it('v34 原会话保留，先补邮箱再强制改密，换绑通知原地址，
   });
   db.close();
   const h = harness({ file });
-  expect(h.c.db.userVersion()).toBe(35);
+  expect(h.c.db.userVersion()).toBe(36);
   expect((await h.request('me', undefined, cookie)).body.account.email_verified).toBe(false);
   const login = await h.request('login', { username: '老住客', password });
   expect(login.status).toBe(200);
@@ -249,6 +249,7 @@ it('v34 原会话保留，先补邮箱再强制改密，换绑通知原地址，
   expect((await h.request('login', { username: replacement, password: next })).status).toBe(200);
   cleanups.pop()!();
   const script = fileURLToPath(new URL('../../../../scripts/city-schema-downgrade.mjs', import.meta.url));
+  execFileSync(process.execPath, [script, '--db', file, '--to', '35']);
   for (const flags of [['--dry-run'], []]) {
     expect(JSON.parse(execFileSync(process.execPath, [script, '--db', file, '--to', '34', ...flags], { encoding: 'utf8' })))
       .toMatchObject({ from_version: 35, to_version: 34, v35_tables_preserved: true });

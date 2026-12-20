@@ -6,6 +6,7 @@
  *  - 小屋的室友：visitAct()，由内核的适配器经桥接接口代行。必须带访问号和当前的 domain_epoch，回执永久保存。
  * 处理过程同步，全部在一个事务里：状态、账本、物品、事件、回执、outbox 一起提交或一起回滚。
  */
+import { advanceOnboarding, phoneOf, startFundAvailable } from './onboarding.js';
 import {
   ackWhileAway,
   executeSetSocial,
@@ -168,6 +169,7 @@ export const CITY_ACTIONS = [
   'store_locker',
   'take_locker',
   'stamp_station',
+  'get_phone_number', 'collect_start_fund',
   'leave_trace',
   'update_profile',
   'feedback',
@@ -982,6 +984,10 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
   }
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
+  // 入城手续在新旧管线共用同一份开关、预检和执行逻辑。
+  if (a.type === 'get_phone_number' || a.type === 'collect_start_fund') {
+    return performViaRegistry(c, r, a, at, visit, subject, receiptId);
+  }
   // 旧 switch 分支下开启 city.jobs.enabled 或 city.craft.enabled 时，同样遵守进行中班次/制作的忙碌守卫
   if ((c.jobsEffective || c.craftEffective) && typeof a.type === 'string' && !ACTIVITIES_ALLOWED_WHILE_BUSY.has(a.type)) {
     const active = runningActivity(c, r.resident_id);
@@ -1273,6 +1279,8 @@ function feedbackChannelOf(r: CityResident): 'web' | 'world_act' {
 
 const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
+    if (x === 'get_phone_number') return !house && c.onboardingEffective;
+    if (x === 'collect_start_fund') return !house && startFundAvailable(c);
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (
@@ -1348,9 +1356,15 @@ export function cityCommand(
       const existing = c.db.get<Row>('SELECT payload_hash, response FROM request_receipts WHERE resident_id = ? AND request_id = ? AND expires_at > ?', residentId, requestId, now);
       if (existing) {
         if (existing.payload_hash !== hash) throw cityConflict('这个 request_id 已经用于另一个不同的动作。', 'request_conflict');
+        const type = (action as Action).type;
+        if (!c.onboardingEffective && (type === 'get_phone_number' || type === 'collect_start_fund')) {
+          throw unknownAction(c, false);
+        }
         c.metrics.replays++;
         return {
           ...projectReceiptContent(c, parseJson<Record<string, unknown>>(existing.response as string, {}), residentId),
+          // 降级再升级可能已重排号码，不能重放现属他人的旧号。
+          ...(type === 'get_phone_number' ? { phone: phoneOf(c, r) } : {}),
           replayed: true,
           replay_notice: '这是重放回执（同一个 request_id 已执行过），动作没有再做一次。',
         };
@@ -1381,6 +1395,7 @@ export function cityCommand(
       rateCheck(c, subject, 'act', c.params.externalActsPerDay, 86_400_000, now, 'act_daily', `最近 24 小时动作已达 ${c.params.externalActsPerDay} 次上限，过一会儿再来。`);
       attempted = subject;
       const result = perform(c, r, action, now, null, subject);
+      if (c.onboardingEffective) advanceOnboarding(c, r, now);
       rateNote(c, subject, 'act', now);
       if (c.autoEnforceEffective) {
         recordAutoEnforceOutcome(c, r, action, { ok: true, at: now });
@@ -1584,6 +1599,7 @@ export function resolvePendingOrder(
       const resolvedGood = findGoodAtPlace(String(o.place_id), String(o.sku), c.catalogTime(now), true);
       const goodLabel = resolvedGood?.name ?? itemName(itemTyp);
       ledger(c, `order:${orderId}`, 'purchase', goodLabel, [[fb.funding_account, -yen], [SHOPS, yen]], visit?.visit_id ?? null);
+      advanceOnboarding(c, r, now);
       const rawKernel = kernelItemOf(itemTyp);
       const kernel =
         rawKernel?.kind === 'wardrobe_asset'

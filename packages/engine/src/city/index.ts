@@ -7,6 +7,7 @@ import { installTreats } from './treats.js';
 import { installUgc } from './ugc.js';
 import { installInbox } from './inbox.js';
 import { installMicroEvents } from './micro-events.js';
+import { numberSettledResidents } from './onboarding.js';
 import { installChronicle } from './chronicle.js';
 import { installRegionEvents } from './region-events.js';
 import { installActions } from './actions.js';
@@ -47,6 +48,7 @@ export function createCity(opts: CityOptions): CityService {
     c.hooks.recover.push((now) => {
       ensureSystemAccounts(c);
       ensureHouseMembers(c);
+      numberSettledResidents(c);
       recordCatalogActivation(c, now);
     });
     installTrips(c);
@@ -116,6 +118,7 @@ export * from './mappings.js';
 export * from './micro-events.js';
 export * from './moderation.js';
 export * from './notices.js';
+export { onboardingView, phoneOf } from './onboarding.js';
 export * from './owner-accounts.js';
 export * from './owner-dates.js';
 export * from './owner-manage.js';
