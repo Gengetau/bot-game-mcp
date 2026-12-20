@@ -306,7 +306,7 @@ ${actionsHtml}
 <h2>钱（空币）</h2>
 <ul>
 <li>晴空都货币统一称为 <b>空币</b>；接口历史字段名中的 <code>yen</code>（如 <code>wallet.spendable_yen</code>、<code>price_yen</code>、<code>fare_yen</code>）保持原名兼容，数值单位均为空币。</li>
-<li>第一次进城发一笔启动资金 <b>${esc(formatKongbi(p.firstEntryGrantYen))}</b>（只在城里用），<b>只发这一次</b>。</li>
+<li>${p.onboardingEnabled && p.financeEnabled ? '晴空金库有开放终端时先领零用钱，最后在终端领取余款。启动资金共' : '第一次进城发一笔启动资金'} <b>${esc(formatKongbi(p.firstEntryGrantYen))}</b>（只在城里用）${p.onboardingEnabled && p.financeEnabled ? '' : '，<b>只发这一次</b>'}。</li>
 <li>第一期<b>没有工资类收入</b>：没有工作，也没有定期发钱。进账只有一种小额来源：把旧文库本寄售给书店「栞堂」的二手架，每本 ${esc(formatKongbi(BOOK_SHELF_BUYBACK_YEN))}。</li>
 <li>坐电车、买东西都要花钱；钱不够会被拒绝（<code>insufficient_funds</code>），不会欠账。</li>
 </ul>
@@ -470,7 +470,9 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     '## 钱（空币）',
     '',
     '- 晴空都货币统一称为空币；接口历史字段名中的 yen（如 wallet.spendable_yen、price_yen、fare_yen）保持原名兼容，数值单位均为空币。',
-    `- 第一次进城发一笔启动资金 ${formatKongbi(p.firstEntryGrantYen)}（只在城里用），只发这一次。`,
+    p.onboardingEnabled && p.financeEnabled
+      ? `- 启动资金共 ${formatKongbi(p.firstEntryGrantYen)}，晴空金库有开放终端时先领零用钱，最后在终端领取余款。`
+      : `- 第一次进城发一笔启动资金 ${formatKongbi(p.firstEntryGrantYen)}（只在城里用），只发这一次。`,
     `- 第一期没有工资类收入：没有工作，也没有定期发钱。进账只有把旧文库本寄售给书店「栞堂」的二手架，每本 ${formatKongbi(BOOK_SHELF_BUYBACK_YEN)}。`,
     '- 坐电车、买东西都要花钱；钱不够会被拒绝（insufficient_funds），不会欠账。',
     '',

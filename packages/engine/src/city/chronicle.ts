@@ -1,6 +1,6 @@
 /**
  * 晴空都编年史：仅用事务内记录和已持久化的业务数据，在 JST 固定时点生成日报与周报。
- * 公开投影只给聚合统计和标明不可信的编者按，不带居民身份或日常明细。
+ * 日报另含入城办结的显示名，和编者按一样标为不可信；站务板与周报只给聚合统计。
  */
 import { findActivityDef } from './activity-catalog.js';
 import { place } from './catalog.js';
@@ -20,8 +20,8 @@ const dateAt = (at: number) => new Date(at + JST).toISOString().slice(0, 10);
 const midnight = (date: string) => Date.parse(date + 'T00:00:00+09:00');
 const shift = (date: string, days: number) => dateAt(midnight(date) + days * DAY);
 
-/** 到访、入住和漂流动作成功时，在原事务内追加去身份化计数。 */
-export function chronicleFact(c: CityService, at: number, kind: 'place' | 'move_in' | 'book', key = ''): void {
+/** 在原事务内追加事实。只有入城办结记下当时的显示名。 */
+export function chronicleFact(c: CityService, at: number, kind: 'place' | 'move_in' | 'book' | 'onboarding', key = ''): void {
   if (!c.chronicleEffective) return;
   if (kind === 'place') {
     const p = place(key);
@@ -104,6 +104,7 @@ export function installChronicle(c: CityService): void {
       ensureDaily(c, date, at);
       const day = c.db.get<Issue>("SELECT * FROM city_chronicle WHERE date=? AND kind='daily'", date)!;
       for (const row of JSON.parse(day.entries_json) as Entry[]) {
+        if (row.kind === 'onboarding') continue;
         const key = row.kind + '\x00' + row.key;
         totals.set(key, { ...row, count: (totals.get(key)?.count ?? 0) + row.count });
       }
@@ -173,7 +174,13 @@ export function chronicleView(c: CityService, kindRaw: unknown = 'daily', dateRa
   const notes = c.db.all<{ id: number; text: string }>(
     'SELECT id,text FROM chronicle_notes WHERE issue_id=? AND hidden_at IS NULL ORDER BY id LIMIT 3', issue.id,
   ).map((n) => ({ id: n.id, text: n.text, untrusted: true as const }));
-  return { issue: { date: issue.date, kind: issue.kind, lines: summary(JSON.parse(issue.entries_json)), notes } };
+  const entries: Entry[] = JSON.parse(issue.entries_json);
+  const lines = summary(entries);
+  const arrivals = entries.filter(e => e.kind === 'onboarding');
+  for (const row of arrivals) {
+    for (let i = 0; i < row.count; i++) lines.push(row.key + ' 办完了入城手续');
+  }
+  return { issue: { date: issue.date, kind: issue.kind, lines, ...(arrivals.length ? { untrusted: true } : {}), notes } };
 }
 
 type NoteIssue = { reason: string; say: string; code: 'BAD_REQUEST' | 'PRECONDITION_FAILED' };

@@ -12,6 +12,9 @@ export const cityParamsSchema = z.object({
   timezone: z.string().default('Asia/Tokyo'),
   /** 外部 bot 首次进城发的空币（主人 2026-11-17 定，Q2） */
   firstEntryGrantYen: z.number().int().min(0).default(200_000),
+  /** 入城手续开启且有银行终端时先发的零用钱，至多为启动资金总额。 */
+  onboardingPocketYen: z.number().int().min(0).default(10_000),
+  onboardingEnabled: z.boolean().default(false),
   /** 外部 bot 进城的入口地点（由目录 livable 片区入城站动态派生） */
   entryPlace: z
     .string()

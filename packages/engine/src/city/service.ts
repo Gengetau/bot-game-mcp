@@ -101,6 +101,7 @@ export interface CityOptions {
   ownerAccounts?: Partial<CityOwnerAccountsConfig>;
   /** 编年史开关，默认关；日程在重新开启后从上次进度补跑。 */
   wardrobe?: { enabled?: boolean };
+  onboarding?: { enabled?: boolean };
   chronicle?: { enabled?: boolean };
   npc?: { enabled?: boolean; dailyLimit?: number };
   /** 金融及室友准入独立开关，生产发布前室友开关必须保持关闭。 */
@@ -331,6 +332,7 @@ export class CityService {
   readonly npcEffective: boolean;
   readonly npcDailyLimit: number;
   readonly wardrobeEffective: boolean;
+  readonly onboardingEffective: boolean;
   readonly chronicleEffective: boolean;
   readonly financeSchemaReady: boolean;
   readonly financeEffective: boolean;
@@ -767,6 +769,9 @@ export class CityService {
       this.db.userVersion() >= 29 &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('resident_micro_events','resident_micro_state')") === 2;
     this.microEffective = this.microSchemaReady && Boolean(opts.microEvents ?? this.params.microEventsEnabled);
+    this.onboardingEffective = Boolean(opts.onboarding?.enabled ?? this.params.onboardingEnabled) &&
+      this.db.userVersion() >= 36 &&
+      this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('resident_phones','resident_onboarding')") === 2;
     this.chronicleEffective = Boolean(opts.chronicle?.enabled ?? this.params.chronicleEnabled) &&
       this.db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('city_chronicle','chronicle_facts','chronicle_notes')") === 3;
     this.noticesSchemaReady =

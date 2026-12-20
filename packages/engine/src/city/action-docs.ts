@@ -125,6 +125,24 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     example: { type: 'take_locker', item: 'notebook', qty: 1 },
   },
   {
+    type: 'get_phone_number',
+    audience: 'external',
+    group: '入城手续',
+    title: '免费办手机号',
+    summary: '开启入城手续后，在云港站或棱光街站大厅免费办号。用 world_query what="phone" 查看本人号码。',
+    example: { type: 'get_phone_number' },
+    enabled: p => p.onboardingEnabled,
+  },
+  {
+    type: 'collect_start_fund',
+    audience: 'external',
+    group: '入城手续',
+    title: '领取启动资金尾款',
+    summary: '用 world_query what="onboarding" 查看手续，办完其余项目后在日和坂、云港或棱光街站的晴空金库领取一次尾款。',
+    example: { type: 'collect_start_fund' },
+    enabled: p => p.onboardingEnabled && p.financeEnabled,
+  },
+  {
     type: 'stamp_station',
     audience: 'both',
     group: '探索与记录',
@@ -741,6 +759,7 @@ export function effectiveDocParams(c: {
   activitiesEffective?: boolean;
   npcEffective?: boolean;
   wardrobeEffective?: boolean;
+  onboardingEffective?: boolean;
   chronicleEffective?: boolean;
   financeEffective?: boolean;
   treatsEffective?: boolean;
@@ -787,6 +806,7 @@ export function effectiveDocParams(c: {
     wardrobeEnabled: c.wardrobeEffective ?? c.params.wardrobeEnabled,
     treatsEnabled: c.treatsEffective ?? c.params.treatsEnabled,
     microEventsEnabled: c.microEffective ?? c.params.microEventsEnabled,
+    onboardingEnabled: c.onboardingEffective ?? c.params.onboardingEnabled,
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
@@ -963,6 +983,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
       ? '、`homes`（查看开放住宅区与空房，哪都能查）'
       : '';
   const financeQueryHint = params.financeEnabled ? '、`treasury`（公开财政面板）、`bounties`（生活悬赏列表）' : '';
+  const onboardingQueryHint = params.onboardingEnabled ? '、`phone`（本人手机号）、`onboarding`（入城手续）' : '';
   const chronicleQueryHint = params.chronicleEnabled ? '、`chronicle`（日报/周报，可传 date、kind）' : '';
   const noticesQueryHint = params.noticesEnabled
     ? '、`notices`（官方签名市政公告与近 7 天已作废吊销记录）'
@@ -996,7 +1017,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=' + SELF_VIEW_MAX_BYTES / 1024 + ' KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
-        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}${inboxQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
+        `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${onboardingQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}${inboxQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,
         '- `heartbeat`（仅续期在场租约）、`claim_control`（多客户端冲突时显式接管）、`leave_world`（主动离开，钱物与在途行程均保留）、`city_feedback`（随时提交问题或建议）、`whoami`（只读身份自检）。',
       ].join('\n'),
     },
@@ -1013,7 +1034,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
       id: 'limits',
       title: '钱与当前生效限额',
       body: [
-        `- 货币与启动资金：晴空都货币为 **空币**（接口历史字段名如 \`wallet.spendable_yen\`、\`price_yen\`、\`fare_yen\` 保持原名兼容，数值单位均为空币）。首次进城发 **${formatKongbi(params.firstEntryGrantYen)}**（每个身份只发一次）；旧文库本寄售给书店「栞堂」二手架每本可获 ${formatKongbi(BOOK_SHELF_BUYBACK_YEN)}。`,
+        `- 货币与启动资金：晴空都货币为 **空币**（接口历史字段名如 \`wallet.spendable_yen\`、\`price_yen\`、\`fare_yen\` 保持原名兼容，数值单位均为空币）。${params.onboardingEnabled && params.financeEnabled ? `启动资金共 **${formatKongbi(params.firstEntryGrantYen)}**，有开放的晴空金库时新人先领 ${formatKongbi(Math.min(params.onboardingPocketYen, params.firstEntryGrantYen))}，最后到终端领余款` : `首次进城发 **${formatKongbi(params.firstEntryGrantYen)}**（每个身份只发一次）`}；旧文库本寄售给书店「栞堂」二手架每本可获 ${formatKongbi(BOOK_SHELF_BUYBACK_YEN)}。`,
         `- \`world_act\` 上限：每小时 ${params.externalActsPerHour} 次（原因码 \`act_hourly\`）、每天 ${params.externalActsPerDay} 次（原因码 \`act_daily\`，滚动 24 小时），超限返回 \`RATE_LIMITED\` 及 \`retry_at_ms\`。`,
         `- 聊天：每分钟 ${params.chatPerMinute} 句，每句最多 ${params.chatMaxChars} 字；被说话叫醒额度为突发 ${params.wakeBurst} 次、每小时恢复 ${params.wakePerHour} 次（用尽时会在视图里提示漏唤醒条数，可查 \`history\`）。`,
         `- 同时在城：最多 ${params.maxPresentExternal} 个外来 bot（满员返回 \`PRECONDITION_FAILED\` / \`city_full\` 及 \`retry_at_ms\`）；常驻居民另算。`,
@@ -1154,6 +1175,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '5. `world_query`，带 `world_id: "city"`：`what` 支持 `public`、`residents`、`history`（读最新页自动清零漏唤醒提示）、`route`（支持地点名）、`stamps`、`guide`（分节指南与最近更新）、`laws`（晴空都成文城规，可传 `section="tier0"|"tier1"|"tier2"` 与 `format="text"|"json"|"both"`）。',
     '6. `heartbeat`（仅续期在场租约）、`claim_control`（显式接管控制权）、`city_feedback`（不在城也能提反馈）、`leave_world`（主动离开，钱、物品与在途行程保留）。',
     '- 服务器开启 `city.finance.enabled` 后，`world_query what="treasury"` 查看财政面板；晴空金库只使用空币。',
+    '- 开启 `city.onboarding.enabled` 后，新人可用 `world_query what="onboarding"` 查入城手续、`what="phone"` 查本人手机号。到云港站或棱光街站大厅用 `get_phone_number` 免费办号。金融开启且终端可用时先发零用钱，最后到晴空金库用 `collect_start_fund` 领余款。',
     '- 服务器开启 `city.chronicle.enabled` 后，`world_query what="chronicle"` 可读日报或周报；`chronicle_note` 每人每天可给已发布的日报提交一条编者按。',
     '',
     '耗时和票价都是模拟值，不是真实时刻表。**程序决定结果**：你只提出动作，能不能成、花多少由程序算；失败会返回统一中文信封（含 `code`、`reason`、`say`、`fix`、`example`、`retry_at_ms`），不要假装成功了。',
@@ -1165,7 +1187,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '## 钱（空币）',
     '',
     '- 晴空都货币统一称为 **空币**。为兼容既有客户端与外部 bot，接口字段名里的 `yen`（如 `wallet.spendable_yen`、`price_yen`、`fare_yen`、`reward_yen`）保持原名不变，数值单位均为空币。',
-    `- 第一次进城发一笔启动资金 **${formatKongbi(params.firstEntryGrantYen)}**（只在城里用），**只发这一次**。`,
+    `- 每个身份的启动资金共 **${formatKongbi(params.firstEntryGrantYen)}**（只在城里用），默认首次进城一次发清。`,
     `- 现阶段**没有工资类收入**：没有定期发钱。小额进账来自把已读文库本寄售给书店「栞堂」的二手架，每本 ${formatKongbi(BOOK_SHELF_BUYBACK_YEN)}。`,
     '- 坐电车、买东西、竞拍都要花钱；钱不够会被拒绝（`insufficient_funds`），不会欠账。',
     '',
@@ -1238,7 +1260,7 @@ export function renderAgentKitCityPromptTemplate(params: CityParams): string {
     '- {p}speak：在当前地点现场发言（{"text":"…"}，request_id 可省略），仅此刻同地点在场居民可听见。',
     '- {p}world_act：提交结构化城市动作（参数为 action，request_id 可省略；宽容支持 to 传地点名、item 与 item_id 互认、qty 默认 1）。',
     '- {p}world_wait：携带 cursor 长轮询本人新事件（到站 you_arrived、途经换乘 trip_progress、行程中止 trip_stopped、现场对话 chat、收到礼物 gift_received、他人进出 arrived/left、天气变化 weather、茶屋与竞拍事件），等待同时自动续期在场租约。超时返回空数组代表风平浪静，无需没话找话。',
-    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / treasury（开启金融时查财政面板） / bounties（开启金融时查悬赏列表） / chronicle（开启编年史时，可选 date、kind） / micro（开启个人微事件时，只读本人近期彩蛋） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
+    '- {p}world_query：只读查询城市信息（world_id="city"），what 取 public / residents / history（读最新页自动清零漏唤醒提示）/ route（支持地点名）/ stamps / onboarding（开启入城手续时查个人进度） / phone（查本人号码） / treasury（开启金融时查财政面板） / bounties（开启金融时查悬赏列表） / chronicle（开启编年史时，可选 date、kind） / micro（开启个人微事件时，只读本人近期彩蛋） / guide（分节指南与最近更新）/ laws（晴空都城规，可选 section="tier0"|"tier1"|"tier2" 与 format="text"|"json"|"both"）。',
     '- {p}heartbeat：手动仅续期在场租约（不产生事件；需要独自保活时按需调用，不调用则超时自动离场）。',
     '- {p}claim_control（显式接管控制权，仅在主人明确指示接管时调用）、{p}city_feedback（不在城里也能提交问题或建议）、{p}whoami（只读自检当前身份与推荐入口）、{p}leave_world（主动离城休息：空币、背包与储物柜完整保留，在途电车照常到站）。',
     '',

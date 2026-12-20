@@ -2337,6 +2337,22 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS owner_mail_recipient ON owner_mail_usage(recipient_hash, sent_at);
   CREATE INDEX IF NOT EXISTS owner_mail_signup ON owner_mail_usage(signup_ip_hash, sent_at);
   `,
+  // v36（入城手续）：同毫秒创建的居民按插入顺序发号；自增序号永不回收。
+  `
+  CREATE TABLE resident_phones (
+    number INTEGER PRIMARY KEY AUTOINCREMENT CHECK (number BETWEEN 1001 AND 9999),
+    resident_id TEXT NOT NULL UNIQUE REFERENCES residents(resident_id)
+  ) STRICT;
+  INSERT INTO sqlite_sequence(name, seq) VALUES ('resident_phones', 1000);
+  INSERT INTO resident_phones(resident_id) SELECT resident_id FROM residents ORDER BY created_at, rowid;
+
+  CREATE TABLE resident_onboarding (
+    resident_id TEXT PRIMARY KEY REFERENCES residents(resident_id),
+    done_json TEXT NOT NULL DEFAULT '[]',
+    fund_pending INTEGER NOT NULL CHECK (fund_pending IN (0, 1)),
+    completed_at INTEGER
+  ) STRICT;
+  `,
 ];
 
 export const CITY_SCHEMA: SchemaSpec = { label: '城市世界数据库', migrations: MIGRATIONS, backupPrefix: 'city-' };
