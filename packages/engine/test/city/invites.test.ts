@@ -1066,10 +1066,11 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
         externalTransferInDailyYen: 35_000,
       },
     });
-    const html = await (await fetch(`${h.base}/city/connect`)).text();
+    const { timezone, ...guide } = JSON.parse(await (await fetch(`${h.base}/city/connect`)).text());
+    expect(timezone).toBe('Asia/Tokyo');
     const txt = await (await fetch(`${h.base}/city/connect.txt`)).text();
 
-    for (const content of [html, txt]) {
+    for (const content of [JSON.stringify(guide), txt]) {
       expect(content).toContain('/city/join');
       expect(content).toContain('36 小时');
       expect(content).toContain('1,500 空币');
@@ -1081,8 +1082,6 @@ describe('/city/connect 与 /city/connect.txt 生成链联动', () => {
         expect(content.toLowerCase().includes(tok.toLowerCase()), `不应含旧词 ${tok}`).toBe(false);
       }
     }
-    expect(html).not.toContain('<script');
-    expect(html).not.toContain('<form');
   });
 
   it('门户开关与邀请码开关四象限组合（同时关 / 仅开门户 / 仅开邀请码 / 同时开）路由隔离与 connect 生成链正常', async () => {
