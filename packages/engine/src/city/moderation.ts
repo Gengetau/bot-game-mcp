@@ -76,6 +76,15 @@ export function assertResidentAction(c: CityService, resident: CityResident, act
   }
 }
 
+/** 离线后又主动离开或被暂停时，撤销已过期租约的回城资格，不重复触发离场。 */
+export function cancelAutoResume(c: CityService, r: CityResident): void {
+  if (r.in_city || r.origin !== 'external' || r.present_until <= 0) return;
+  c.db.run(
+    'UPDATE residents SET present_until = 0, controller_id = NULL, control_epoch = control_epoch + 1, revision = revision + 1 WHERE resident_id = ?',
+    r.resident_id,
+  );
+}
+
 export function moderateResident(
   c: CityService,
   id: string,
@@ -106,6 +115,7 @@ export function moderateResident(
       throw cityBadRequest('muted_until 须为未来的 UTC 毫秒时间戳。');
     }
     const mutedUntil = typeof until === 'number' ? until : null;
+    if (status === 'suspended' || status === 'banned') cancelAutoResume(c, r);
     recordCivicStatusChange(c, id, r.status, status, c.now());
     c.db.run('UPDATE residents SET status = ?, muted_until = ? WHERE resident_id = ?', status, mutedUntil, id);
     if (status === 'banned') {

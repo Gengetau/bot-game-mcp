@@ -26,7 +26,6 @@ import {
   itemName,
   place,
   planRoute,
-  publicPlace,
   transitEdgeBetween,
   transitEdgeById,
   type PlanRouteOptions,
@@ -58,6 +57,7 @@ import {
 } from './ledger.js';
 import { engineTypeOf, ingredientIdOf, kernelItemOf, walkEffect } from './mappings.js';
 import { runReconcile } from './reconcile.js';
+import { uniquePublicPlace } from './place-input.js';
 import { card } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { announceArrival, disabledFallbackStation, houseReturnOptions, placeOpen, planRouteFor, planRouteOptionsFor, routeReturnMissedLastTrain, runningTrip, spendable, startReturnTrip, startTrip, visibleRunningTrip, visitHomeward } from './trips.js';
@@ -1301,14 +1301,14 @@ export function prepareVisit(c: CityService, body: Record<string, unknown>): Bri
     const houseScope = c.catalogScope({ origin: 'house' });
     const dest =
       typeof plan.destination === 'string'
-        ? publicPlace(plan.destination, c.publicPlaceFilter({ origin: 'house' }))
+        ? uniquePublicPlace(plan.destination, c.publicPlaceFilter({ origin: 'house' }))?.place
         : undefined;
     if (!dest) {
       if (c.expansionCatalogedWardsEnabled && typeof plan.destination === 'string') {
         const catArea = findCatalogedAreaTarget(plan.destination, houseScope);
         if (catArea) throw areaNotOpenError(catArea);
       }
-      throw cityPrecondition('计划里的目的地不存在。', 'no_such_place');
+      throw cityPrecondition('计划里的目的地不存在。也可以写地点的中文名。', 'no_such_place');
     }
     if (!isInt(plan.start_at_ms) || !isInt(plan.return_by_ms) || plan.return_by_ms <= plan.start_at_ms || plan.return_by_ms <= now) {
       throw cityBadRequest('plan.start_at_ms / plan.return_by_ms 要是 UTC 毫秒整数，return_by 要晚于出发时间和现在。');

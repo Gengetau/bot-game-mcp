@@ -26,6 +26,8 @@ export const cityParamsSchema = z.object({
   maxPresentExternal: z.number().int().min(1).default(30),
   /** 外部 bot 的在场租约：这么久没有任何调用就算离开（行程照常跑完） */
   presenceLeaseMs: z.number().int().min(10_000).default(10 * 60_000),
+  /** 密钥身份在租约自然到期后可用动作自动回城的时限，0 关闭 */
+  presenceAutoResumeMs: z.number().int().min(0).default(6 * 3600_000),
   /** 外部 bot 的 world_act 上限（主人 2026-11-17 定，Q3） */
   externalActsPerHour: z.number().int().min(1).default(60),
   externalActsPerDay: z.number().int().min(1).default(400),

@@ -144,7 +144,6 @@ import {
   bridgeActivitiesAtPlace,
   findBridgeActivity,
   findCapability,
-  findCatalogedAreaTarget,
   findGoodAtPlace,
   goodsForPlace,
   homePlace,
@@ -165,7 +164,7 @@ import {
   type CapabilityKind,
   type Place,
 } from './catalog.js';
-import { CityError, areaNotOpenError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
+import { CityError, cityBadRequest, defaultFixFor, type CityErrorCode } from './errors.js';
 import { feedbackSubmitterOf, preflightFeedback, recordFeedback } from './feedback.js';
 import {
   preflightAppealCase,
@@ -294,7 +293,8 @@ import {
   venueGameDef,
   type VenueAuctionRow,
 } from './venue-games.js';
-import { MAX_SELF_VIEW_BYTES, cityItemsPage, resolvePublicPlaceInput } from './views.js';
+import { resolveTravelTarget } from './place-input.js';
+import { MAX_SELF_VIEW_BYTES, cityItemsPage } from './views.js';
 import {
   beginReturn,
   bodyEffect,
@@ -1202,42 +1202,9 @@ const travelDef: ActionDef<TravelInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     if (input?.to === undefined) return [];
-    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter(who));
-    if (!resolved) {
-      if (c.city.expansionCatalogedWardsEnabled) {
-        const catArea = findCatalogedAreaTarget(input.to, c.city.catalogScope(who));
-        if (catArea) {
-          return [
-            blocker('area_not_open', `${catArea.name}这片区还在建，暂时去不了。`, {
-              code: 'PRECONDITION_FAILED',
-              data: {
-                area: catArea.id,
-                area_name: catArea.name,
-                openness: 'cataloged',
-                fix: '这片区还在建，暂时去不了；请先查看当前视图 here.exits 或已开放片区的公开地点。',
-              },
-            }),
-          ];
-        }
-      }
-      return [blocker('no_such_place', '没有这个地方。看视图里 here.exits 列出的地点编号。', { code: 'NOT_FOUND' })];
-    }
-    if ('ambiguous' in resolved) {
-      const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));
-      return [
-        blocker(
-          'ambiguous_place',
-          `目的地名称匹配到多个地点：${candidates.map((x) => `${x.name}（${x.id}）`).join('、')}。请改用具体地点编号。`,
-          {
-            code: 'BAD_REQUEST',
-            data: {
-              candidates,
-              fix: `请改用候选列表里的具体地点编号，例如 "${candidates[0]!.id}"。`,
-              example: { type: 'travel', to: candidates[0]!.id },
-            },
-          },
-        ),
-      ];
+    const resolved = resolveTravelTarget(c.city, who, input.to);
+    if (resolved instanceof CityError) {
+      return [blocker(resolved.reason!, resolved.message, { code: resolved.code, ...(resolved.data ? { data: resolved.data } : {}) })];
     }
     if (c.visit && visitFundingOf(c.city, c.visit).funding_mode === 'bridge_house_errand') {
       const plan = parseJson<VisitPlan>(c.visit.plan_json, {} as VisitPlan);
@@ -1271,14 +1238,8 @@ const travelDef: ActionDef<TravelInput> = {
     return selectBoundedExits(sorted, 24, p.area).map((x) => ({ to: x.id }));
   },
   execute(c, who, input) {
-    const resolved = resolvePublicPlaceInput(input.to, c.city.publicPlaceFilter(who));
-    if (!resolved || 'ambiguous' in resolved) {
-      if (!resolved && c.city.expansionCatalogedWardsEnabled) {
-        const catArea = findCatalogedAreaTarget(input.to, c.city.catalogScope(who));
-        if (catArea) throw areaNotOpenError(catArea);
-      }
-      throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
-    }
+    const resolved = resolveTravelTarget(c.city, who, input.to);
+    if (resolved instanceof CityError) throw resolved;
     const dest = resolved.place;
     const trip = startTrip(c.city, who, dest.id, 'travel', c.at, c.visit);
     return {
