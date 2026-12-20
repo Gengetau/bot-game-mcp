@@ -376,7 +376,7 @@ describe('晴空都 R0 全量改名与暂卸内容包专项守卫', () => {
     expect(baselineDirect).toEqual({
       code: 'NOT_FOUND',
       reason: 'no_such_place',
-      message: '没有这个地方。看视图里 here.exits 列出的地点编号。',
+      message: '没有这个地方。看视图里 here.exits 列出的地点编号，也可以写地点的中文名。',
     });
 
     const hiddenOrLegacyTargets = [
