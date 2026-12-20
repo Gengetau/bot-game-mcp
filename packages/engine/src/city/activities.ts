@@ -12,6 +12,7 @@
  *  - activity_finish 定时作业（优先级 1，进 MUST_COMPLETE_JOBS）：单事务结算，按 ends_at 挑文案，
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
+import { advanceOnboarding } from './onboarding.js';
 import { chronicleFact } from './chronicle.js';
 import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -1103,6 +1104,8 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
     JSON.stringify(resultPayload),
     row.activity_id,
   );
+
+  if (isJob) advanceOnboarding(c, who, evalAt);
 
   // 手作先领取既有状态的提示，完成本身随后才计入下一轮灵感。
   if (row.kind === 'craft') useBuffHint(c, who.resident_id, evalAt);

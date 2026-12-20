@@ -404,6 +404,7 @@ export const configSchema = z.object({
         .default({ enabled: false }),
       npc: z.object({ enabled: z.boolean().default(false), dailyLimit: z.number().int().min(3).max(100).default(12) })
         .default({ enabled: false, dailyLimit: 12 }),
+      onboarding: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       chronicle: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
       /** V2.4 主人页（/city/owner 与 /city/api/owner/*）开关：默认关；关着时新路由一律 404，门户页与邀请码结果页也不展示 /city/owner 入口链接 */
       ownerPage: z
@@ -576,6 +577,7 @@ export const configSchema = z.object({
       },
       npc: { enabled: false, dailyLimit: 12 },
       wardrobe: { enabled: false },
+      onboarding: { enabled: false },
       chronicle: { enabled: false },
       finance: { enabled: false, houseEnabled: false },
       treats: { enabled: false },
@@ -697,6 +699,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
     env.BOTGAME_CITY_TREATS !== undefined ||
     env.BOTGAME_CITY_MICRO_EVENTS !== undefined ||
+    env.BOTGAME_CITY_ONBOARDING !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE !== undefined ||
     env.BOTGAME_CITY_OWNER_PAGE_STATUS_CARD !== undefined ||
@@ -897,6 +900,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     }
     if (env.BOTGAME_CITY_WARDROBE !== undefined) {
       raw.city.wardrobe = { enabled: env.BOTGAME_CITY_WARDROBE === '1' || env.BOTGAME_CITY_WARDROBE === 'true' };
+    }
+    if (env.BOTGAME_CITY_ONBOARDING !== undefined) {
+      raw.city.onboarding = { enabled: env.BOTGAME_CITY_ONBOARDING === '1' || env.BOTGAME_CITY_ONBOARDING === 'true' };
     }
     if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
       raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };

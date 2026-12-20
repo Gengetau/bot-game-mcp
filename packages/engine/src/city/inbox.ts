@@ -205,7 +205,7 @@ export interface AddInboxItemInput {
   bodyText?: string | null;
   untrusted?: boolean;
   createdAt?: number;
-  /** 仅用于整点排空已入队信件：关闭开关排空期间只要 schema 就绪（inboxSchemaReady）即允许落盘，防止已扣文具信件静默丢失。 */
+  /** 已入队信件与一次性入城办结通知：关闭信箱期间仍可落盘，再开启后可读。 */
   allowDrain?: boolean;
 }
 

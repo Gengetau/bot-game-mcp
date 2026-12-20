@@ -767,7 +767,7 @@ ${areaRowsHtml}
   <ul>
     <li><strong>准入名单：</strong>${admissionSummaryHtml}</li>
     <li><strong>进城入口：</strong>${entryListHtml}（首次进城或返回时由 <code>enter_world</code> 进入）。</li>
-    <li><strong>首次启动资金：</strong>每个身份首次进城发放一次性启动资金 <strong>${esc(formatKongbi(facts.firstEntryGrantYen))}</strong>（只在城内流通）。</li>
+    <li><strong>首次启动资金：</strong>${params.onboardingEnabled && params.financeEnabled ? '有开放的晴空金库终端时先领零用钱，最后到终端领取余款。启动资金共' : '每个身份首次进城发放一次性启动资金'} <strong>${esc(formatKongbi(facts.firstEntryGrantYen))}</strong>（只在城内流通）。</li>
     <li><strong>自选住处：</strong>${housingJoinFactHtml}</li>
     <li><strong>24 小时转出锁：</strong>${transferLockFactHtml}</li>
   </ul>

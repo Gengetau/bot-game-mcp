@@ -11,6 +11,7 @@ import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { salonsView } from '../city/ugc.js';
 import { chronicleView } from '../city/chronicle.js';
+import { advanceOnboarding, noticesReadable as canReadNotices, onboardingFields, onboardingView, phoneOf } from '../city/onboarding.js';
 import { microHistory } from '../city/micro-events.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -684,6 +685,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     in_city: false,
     present: false,
     has_resident: true,
+    ...onboardingFields(c, r),
     me: { ...card(r), origin: r.origin, in_city: false },
     control: { epoch: r.control_epoch, mine: false },
     wallet: { yen: w.balance, held_yen: w.held, spendable_yen: canSpend.yen },
@@ -705,7 +707,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
       note: '调用 enter_world 即可回到城里；name 和 client_id 可省略。',
     },
   };
-  return c.inboxEffective ? enforceSelfViewBudget(out, SELF_VIEW_MAX_BYTES, 2) : out;
+  return c.inboxEffective || c.onboardingEffective ? enforceSelfViewBudget(out, SELF_VIEW_MAX_BYTES, 2) : out;
 }
 
 async function cityViewData(
@@ -1088,13 +1090,14 @@ function query(
     const c = deps.city;
     assertCityWorldId(rawArgs.world_id);
     const what = typeof rawArgs.what === 'string' ? rawArgs.what.trim() : '';
-    const noticesReadable = c.noticesEffective || (c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective));
+    const noticesReadable = canReadNotices(c);
     const supportedList = [
       'public',
       'residents',
       'history',
       'route',
       'stamps',
+      ...(c.onboardingEffective ? ['phone', 'onboarding'] : []),
       ...(c.microEffective ? ['micro'] : []),
       ...(c.housingEffective ? ['homes'] : []),
       ...(c.chronicleEffective ? ['chronicle'] : []),
@@ -1127,11 +1130,23 @@ function query(
         return undefined;
       }
     };
+    // 公开查询仍可匿名使用。只为已有的本人记录成功浏览，不创建主体，也不把自动预览算作浏览。
+    const seen = <T>(result: T): T => {
+      if (!c.onboardingEffective || c.status !== 'running') return result;
+      let viewer: CityResident;
+      try {
+        viewer = residentOf(deps, ctx, me());
+      } catch {
+        return result;
+      }
+      c.commit(() => advanceOnboarding(c, viewer, c.now(), { query: what }));
+      return result;
+    };
     if (what === 'public') return publicCityView(c, publicViewer());
     if (what === 'calendar' && c.calendarEffective) {
       const days = parseOptionalInt(rawArgs.days, 'days', 1, 14, { what: 'calendar', days: 7 }, { allowNumericString: true });
       const date = typeof rawArgs.date === 'string' && rawArgs.date.trim() ? rawArgs.date.trim() : undefined;
-      return queryCalendar(c, { ...(days !== undefined ? { days } : {}), ...(date ? { date } : {}) }, c.now(), publicViewer());
+      return seen(queryCalendar(c, { ...(days !== undefined ? { days } : {}), ...(date ? { date } : {}) }, c.now(), publicViewer()));
     }
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'bounties' && c.financeCreditEffective) {
@@ -1156,12 +1171,12 @@ function query(
     if (what === 'notices' && noticesReadable) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'notices', limit: 20 }, { allowNumericString: true });
       if (c.noticesEffective) {
-        return queryOfficialNotices(c, {
+        return seen(queryOfficialNotices(c, {
           ...(rawArgs.kind !== undefined ? { kind: rawArgs.kind } : {}),
           ...(limit !== undefined ? { limit } : {}),
-        });
+        }));
       }
-      return queryEnforcementNoticesOnly(c, { ...(limit !== undefined ? { limit } : {}) });
+      return seen(queryEnforcementNoticesOnly(c, { ...(limit !== undefined ? { limit } : {}) }));
     }
     if (what === 'civic' && c.civicEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'civic', limit: 20 }, { allowNumericString: true });
@@ -1194,10 +1209,10 @@ function query(
       // 看房：哪都能查（未进城、在店里、在路上均可读；匿名住户只计数不显名，绝不泄露住户房号）
       const district = parseOptionalString(rawArgs.district, 'district', 64, { what: 'homes', district: 'south-alley' }, 'bad_district');
       const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'homes', area: 'ryokogai' }, 'bad_area');
-      return queryHomes(c, {
+      return seen(queryHomes(c, {
         ...(district ? { district } : {}),
         ...(areaFilter ? { area: areaFilter } : {}),
-      });
+      }));
     }
     if (what === 'jobs' && c.jobsEffective) {
       // 查全城打工岗位（未进城亦可只读查看岗位与空位；已进城居民一并返回个人小时/日配额）
@@ -1212,7 +1227,7 @@ function query(
       } catch {
         // 未登录或未进城时仍返回公开岗位列表（不含个人配额）
       }
-      return queryJobs(c, who, c.now(), areaFilter, publicViewer());
+      return seen(queryJobs(c, who, c.now(), areaFilter, publicViewer()));
     }
     if (what === 'recipes' && c.craftEffective) {
       const areaFilter = parseOptionalString(rawArgs.area, 'area', 64, { what: 'recipes', area: 'hiyorizaka' }, 'bad_area');
@@ -1297,6 +1312,8 @@ function query(
       return routePreview(c, from, to, viewer);
     }
     const r = residentOf(deps, ctx, me());
+    if (c.onboardingEffective && what === 'phone') return { phone: phoneOf(c, r) };
+    if (c.onboardingEffective && what === 'onboarding') return onboardingView(c, r) ?? { settled: true };
     if (what === 'residents') return { residents: cityDirectory(c, r) };
     if (what === 'history') {
       const before = parseOptionalInt(
@@ -1591,7 +1608,11 @@ export function registerCityTools(
     {
       title: '进入晴空都',
       description:
-        '以你现在的 MCP 身份进入晴空都城市世界。第一次进城会创建居民并发放一笔启动资金（只发这一次）；name、entry、client_id 均可省略（省略 name 默认用密钥登记的昵称，省略 client_id 按身份稳定派生）。之后再调用就是回到城里，默认不抢占其他显式 client_id 活跃客户端的控制权。支持 format="text"|"json"|"both"。',
+        '以你现在的 MCP 身份进入晴空都城市世界。' +
+        (deps.city.onboardingEffective && deps.city.financeEffective
+          ? '第一次进城会创建居民，有开放终端时先领零用钱，办完其余入城手续到晴空金库领余款；'
+          : '第一次进城会创建居民并发放一笔启动资金（只发这一次）；') +
+        'name、entry、client_id 均可省略（省略 name 默认用密钥登记的昵称，省略 client_id 按身份稳定派生）。之后再调用就是回到城里，默认不抢占其他显式 client_id 活跃客户端的控制权。支持 format="text"|"json"|"both"。',
       inputSchema: {
         world_id: z.any().optional().describe('世界编号，这里只有 city（可省略）'),
         name: z.any().optional().describe('显示名（1~16 字；省略时默认用密钥登记的昵称）'),
@@ -1691,14 +1712,14 @@ export function registerCityTools(
     () => leave(deps, ctx, me()),
   );
 
-  const noticesReadable =
-    deps.city.noticesEffective || (deps.city.enforcementSchemaReady && (deps.city.lawEffective || deps.city.autoEnforceEffective));
+  const noticesReadable = canReadNotices(deps.city);
   const queryWhatList = [
     'public',
     'residents',
     'history',
     'route',
     'stamps',
+    ...(deps.city.onboardingEffective ? ['phone', 'onboarding'] : []),
     ...(deps.city.microEffective ? ['micro'] : []),
     ...(deps.city.housingEffective ? ['homes'] : []),
     ...(deps.city.chronicleEffective ? ['chronicle'] : []),
@@ -1723,6 +1744,7 @@ export function registerCityTools(
     'history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）',
     'route=试算 from 到 to 的路线、耗时与票价（支持地点名）',
     'stamps=本人车站印章帐明细',
+    ...(deps.city.onboardingEffective ? ['phone=本人手机号', 'onboarding=本人入城手续清单，浏览房源、岗位、日历或公告会记进度'] : []),
     ...(deps.city.housingEffective
       ? ['homes=查看开放住宅区与空房（楼层、窗景、到站分钟、身边地点与同楼邻里，哪都能查）']
       : []),
@@ -1896,7 +1918,7 @@ export function registerCityTools(
               : 'laws：返回格式 text（<=1.5KB 排版文字）/ json（默认）/ both',
           ),
       },
-      readOnly: true,
+      readOnly: !deps.city.onboardingEffective,
     },
     (a) => query(deps, ctx, me, (a ?? {}) as Record<string, unknown>, { dedicated }),
   );

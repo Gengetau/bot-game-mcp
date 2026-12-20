@@ -580,7 +580,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
   });
 
   it('Schema v27 降级 --to 26：有未结待用饮品拒绝降级，结清后保留历史并可重升', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(35);
+    expect(CITY_SCHEMA_VERSION).toBe(36);
     const dir = makeTmpDir('treats-downgrade-');
     const dbPath = join(dir, 'city.db');
     const downgrade = (to: string, extra: string[] = []) =>
@@ -594,6 +594,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
       const b = botAtKissa(t, '降级乙');
       a.act({ type: 'leave_treat', sku: 'coffee' });
       // 先从 v32 栈顶逐级降到 v27，再校验 v27 -> v26 门禁
+      expect(JSON.parse(downgrade('35'))).toMatchObject({ from_version: 36, to_version: 35 });
       expect(JSON.parse(downgrade('34'))).toMatchObject({ from_version: 35, to_version: 34 });
       expect(JSON.parse(downgrade('33'))).toMatchObject({ from_version: 34, to_version: 33 });
       expect(JSON.parse(downgrade('32'))).toMatchObject({ from_version: 33, to_version: 32 });
@@ -614,7 +615,7 @@ describe('喫茶「灯」待用饮品（LC-T1）', () => {
 
       const re = makeTreats({ dbPath, seed: 'treats-reupgrade' });
       try {
-        expect(re.c.db.userVersion()).toBe(35);
+        expect(re.c.db.userVersion()).toBe(36);
         expect(re.c.db.scalar('SELECT COUNT(*) FROM suspended_treats')).toBe(1);
         expect(runReconcile(re.c, 'treats_rollback_reupgrade').ok).toBe(true);
       } finally {

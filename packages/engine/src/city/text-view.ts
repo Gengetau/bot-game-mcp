@@ -137,6 +137,7 @@ interface TextDraft {
   outfitLine?: string | null;
   noticeLines?: string[];
   newsLines?: string[];
+  onboarding?: string;
   welcomeLine: string | null;
   canLines: string[];
   blockedLines: string[];
@@ -167,6 +168,7 @@ function assembleDraft(d: TextDraft): string {
   ];
   if (d.noticeLines && d.noticeLines.length > 0) blocks.push('', OFFICIAL_NOTICE_PREFIX, ...d.noticeLines);
   if (d.newsLines?.length) blocks.push('', '昨日动态：', ...d.newsLines);
+  if (d.onboarding) blocks.push(d.onboarding);
   if (d.welcomeLine) blocks.push(d.welcomeLine);
   if (d.canLines.length > 0) blocks.push('', '这里可以：', ...d.canLines);
   if (d.blockedLines.length > 0) blocks.push('', '现在不行：', ...d.blockedLines);
@@ -185,6 +187,7 @@ function assembleDraft(d: TextDraft): string {
 function fitToBudget(draft: TextDraft, maxBytes: number): string {
   const d: TextDraft = {
     header: draft.header,
+    ...(draft.onboarding ? { onboarding: draft.onboarding } : {}),
     coreLines: [...draft.coreLines],
     ...(draft.ambianceLine ? { ambianceLine: draft.ambianceLine } : {}),
     ...(draft.npcLine ? { npcLine: draft.npcLine } : {}),
@@ -208,6 +211,13 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   };
   const fits = (): boolean => Buffer.byteLength(assembleDraft(d), 'utf8') <= maxBytes;
   if (fits()) return assembleDraft(d);
+
+  if (d.onboarding) {
+    while (d.inboxLines?.length && !fits()) d.inboxLines.pop();
+    if (fits()) return assembleDraft(d);
+    delete d.onboarding;
+    if (fits()) return assembleDraft(d);
+  }
 
   delete d.npcLine;
   if (fits()) return assembleDraft(d);
@@ -668,6 +678,8 @@ const OPTION_TEXT_LABELS: Record<string, string> = {
   store_locker: '存储物柜',
   take_locker: '取储物柜',
   stamp_station: '盖车站章',
+  get_phone_number: '免费办手机号',
+  collect_start_fund: '领启动资金',
   leave_trace: '留言留痕',
   write_letter: '写信',
   set_social: '收件偏好与屏蔽',
@@ -878,6 +890,8 @@ export function renderSelfText(
   const localTime = sanitizeSingleLineText(view.local_time) || fmtClockMs(asNum(view.at_ms)) || '';
   const location = asRec(view.location);
   const here = asRec(view.here);
+  const phone = sanitizeSingleLineText(view.phone);
+  const onboarding = sanitizeSingleLineText(view.onboarding);
   const footer = renderFooter(view);
   const control = asRec(view.control);
 
@@ -925,7 +939,8 @@ export function renderSelfText(
     const howBack = sanitizeSingleLineText(view.how_to_return) || '调用 enter_world（{"world_id":"city"}）即可回到城里。';
     return fitToBudget(
       {
-        header,
+        header: phone ? header + ' · 手机 ' + phone : header,
+        ...(onboarding ? { onboarding } : {}),
         coreLines,
         welcomeLine: buildWelcomeLine(view),
         canLines: [`- 进城 / 回来  ${howBack}`],
@@ -994,7 +1009,8 @@ export function renderSelfText(
     const inboxLines = whileAwayLines.length === 0 ? buildUnreadInboxLines(view) : [];
     return fitToBudget(
       {
-        header,
+        header: phone ? header + ' · 手机 ' + phone : header,
+        ...(onboarding ? { onboarding } : {}),
         coreLines,
         welcomeLine: buildWelcomeLine(view),
         canLines: transitCanLines,
@@ -1319,7 +1335,8 @@ export function renderSelfText(
   const inboxLines = whileAwayLines.length === 0 ? buildUnreadInboxLines(view) : [];
   return fitToBudget(
     {
-      header,
+      header: phone ? header + ' · 手机 ' + phone : header,
+      ...(onboarding ? { onboarding } : {}),
       coreLines,
       ...(npcLines.length ? { npcLine: `NPC：${npcLines.join('；')}` } : {}),
       ...(microLine ? { microLine } : {}),

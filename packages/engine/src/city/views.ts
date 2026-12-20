@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { onboardingActions, onboardingFields } from './onboarding.js';
 import { npcIssue, npcPresenceAt } from './npcs.js';
 import { wearingName } from './wardrobe.js';
 import { recentEnforcementSummaries } from './enforcement.js';
@@ -318,10 +319,14 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
   return {
     here: placeName,
     granted_yen: grantedYen,
-    summary: `已到${placeName}（${placeId}），启动资金 ${formatKongbi(grantedYen)}（只发一次）。`,
+    summary: grantedYen < c.params.firstEntryGrantYen
+      ? `已到${placeName}（${placeId}），先领零用钱 ${formatKongbi(grantedYen)}，办完其余入城手续后到晴空金库领尾款。`
+      : `已到${placeName}（${placeId}），启动资金 ${formatKongbi(grantedYen)}（只发一次）。`,
     ...(c.housingEffective ? { housing: welcomeHousingSummary(c) } : {}),
     first_steps: [
-      { do: `去${nearbyName}`, example: { type: 'travel', to: nearbyId } },
+      c.onboardingEffective
+        ? { do: '免费办手机号（world_query what=onboarding 查清单）', example: { type: 'get_phone_number' } }
+        : { do: `去${nearbyName}`, example: { type: 'travel', to: nearbyId } },
       isStation
         ? { do: '盖车站纪念章', example: { type: 'stamp_station' } }
         : { do: '买点吃的喝的', example: { type: 'buy', sku: 'coffee' } },
@@ -1493,6 +1498,7 @@ export function selfView(
           ? [...(visit ? ['go_home'] : []), ...legacyAptActions]
           : [
               ...withPostboxActions,
+              ...onboardingActions(c, r),
               ...(canBridgeDo && !withPostboxActions.includes('do') ? ['do'] : []),
               ...(canLegacyWork && !withPostboxActions.includes('work') ? ['work'] : []),
               ...(canLegacyCraft && !withPostboxActions.includes('craft') ? ['craft'] : []),
@@ -1575,6 +1581,8 @@ export function selfView(
   let dropWhileAway = false;
   let inboxLatestCap = rawInbox ? rawInbox.latest.length : 0;
   let dropInbox = false;
+  const { phone, onboarding } = onboardingFields(c, r);
+  let showOnboarding = !!onboarding;
 
   const rawTradeOffers = c.tradeEffective && inCity ? pendingTradeOffersFor(c, r.resident_id, now) : [];
   let tradeOffersCap = rawTradeOffers.length;
@@ -1702,6 +1710,8 @@ export function selfView(
       local_time: c.clock(now),
       local_time_at: c.isoTime(now),
       me: { ...meCard, origin: r.origin, in_city: inCity },
+      ...(phone ? { phone } : {}),
+      ...(showOnboarding ? { onboarding } : {}),
       control,
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
@@ -1828,7 +1838,15 @@ export function selfView(
 
   let out = build();
   while (byteLen(out) > maxBytes) {
-    if (!dropHereNpcs && out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+    if (showOnboarding && rawInbox && !dropInbox && !rawInbox.unread && !rawInbox.latest.length) {
+      dropInbox = true;
+    } else if (showOnboarding && whileAwayInboxLatestCap > 0) {
+      whileAwayInboxLatestCap = 0;
+    } else if (showOnboarding && inboxLatestCap > 1) {
+      inboxLatestCap = 1;
+    } else if (showOnboarding) {
+      showOnboarding = false;
+    } else if (!dropHereNpcs && out.here && typeof out.here === 'object' && 'npcs' in out.here) {
       dropHereNpcs = true;
     } else if (useCapRegistry && !dropBlockedFix && blockedCap > 0) {
       dropBlockedFix = true;
@@ -2131,6 +2149,18 @@ export function enforceSelfViewBudget(
     Buffer.byteLength(prettyIndent > 0 ? JSON.stringify(v, null, prettyIndent) : JSON.stringify(v), 'utf8');
   if (bytes(out) <= maxBytes) return out;
 
+  if (out.onboarding) {
+    const inbox = out.inbox as InboxSelfView | undefined;
+    const away = out.while_away as WhileAwaySummary | undefined;
+    if (inbox && !inbox.unread && !inbox.latest?.length) delete out.inbox;
+    if (bytes(out) <= maxBytes) return out;
+    if (away?.inbox_latest?.length) out.while_away = { ...away, inbox_latest: [] };
+    if (bytes(out) <= maxBytes) return out;
+    if (inbox && inbox.latest?.length > 1) out.inbox = { ...inbox, latest: inbox.latest.slice(0, 1) };
+    if (bytes(out) <= maxBytes) return out;
+    delete out.onboarding;
+    if (bytes(out) <= maxBytes) return out;
+  }
   if (out.here && typeof out.here === 'object' && 'yesterday_news' in out.here) {
     const here = { ...out.here as Record<string, unknown> };
     delete here.yesterday_news;

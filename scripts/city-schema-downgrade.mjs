@@ -3,6 +3,7 @@
  * 晴空都城市库受控栈顶降级脚本。
  *
  * 约束：
+ *  - --to 35：仅 v36 -> v35，删除入城手续进度和手机号（重升重新发号），保留账本。
  *  - --to 34：仅 v35 -> v34（保留主人账号邮箱、待验证记录与邮件限额，回拨版本）。
  *  - --to 33：仅 v34 -> v33（V2.6 城市日历与邀约回退；仅无未结邀约 proposed/accepted 且无进行中日历专属活动/早班岗位时允许，清理残留 calendar_tick / appointment_* 作业，保留 calendar_instances 与 appointments 两张历史表，回拨 PRAGMA user_version = 33；重升 v34 无损衔接）。
  *  - --to 32：仅 v33 -> v32（V2.5 经济 2/2 制作/委托板/寄售/当面交易与 Wave 1 陶艺工坊/画廊副馆回退；拒绝前往新地点的在途行程，先将未结寄售退回卖家家里储物箱/随身/个人储物柜/车站待领（绝不进 lost_found）、取消待处理当面交易报价、中断进行中制作并清理相关定时作业、疏散新地点停留居民，校验无残留后删除 v33 五表并回拨 PRAGMA user_version = 32）。
@@ -105,6 +106,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_TARGETS = new Map([
+  [35, 36],
   [34, 35],
   [33, 34],
   [32, 33],
@@ -231,7 +233,7 @@ function parseArgs(argv) {
   }
   if (!out.db) throw new Error('必须指定 --db <city.db 路径>');
   if (!SUPPORTED_TARGETS.has(out.to)) {
-    throw new Error(`本脚本仅支持 --to 34、--to 33、--to 32、--to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
+    throw new Error(`本脚本仅支持 --to 35、--to 34、--to 33、--to 32、--to 31、--to 30、--to 29、--to 28、--to 27、--to 26、--to 25、--to 24、--to 23、--to 22、--to 21、--to 20、--to 19、--to 18、--to 17、--to 16、--to 15、--to 14、--to 13、--to 12、--to 11、--to 10、--to 9、--to 8、--to 7、--to 6、--to 5、--to 4 或 --to 3，收到 ${out.to}`);
   }
   if (out.to !== 7 && (out.kernelInboxSeq !== null || out.v7TakeoutLedgerCompat)) {
     throw new Error('--kernel-inbox-seq 与 --v7-takeout-ledger-compat 仅适用于 --to 7 降级');
@@ -314,6 +316,13 @@ function atomicWriteFsync(targetPath, buf) {
     }
     throw err;
   }
+}
+
+function inspectV36ToV35Gates(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version !== 36) throw new Error('降级期间 schema 版本改变。');
+  const n = db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('resident_phones','resident_onboarding')").get().n;
+  if (n !== 2) throw new Error('v36 入城手续表缺失，拒绝降级。');
+  return { warning: '将丢失手机号和入城手续进度，重升重新发号。', pending_funds: db.prepare('SELECT COUNT(*) AS n FROM resident_onboarding WHERE fund_pending = 1').get().n };
 }
 
 function inspectV35ToV34Gates(db) {
@@ -2639,7 +2648,9 @@ function main() {
       throw new Error(`栈顶门禁拒绝执行：仅允许 v${expectedFrom} -> v${args.to} 栈顶降级，当前 PRAGMA user_version = ${currentVersion}`);
     }
     const preview =
-      args.to === 34
+      args.to === 35
+        ? inspectV36ToV35Gates(db)
+        : args.to === 34
         ? inspectV35ToV34Gates(db)
         : args.to === 33
         ? inspectV34ToV33Gates(db)
@@ -2711,7 +2722,10 @@ function main() {
     let createdArchivePath = null;
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (args.to === 34) {
+      if (args.to === 35) {
+        extraOut = inspectV36ToV35Gates(db);
+        db.exec('DROP TABLE resident_onboarding; DROP TABLE resident_phones; PRAGMA user_version = 35');
+      } else if (args.to === 34) {
         extraOut = inspectV35ToV34Gates(db);
         db.exec('PRAGMA user_version = 34');
       } else if (args.to === 33) {

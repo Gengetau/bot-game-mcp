@@ -55,7 +55,7 @@ const jst = (date: string, hour: number, minute = 0): number => localToUtc('Asia
 
 describe('V2.6 城市日历（§4.7）', () => {
   it('1. Schema v34、目录自检与开关默认关闭零露出', () => {
-    expect(CITY_SCHEMA_VERSION).toBe(35);
+    expect(CITY_SCHEMA_VERSION).toBe(36);
     expect(() => validateCatalog()).not.toThrow();
     expect(() => validateCalendarCatalog(PLACES)).not.toThrow();
     expect(CALENDAR_CATALOG.length).toBeGreaterThanOrEqual(5);
@@ -79,7 +79,7 @@ describe('V2.6 城市日历（§4.7）', () => {
       jobs: { enabled: true },
       consignment: { enabled: true },
     });
-    expect(tOff.c.db.userVersion()).toBe(35);
+    expect(tOff.c.db.userVersion()).toBe(36);
     expect(tOff.c.calendarEnabled).toBe(false);
     expect(tOff.c.calendarEffective).toBe(false);
     expect(placeOpen(tOff.c, place('kumominato:muginohi')!, tOff.clock.t).open).toBe(false);
