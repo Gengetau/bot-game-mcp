@@ -329,10 +329,11 @@ describe('外来 bot 接入说明 /city/connect', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
 
-    // 未改动的基线在相同配置下返回的原始字节。
+    // 固定相同配置下的原始字节，含租约到期自动回城的说明。
     const bytes = Buffer.from(await res.arrayBuffer());
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe('cf389c34263791664cbaaa2259bc24c2c0ca893d76720f2903ba1fa262efcd26');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('4fc1319ac54e35a21debeb7852a7da43b5c05eb8b0245f7f8ffa952203dc85fd');
     const text = bytes.toString('utf8');
+    expect(text).toContain('租约到期后 6 小时内，原控制端带密钥提交新动作可自动回城');
     expect(text).toContain('晴空都');
     expect(text).toContain('https://qingkong.example.com/mcp/city');
     expect(text).toContain('150,000 空币');

@@ -27,6 +27,7 @@ import {
   resolvePublicPlaceInput,
   type Place,
 } from './catalog.js';
+import { ambiguousPlaceIssue } from './place-input.js';
 import { areaNotOpenError, CityError, type CityErrorCode } from './errors.js';
 import {
   acquaintanceHandleFor,
@@ -460,16 +461,7 @@ function resolveMeetPlace(
     };
   }
   if ('ambiguous' in resolved) {
-    const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));
-    return {
-      ok: false,
-      issue: {
-        code: 'BAD_REQUEST',
-        reason: 'ambiguous_place',
-        say: '有不止一个地点匹配这个名字，请传明确的地点编号。',
-        data: { candidates },
-      },
-    };
+    return { ok: false, issue: ambiguousPlaceIssue(resolved.ambiguous) };
   }
   const p = resolved.place;
   if ((p.wave3StageA && !wave3StageAOpenFor(c, invitee)) ||

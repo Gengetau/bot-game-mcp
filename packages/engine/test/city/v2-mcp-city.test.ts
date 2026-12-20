@@ -391,10 +391,38 @@ describe('晴空都 V2.0：scope=city 密钥鉴权与持久化', () => {
     expect(auth2.identityFromKey(issuedCity.key)).toEqual({ id: '8801', name: '新住民', scope: 'city' });
   });
 
+  it('未挂载专用入口时，通用入口的说明、回执与误调提示都不指向它', async () => {
+    const env = makeInMemoryEnv({ dedicatedMcp: false });
+    const { client } = await env.connect(CITY_BOT);
+    expect(client.getInstructions()).not.toContain('/mcp/city');
+    for (const tool of ['whoami', 'enter_world']) {
+      const result = await callJson(client, tool);
+      expect(result).not.toHaveProperty('recommended_endpoint');
+      expect(result).not.toHaveProperty('endpoint_notice');
+      expect(JSON.stringify(result)).not.toContain('/mcp/city');
+    }
+    for (const error of [
+      await callRaw(client, 'list_games'),
+      await callRaw(client, 'speak', { game_id: 'other', text: '你好' }),
+    ]) {
+      const { envelope, raw } = parseEnvelopeError(error);
+      expect(envelope.reason).toBe('city_scope_only');
+      expect(raw).not.toContain('/mcp/city');
+    }
+    const { client: general } = await env.connect(B);
+    await callJson(general, 'enter_world');
+    for (const error of [await callRaw(general, 'act', { action: 'skip' }), await callRaw(general, 'get_game_log')]) {
+      expect(error.isError).toBe(true);
+      expect(error.content[0]!.text).toMatch(/world_act|world_query/);
+      expect(error.content[0]!.text).not.toContain('/mcp/city');
+    }
+  });
+
   it('scope=city 密钥访问通用 /mcp：拦截非城市工具，whoami/enter_world 给出 /mcp/city 引导', async () => {
     const env = makeInMemoryEnv({ dedicatedMcp: true });
     const { client } = await env.connect(CITY_BOT, 'general');
 
+    expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
     const who = await callJson(client, 'whoami');
     expect(who).toMatchObject({ scope: 'city', recommended_endpoint: '/mcp/city' });
 
@@ -434,7 +462,7 @@ describe('晴空都 V2.0：scope=city 密钥鉴权与持久化', () => {
   });
 
   it('原 /mcp 误调桌游 act / get_game_log：有城市居民记录时附指向 world_act / world_query 的提示', async () => {
-    const env = makeInMemoryEnv();
+    const env = makeInMemoryEnv({ dedicatedMcp: true });
     const { client: b } = await env.connect(B, 'general');
     const { client: c } = await env.connect(C, 'general');
 
@@ -885,6 +913,38 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
       body: JSON.stringify({ jsonrpc: '2.0', id: 94, method: 'tools/list' }),
     });
     expect(afterClosedRes.status).toBe(404);
+  });
+
+  it('密钥跨连接调用：只读和心跳不拉回，动作回城且回执重放不再次入城', async () => {
+    const env = makeInMemoryEnv({
+      dedicatedMcp: true,
+      cityParams: { presenceLeaseMs: 10_000, presenceAutoResumeMs: 60_000, ugcEnabled: true },
+    });
+    const { client } = await env.connect(CITY_BOT, 'city');
+    const entered = await callJson(client, 'enter_world', { entry: '棱光街站', format: 'json' });
+    expect(entered.location.place).toBe('ryokogai:station');
+    const resident = () => env.t.c.mustResident(entered.resident_id);
+    env.t.run(11_000);
+    const { client: next } = await env.connect(CITY_BOT, 'city');
+    expect(await callJson(next, 'world_view', { format: 'json' })).toMatchObject({ in_city: false });
+    expect(await callJson(next, 'world_query', { what: 'salons', place_id: '云港站' })).toMatchObject({
+      resolved_place_id: 'kumominato:station',
+    });
+    const error = parseEnvelopeError(await callRaw(next, 'world_query', { what: 'salons', place_id: '便利店' }));
+    expect(error.envelope).toMatchObject({
+      reason: 'ambiguous_place', candidates: expect.arrayContaining([{ id: expect.any(String), name: expect.any(String) }]),
+    });
+    expect(parseEnvelopeError(await callRaw(next, 'heartbeat')).envelope.reason).toBe('not_in_city');
+    expect(resident().in_city).toBe(0);
+    const args = { request_id: 'test-resume', action: { type: 'say', text: '我回来了' } };
+    expect(await callJson(next, 'world_act', args)).toMatchObject({ ok: true, resumed: true });
+    expect(resident()).toMatchObject({ in_city: 1, place_id: 'ryokogai:station', control_epoch: entered.control.epoch });
+    env.t.run(11_000);
+    expect(await callJson(next, 'world_act', args)).toMatchObject({ replayed: true, resumed: true });
+    expect(resident().in_city).toBe(0);
+    expect(await callJson(next, 'speak', { text: '又回来了' })).toMatchObject({ resumed: true });
+    await callJson(next, 'leave_world');
+    expect(parseEnvelopeError(await callRaw(next, 'speak', { text: '离城' })).envelope.reason).toBe('not_in_city');
   });
 
   it('world_view 纯只读不触发 touchPresence 续租，world_wait 与 heartbeat 仍正常续租', async () => {

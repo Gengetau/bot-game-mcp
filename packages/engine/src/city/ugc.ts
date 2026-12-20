@@ -11,7 +11,8 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { findActivityDef } from './activity-catalog.js';
 import { interruptRunningActivity, runningActivity } from './activities.js';
-import { itemName, place, publicPlace, type Place } from './catalog.js';
+import { ambiguousPlaceIssue } from './place-input.js';
+import { itemName, place, resolvePublicPlaceInput, type Place } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import { CityError, type CityErrorCode } from './errors.js';
 import {
@@ -282,12 +283,14 @@ function parseHostSalonInput(
   } else if (typeof rawPlace === 'string') {
     placeId = rawPlace.trim();
   } else {
-    return issue('BAD_REQUEST', 'bad_salon_place', 'place_id 须为公开地点编号。');
+    return issue('BAD_REQUEST', 'bad_salon_place', 'place_id 须为公开地点编号或中文名。');
   }
-  const targetPlace = placeId ? publicPlace(placeId, c.publicPlaceFilter(who)) : undefined;
-  if (!targetPlace) {
+  const resolved = resolvePublicPlaceInput(placeId, c.publicPlaceFilter(who));
+  if (!resolved) {
     return issue('BAD_REQUEST', 'bad_salon_place', '沙龙必须开设在已开放的公开地点，不能选私有住处、入口或未开放地点。');
   }
+  if ('ambiguous' in resolved) return ambiguousPlaceIssue(resolved.ambiguous);
+  const targetPlace = resolved.place;
 
   let startsAt: number | null = null;
   const rawAbs = raw.starts_at_ms ?? raw.starts_at;

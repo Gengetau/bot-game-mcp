@@ -15,7 +15,8 @@
  */
 import { parseJson, type Row } from '../core/sqlite.js';
 import { findActivityDef } from './activity-catalog.js';
-import { area as areaById, bookCornerMode, findCapability, publicPlace, publicPlaces } from './catalog.js';
+import { ambiguousPlaceIssue } from './place-input.js';
+import { area as areaById, bookCornerMode, findCapability, publicPlace, publicPlaces, resolvePublicPlaceInput } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import { CityError, cityBadRequest, cityConflict, type CityErrorCode } from './errors.js';
 import type { CommunityLawItem } from './laws.js';
@@ -350,8 +351,25 @@ function activeTweaksSnapshot(c: CityService): CivicQueryView['active_tweaks'] {
   return out;
 }
 
+function resolveCivicPlace(c: CityService, who: CityResident, raw: string) {
+  // 桥接代行原来只按编号核验议事地点，保留原口径。
+  if (who.origin === 'house') {
+    const place = publicPlace(raw.trim(), c.publicPlaceFilter());
+    return place ? { place } : null;
+  }
+  return resolvePublicPlaceInput(raw, c.publicPlaceFilter(who));
+}
+
+function civicPlaceId(c: CityService, who: CityResident, raw: unknown): string | CivicIssue {
+  const resolved = typeof raw === 'string' && resolveCivicPlace(c, who, raw);
+  if (!resolved) return { code: 'BAD_REQUEST', reason: 'bad_civic_params', say: 'place_id 须为真实公开地点编号或中文名。' };
+  if ('ambiguous' in resolved) return ambiguousPlaceIssue(resolved.ambiguous);
+  return resolved.place.id;
+}
+
 function validateGrantTarget(
   c: CityService,
+  who: CityResident,
   targetKind: unknown,
   targetIdRaw: unknown,
 ): { ok: true; target_kind: 'activity' | 'bookshelf'; target_id: string; target_label: string } | { ok: false; issue: CivicIssue } {
@@ -377,7 +395,9 @@ function validateGrantTarget(
   }
   const targetId = targetIdRaw.trim();
   if (targetKind === 'bookshelf') {
-    const p = publicPlace(targetId, c.publicPlaceFilter());
+    const resolved = resolveCivicPlace(c, who, targetId);
+    if (resolved && 'ambiguous' in resolved) return { ok: false, issue: ambiguousPlaceIssue(resolved.ambiguous) };
+    const p = resolved?.place;
     if (!p || !bookCornerMode(p)) {
       return {
         ok: false,
@@ -431,6 +451,7 @@ interface NormalizedProposal {
 
 function validateAndNormalizeProposal(
   c: CityService,
+  who: CityResident,
   raw: ProposeCivicInput,
 ): { ok: true; value: NormalizedProposal } | { ok: false; issue: CivicIssue } {
   // 1. 先拦截第 0 层不可变平台宪法触碰，保证提交即硬拒
@@ -541,10 +562,9 @@ function validateAndNormalizeProposal(
     }
     const normalized: Record<string, unknown> = {};
     if (p.place_id !== undefined) {
-      if (typeof p.place_id !== 'string' || !publicPlace(p.place_id.trim(), c.publicPlaceFilter())) {
-        return { ok: false, issue: { code: 'BAD_REQUEST', reason: 'bad_civic_params', say: 'place_id 须为真实公开地点编号。' } };
-      }
-      normalized.place_id = p.place_id.trim();
+      const placeId = civicPlaceId(c, who, p.place_id);
+      if (typeof placeId !== 'string') return { ok: false, issue: placeId };
+      normalized.place_id = placeId;
     }
     if (p.area_id !== undefined) {
       if (typeof p.area_id !== 'string' || !areaById(p.area_id.trim())) {
@@ -611,10 +631,9 @@ function validateAndNormalizeProposal(
     }
     const normalized: Record<string, unknown> = { category, option };
     if (rawParams.place_id !== undefined) {
-      if (typeof rawParams.place_id !== 'string' || !publicPlace(rawParams.place_id.trim(), c.publicPlaceFilter())) {
-        return { ok: false, issue: { code: 'BAD_REQUEST', reason: 'bad_civic_params', say: 'place_id 须为真实公开地点编号。' } };
-      }
-      normalized.place_id = rawParams.place_id.trim();
+      const placeId = civicPlaceId(c, who, rawParams.place_id);
+      if (typeof placeId !== 'string') return { ok: false, issue: placeId };
+      normalized.place_id = placeId;
     }
     return { ok: true, value: { kind, title, text, params: normalized } };
   }
@@ -637,7 +656,7 @@ function validateAndNormalizeProposal(
         },
       };
     }
-    const targetCheck = validateGrantTarget(c, rawParams.target_kind, rawParams.target_id);
+    const targetCheck = validateGrantTarget(c, who, rawParams.target_kind, rawParams.target_id);
     if (!targetCheck.ok) return targetCheck;
     return {
       ok: true,
@@ -709,10 +728,9 @@ function validateAndNormalizeProposal(
     clamped: applied !== requested,
   };
   if (rawParams.place_id !== undefined) {
-    if (typeof rawParams.place_id !== 'string' || !publicPlace(rawParams.place_id.trim(), c.publicPlaceFilter())) {
-      return { ok: false, issue: { code: 'BAD_REQUEST', reason: 'bad_civic_params', say: 'place_id 须为真实公开地点编号。' } };
-    }
-    normalized.place_id = rawParams.place_id.trim();
+    const placeId = civicPlaceId(c, who, rawParams.place_id);
+    if (typeof placeId !== 'string') return { ok: false, issue: placeId };
+    normalized.place_id = placeId;
   }
   return { ok: true, value: { kind, title, text, params: normalized } };
 }
@@ -757,7 +775,7 @@ export function checkProposeCivic(
     };
   }
   if (!raw) return null;
-  const parsed = validateAndNormalizeProposal(c, raw);
+  const parsed = validateAndNormalizeProposal(c, who, raw);
   return parsed.ok ? null : parsed.issue;
 }
 
@@ -922,7 +940,7 @@ export function performProposeCivic(
 ): Record<string, unknown> {
   const gate = checkProposeCivic(c, who, at);
   if (gate) throwIssue(gate);
-  const parsed = validateAndNormalizeProposal(c, raw);
+  const parsed = validateAndNormalizeProposal(c, who, raw);
   if (!parsed.ok) throwIssue(parsed.issue);
 
   const id = c.id('civ');

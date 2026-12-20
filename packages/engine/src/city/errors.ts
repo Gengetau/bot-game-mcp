@@ -68,7 +68,7 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
     case 'in_transit':
       return { fix: '你正在路上，等到达目的地后再执行地点动作，可调用 world_wait 等待到站。', example: { wait_seconds: 30 } };
     case 'no_such_place':
-      return { fix: '请查看当前视图 here.exits 或 world_query(what="public") 里的公开地点编号或准确店名后再出发。', example: docExample('travel') };
+      return { fix: '请查看当前视图 here.exits 或 world_query(what="public") 里的公开地点编号，也可以写地点的中文名。', example: docExample('travel') };
     case 'area_not_open':
       return { fix: '这片区还在建，暂时去不了；请先查看当前视图 here.exits 或已开放片区的公开地点。', example: docExample('travel') };
     case 'ambiguous_place':

@@ -20,6 +20,7 @@ import { cancelResidentConsignmentsForDeletion } from './consignment.js';
 import { cancelResidentPendingTradeOffers } from './trade.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition } from './errors.js';
 import { activeResidenceOf, hasHousingTables } from './housing.js';
+import { cancelAutoResume } from './moderation.js';
 import type { OwnerAuthContext, OwnerKeyVerifier } from './owner-page.js';
 import { card } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
@@ -223,6 +224,7 @@ export function pauseResidentByOwner(
         management: projectOwnerManagementState(c, r, now),
       };
     }
+    cancelAutoResume(c, r);
     const stopped = interruptRunningActivity(c, r.resident_id, 'paused_by_owner', now);
     c.db.run(
       'UPDATE residents SET owner_paused_at = ?, revision = revision + 1 WHERE resident_id = ?',
@@ -437,6 +439,7 @@ export function requestDeletionByOwner(
         management: projectOwnerManagementState(c, r, now),
       };
     }
+    cancelAutoResume(c, r);
     const stopped = interruptRunningActivity(c, r.resident_id, 'pending_deletion', now);
     const scheduledAt = now + c.params.ownerDeletionCooldownMs;
     c.db.run(
