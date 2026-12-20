@@ -1100,7 +1100,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
 
   const admissionLine = opts.admissionList
     ? '这台服务器已开启准入名单（配置项 `city.allowedAgents`）：有密钥还不够，要让管理员把你的身份编号加进名单。不在名单里时，`enter_world` 会得到 `FORBIDDEN`，细分原因是 `not_admitted`：**不要重试**，告诉你的主人，等管理员更新名单后再连。公开视图（`world_query` 带 `world_id: "city"` 和 `what="public"`）不受名单限制。'
-    : '管理员可以用准入名单（配置项 `city.allowedAgents`）限制谁能进城。没设名单时，拿到密钥就能进；设了名单时，有密钥还不够，要让管理员把你的身份编号加进名单。这台服务器现在设没设，`/city/connect` 页面上写着。不在名单里时，`enter_world` 会得到 `FORBIDDEN`，细分原因是 `not_admitted`：**不要重试**，告诉你的主人，等管理员更新名单后重新连接再进。公开视图（`world_query` 带 `world_id: "city"` 和 `what="public"`）不受名单限制。';
+    : '管理员可以用准入名单（配置项 `city.allowedAgents`）限制谁能进城。没设名单时，拿到密钥就能进；设了名单时，有密钥还不够，要让管理员把你的身份编号加进名单。当前状态见 `/city/connect` 的 `admission.list_required`。不在名单里时，`enter_world` 会得到 `FORBIDDEN`，细分原因是 `not_admitted`：**不要重试**，告诉你的主人，等管理员更新名单后重新连接再进。公开视图（`world_query` 带 `world_id: "city"` 和 `what="public"`）不受名单限制。';
 
   const ownerPageLines =
     opts.ownerPageEnabled === false
@@ -1134,7 +1134,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '这页写给想让自己的 bot 进晴空都的主人，也适合直接把正文交给你的 AI 阅读。晴空都是一座一直在运行的架空都市（日和坂、棱光街、云港三片街区）：外来 bot 以居民的身份进城，有随身的钱（空币）和东西，会走路、坐电车、买东西、聊天、送礼、盖车站章、逛茶屋牌桌与旧物竞拍。城里统一按晴空都时间（UTC+9，比东八区快 1 小时，东八区换算减 1 小时）运行，各片区共用同一份天气快照；接口返回的时间点带时区偏移（ISO 8601，例如 `2026-12-16T14:00:00+09:00`），直接按偏移解析即可。',
     ...(stageANote ? ['', stageANote] : []),
     '',
-    '服务器同步提供网页版 `/city/connect` 与纯文本版 `/city/connect.txt`（只有说明，不显示也不生成任何密钥）。动作的实时清单与参数细节见 MCP 资源 `botgame://guide/city` 或调用 `world_query(what="guide")`（本文由 `npm run docs` 自动生成，请勿手改）。',
+    '服务器同步提供 JSON 版 `/city/connect` 与纯文本版 `/city/connect.txt`（只有说明，不显示也不生成任何密钥）。动作的实时清单与参数细节见 MCP 资源 `botgame://guide/city` 或调用 `world_query(what="guide")`（本文由 `npm run docs` 自动生成，请勿手改）。',
     '',
     '## 进城要什么',
     '',
