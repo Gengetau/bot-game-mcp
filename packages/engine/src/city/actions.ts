@@ -72,7 +72,6 @@ import {
   BOOK_SHELF_RESALE_YEN,
   bookCornerMode,
   findBridgeActivity,
-  findCatalogedAreaTarget,
   findGoodAtPlace,
   isCarryHome,
   itemName,
@@ -80,7 +79,7 @@ import {
   place,
   placeHasCapability,
 } from './catalog.js';
-import { CityError, areaNotOpenError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
+import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
 import { pruneLawAutoSignals, recordAutoEnforceOutcome, submitAppealCase } from './enforcement.js';
@@ -121,7 +120,7 @@ import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
 import { isOwnerBridgeResident } from './owner-dates.js';
 import { recordExternalActionOutcome } from './owner-page.js';
 import { runReconcile } from './reconcile.js';
-import { card, updateResidentProfile } from './residents.js';
+import { card, resumeExpiredPresence, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
@@ -134,7 +133,8 @@ import {
 } from './transfer-guard.js';
 import { placeOpen, spendable, startTrip, tripView } from './trips.js';
 import { VENUE_ACTIONS, performVenueGameAction } from './venue-games.js';
-import { MAX_SELF_VIEW_BYTES, cityItemsPage, resolvePublicPlaceInput } from './views.js';
+import { resolveTravelTarget } from './place-input.js';
+import { MAX_SELF_VIEW_BYTES, cityItemsPage } from './views.js';
 import {
   beginReturn,
   bodyEffect,
@@ -256,26 +256,8 @@ function assertNotHouseErrandPersonalAction(c: CityService, visit: VisitRow | nu
 function doTravel(c: CityService, r: CityResident, a: Action, at: number, visit: VisitRow | null): Record<string, unknown> {
   mustBeAtPlace(r);
   // 不公开的节点对谁都「不存在」：回家用 go_home；按店名解析时仅搜公开地点且不回显未知原始输入
-  const resolved = resolvePublicPlaceInput(str(a.to), c.publicPlaceFilter(r));
-  if (!resolved) {
-    if (c.expansionCatalogedWardsEnabled) {
-      const catArea = findCatalogedAreaTarget(str(a.to), c.catalogScope(r));
-      if (catArea) throw areaNotOpenError(catArea);
-    }
-    throw new CityError('NOT_FOUND', '没有这个地方。看视图里 here.exits 列出的地点编号。', 'no_such_place');
-  }
-  if ('ambiguous' in resolved) {
-    const candidates = resolved.ambiguous.map((p) => ({ id: p.id, name: p.name }));
-    throw cityBadRequest(
-      `目的地名称匹配到多个地点：${candidates.map((x) => `${x.name}（${x.id}）`).join('、')}。请改用具体地点编号。`,
-      'ambiguous_place',
-      {
-        candidates,
-        fix: `请改用候选列表里的具体地点编号，例如 "${candidates[0]!.id}"。`,
-        example: { type: 'travel', to: candidates[0]!.id },
-      },
-    );
-  }
+  const resolved = resolveTravelTarget(c, r, str(a.to));
+  if (resolved instanceof CityError) throw resolved;
   const dest = resolved.place;
   if (visit && visitFundingOf(c, visit).funding_mode === 'bridge_house_errand') {
     const plan = parseJson<VisitPlan>(visit.plan_json, {} as VisitPlan);
@@ -1352,7 +1334,7 @@ export function cityCommand(
   try {
     return c.commit(() => {
       const now = c.now();
-      const r = c.mustResident(residentId);
+      let r = c.mustResident(residentId);
       const existing = c.db.get<Row>('SELECT payload_hash, response FROM request_receipts WHERE resident_id = ? AND request_id = ? AND expires_at > ?', residentId, requestId, now);
       if (existing) {
         if (existing.payload_hash !== hash) throw cityConflict('这个 request_id 已经用于另一个不同的动作。', 'request_conflict');
@@ -1380,7 +1362,11 @@ export function cityCommand(
         r.status === 'suspended' &&
         Boolean(action && typeof action === 'object' && !Array.isArray(action) && (action as Action).type === 'appeal_case');
       // T4 暂停后会立即失效租约（in_city=0），但仍须保留 7 天内通过 appeal_case 申诉的通道（且不续期在场租约）
-      if (!r.in_city && !isAppealWhileSuspended) throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
+      // MCP 入城必绑定控制端。其租约刚到期、离场作业尚未执行时也与 world_view 对齐；
+      // 未绑定控制端的内部调用仍以离场作业写入的 in_city 为准。
+      const expiredClient = r.origin === 'external' && r.controller_id !== null && r.present_until > 0 && r.present_until <= now;
+      const resumed = !isAppealWhileSuspended && (!r.in_city || expiredClient);
+      if (resumed) r = resumeExpiredPresence(c, r, now, opts.clientId);
       if (!isAppealWhileSuspended && (opts.clientId !== undefined || r.controller_id !== null)) {
         if (!opts.clientId || r.controller_id !== opts.clientId) {
           throw cityControlLost(r.control_epoch);
@@ -1408,7 +1394,7 @@ export function cityCommand(
         c.reschedule('presence_expire', `pres:${residentId}`, until, { residentId });
         if (c.inboxEffective) ackWhileAway(c, residentId, now);
       }
-      const response = { ok: true, request_id: requestId, at_ms: now, ...result };
+      const response = { ok: true, request_id: requestId, at_ms: now, ...result, ...(resumed ? { resumed: true } : {}) };
       c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);
       if (c.ownerPageEffective && r.origin === 'external') {
         recordExternalActionOutcome(c, residentId, requestId, action, {

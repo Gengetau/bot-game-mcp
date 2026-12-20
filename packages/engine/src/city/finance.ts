@@ -1,6 +1,7 @@
 /** 晴空金库：游戏内储蓄、公益捐赠、微型周转贷、生活悬赏托管与纯只读财政投影。所有变动在调用方的城市事务内完成。 */
 import { sanitizeUserText } from '../core/text.js';
-import { publicPlace } from './catalog.js';
+import { ambiguousPlaceIssue } from './place-input.js';
+import { resolvePublicPlaceInput } from './catalog.js';
 import { CityError, cityPrecondition } from './errors.js';
 import { accountBalance, BANK_VAULT, CIVIC_FUND, CIVIC_ESCROW, ledger, purseOf, wallet } from './ledger.js';
 import { card } from './residents.js';
@@ -504,12 +505,11 @@ function parseEscrowPostInput(c: CityService, who: CityResident, raw: EscrowInpu
   }
   let placeId: string | null = null;
   if (raw.place_id !== undefined && raw.place_id !== null && raw.place_id !== '') {
-    if (typeof raw.place_id !== 'string') return issue('bad_bounty_place', 'place_id 须为公开地点编号。', 'BAD_REQUEST');
-    const trimmed = raw.place_id.trim();
-    if (!publicPlace(trimmed, c.publicPlaceFilter(who))) {
-      return issue('bad_bounty_place', '指定的悬赏地点不存在或未开放。', 'BAD_REQUEST');
-    }
-    placeId = trimmed;
+    if (typeof raw.place_id !== 'string') return issue('bad_bounty_place', 'place_id 须为公开地点编号或中文名。', 'BAD_REQUEST');
+    const resolved = resolvePublicPlaceInput(raw.place_id, c.publicPlaceFilter(who));
+    if (!resolved) return issue('bad_bounty_place', '指定的悬赏地点不存在或未开放。', 'BAD_REQUEST');
+    if ('ambiguous' in resolved) return ambiguousPlaceIssue(resolved.ambiguous);
+    placeId = resolved.place.id;
   }
   const rawExp = raw.expires_at_ms ?? raw.expires_at;
   if (raw.ttl_hours !== undefined && rawExp !== undefined) {

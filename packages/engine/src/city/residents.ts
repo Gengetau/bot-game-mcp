@@ -7,7 +7,7 @@
  *  - 小屋的室友（origin = house）：身份映射在启动时按配置建好（actor_id ↔ resident_id，建立后不改）。
  *    她们只能经「外出访问」从小屋门口进城（visits.ts），QQ 侧那把密钥进不来（ENTRY_VIA_HOME_ONLY）。
  */
-import { assertResidentAction } from './moderation.js';
+import { assertResidentAction, cancelAutoResume, residentActionRestriction } from './moderation.js';
 import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
@@ -19,9 +19,10 @@ import {
   place,
   publicPlace,
 } from './catalog.js';
+import { uniquePublicPlace } from './place-input.js';
 import { recordPlaceVisit } from './activities.js';
 import { checkAppointmentsFulfillmentAtPlace } from './appointments.js';
-import { CityError, areaNotOpenError, cityBadRequest, cityPrecondition, type CityErrorCode } from './errors.js';
+import { CityError, areaNotOpenError, cityBadRequest, cityControlLost, cityPrecondition, type CityErrorCode } from './errors.js';
 import { activeResidenceOf, refreshSealCheckSchedule } from './housing.js';
 import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { ensurePurse } from './ledger.js';
@@ -513,13 +514,14 @@ export function enterCity(
       }
     }
     if (!placeId && !r.trip_id) {
-      const entry = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
-      if (!(ENTRY_PLACES as readonly string[]).includes(entry) || !publicPlace(entry)) {
+      const raw = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
+      const entry = uniquePublicPlace(raw, c.publicPlaceFilter(r))?.place.id;
+      if (!entry || !(ENTRY_PLACES as readonly string[]).includes(entry)) {
         if (c.expansionCatalogedWardsEnabled) {
-          const catArea = findCatalogedAreaTarget(entry, c.catalogScope(r));
+          const catArea = findCatalogedAreaTarget(raw, c.catalogScope(r));
           if (catArea) throw areaNotOpenError(catArea);
         }
-        throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}。`, 'bad_entry');
+        throw cityBadRequest(`入口只能是 ${ENTRY_PLACES.join(' 或 ')}，也可以写地点的中文名。`, 'bad_entry');
       }
       placeId = entry;
     }
@@ -535,6 +537,9 @@ export function enterCity(
         controllerId = input.clientId;
         notifyControl = wasActive && r.controller_id !== null;
       }
+    } else if (!wasPresent) {
+      // 无客户端标识的显式入城不继承离线前的控制端。
+      controllerId = null;
     }
     c.db.run(
       'UPDATE residents SET in_city = 1, place_id = ?, present_until = ?, control_epoch = ?, controller_id = ?, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?',
@@ -586,6 +591,8 @@ export function touchPresence(c: CityService, residentId: string): void {
     isOwnerBridgePrincipalId(c, r.principal_id)
   ) return;
   const now = c.now();
+  // 定时作业可能还未结算，读视图或等待不能续活已过期的租约。
+  if (r.present_until > 0 && r.present_until <= now) return;
   // 租约还剩一大半就不写库：等待循环里每次都写没有意义
   if (r.present_until - now > c.params.presenceLeaseMs * 0.6) return;
   c.commit(() => {
@@ -764,8 +771,13 @@ export function updateResidentProfile(c: CityService, r: CityResident, input: { 
 
 function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false): void {
   const nextEpoch = bumpEpoch ? r.control_epoch + 1 : r.control_epoch;
+  // 仅自然到期保留原截止时刻和控制端。离线时不持权，自动回城须核对原控制端。
+  const expired = !bumpEpoch && r.origin === 'external' && c.params.presenceAutoResumeMs > 0 &&
+    r.present_until > 0 && !residentActionRestriction(c, r);
   c.db.run(
-    'UPDATE residents SET in_city = 0, present_until = 0, controller_id = NULL, control_epoch = ?, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?',
+    'UPDATE residents SET in_city = 0, present_until = ?, controller_id = ?, control_epoch = ?, last_seen_at = ?, revision = revision + 1 WHERE resident_id = ?',
+    expired ? r.present_until : 0,
+    expired ? r.controller_id : null,
     nextEpoch,
     at,
     r.resident_id,
@@ -785,9 +797,36 @@ export function leaveCity(c: CityService, residentId: string): { ok: true } {
   return c.commit(() => {
     const r = c.resident(residentId);
     if (r) assertResidentAction(c, r);
-    if (r && r.origin !== 'house' && !isOwnerBridgePrincipalId(c, r.principal_id) && r.in_city) depart(c, r, c.now(), true);
+    if (r && r.origin !== 'house' && !isOwnerBridgePrincipalId(c, r.principal_id)) {
+      if (r.in_city) depart(c, r, c.now(), true);
+      else cancelAutoResume(c, r);
+    }
     return { ok: true as const };
   });
+}
+
+/**
+ * 仅在 cityCommand 的事务中、回执与身份门禁之后调用。按原租约截止时刻计时，
+ * 不因定时作业延迟而延长窗口。入城和动作共同提交或回滚。
+ */
+export function resumeExpiredPresence(
+  c: CityService, r: CityResident, now: number, clientId?: string,
+): CityResident {
+  const windowMs = c.params.presenceAutoResumeMs;
+  if (r.origin === 'external' && windowMs > 0 && r.present_until > 0 &&
+      r.present_until <= now && now - r.present_until <= windowMs) {
+    // 与 cityPrincipal / findPrincipal 一致，排除 open 自认身份和网页会话。
+    const principal = c.db.get<CityPrincipal & Row>(
+      "SELECT principal_id, provider, subject, kind, display_name FROM principals WHERE principal_id = ? AND provider = 'qq' AND kind = 'agent'",
+      r.principal_id,
+    );
+    if (principal) {
+      if (r.controller_id !== null && clientId !== r.controller_id) throw cityControlLost(r.control_epoch);
+      if (r.in_city) depart(c, r, now);
+      return enterCity(c, principal, clientId ? { clientId } : {}).resident;
+    }
+  }
+  throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
 }
 
 export function installResidents(c: CityService): void {

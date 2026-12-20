@@ -8,6 +8,7 @@
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
+import { uniquePublicPlace } from '../city/place-input.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { salonsView } from '../city/ugc.js';
 import { chronicleView } from '../city/chronicle.js';
@@ -519,7 +520,7 @@ function enter(
 
   const welcome = out.created ? buildFirstEntryWelcome(c, out.resident, out.granted_yen) : undefined;
   const scopeNotice =
-    !opts.dedicated && me.scope === 'city'
+    !opts.dedicated && deps.dedicatedMcp && me.scope === 'city'
       ? {
           recommended_endpoint: '/mcp/city',
           endpoint_notice: '本密钥仅限晴空都城市工具，建议改连城市专用入口 /mcp/city（只含 11 个城市工具）。',
@@ -1130,6 +1131,13 @@ function query(
         return undefined;
       }
     };
+    // 保留编号和委托/寄售原有的片区筛选；按名称筛选时即使查不到记录也回显地点编号。
+    const byPlace = (raw: unknown, query: (id: string | undefined) => object) => {
+      const value = typeof raw === 'string' ? raw : undefined;
+      const resolved = value && uniquePublicPlace(value, c.publicPlaceFilter(publicViewer()));
+      if (!resolved || !resolved.matchedByName) return query(value);
+      return { ...query(resolved.place.id), resolved_place_id: resolved.place.id };
+    };
     // 公开查询仍可匿名使用。只为已有的本人记录成功浏览，不创建主体，也不把自动预览算作浏览。
     const seen = <T>(result: T): T => {
       if (!c.onboardingEffective || c.status !== 'running') return result;
@@ -1151,21 +1159,21 @@ function query(
     if (what === 'treasury' && c.financeEffective) return treasuryView(c);
     if (what === 'bounties' && c.financeCreditEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'bounties', limit: 20 }, { allowNumericString: true });
-      return bountiesView(c, {
+      return byPlace(rawArgs.place_id, (placeId) => bountiesView(c, {
         ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
-        ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(placeId !== undefined ? { place_id: placeId } : {}),
         ...(limit !== undefined ? { limit } : {}),
-      });
+      }));
     }
     if (what === 'salons' && c.ugcEffective) {
       const limit = parseOptionalInt(rawArgs.limit, 'limit', 1, 50, { what: 'salons', limit: 20 }, { allowNumericString: true });
-      return salonsView(c, {
+      return byPlace(rawArgs.place_id, (placeId) => salonsView(c, {
         ...(rawArgs.area !== undefined ? { area: rawArgs.area } : {}),
-        ...(rawArgs.place_id !== undefined ? { place_id: rawArgs.place_id } : {}),
+        ...(placeId !== undefined ? { place_id: placeId } : {}),
         ...(rawArgs.category !== undefined ? { category: rawArgs.category } : {}),
         ...(rawArgs.status !== undefined ? { status: rawArgs.status } : {}),
         ...(limit !== undefined ? { limit } : {}),
-      });
+      }));
     }
     if (what === 'chronicle' && c.chronicleEffective) return chronicleView(c, rawArgs.kind, rawArgs.date);
     if (what === 'notices' && noticesReadable) {
@@ -1245,7 +1253,7 @@ function query(
       } catch {
         // 未登录或未进城时仍返回公开今日委托单
       }
-      return queryCommissions(c, who, c.now(), placeFilter, publicViewer());
+      return byPlace(placeFilter, (id) => queryCommissions(c, who, c.now(), id, publicViewer()));
     }
     if (what === 'consignments' && c.consignmentEffective) {
       const placeFilter = parseOptionalString(rawArgs.place_id, 'place_id', 80, { what: 'consignments', place_id: 'hiyorizaka:pottery-quarter' }, 'bad_place_id');
@@ -1259,7 +1267,7 @@ function query(
       } catch {
         // 公开查询可省略本人视角
       }
-      return queryConsignments(c, who, placeFilter, publicViewer());
+      return byPlace(placeFilter, (id) => queryConsignments(c, who, id, publicViewer()));
     }
     if (what === 'guide') {
       const guideOpts = cityGuideOptionsOf(deps, opts.dedicated);
@@ -1617,7 +1625,7 @@ export function registerCityTools(
         world_id: z.any().optional().describe('世界编号，这里只有 city（可省略）'),
         name: z.any().optional().describe('显示名（1~16 字；省略时默认用密钥登记的昵称）'),
         bio: z.any().optional().describe('一句话简介（最多 80 字，公开）'),
-        entry: z.any().optional().describe(`第一次进城的入口：${ENTRY_PLACES.join(' 或 ')}（可省略）`),
+        entry: z.any().optional().describe(`第一次进城的入口：${ENTRY_PLACES.join(' 或 ')}，也可写中文名（可省略）`),
         client_id: z.any().optional().describe('稳定客户端标识（4~80 位字母数字或 ._-；可省略，默认按身份稳定派生）'),
         claim: z.any().optional().describe('为 true 时显式抢占当前居民的控制权（默认 false）'),
         format: z.any().optional().describe(`返回格式：text（排版文字 <=1.5KB）/ json（标准 JSON <=${SELF_VIEW_MAX_BYTES / 1024}KB）/ both（两块都给）；默认 ${defaultFormat}`),
@@ -1657,7 +1665,7 @@ export function registerCityTools(
         request_id: z.any().optional().describe('这次动作的幂等编号（8~80 位字母数字或 ._-:；可省略，省略时按会话与请求号自动派生）'),
         action_window: z.any().optional().describe('兼容旧客户端的可选字段（晴空都可省略）'),
         context_version: z.any().optional().describe('兼容旧客户端的可选字段（晴空都可省略）'),
-        action: z.any().optional().describe('动作对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}'),
+        action: z.any().optional().describe('动作对象，例如 {"type":"travel","to":"云港站"}'),
       },
     },
     (a, extra) => act(deps, ctx, me(), a?.request_id, a?.action, extra),
@@ -1835,12 +1843,15 @@ export function registerCityTools(
               offset: z.any().optional().describe('acquaintances：分页起始偏移量（从 0 开始）'),
             }
           : {}),
-        ...(deps.city.financeCreditEffective || deps.city.ugcEffective
+        ...(deps.city.financeCreditEffective || deps.city.ugcEffective || deps.city.craftEffective || deps.city.consignmentEffective
           ? {
               place_id: z.any().optional().describe(
                 [
-                  ...(deps.city.financeCreditEffective ? ['bounties：可选按地点编号筛选悬赏'] : []),
-                  ...(deps.city.ugcEffective ? ['salons：可选按地点编号筛选沙龙'] : []),
+                  '可按公开地点编号或中文名筛选',
+                  ...(deps.city.financeCreditEffective ? ['bounties 悬赏'] : []),
+                  ...(deps.city.ugcEffective ? ['salons 沙龙'] : []),
+                  ...(deps.city.craftEffective ? ['commissions 委托'] : []),
+                  ...(deps.city.consignmentEffective ? ['consignments 寄售'] : []),
                 ].join('；'),
               ),
             }

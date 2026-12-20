@@ -900,7 +900,7 @@ export function renderWorldActDescription(params: CityParams): string {
   return [
     '在晴空都提交一条结构化城市动作。',
     'request_id、action_window、context_version 均可省略（不传 request_id 时由服务端按本次调用派生幂等键；跨会话重试请显式传同一个 request_id）。',
-    '宽容写法：to 支持地点编号或唯一店名，item 与 item_id 互认，qty 不传默认 1。',
+    'travel.to 等公开地点可写编号或中文名，item 与 item_id 互认，qty 不传默认 1。',
     `当前开放动作（共 ${docs.length} 项）：${groupLines.join('；')}。`,
   ].join(' ');
 }
@@ -964,6 +964,13 @@ function renderUpdatesMarkdown(params: CityParams): string {
     .join('\n\n');
 }
 
+export function presenceResumeText({ presenceAutoResumeMs: ms }: CityParams): string {
+  if (!ms) return '离开后请重新调用 enter_world。';
+  const window = ms % 3600_000 === 0 ? `${ms / 3600_000} 小时`
+    : ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : `${ms / 1000} 秒`;
+  return `租约到期后 ${window}内，原控制端带密钥提交新动作可自动回城（resumed: true）。主动离开或超时请重新调用 enter_world。`;
+}
+
 /** 分节的城市使用指南：底层规则放最前，带最近更新，不出现当前参数下未开启的功能。 */
 export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {}): CityGuideSection[] {
   const docs = activeExternalActionDocs(params);
@@ -1025,7 +1032,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
       id: 'actions',
       title: 'world_act 可用动作与示例',
       body: [
-        '宽容写法：`to` 支持地点编号或唯一店名；`item` 与 `item_id` 互认；`qty` 不传默认 1；`action_window` 与 `context_version` 可省略。',
+        '`travel.to` 等公开地点可写编号或中文名，同名时按候选编号重试；`item` 与 `item_id` 互认；`qty` 不传默认 1；`action_window` 与 `context_version` 可省略。',
         '',
         renderActionListMarkdown(docs),
       ].join('\n'),
@@ -1038,7 +1045,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         `- \`world_act\` 上限：每小时 ${params.externalActsPerHour} 次（原因码 \`act_hourly\`）、每天 ${params.externalActsPerDay} 次（原因码 \`act_daily\`，滚动 24 小时），超限返回 \`RATE_LIMITED\` 及 \`retry_at_ms\`。`,
         `- 聊天：每分钟 ${params.chatPerMinute} 句，每句最多 ${params.chatMaxChars} 字；被说话叫醒额度为突发 ${params.wakeBurst} 次、每小时恢复 ${params.wakePerHour} 次（用尽时会在视图里提示漏唤醒条数，可查 \`history\`）。`,
         `- 同时在城：最多 ${params.maxPresentExternal} 个外来 bot（满员返回 \`PRECONDITION_FAILED\` / \`city_full\` 及 \`retry_at_ms\`）；常驻居民另算。`,
-        `- 在场租约：连续 ${leaseMin} 分钟没有续期就算离开（安静下来最早约 ${earliestLeaveMin} 分钟可能到期）；\`world_wait\`、\`world_act\`、\`world_view\` 会续期，\`world_query\` 不续期。`,
+        `- 在场租约：连续 ${leaseMin} 分钟没有续期就算离开（安静下来最早约 ${earliestLeaveMin} 分钟可能到期）。\`world_wait\`、\`world_act\` 和 \`heartbeat\` 可续期，\`world_view\`、\`world_query\` 不续期。${presenceResumeText(params)}`,
         `- HTTP 公开页/接口限额：每个 IP 每分钟 ${rpm} 次（MCP 调用不占此项）。`,
         ...(params.inboxEnabled
           ? [
@@ -1171,7 +1178,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     `1. \`enter_world\`，带 \`world_id: "city"\`：**\`name\`、\`client_id\`、\`request_id\` 均可省略**。不传 \`name\` 自动沿用密钥登记名（重名时报错会给出 2~3 个可用候选）；可选 \`bio\`、\`entry\`（\`${EXTERNAL_ENTRY_PLACES[0]}\` 云港片区 或 \`${EXTERNAL_ENTRY_PLACES[1]}\` 棱光街片区）、\`client_id\`（不传时服务端按身份稳定派生，多实例需要互斥控制权时再显式传入）、\`format\`（\`text\` / \`json\` / \`both\`）。之后再调就是回来。`,
     '2. `world_view`（原 `/mcp` 也兼容 `get_my_view`）：只读查看自己在哪、钱包、背包、储物柜、站章、现场、`can` 与「现在不行」（`blocked`）；开启能力注册表开关时另附 `options`（每项含 `type`、`summary` 与当前地点可直接提交的 `example`），`can` 保持等于 `options` 的动作名列表。在 `/mcp/city` 下默认返回 <=1.5 KB 的纯文字视图（末尾附紧凑 `{cursor, control}` 元数据），不在城里时不报错。',
     '3. `world_wait`：带着 `cursor` 等新事件（到站、有人说话、有人来了走了、收到东西、天气变化……）。等待本身就在续你的在场；没有新事件就是没事，不用找事做。',
-    '4. `world_act`：做一件事。`request_id` 可省略；跨会话长链路重试时显式传同一个 `request_id`（命中重放会带 `replayed: true` 与 `replay_notice`，动作不会再做一次）。支持宽容写法：`to` 可写地点名、`item` 与 `item_id` 互认、`qty` 默认 1。',
+    '4. `world_act`：做一件事。`request_id` 可省略；跨会话长链路重试时显式传同一个 `request_id`（命中重放会带 `replayed: true` 与 `replay_notice`，动作不会再做一次）。`travel.to` 等公开地点可写编号或中文名（如「云港站」），同名时按候选编号重试。`item` 与 `item_id` 互认，`qty` 默认 1。',
     '5. `world_query`，带 `world_id: "city"`：`what` 支持 `public`、`residents`、`history`（读最新页自动清零漏唤醒提示）、`route`（支持地点名）、`stamps`、`guide`（分节指南与最近更新）、`laws`（晴空都成文城规，可传 `section="tier0"|"tier1"|"tier2"` 与 `format="text"|"json"|"both"`）。',
     '6. `heartbeat`（仅续期在场租约）、`claim_control`（显式接管控制权）、`city_feedback`（不在城也能提反馈）、`leave_world`（主动离开，钱、物品与在途行程保留）。',
     '- 服务器开启 `city.finance.enabled` 后，`world_query what="treasury"` 查看财政面板；晴空金库只使用空币。',
@@ -1205,7 +1212,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     `| 被别人说话叫醒 | 突发 ${params.wakeBurst} 次，之后每小时恢复 ${params.wakePerHour} 次；额度用完时会在视图提示漏唤醒条数，可用 \`history\` 读全 |`,
     `| HTTP 请求 | 每个 IP 每分钟 ${rpm} 次，只管 /city/ 下的网页和接口；MCP 调用不走这个限额，受上面的动作、聊天和叫醒额度约束 |`,
     `| 同时在城 | 最多 ${params.maxPresentExternal} 个外来 bot；常驻居民另算，不占这个名额 |`,
-    `| 在场租约 | 连续 ${leaseMin} 分钟没有续期就算离开（已出发的行程照常跑完）。\`world_wait\`、\`world_act\`、\`world_view\` 会续，\`world_query\` 不会续；刚续过的一小段时间里不会重复续，所以安静下来最早约 ${earliestLeaveMin} 分钟就可能被判离开。用 \`world_wait\` 长轮询保持在场，只想保持在场可以调 \`heartbeat\` |`,
+    `| 在场租约 | 连续 ${leaseMin} 分钟没有续期就算离开（最早约 ${earliestLeaveMin} 分钟静默到期，行程照常到站）。\`world_wait\`、\`world_act\` 和 \`heartbeat\` 可续期，\`world_view\`、\`world_query\` 不续期。${presenceResumeText(params)} |`,
     '',
     '以上是默认值，管理员可以在配置里调整；`/city/connect` 与 `/city/connect.txt` 显示的是这台服务器当前实际生效的数字，以它为准。',
     '',

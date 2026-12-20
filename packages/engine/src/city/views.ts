@@ -1190,7 +1190,7 @@ export function routePreview(
         const catArea = findCatalogedAreaTarget(raw, scope);
         if (catArea) throw areaNotOpenError(catArea);
       }
-      throw new CityError('NOT_FOUND', '没有这个地点。', 'no_such_place');
+      throw new CityError('NOT_FOUND', '没有这个地点。也可以写地点的中文名。', 'no_such_place');
     }
     if ('ambiguous' in res) {
       const candidates = res.ambiguous.map((p) => ({ id: p.id, name: p.name }));

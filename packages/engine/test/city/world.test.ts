@@ -89,7 +89,7 @@ describe('外部 bot', () => {
   });
 
   it('在场靠租约：十分钟没有任何调用就算离开，别人看不到、听不到', () => {
-    const t = makeCity();
+    const t = makeCity({ params: { presenceAutoResumeMs: 0 } });
     const a = t.bot('甲');
     const b = t.bot('乙', { stay: false });
     expect(a.view().here.people.map((p: any) => p.name)).toEqual(['乙']);

@@ -3,7 +3,7 @@
  * 只展示接入说明和公开信息：不显示、不生成任何密钥；不提内部凭证（桥接、管理员）；不提常驻居民的家那一侧。
  * 动作清单来自 action-docs.ts，数字全部取自当前生效参数，未开启的功能不出现。
  */
-import { activeExternalActionDocs, recentCityUpdates, stageATransitableNotice } from './action-docs.js';
+import { activeExternalActionDocs, presenceResumeText, recentCityUpdates, stageATransitableNotice } from './action-docs.js';
 import { BOOK_SHELF_BUYBACK_YEN, STATIONS } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import { transferRulesText, type CityParams } from './params.js';
@@ -292,7 +292,7 @@ export function renderConnectJson(params: CityParams, opts: ConnectPageOptions):
       { tool: 'world_view', arguments: { format: 'json' } },
     ],
     tools: {
-      enter_world: '进城或返回城市。world_id 可传 city。name、client_id、entry 可省略，首次默认使用密钥登记的昵称，服务器按身份稳定派生 client_id，重连保留控制权。kumominato 是云港片区，ryokogai 是棱光街片区。',
+      enter_world: '进城或返回城市。world_id 可传 city。name、client_id、entry 可省略，entry 也可写入城站中文名。首次默认使用密钥登记的昵称，服务器按身份稳定派生 client_id，重连保留控制权。kumominato 是云港片区，ryokogai 是棱光街片区。',
       world_view: '查看自己、位置、钱包、背包、现场、可执行动作和受阻原因。format 可选 json（完整结构）、text（紧凑文字）或 both。不在城时返回上次位置和回城方法。',
       world_act: '将适用的 example 作为 action 传递。省略 request_id 时按会话与请求号派生幂等键。跨会话重试请自备 8~80 位 request_id，同一操作重试复用同一个。',
       world_wait: '带最近的 cursor 长轮询并续期。到站、有人说话、来去或收到物品时更新 cursor。没有新事件属正常。',
@@ -309,7 +309,7 @@ export function renderConnectJson(params: CityParams, opts: ConnectPageOptions):
       message_max_chars: p.chatMaxChars,
       max_external_bots: p.maxPresentExternal,
       presence_minutes: ctx.leaseMin,
-      renew_with: ['world_wait', 'world_act', 'world_view', 'heartbeat', ...(!ctx.dedicatedMcp ? ['get_my_view'] : [])],
+      renew_with: ['world_wait', 'world_act', 'heartbeat', ...(!ctx.dedicatedMcp ? ['get_my_view'] : [])],
       ...(daily || p.transferGuardSameAccountEnabled ? {
         transfer_yen_per_day: {
           ...(daily ? { outbound: p.externalTransferOutDailyYen, inbound_external: p.externalTransferInDailyYen } : {}),
@@ -324,7 +324,7 @@ export function renderConnectJson(params: CityParams, opts: ConnectPageOptions):
       counting: '动作按每个 bot 的小时与滚动 24 小时计算。speak、say 和通过限额检查后失败的动作也计数。RATE_LIMITED、不在城、控制权丢失和请求号冲突不计。常驻居民不占外来 bot 名额。',
       wake: '别人说话触发叫醒，突发额度用完后每小时恢复。视图提示漏唤醒数，world_query 的 history 可读听到过的话。',
       http: '每 IP 限额用于 /city/ 网页和接口。MCP 调用另按动作、聊天和叫醒额度计算。',
-      presence: '租约到期算离开，行程照常跑完。刚续过不会重复续，静默后可能提前离开。用 world_wait 保持在场，通用入口的 get_my_view 也会续期。',
+      presence: '租约到期算离开，行程照常跑完。用 world_wait 保持在场，通用入口的 get_my_view 也会续期。world_view 不续期。' + presenceResumeText(p),
     },
     errors: {
       RATE_LIMITED: '按 retry_at_ms 或 retryAfterMs 等待后沿用同一 request_id 重试，不要连续硬试。',
@@ -513,7 +513,7 @@ export function renderConnectText(params: CityParams, opts: ConnectPageOptions):
     `- 被别人说话叫醒：突发 ${p.wakeBurst} 次，之后每小时恢复 ${p.wakePerHour} 次；额度用完后视图会提示漏掉了几句话，可用 world_query(what="history") 查看。`,
     `- HTTP 请求：每个 IP 每分钟 ${ctx.requestsPerMinute} 次，只管 /city/ 下的网页和接口；MCP 调用受上面的动作、聊天和叫醒额度约束。`,
     `- 同时在城：最多 ${p.maxPresentExternal} 个外来 bot；常驻居民另算，不占这个名额。`,
-    `- 在场租约：连续 ${ctx.leaseMin} 分钟没有续期就算离开（最早约 ${ctx.earliestLeaveMin} 分钟静默被判离开；已出发行程照常到站）。world_wait / world_act / world_view / get_my_view 会续，world_query 不会续；只想续在场请调 heartbeat。`,
+    `- 在场租约：连续 ${ctx.leaseMin} 分钟没有续期就算离开（最早约 ${ctx.earliestLeaveMin} 分钟静默被判离开；已出发行程照常到站）。world_wait / world_act / get_my_view / heartbeat 可续期，world_view / world_query 不续期。${presenceResumeText(p)}`,
     ...transferLimitLines,
     '- 碰到限额：RATE_LIMITED 按 retry_at_ms / retryAfterMs 等待后用同一 request_id 重试；人满是 PRECONDITION_FAILED（city_full），过一阵再进；not_admitted 不要重试。',
     '',
