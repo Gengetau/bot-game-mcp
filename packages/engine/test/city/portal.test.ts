@@ -7,7 +7,7 @@
  *  3. 地址严格由配置推导且不泄露内网地址（127.0.0.1 / 100.x / ts.net），不写死主机名；
  *  4. joinHowTo 默认文案与 HTML 转义；ownerPage.enabled 控制主人页入口显隐；
  *  5. GET /city/api/portal 结构、热门地点 Top 5 排序与并列按名称、Cache-Control 与服务端 30 秒缓存；
- *  6. /city/ 与 /city/connect 页头在开关开时出现 /city/welcome 链接；
+ *  6. /city/ 与 /city/connect 在开关开时出现 /city/welcome 链接；
  *  7. 隐私红线：带钱包/物品/储物柜/流水/聊天/留痕/门牌便签/反馈/主人邀约/密钥/QQ 号/居民名的脏库下全零泄露。
  */
 import { readFileSync } from 'node:fs';
@@ -323,7 +323,7 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     }
   });
 
-  it('/city/ 和 /city/connect 页头在开关开时出现 /city/welcome 链接', async () => {
+  it('/city/ 和 /city/connect 在开关开时出现 /city/welcome 链接', async () => {
     const t = makeCity();
     const base = await serve(t, { publicPortal: { enabled: true } });
 
@@ -332,10 +332,11 @@ describe('对外门户页面 GET /city/welcome 与 GET /city/api/portal', () => 
     expect(cityHtml).not.toContain('小屋');
     expect(legacyHits(cityHtml)).toEqual([]);
 
-    const connectHtml = await (await fetch(`${base}/city/connect`)).text();
-    expect(connectHtml).toContain('href="/city/welcome"');
-    expect(connectHtml).not.toContain('小屋');
-    expect(legacyHits(connectHtml)).toEqual([]);
+    const { timezone, ...guide } = JSON.parse(await (await fetch(`${base}/city/connect`)).text());
+    expect(timezone).toBe('Asia/Tokyo');
+    expect(guide.links.portal).toBe('/city/welcome');
+    expect(JSON.stringify(guide)).not.toContain('小屋');
+    expect(legacyHits(JSON.stringify(guide))).toEqual([]);
   });
 
   it('GET /city/api/portal：结构完整、Top 5 热门地点排序与并列按名称、缓存头与服务端 30 秒缓存', async () => {

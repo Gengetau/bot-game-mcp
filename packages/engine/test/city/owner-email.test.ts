@@ -198,8 +198,8 @@ it('未开放兑换时网页只引导邮箱注册，保留独立密钥入口', a
   const h = harness();
   for (const path of ['/city/owner', '/city/welcome', '/city/connect', '/city/connect.txt']) {
     const { body } = await h.request(path);
-    expect(body).toContain('邮箱');
-    expect(body).not.toMatch(/邀请码|兑换码|\/city\/join|QR-/);
+    expect(path === '/city/connect' ? body.mcp.auth.source : body).toContain('邮箱');
+    expect(typeof body === 'string' ? body : JSON.stringify(body)).not.toMatch(/邀请码|兑换码|\/city\/join|QR-/);
   }
   expect((await h.request('/city/api/invite/redeem', {})).status).toBe(404);
 });

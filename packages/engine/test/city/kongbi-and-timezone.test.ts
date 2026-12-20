@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatIsoWithOffset, formatUtcOffset, localToUtc } from '../../src/core/time.js';
-import { renderConnectPage, renderConnectText } from '../../src/city/connect.js';
+import { renderConnectJson, renderConnectText } from '../../src/city/connect.js';
 import { feedbackSubmitterOf, listFeedback, recordFeedback, showFeedback } from '../../src/city/feedback.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
 import {
@@ -244,14 +244,14 @@ describe('#1104 全站货币改名「空币」与网页文案', () => {
     expect(welcomeHtml).not.toMatch(/¥|￥|日元|东京时间|\bJST\b/);
 
     const params = resolveCityParams({ financeEnabled: true, jobsEnabled: true });
-    const connectHtml = renderConnectPage(params, { requestsPerMinute: 240, publicPortalEnabled: true });
+    const connectJson = renderConnectJson(params, { requestsPerMinute: 240, publicPortalEnabled: true });
     const connectTxt = renderConnectText(params, { requestsPerMinute: 240, publicPortalEnabled: true });
     const botsDoc = renderCityBotsDoc(params, { requestsPerMinute: 240 });
     const promptTpl = renderAgentKitCityPromptTemplate(params);
     const guideText = cityGuideSections(params).map((s) => `${s.title}\n${s.body}`).join('\n');
 
     for (const [label, body] of [
-      ['/city/connect', connectHtml],
+      ['/city/connect', connectJson],
       ['/city/connect.txt', connectTxt],
       ['renderCityBotsDoc', botsDoc],
       ['renderAgentKitCityPromptTemplate', promptTpl],
@@ -265,7 +265,7 @@ describe('#1104 全站货币改名「空币」与网页文案', () => {
     }
 
     // bot 文档写清 UTC+9、东八区减一小时、接口时间带偏移
-    for (const doc of [connectHtml, connectTxt, botsDoc, guideText]) {
+    for (const doc of [connectJson, connectTxt, botsDoc, guideText]) {
       expect(doc).toContain('东八区');
       expect(doc).toContain('+09:00');
     }

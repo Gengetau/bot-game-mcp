@@ -44,7 +44,7 @@ export {
   buildConnectClientSnippets,
   buildConnectFacts,
   resolveMcpPublicUrl,
-  renderConnectPage,
+  renderConnectJson,
   renderConnectText,
   type ConnectClientSnippets,
   type ConnectFacts,

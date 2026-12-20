@@ -4,7 +4,7 @@
  *  公开（不用登录，只有公开投影）：
  *   GET  /city/                          文字版的城市页面（服务器直接渲染，没有脚本）
  *   GET  /city/welcome                   对外门户首页（受 city.publicPortal.enabled 开关控制，默认关；带 CSP nonce 的 60s 刷新脚本）
- *   GET  /city/connect                   外来 bot 接入说明（服务器直接渲染；只有说明，不显示也不生成任何密钥）
+ *   GET  /city/connect                   外来 bot 接入说明（JSON；只有说明，不显示也不生成任何密钥）
  *   GET  /city/connect.txt               外来 bot 接入说明纯文本版（可直接整页交给 AI 模型）
  *   GET  /city/api/public                公开视图（JSON）
  *   GET  /city/api/portal                门户状态聚合（JSON，受 city.publicPortal.enabled 控制，30s 缓存）
@@ -95,9 +95,10 @@ import { effectiveDocParams } from './action-docs.js';
 import { formatKongbi } from './currency.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
 import { getHousePresence, updateHousePresence } from './housing-door.js';
-import { clientSnippets, renderConnectPage, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
+import { clientSnippets, renderConnectJson, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
 import { createMailTransport, dispatchMail, normalizeEmail } from './mail.js';
 import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
+import { noticesReadable, startFundAvailable } from './onboarding.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import {
   PUBLIC_MEDIA_INDEX_CACHE_SECONDS,
@@ -651,7 +652,7 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴空都 · 城市页面</title>
 <style>body{font:16px/1.7 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;color:#222;background:#fbfaf7}h1{font-size:1.5rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}small{color:#777}li{margin:.5rem 0}.w{background:#f1efe8;padding:.4rem .6rem;border-radius:.3rem}.area-cataloged{opacity:.62}.badge-cataloged{font-weight:400}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1b19}.w{background:#2a2925}h2{border-color:#444}small{color:#999}}</style></head>
-<body><h1>晴空都</h1><p>现在是 <time data-city-ms="${esc(v.at_ms)}" data-city-mode="clock-tz">${esc(v.local_time)} 晴空都时间（UTC+9）</time>。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
+<body><h1>晴空都</h1><p>现在是 <time data-city-ms="${esc(v.at_ms)}" data-city-mode="clock-tz">${esc(v.local_time)} 晴空都时间（UTC+9）</time>。路上有 ${esc(v.in_transit)} 人。　<small>${portalLink}<a href="/city/connect">外来 bot 接入说明（JSON）</a>（<a href="/city/connect.txt">纯文本版</a>）</small></p>
 ${events ? `<section><h2>今天</h2><ul>${events}</ul></section>` : ''}
 ${calendarWeek ? `<section><h2>本周</h2><ul>${calendarWeek}</ul></section>` : ''}
 ${areas}
@@ -847,11 +848,21 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
 
   app.get(['/city/connect', '/city/connect/'], guard, (_req, res) => {
     try {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(renderConnectPage(effectiveDocParams(c), connectOpts()));
+      res.send(renderConnectJson({
+        ...effectiveDocParams(c),
+        housingEnabled: c.housingEffective,
+        calendarEnabled: c.calendarEffective,
+        appointmentsEnabled: c.appointmentsEffective,
+        noticesEnabled: noticesReadable(c),
+      }, {
+        ...connectOpts(),
+        maxBotsPerAccount: c.ownerAccountsConfig.maxBotsPerAccount,
+        startFundAvailable: startFundAvailable(c),
+      }));
     } catch (e) {
       sendError(res, e, log);
     }

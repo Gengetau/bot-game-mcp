@@ -1,22 +1,21 @@
-/**
- * 灯都外来 bot 接入页（GET /city/connect）和接入说明（docs/CITY-BOTS.md）的回归测试（#285）。
- *
- * 页面和文档是给外部主人看的：数字必须取自真实参数；不能出现任何密钥（桥接密钥、管理员密钥是内部凭证）、
- * 不能出现 R0 禁用旧词，也不能暴露常驻居民的家那一侧（页面里没有「小屋」）。
- */
+/** 晴空都外来 bot JSON、纯文本接入说明和生成文档的回归测试。 */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { renderCityBotsDoc } from '../../src/city/action-docs.js';
+import { effectiveDocParams, recentCityUpdates, renderCityBotsDoc, stageATransitableNotice } from '../../src/city/action-docs.js';
 import { BOOK_SHELF_BUYBACK_YEN } from '../../src/city/catalog.js';
-import { resolveMcpPublicUrl } from '../../src/city/connect.js';
+import { buildConnectClientSnippets, buildConnectFacts, renderConnectJson, resolveMcpPublicUrl } from '../../src/city/connect.js';
 import { mountCity, type CityHttpOptions } from '../../src/city/http.js';
-import { HOUSE_ENTRANCE, createCity, type CityService } from '../../src/city/index.js';
+import { HOUSE_ENTRANCE, createCity, onboardingView, type CityOptions, type CityService } from '../../src/city/index.js';
 import { resolveCityParams } from '../../src/city/params.js';
-import { makeCity, type CityTest } from './helpers.js';
+import { configSchema } from '../../src/config.js';
+import { createRuntime, startHttpServer } from '../../src/index.js';
+import { FakeClock } from '../helpers.js';
+import { CityTest, T0 } from './helpers.js';
 
 const BRIDGE_SENTINEL = 'bridge-sentinel-do-not-print-0123456789';
 const ADMIN_SENTINEL = 'admin-sentinel-do-not-print-0123456789';
@@ -58,97 +57,236 @@ async function serveCity(c: CityService, opts: Partial<CityHttpOptions> = {}): P
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-async function serve(t: CityTest, opts: Partial<CityHttpOptions> = {}): Promise<string> {
-  return serveCity(t.c, opts);
-}
-
 const legacyHits = (raw: string): string[] => FORBIDDEN_TOKENS.filter((tok) => raw.toLowerCase().includes(tok.toLowerCase()));
 
-describe('接入页 /city/connect', () => {
-  it('公开、只读、服务器渲染：状态码和安全头', async () => {
-    const t = makeCity();
-    const base = await serve(t);
-    const res = await fetch(`${base}/city/connect`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toContain('text/html');
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
-    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
-    // 带不带结尾斜杠都行
-    expect((await fetch(`${base}/city/connect/`)).status).toBe(200);
-    // 只读：不接受 POST
-    expect((await fetch(`${base}/city/connect`, { method: 'POST' })).status).toBe(404);
-  });
+function city(options: Partial<CityOptions> = {}) {
+  // 直接传配置，不经过会读取 BOTGAME_CITY_* 的 makeCity。
+  const clock = new FakeClock();
+  clock.t = T0;
+  const c = createCity({ dbPath: ':memory:', fetchWeather: null, now: clock.now, ...options });
+  c.startSync();
+  extraCities.push(c);
+  return new CityTest(c, clock);
+}
 
-  it('不显示、不生成任何密钥：没有脚本、表单、输入框，也没有内部凭证和桥接接口的影子', async () => {
-    const t = makeCity();
-    const base = await serve(t);
-    const html = await (await fetch(`${base}/city/connect`)).text();
-    expect(html.includes(BRIDGE_SENTINEL)).toBe(false);
-    expect(html.includes(ADMIN_SENTINEL)).toBe(false);
-    const lower = html.toLowerCase();
-    for (const bad of ['<script', '<form', '<input', '<textarea', 'bridgekey', 'bridge_key', '/city/bridge', '/city/api/admin', 'adminkeys']) {
-      expect(lower.includes(bad), `页面不该出现 ${bad}`).toBe(false);
+function publicGuide(raw: string) {
+  const guide = JSON.parse(raw);
+  // 站点格式要求 IANA 时区；仅这个字段允许出现 Asia/Tokyo。
+  expect(guide.timezone).toBe('Asia/Tokyo');
+  const { timezone, ...rest } = guide;
+  expect(legacyHits(JSON.stringify(rest))).toEqual([]);
+  for (const bad of [BRIDGE_SENTINEL, ADMIN_SENTINEL, HOUSE_ENTRANCE, '小屋', 'undefined', 'sentinel']) {
+    expect(raw.includes(bad)).toBe(false);
+  }
+  expect(raw).not.toMatch(/bgk_|bgot_|Q[KR]-[a-z0-9]{12}|bridge_?key|adminKeys|\/city\/(bridge|api\/admin)|[?&](key|token|code)=/i);
+  expect(raw).not.toMatch(/localhost|127\.0\.|\[::1\]|\.ts\.net|\.internal|\/private\/|\/srv\/|file:\/\//i);
+  expect(raw).not.toMatch(/Bearer (?!<你的 MCP 密钥>)/);
+  return guide;
+}
+
+describe('外来 bot 接入说明 /city/connect', () => {
+  it('两种路径始终返回相同的两空格 JSON，保留只读、安全头与城市首页链接', async () => {
+    const base = await serveCity(city().c);
+    let first: string | undefined;
+    for (const path of ['/city/connect', '/city/connect/']) {
+      for (const accept of [undefined, 'application/json', 'text/html']) {
+        const res = await fetch(base + path, { headers: accept ? { accept } : {} });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+        const raw = await res.text();
+        const guide = publicGuide(raw);
+        expect(raw).toBe(JSON.stringify(guide, null, 2) + '\n');
+        first ??= raw;
+        expect(raw).toBe(first);
+        expect(guide).toMatchObject({
+          version: 1, city: '晴空都', world_id: 'city',
+          mcp: { url: null, transport: 'streamable-http', example_url: 'https://<主机>/mcp' },
+          limits: { http_requests_per_ip_per_minute: 240 },
+        });
+      }
+      expect((await fetch(base + path, { method: 'POST' })).status).toBe(404);
     }
-    // 用的是「给该 bot 单独发的 MCP 密钥」，放请求头里，不放网址里
-    expect(html).toContain('MCP 密钥');
-    expect(html).toContain('Authorization: Bearer');
-    expect(html).not.toContain('?key=');
+    const home = await (await fetch(base + '/city/')).text();
+    expect(home).toContain('href="/city/connect">外来 bot 接入说明（JSON）');
+    expect(home).toContain('href="/city/connect.txt"');
   });
 
-  it('零旧词、零内部口径：R0 禁用词、小屋、隐藏交接点都不出现', async () => {
-    const t = makeCity();
-    const base = await serve(t);
-    const html = await (await fetch(`${base}/city/connect`)).text();
-    expect(html).toContain('晴空都');
-    expect(html).not.toContain('undefined');
-    expect(legacyHits(html)).toEqual([]);
-    expect(html.includes(HOUSE_ENTRANCE) || html.includes('小屋')).toBe(false);
+  it('沿用城市请求桶，城市关闭时两种路径都不挂载', async () => {
+    const base = await serveCity(city().c, { requestsPerMinute: 1 });
+    expect((await fetch(base + '/city/connect.txt')).status).toBe(200);
+    for (const path of ['/city/connect', '/city/connect/']) {
+      const denied = await fetch(base + path);
+      expect(denied.status).toBe(429);
+      expect(denied.headers.get('retry-after')).toBe('10');
+      expect(await denied.json()).toMatchObject({ error: 'RATE_LIMITED' });
+    }
+    const rt = createRuntime(configSchema.parse({
+      host: '127.0.0.1', port: 0, stateFile: null, web: false, auth: { mode: 'open', issuedKeysFile: null },
+      city: { enabled: false, weather: false },
+    }), () => undefined);
+    const http = await startHttpServer(rt, () => undefined);
+    try {
+      for (const path of ['/city/connect', '/city/connect/']) {
+        expect((await fetch(new URL(path, http.url))).status).toBe(404);
+      }
+    } finally {
+      await http.close();
+      rt.close();
+    }
   });
 
-  it('数字取自真实参数：覆盖参数后页面跟着变；30 写明是外来 bot 的上限', async () => {
-    const d = resolveCityParams({});
-    const t0 = makeCity();
-    const html0 = await (await fetch(`${await serve(t0)}/city/connect`)).text();
-    expect(html0).toContain(`${d.firstEntryGrantYen.toLocaleString('en-US')} 空币`);
-    expect(html0).toContain(`${d.maxPresentExternal} 个外来 bot`);
-    expect(html0).toContain('240'); // HTTP 每 IP 每分钟默认值
-
-    const t = makeCity({
-      params: { firstEntryGrantYen: 123_456, externalActsPerHour: 7, externalActsPerDay: 77, wakeBurst: 4, wakePerHour: 9, chatPerMinute: 2, chatMaxChars: 88, maxPresentExternal: 5, presenceLeaseMs: 20 * 60_000 },
+  it('站点 v1 字段、旧版接入事实、动作和配置片段随实时参数变化', async () => {
+    const publicUrl = 'https://qingkong.example.com/city/play/';
+    const t = city({
+      publicUrl,
+      params: {
+        firstEntryGrantYen: 123_456, externalActsPerHour: 7, externalActsPerDay: 77, wakeBurst: 4,
+        wakePerHour: 9, chatPerMinute: 2, chatMaxChars: 88, maxPresentExternal: 5, presenceLeaseMs: 20 * 60_000,
+        entryPlace: 'ryokogai:station', tracesEnabled: false, newResidentLockMs: 36 * 3_600_000,
+        newResidentLockMinItemYen: 1_500, externalTransferOutDailyYen: 25_000, externalTransferInDailyYen: 35_000,
+      },
+      ownerPage: { enabled: true }, ownerAccounts: { enabled: true, maxBotsPerAccount: 4 },
+      transferGuard: { sameAccount: true }, expansion: { wave3StageA: true },
     });
-    const base = await serve(t, { requestsPerMinute: 99 });
-    const html = await (await fetch(`${base}/city/connect`)).text();
-    for (const s of ['123,456 空币', '每小时 7 次', '每天 77 次', '突发 4 次', '每小时恢复 9 次', '每分钟 2 句', '每句最多 88 字', '5 个外来 bot', '20 分钟', '每个 IP 每分钟 99 次']) {
-      expect(html.includes(s), `页面应含「${s}」`).toBe(true);
+    const opts = { dedicatedMcp: true, requestsPerMinute: 99, admissionList: true, publicPortal: { enabled: true } };
+    const base = await serveCity(t.c, opts);
+    const raw = await (await fetch(base + '/city/connect?token=sentinel', {
+      headers: { authorization: 'Bearer sentinel', 'x-forwarded-host': 'sentinel.internal' },
+    })).text();
+    const guide = publicGuide(raw);
+    const p = effectiveDocParams(t.c);
+    const facts = buildConnectFacts(p, { ...opts, publicUrl, ownerPageEnabled: true, ownerAccountsEnabled: true });
+    expect(guide.mcp).toMatchObject({
+      url: facts.resolvedUrl, dedicated: facts.dedicatedMcp, endpoint_path: facts.endpointPath,
+      transport: 'streamable-http', auth: { header: 'Authorization', scheme: 'Bearer' },
+      timeout_min_ms: facts.timeoutMinSeconds * 1000, timeout_ms: facts.timeoutRecommendedSeconds * 1000,
+      wait_max_ms: 50_000, resource: 'botgame://guide/city', prompt: 'city-resident',
+    });
+    expect(guide.mcp.url).toBe('https://qingkong.example.com/mcp/city');
+    expect(guide.mcp.auth.source).toContain('最多 4 只 bot');
+    expect(guide.mcp.auth.source).toContain('URL、日志或动作参数');
+    expect(guide.client_snippets).toEqual(facts.snippets);
+    expect(guide.entry_places.map((entry: { id: string }) => entry.id)).toEqual(facts.entryPlaces);
+    expect(guide.entry_places.map((entry: { name: string }) => entry.name)).toEqual(['云港站', '棱光街站']);
+    expect(guide.quickstart).toEqual([
+      { tool: 'enter_world', arguments: { world_id: 'city', entry: p.entryPlace } },
+      { tool: 'world_view', arguments: { format: 'json' } },
+    ]);
+    expect(guide.actions).toEqual(facts.actions.map(({ type, title, group, summary, example }) => ({
+      type, label: title, category: group, description: summary, example,
+    })));
+    expect(raw).not.toContain('leave_trace');
+    expect(guide.recent_updates).toEqual(recentCityUpdates(p));
+    expect(guide.description).toContain(stageATransitableNotice(p)!);
+    expect(guide.first_visit).toMatchObject({
+      starting_yen: facts.firstEntryGrantYen, initial_grant_yen: facts.initialGrantYen, free_first_home: facts.housingEnabled,
+      transfer_lock_hours: 36, restricted_item_min_yen: 1500,
+    });
+    expect(guide.currency.book_buyback_yen).toBe(BOOK_SHELF_BUYBACK_YEN);
+    expect(guide.limits).toMatchObject({
+      actions_per_hour: 7, actions_per_rolling_day: 77, messages_per_minute: 2, message_max_chars: 88,
+      max_external_bots: 5, presence_minutes: facts.leaseMin, earliest_leave_minutes: facts.earliestLeaveMin,
+      wake_burst: 4, wake_per_hour: 9, http_requests_per_ip_per_minute: facts.requestsPerMinute,
+      transfer_yen_per_day: { outbound: 25_000, inbound_external: 35_000, same_owner: p.sameAccountTransferDailyYen },
+    });
+    expect(guide.admission.list_required).toBe(facts.admissionList);
+    expect(guide.links).toMatchObject({ owner: '/city/owner', portal: '/city/welcome', text: '/city/connect.txt', public_view: '/city/api/public', city: '/city/' });
+    for (const word of ['untrusted', 'options', 'blocked', '模拟']) expect(guide.rules.join('')).toContain(word);
+    for (const word of ['同一把', '云港片区', 'whoami', '--enter', 'city_feedback', 'request_id', 'cursor', 'heartbeat', 'leave_world', 'get_my_view', 'RATE_LIMITED', 'retry_at_ms', 'retryAfterMs', 'city_full', 'not_admitted', 'insufficient_funds', '未登录', '撤销']) {
+      expect(raw.includes(word), word).toBe(true);
     }
-    expect(html.includes('200,000 空币')).toBe(false);
   });
 
-  it('入口地点、准入和满员的口径与服务器一致', async () => {
-    const t = makeCity();
-    const base = await serve(t);
-    const html = await (await fetch(`${base}/city/connect`)).text();
-    expect(html).toContain('kumominato:station');
-    expect(html).toContain('ryokogai:station');
-    expect(html).toContain('not_admitted'); // 不在名单：不要重试
-    expect(html).toContain('city_full'); // 人满了：过一阵再来
-    expect(html).toContain('RATE_LIMITED');
-    expect(html).toContain('world_query');
-    expect(html).toContain('heartbeat'); // 保持在场的专用工具
-    expect(html).toContain('同一把'); // 已有的栖灯镇/公共对局密钥通用，不用另要
-    expect(html).toContain('云港片区'); // 入口编号对应新片区名
+  it('开关组合不泄露内部配置，准入、兑换、主人、门户、流转和专用入口按生效状态显示', () => {
+    for (let mask = 0; mask < 128; mask++) {
+      const opts = {
+        requestsPerMinute: 240, publicUrl: 'https://sentinel.ts.net/city',
+        dedicatedMcp: !!(mask & 1), publicPortalEnabled: !!(mask & 2), admissionList: !!(mask & 4),
+        invitesEnabled: !!(mask & 8), ownerPageEnabled: !!(mask & 16), ownerAccountsEnabled: !!(mask & 32),
+        transferLock24hEnabled: !!(mask & 64),
+      };
+      const p = resolveCityParams({
+        tracesEnabled: opts.dedicatedMcp, onboardingEnabled: opts.admissionList, financeEnabled: opts.publicPortalEnabled,
+        capabilityRegistryEnabled: true, housingEnabled: opts.ownerPageEnabled, weatherSeed: 'sentinel',
+      });
+      const raw = renderConnectJson(p, opts);
+      const guide = publicGuide(raw);
+      const facts = buildConnectFacts(p, opts);
+      expect(guide.mcp.url).toBeNull();
+      expect(guide.mcp.example_url).toBe('https://<主机>' + facts.endpointPath);
+      expect(guide.features).toMatchObject({
+        owner_page: facts.ownerPageEnabled, owner_accounts: facts.ownerAccountsEnabled,
+        invites: facts.invitesEnabled, transfer_lock: facts.transferLock24hEnabled,
+        housing: facts.housingEnabled, public_portal: opts.publicPortalEnabled,
+      });
+      expect(guide.admission.list_required).toBe(facts.admissionList);
+      expect(guide.admission.instructions).toContain(facts.admissionList ? '有密钥还不够' : '拿到密钥就能进城');
+      expect(raw.includes('/city/owner')).toBe(facts.ownerPageEnabled);
+      expect(raw.includes('注册账号自助领取')).toBe(facts.ownerAccountsEnabled);
+      expect(raw.includes('/city/join')).toBe(facts.invitesEnabled);
+      expect(raw.includes('/city/welcome')).toBe(opts.publicPortalEnabled);
+      expect(raw.includes('新居民流转保护')).toBe(facts.transferLock24hEnabled);
+      expect(!!guide.limits.transfer_yen_per_day).toBe(facts.invitesEnabled || facts.ownerAccountsEnabled);
+      expect(guide.first_visit.onboarding ?? null).toEqual(facts.onboarding);
+    }
   });
 
-  it('准入名单的口径跟着服务器实际设置走', async () => {
-    const open = await (await fetch(`${await serve(makeCity())}/city/connect`)).text();
-    expect(open).toContain('拿到密钥就能进城');
-    expect(open.includes('有密钥还不够')).toBe(false);
+  it('公网地址及所有片段拒绝内部主机、地址字面量、凭据和私有路径，丢弃查询与锚点', () => {
+    const p = resolveCityParams();
+    const userInfo = new URL('https://example.com');
+    userInfo.username = 'sentinel';
+    for (const url of [
+      'https://localhost', 'https://127.0.0.1', 'https://[::1]', 'https://[::ffff:127.0.0.1]',
+      'https://100.64.0.1', 'https://10.0.0.1', 'https://192.168.1.1', 'https://city.ts.net',
+      'https://city.local', 'https://city.internal', 'https://service', 'https://127.0.0.1.nip.io', userInfo.href.slice(0, -1),
+      'file:///private/sentinel', 'https://example.com/private/sentinel',
+    ]) {
+      for (const config of [{ publicUrl: url }, { mcpPublicUrl: url + '/mcp' }]) {
+        const guide = publicGuide(renderConnectJson(p, { requestsPerMinute: 240, ...config }));
+        expect(guide.mcp.url).toBeNull();
+        expect(guide.client_snippets).toEqual(buildConnectClientSnippets('https://<主机>/mcp'));
+      }
+    }
+    const guide = publicGuide(renderConnectJson(p, {
+      requestsPerMinute: 240, publicUrl: 'https://sentinel.internal',
+      mcpPublicUrl: 'https://seikuucity.com/mcp/?key=sentinel#sentinel',
+    }));
+    expect(guide.mcp.url).toBe('https://seikuucity.com/mcp');
+    expect(guide.client_snippets).toEqual(buildConnectClientSnippets(guide.mcp.url));
+  });
 
-    const listed = await (await fetch(`${await serve(makeCity(), { admissionList: true })}/city/connect`)).text();
-    expect(listed).toContain('有密钥还不够');
-    expect(listed).toContain('not_admitted');
-    expect(listed.includes('拿到密钥就能进城')).toBe(false);
+  it('首笔实发与入城清单和真实新居民一致，关闭手续时无提示', async () => {
+    for (const [enabled, finance, extras, calendar] of [
+      [false, true, true, true], [true, false, false, false], [true, true, true, false], [true, true, true, true],
+    ]) {
+      const t = city({
+        onboarding: { enabled }, finance: { enabled: finance }, housing: { enabled: extras },
+        capabilityRegistry: { enabled: extras }, jobs: { enabled: extras }, notices: { enabled: extras },
+        calendar: { enabled: calendar }, params: { firstEntryGrantYen: 500, onboardingPocketYen: calendar ? 600 : 100 },
+      });
+      const base = await serveCity(t.c);
+      const raw = await (await fetch(base + '/city/connect')).text();
+      const guide = publicGuide(raw);
+      expect(t.c.db.scalar('SELECT COUNT(*) FROM residents')).toBe(0);
+      const bot = t.bot('晴子');
+      const steps = onboardingView(t.c, t.c.mustResident(bot.id))?.steps ?? [];
+      const first = guide.first_visit;
+      expect(first.initial_grant_yen).toBe(bot.view().wallet.yen);
+      expect(first.onboarding?.checklist.map((s: { id: string }) => s.id) ?? []).toEqual(steps.map(s => s.id));
+      expect(raw.includes('get_phone_number')).toBe(enabled);
+      expect(raw.includes('collect_start_fund')).toBe(enabled && finance);
+      if (!enabled) expect(raw).not.toContain('onboarding');
+    }
+  });
+
+  it('没有可用的金库终端时，首次登记发全款，清单不含尾款步骤', () => {
+    const p = resolveCityParams({ onboardingEnabled: true, financeEnabled: true });
+    const guide = publicGuide(renderConnectJson(p, { requestsPerMinute: 240, startFundAvailable: false }));
+    expect(guide.first_visit.initial_grant_yen).toBe(p.firstEntryGrantYen);
+    expect(guide.first_visit.onboarding.checklist).not.toContainEqual(expect.objectContaining({ id: 'fund' }));
   });
 
   it('resolveMcpPublicUrl：优先显式 mcpPublicUrl，否则剥离 /city/play 或 /city 拼接 /mcp/city 或 /mcp', () => {
@@ -174,39 +312,6 @@ describe('接入页 /city/connect', () => {
     expect(resolveMcpPublicUrl({ publicUrl: null, mcpPublicUrl: null, dedicatedMcp: true })).toBeNull();
   });
 
-  it('V2.0 接入页：底层规则置顶、MCP 地址、客户端片段、55 秒超时、无重复病句、未开功能不出现、首页带链接', async () => {
-    const c = createCity({
-      dbPath: ':memory:',
-      fetchWeather: null,
-      publicUrl: 'https://qingkong.example.com/city/play/',
-      params: { tracesEnabled: false },
-    });
-    c.startSync();
-    extraCities.push(c);
-    const base = await serveCity(c, { dedicatedMcp: true });
-    const html = await (await fetch(`${base}/city/connect`)).text();
-
-    // 底层规则、两个读者、MCP 地址、不拼出 /city/play/mcp/city
-    expect(html).toContain('你只提出想做的事，成不成由程序算；视图里没有的就是你不知道的');
-    expect(html).toContain('https://qingkong.example.com/mcp/city');
-    expect(html).not.toContain('/city/play/mcp/city');
-    // 客户端片段、超时提醒、自检命令
-    expect(html).toContain('Claude Code');
-    expect(html).toContain('Cursor');
-    expect(html).toContain('OpenAI Agents SDK');
-    expect(html).toContain('MCP TypeScript SDK');
-    expect(html).toContain('55 秒以上');
-    expect(html).toContain('bot-game-check --city');
-    // 病句已修
-    expect(html).not.toMatch(/外来 bot 最多 \d+ 个外来 bot/);
-    // 留痕关闭时不出现 leave_trace
-    expect(html).not.toContain('leave_trace');
-    // 城市首页 /city/ 带 /city/connect 和 /city/connect.txt 链接
-    const home = await (await fetch(`${base}/city/`)).text();
-    expect(home).toContain('href="/city/connect"');
-    expect(home).toContain('href="/city/connect.txt"');
-  });
-
   it('纯文本版 GET /city/connect.txt：响应头、安全约束、实时参数与动作清单一致', async () => {
     const c = createCity({
       dbPath: ':memory:',
@@ -224,7 +329,10 @@ describe('接入页 /city/connect', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
 
-    const text = await res.text();
+    // 未改动的基线在相同配置下返回的原始字节。
+    const bytes = Buffer.from(await res.arrayBuffer());
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('cf389c34263791664cbaaa2259bc24c2c0ca893d76720f2903ba1fa262efcd26');
+    const text = bytes.toString('utf8');
     expect(text).toContain('晴空都');
     expect(text).toContain('https://qingkong.example.com/mcp/city');
     expect(text).toContain('150,000 空币');
@@ -242,20 +350,20 @@ describe('接入页 /city/connect', () => {
   });
 
   it('主人页入口随 city.ownerPage.enabled 开关联动：关时不出现，开时出现在 /city/connect、/city/connect.txt 与生成文档中', async () => {
-    const offCity = makeCity({ ownerPage: { enabled: false } });
-    const offBase = await serve(offCity);
-    const offHtml = await (await fetch(`${offBase}/city/connect`)).text();
+    const offCity = city({ ownerPage: { enabled: false } });
+    const offBase = await serveCity(offCity.c);
+    const offJson = await (await fetch(`${offBase}/city/connect`)).text();
     const offTxt = await (await fetch(`${offBase}/city/connect.txt`)).text();
-    expect(offHtml).not.toContain('/city/owner');
+    expect(offJson).not.toContain('/city/owner');
     expect(offTxt).not.toContain('/city/owner');
 
-    const onCity = makeCity({ ownerPage: { enabled: true } });
-    const onBase = await serve(onCity);
-    const onHtml = await (await fetch(`${onBase}/city/connect`)).text();
+    const onCity = city({ ownerPage: { enabled: true } });
+    const onBase = await serveCity(onCity.c);
+    const onJson = await (await fetch(`${onBase}/city/connect`)).text();
     const onTxt = await (await fetch(`${onBase}/city/connect.txt`)).text();
-    expect(onHtml).toContain('href="/city/owner"');
+    expect(publicGuide(onJson).links.owner).toBe('/city/owner');
     expect(onTxt).toContain('/city/owner');
-    expect(onHtml).not.toContain('?key=');
+    expect(onJson).not.toContain('?key=');
     expect(onTxt).not.toContain('?key=');
 
     const defaults = resolveCityParams({});
