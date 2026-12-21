@@ -2,9 +2,10 @@
  * 晴空都 V2.3（§4.3）：地点现场感描写与熟客（来过 5 次以后）文案变体目录。
  *
  * 纯数据与纯函数：不读数据库、不取时间、不消耗 c.rng；
- * 首批覆盖全部 40 处非隐藏公开地点（基础 35 处 + 4 处住宅区街口 + 栖光馆门前），
+ * 覆盖全部非隐藏公开地点，旧现场描写保留给街景关闭时使用，
  * 每条现场描写严格单行且 <= 60 字，按时段与天气确定性挑出最贴合的一句。
  */
+import { STREET_PERIODS, STREET_SCENES, type StreetPeriod } from './street-scenes.js';
 import type { ActivityTimeOfDay } from './activity-catalog.js';
 import type { Place } from './catalog.js';
 import type { WeatherSnapshot } from './weather.js';
@@ -819,6 +820,50 @@ export function pickPlaceAtmosphere(placeId: string, ctx: PlaceAtmosphereContext
   return bestText ?? def.scenes[def.scenes.length - 1]?.text;
 }
 
+/** 与活动的四时段独立。跨午夜仍用当下的城内日期。 */
+export function streetPeriod(hour: number): StreetPeriod {
+  if (hour < 5 || hour >= 22) return 'late';
+  if (hour < 7) return 'dawn';
+  if (hour < 9) return 'rush';
+  if (hour < 11) return 'morning';
+  if (hour < 14) return 'lunch';
+  if (hour < 16) return 'afternoon';
+  if (hour < 19) return 'dusk';
+  return 'night';
+}
+
+const OTHER_SKIES = {
+  cloudy: '一层灰云压低了天色。',
+  fog: '雾里远处的楼只剩个轮廓。',
+  snow: '细雪在半空打着旋儿。',
+};
+const BREEZE = '风把远处的说笑声送了过来。';
+
+/** 只用城市共有的切面选句；分钟、居民、访问次数和全城随机数均不参与。 */
+export function pickStreetScene(placeId: string, ctx: {
+  date: string;
+  hour: number;
+  weather: WeatherAtmosphereKind;
+  breezy: boolean;
+  eventToday: boolean;
+}): string | undefined {
+  const pool = STREET_SCENES[placeId];
+  if (!pool) return undefined;
+  const period = streetPeriod(ctx.hour);
+  const sky = ctx.weather === 'clear' && ctx.breezy ? 'breeze' : ctx.weather;
+  let seed = 0;
+  for (const ch of `${placeId}/${period}/${sky}/${ctx.date}`) {
+    seed = (Math.imul(31, seed) + ch.charCodeAt(0)) >>> 0;
+  }
+  const line = pool[period][seed % pool[period].length];
+  const dark = period === 'night' || period === 'late';
+  const detail =
+    sky === 'rain' ? pool.rain[seed % pool.rain.length] :
+    sky === 'clear' ? pool.clear[dark ? 1 : 0] :
+    sky === 'breeze' ? BREEZE : OTHER_SKIES[sky];
+  return line + detail + (ctx.eventToday ? pool.event : '');
+}
+
 /** 目录自检：确认全部非隐藏公开地点都覆盖了合法的现场描写与熟客文案。 */
 export function validatePlaceAtmospheres(places: readonly Place[]): string[] {
   const problems: string[] = [];
@@ -867,8 +912,24 @@ export function validatePlaceAtmospheres(places: readonly Place[]): string[] {
     }
   }
 
+  // 检查最长组合，活动日也不能靠截断过关。
+  for (const [id, pool] of Object.entries(STREET_SCENES)) {
+    const p = placeMap.get(id);
+    if (!p || p.hidden) problems.push(`街景引用了非公开地点：${id}`);
+    const lines = STREET_PERIODS.flatMap((period) => pool[period]);
+    const skies = [...pool.rain, ...pool.clear, ...Object.values(OTHER_SKIES), BREEZE];
+    if ([...lines, ...skies, pool.event].some((s) => !s.trim() || /[\r\n]/.test(s))) {
+      problems.push(`地点 ${id} 存在空白或多行街景`);
+    }
+    const longest = (items: string[]) => Math.max(...items.map((s) => [...s].length));
+    if (longest(lines) + longest(skies) + [...pool.event].length > MAX_PLACE_ATMOSPHERE_CHARS) {
+      problems.push(`地点 ${id} 的街景组合超过 ${MAX_PLACE_ATMOSPHERE_CHARS} 字`);
+    }
+  }
+
   for (const p of places) {
     if (p.hidden) continue;
+    if (!STREET_SCENES[p.id]) problems.push(`公开地点 ${p.id} 尚未配置街景`);
     if (!seen.has(p.id)) {
       problems.push(`公开地点 ${p.id} 尚未配置现场感描写与熟客文案`);
     }

@@ -102,6 +102,7 @@ describe('晴空都 V2.3 2/2：开关门控与关开关逐字节不变', () => {
     const tOff = makeCity({
       at: jst('2026-11-17', 14, 0),
       seed: 'off-parity-1',
+      params: { streetScenesEnabled: false },
       capabilityRegistry: { enabled: true },
       activities: { enabled: false },
       housing: { enabled: true, houseDoor: { enabled: true } },
@@ -153,6 +154,7 @@ describe('晴空都 V2.3 2/2：开关门控与关开关逐字节不变', () => {
   it('只开 activities 不开 capabilityRegistry 时同样不生效', () => {
     const t = makeCity({
       at: jst('2026-11-17', 14, 0),
+      params: { streetScenesEnabled: false },
       capabilityRegistry: { enabled: false },
       activities: { enabled: true },
     });
