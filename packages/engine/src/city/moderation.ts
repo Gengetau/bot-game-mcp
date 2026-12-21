@@ -1,4 +1,5 @@
 import { CityError, cityBadRequest, cityConflict } from './errors.js';
+import { invalidateHome } from './home-watch.js';
 import { appendEnforcementLog, buildPublicEnforcementSummary } from './enforcement.js';
 import type { CityResident, CityService } from './service.js';
 
@@ -118,6 +119,7 @@ export function moderateResident(
     if (status === 'suspended' || status === 'banned') cancelAutoResume(c, r);
     recordCivicStatusChange(c, id, r.status, status, c.now());
     c.db.run('UPDATE residents SET status = ?, muted_until = ? WHERE resident_id = ?', status, mutedUntil, id);
+    if (status !== r.status) invalidateHome(c, id);
     if (status === 'banned') {
       if (r.origin === 'external') {
         const subject = c.db.get<{ subject: string }>("SELECT subject FROM principals WHERE principal_id = ? AND provider = 'qq' AND kind = 'agent'", r.principal_id)?.subject;

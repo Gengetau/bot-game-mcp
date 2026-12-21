@@ -17,6 +17,7 @@ import { CROCKFORD_BASE32, validateInviteBio, validateInviteBotName } from '../m
 import { CityError, cityBadRequest } from './errors.js';
 import { normalizeEmail, reserveMail, type Mail } from './mail.js';
 import { occupiedResidentAndIdentityNames } from './owner-manage.js';
+import { resetHomeBinding } from './home-consent.js';
 import {
   ownerNowView,
   resolveOwnerExternalTarget,
@@ -1400,6 +1401,7 @@ export function claimBotForOwnerAccount(
       target.identity.id,
       now,
     );
+    if (target.resident) resetHomeBinding(c, target.resident.resident_id);
     return {
       identityId: target.identity.id,
       name: target.identity.name,
