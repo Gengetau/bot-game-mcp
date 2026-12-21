@@ -4,9 +4,12 @@ import { runningActivity } from './activities.js';
 import { homePlace, itemType } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
 import { HOME_TEMPLATE, homeActivityTarget, validateFurniture } from './home-grid.js';
-import { layoutKey, readHomeLayout, type LayoutRecord } from './home-layout.js';
+import { readHomeLayout, ROOMS, type LayoutRecord, type RoomId } from './home-layout.js';
+import { changeHousehold, groupRevision, household, member, privateLease, type Group, type Member } from './home-group.js';
+import { homeMoment } from './home-moment.js';
 import { invalidateHome } from './home-watch.js';
-import { homeBond, homeConsent } from './home-consent.js';
+import { homeBond } from './home-bond.js';
+import { homeConsent } from './home-consent.js';
 import { applyHomeLook, homeCloset } from './home-closet.js';
 import { homeMailVersion, readHomeMail, sendHomeMail } from './home-mail.js';
 import { residenceOf } from './housing.js';
@@ -24,18 +27,22 @@ export interface HomeAccess {
   resident: CityResident | null;
 }
 
-function room(c: CityService, access: HomeAccess) {
+function room(c: CityService, access: HomeAccess, group = household(c, access.accountId)) {
   const r = access.resident;
   if (r && (r.origin !== 'external' || isResidentDeleted(r))) throw new CityError('NOT_FOUND', '找不到这位住户。');
-  if (!r) return { state: 'unsettled' } as const;
+  if (!r) return { state: 'unsettled', r: undefined } as const;
   const home = residenceOf(c, r.resident_id);
-  if (home?.status === 'sealed') return { state: 'sealed' } as const;
+  if (home?.status === 'sealed') return { state: 'sealed', r: undefined } as const;
   const spec = home?.home_id ? homePlace(home.home_id)?.homeSpec : undefined;
-  if (!home?.home_id || !spec) return { state: 'unsettled' } as const;
+  if (!home?.home_id || !spec) return { state: 'unsettled', r: undefined } as const;
 
-  const { lease, saved, items, version } = readHomeLayout(c, home);
+  const layout = readHomeLayout(c, home, 'living', group);
   const bond = homeBond(c, r.resident_id, access.accountId, access.boundAtMs);
-  const scope = c.hmacHex(JSON.stringify(['home:v1', bond, lease]));
+  const tag = member(c, home, bond).tag;
+  const joined = group.joinedAt.find(entry => entry.tag === tag);
+  const token = ['home:v1', bond, privateLease(home)];
+  if (joined) token.push(joined.generation, layout.common ? 'shared' : 'private');
+  const scope = c.hmacHex(JSON.stringify(token));
   let state: 'paused' | 'offline' | 'returning' | 'away' | 'home';
   if (residentActionRestriction(c, r)) state = 'paused';
   else if (!r.in_city || r.present_until <= c.now()) state = 'offline';
@@ -45,14 +52,26 @@ function room(c: CityService, access: HomeAccess) {
   } else state = r.place_id === home.home_id ? 'home' : 'away';
 
   const activity = state === 'home' ? runningActivity(c, r.resident_id) : undefined;
-  const action = activity?.place_id === home.home_id ? activity.def_id : undefined;
-  return { state, r, home, spec, saved, lease, scope, items, version, action, bond } as const;
+  const moment = state === 'home' && !activity ? homeMoment(c, r, bond) : null;
+  const action = activity?.place_id === home.home_id ? activity.def_id
+    : moment?.activity === 'sofa' ? 'home:rest' : moment?.activity === 'window' ? 'home:window' : undefined;
+  return { state, r, home, spec, ...layout, scope, action, bond, moment } as const;
 }
 
-export function homeSnapshot(c: CityService, access: HomeAccess) {
-  const ctx = room(c, access);
+type Room = ReturnType<typeof room>;
+
+function actor(c: CityService, ctx: Room) {
+  if (!ctx.r || ctx.state !== 'home') return null;
+  return {
+    ...(homeActivityTarget(ctx.items, ctx.action) ?? { pose: ctx.moment?.activity ?? 'idle' }),
+    look: wearingName(c, ctx.r) ?? 'default',
+    ...(ctx.moment ? { room_id: ctx.moment.room, until_ms: ctx.moment.until_ms } : {}),
+  };
+}
+
+export function homeSnapshot(c: CityService, access: HomeAccess, ctx = room(c, access)) {
   if (!ctx.r) return { state: ctx.state, actor: null, residence: null, capabilities: { layout: false } };
-  const { r, state, spec, action, items } = ctx;
+  const { r, state, spec, items } = ctx;
   const consent = state !== 'paused' && (c.ownerHome.outfit || c.ownerHome.mail)
     ? homeConsent(c, r.resident_id, ctx.bond) : undefined;
   const mail = !!(c.ownerHome.mail && consent?.mail);
@@ -67,10 +86,7 @@ export function homeSnapshot(c: CityService, access: HomeAccess) {
       template_id: HOME_TEMPLATE,
       window_view: spec.windowView,
     },
-    actor: state === 'home' ? {
-      ...(homeActivityTarget(items, action) ?? { pose: 'idle' }),
-      look: wearingName(c, r) ?? 'default',
-    } : null,
+    actor: actor(c, ctx),
     layout: { version: ctx.version, items },
     displays: ownerHomeDisplaysFiltered(c, r.resident_id)
       .filter(({ type }) => typeof type === 'string' && itemType(type))
@@ -79,6 +95,57 @@ export function homeSnapshot(c: CityService, access: HomeAccess) {
     ...(mail ? { mail_version: homeMailVersion(c, r, ctx.bond) } : {}),
     ...(outfit ? { closet_version: consent?.revision } : {}),
   };
+}
+
+function roomScope(c: CityService, scope: string, id: RoomId) {
+  return id === 'living' ? scope : c.hmacHex(JSON.stringify([scope, id]));
+}
+
+function sofaOccupied(c: CityService, ctx: Room, group: Group) {
+  if (!ctx.r) return false;
+  if (!ctx.common) return ctx.action === 'home:rest';
+  return group.members.some(m => {
+    const r = c.mustResident(m.id);
+    if (!r.in_city || r.trip_id || r.present_until <= c.now() || residentActionRestriction(c, r)) return false;
+    const seat = runningActivity(c, m.id);
+    if (seat) return seat.def_id === 'home:rest' && seat.place_id === r.place_id;
+    const row = c.db.get<{ bound_at: number }>(
+      'SELECT bound_at FROM owner_account_bots b JOIN principals p ON b.identity_id=p.subject WHERE p.principal_id=? AND b.account_id=?',
+      r.principal_id, group.account);
+    return !!row && homeMoment(c, r, homeBond(c, m.id, group.account, row.bound_at))?.activity === 'sofa';
+  });
+}
+
+// The HTTP adapter verifies each active key. Identities in a submitted roster are never used to fetch residents.
+export function homeRooms(c: CityService, access: HomeAccess, peers: Map<string, HomeAccess>, update?: Record<string, unknown>) {
+  const group = household(c, access.accountId);
+  const current = room(c, access, group);
+  const eligible = new Map<string, Member>();
+  const residents = [...peers].map(([identity_id, peer]) => {
+    if (peer.accountId !== access.accountId) throw new CityError('FORBIDDEN', '请重新登录。');
+    const ctx = peer.resident?.resident_id === current.r?.resident_id ? current : room(c, peer, group);
+    if (ctx.r && ctx.state !== 'paused') eligible.set(identity_id, member(c, ctx.home, ctx.bond));
+    return {
+      identity_id, name: peer.resident?.name ?? identity_id, state: ctx.state, eligible: eligible.has(identity_id),
+      joined: !!ctx.r && !!ctx.common, actor: actor(c, ctx),
+    };
+  });
+  if (update) {
+    if (!current.r || current.state === 'paused') throw cityPrecondition('当前无法更改合居设置。', 'home_inactive');
+    return changeHousehold(c, group, eligible, update, ids => {
+      if ((current.common && sofaOccupied(c, current, group)) || residents.some(m =>
+        (m.joined || ids.includes(m.identity_id)) && (m.actor?.pose === 'sit' || m.actor?.pose === 'rest'))) {
+        throw cityPrecondition('有住户正在休息，请稍后再调整合居。', 'furniture_occupied');
+      }
+    });
+  }
+  const snapshot = homeSnapshot(c, access, current);
+  if (!current.r) return { ...snapshot, residents };
+  const rooms = ROOMS.map(id => {
+    const { items, version } = id === 'living' ? current : readHomeLayout(c, current.home, id);
+    return { id, version, items, scope: roomScope(c, current.scope, id), locked: id === 'living' && sofaOccupied(c, current, group) };
+  });
+  return { ...snapshot, residents, rooms, household_revision: groupRevision(c, group, eligible) };
 }
 
 function authorizedRoom(c: CityService, access: HomeAccess, feature: 'outfit' | 'mail') {
@@ -117,24 +184,27 @@ export function ownerPostMail(c: CityService, access: HomeAccess, input: Record<
 
 /** 由 HTTP 层在 c.commit 内重新验证会话和绑定后调用。只保留最近 16 次保存的幂等回执。 */
 export function saveHomeLayout(c: CityService, access: HomeAccess, input: Record<string, unknown>) {
-  const { request_id: id, scope, base_version: base, items } = input;
+  const { request_id: id, scope, base_version: base, items, room_id: requested = 'living' } = input;
+  const roomId = ROOMS.find(room => room === requested);
   if (typeof id !== 'string' || !REQUEST_ID_RE.test(id) || typeof scope !== 'string' ||
       typeof base !== 'number' || !Number.isSafeInteger(base) || base < 0 ||
-      Object.keys(input).some(k => !['request_id', 'scope', 'base_version', 'items'].includes(k))) {
+      !roomId || Object.keys(input).some(k => !['request_id', 'scope', 'base_version', 'items', 'room_id'].includes(k))) {
     throw cityBadRequest('请提供请求号、当前房间、版本及完整布局。', 'bad_home_request');
   }
-  const ctx = room(c, access);
+  const group = household(c, access.accountId);
+  const ctx = room(c, access, group);
   if (!ctx.r) throw cityPrecondition('当前没有可用住处。', 'home_inactive');
   const restriction = residentActionRestriction(c, ctx.r);
   if (restriction) throw restriction;
-  if (ctx.scope !== scope) throw new CityError('CONFLICT', '住处已变化，请重新打开房间。', 'scope_changed');
+  if (roomScope(c, ctx.scope, roomId) !== scope) throw new CityError('CONFLICT', '住处已变化，请重新打开房间。', 'scope_changed');
 
-  const receipts = ctx.saved?.receipts ?? [];
+  const layout = roomId === 'living' ? ctx : readHomeLayout(c, ctx.home, roomId);
+  const receipts = layout.saved?.receipts ?? [];
   const key = sha256(JSON.stringify([scope, id]));
   const prior = receipts.find(receipt => receipt.id === key);
-  if (!prior && base !== ctx.version) throw new CityError('CONFLICT', '布局已有更新，请重新读取。', 'version_conflict');
+  if (!prior && base !== layout.version) throw new CityError('CONFLICT', '布局已有更新，请重新读取。', 'version_conflict');
   // 先限制结构与尺寸，重试只比较原意图，不用当前活动重新判定旧座位。
-  const placements = validateFurniture(items, !prior && ctx.action === 'home:rest' ? ctx.items : undefined);
+  const placements = validateFurniture(items, !prior && roomId === 'living' && sofaOccupied(c, ctx, group) ? ctx.items : undefined);
   const digest = sha256(JSON.stringify([base, placements]));
   if (prior) {
     if (prior.digest !== digest) throw new CityError('CONFLICT', '请求号已用于另一份布局。', 'request_conflict');
@@ -143,12 +213,13 @@ export function saveHomeLayout(c: CityService, access: HomeAccess, input: Record
 
   const version = base + 1;
   const next: LayoutRecord = {
-    lease: ctx.lease,
+    lease: layout.lease,
     version,
     items: placements,
     receipts: [...receipts.slice(-15), { id: key, digest, version }],
   };
-  c.db.setMeta(layoutKey(ctx.r.resident_id), JSON.stringify(next));
-  invalidateHome(c, ctx.r.resident_id);
+  c.db.setMeta(layout.key, JSON.stringify(next));
+  if (layout.common) for (const m of group.members) invalidateHome(c, m.id);
+  else invalidateHome(c, ctx.r.resident_id);
   return { version, replayed: false, snapshot: homeSnapshot(c, access) };
 }

@@ -1188,6 +1188,7 @@ export function getOwnerAccountOverview(
       max_key_resets_per_hour: c.ownerAccountsConfig.maxKeyResetsPerHour,
     },
     ...(c.ownerPageManageEffective ? { manage_enabled: true } : {}),
+    ...(c.ownerHome.view && c.housingEffective ? { home_enabled: true } : {}),
   };
 }
 

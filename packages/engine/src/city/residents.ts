@@ -552,7 +552,7 @@ export function enterCity(
       r.resident_id,
     );
     c.reschedule('presence_expire', `pres:${r.resident_id}`, until, { residentId: r.resident_id });
-    if (!wasPresent || r.place_id !== placeId) invalidateHome(c, r.resident_id);
+    if (!wasPresent || r.place_id !== placeId || controlEpoch !== r.control_epoch) invalidateHome(c, r.resident_id);
     if (!wasPresent && !created) {
       recordResidentEnter(c, r.resident_id, prevLastSeenAt, now);
     }
@@ -662,6 +662,7 @@ export function claimCityControl(c: CityService, residentId: string, clientId: s
         r.resident_id,
       );
       c.emitTo([r.resident_id], 'control', { epoch }, now);
+      invalidateHome(c, r.resident_id);
     } else {
       c.db.run('UPDATE residents SET present_until = ?, last_seen_at = ? WHERE resident_id = ?', until, now, r.resident_id);
     }

@@ -954,7 +954,12 @@ function showIssuedKeyCard(data, title) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+/** @type {(() => void) | undefined} */
+let closeHome;
+let homeGeneration = 0;
 function showLoginView() {
+  homeGeneration++;
+  closeHome?.();
   state.authMode = 'none';
   state.selectedBotId = null;
   state.confirmingResetBotId = null;
@@ -1048,6 +1053,8 @@ async function loadDashboard() {
  * @param {Record<string, any>} data
  */
 function renderAccountOverview(data) {
+  homeGeneration++;
+  closeHome?.();
   const acctSec = maybeById('account-section');
   if (!acctSec) return;
   byId('login-section').hidden = true;
@@ -1128,6 +1135,28 @@ function renderAccountOverview(data) {
       li.appendChild(makeEl('div', 'bot-status-line', bot.status_line || ''));
 
       const actions = makeEl('div', 'form-actions');
+      if (data.home_enabled && bot.entered && bot.key_active && bot.management?.lifecycle_status !== 'deleted') {
+        const enter = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-primary btn-sm', '进家看看'));
+        enter.type = 'button';
+        enter.addEventListener('click', async () => {
+          const generation = ++homeGeneration;
+          enter.disabled = true;
+          try {
+            const { openHome } = await import('./home.js');
+            if (generation !== homeGeneration) return;
+            closeHome?.();
+            closeHome = openHome(bot.identity_id, () => {
+              closeHome = undefined;
+              enter.focus();
+            }, fmtTime);
+          } catch {
+            showError('暂时打不开家，请刷新后重试。');
+          } finally {
+            enter.disabled = false;
+          }
+        });
+        actions.appendChild(enter);
+      }
       const viewBtn = /** @type {HTMLButtonElement} */ (makeEl('button', 'btn btn-primary btn-sm', '查看只读视图'));
       viewBtn.type = 'button';
       viewBtn.addEventListener('click', async () => {

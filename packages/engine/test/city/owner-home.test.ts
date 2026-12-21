@@ -56,7 +56,11 @@ async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'la
   const key = 'bgk_test_home_0123456789abcdef';
   const auth = new Authenticator({
     mode: 'keys', adminKeys: [], issuedKeysFile: null,
-    agents: [{ key, id: '8101', name: '青羽', scope: 'city' }],
+    agents: [
+      { key, id: '8101', name: '青羽', scope: 'city' },
+      { key: 'bgk_test_home_123456789abcdef0', id: '8102', name: '朝露', scope: 'city' },
+      { key: 'bgk_test_home_23456789abcdef01', id: '8103', name: '星野', scope: 'city' },
+    ],
   }, manager);
   const connect = async (create = createCityMcpServer, fixed = true) => {
     const mcp = create({ manager, auth, version: 'test', city: { city: c } }, {
@@ -80,9 +84,10 @@ async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'la
   });
   await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const url = `${origin}/city/api/owner/account/bots/8101/home`;
+  const homePath = (id: string) => `${origin}/city/api/owner/account/bots/${id}/home`;
+  const url = homePath('8101');
   const get = (extra: Record<string, string> = {}) => fetch(url, { headers: { cookie: cookie('a'), ...extra } });
-  const watch = (extra: Record<string, string> = {}) => fetch(`${url}/events`, {
+  const watch = (extra: Record<string, string> = {}, rooms = false) => fetch(url + '/events' + (rooms ? '?rooms=1' : ''), {
     headers: { origin, cookie: cookie('a'), ...extra }, signal: AbortSignal.timeout(5000),
   });
   const save = (body: unknown, extra: Record<string, string> = {}) => fetch(`${url}/layout`, {
@@ -102,12 +107,15 @@ async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'la
     t.run(home.trip.ends_at_ms - t.clock.t);
     return bot;
   };
-  const request = (endpoint: 'closet' | 'outfit' | 'mail', body?: Record<string, unknown>, account = 'a') =>
-    fetch(`${url}/${endpoint}`, {
+  const request = (
+    endpoint: 'closet' | 'outfit' | 'mail' | 'rooms' | 'layout' | 'household',
+    body?: Record<string, unknown>, account = 'a', identity = '8101',
+  ) =>
+    fetch(`${homePath(identity)}/${endpoint}`, {
       headers: { origin, cookie: cookie(account), 'content-type': 'application/json' },
       ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
     });
-  return { t, c, get, read, save, watch, moveIn, request, connect };
+  return { t, c, get, read, save, watch, moveIn, request, connect, origin };
 }
 
 async function call(client: Client, name: string, args: Record<string, unknown>) {
@@ -386,6 +394,233 @@ describe('主人账号私宅 HTTP', () => {
     expect(second.status).toBe(200);
     expect((await watch()).status).toBe(429);
     await Promise.all([first.body!.cancel(), second.body!.cancel()]);
+  });
+});
+
+type RoomSnapshot = {
+  household_revision: string;
+  residents: { identity_id: string; state: string; joined: boolean; eligible: boolean; actor: unknown }[];
+  rooms: { id: string; scope: string; version: number; items: unknown[]; locked: boolean }[];
+};
+
+async function apartment(mode: 'view' | 'layout' | 'watch' | 'optin' = 'layout', thirdOwner?: 'a' | 'b') {
+  const f = await fixture(mode);
+  const { c, t, request } = f;
+  const first = f.moveIn();
+  const add = (owner: string, identity: string, name: string, home: string) => {
+    c.commit(() => c.db.run(
+      "INSERT INTO owner_account_bots(account_id,identity_id,source,bound_at) VALUES (?,?,'claimed',?)",
+      owner, identity, T0,
+    ));
+    const bot = t.bot(name, { id: identity, entry: 'ryokogai:station' });
+    bot.act({ type: 'move_in', home });
+    t.run(bot.act({ type: 'go_home' }).trip.ends_at_ms - t.clock.t);
+    return bot;
+  };
+  const second = add('a', '8102', '朝露', 'ryokogai:home:tomoshibi-202');
+  if (thirdOwner) add(thirdOwner, '8103', '星野', 'ryokogai:home:tomoshibi-203');
+
+  const rooms = async (id = '8101') => {
+    const response = await request('rooms', undefined, 'a', id);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    return await response.json() as RoomSnapshot;
+  };
+  const group = (snapshot: RoomSnapshot, ids = ['8101', '8102'], key = 'move-together') =>
+    request('household', { request_id: key, revision: snapshot.household_revision, member_ids: ids });
+  const join = async () => {
+    expect((await group(await rooms())).status).toBe(200);
+    return rooms();
+  };
+  return { ...f, first, second, rooms, group, join };
+}
+
+describe('主人账号多房间与合居', () => {
+  it('只向已开放私宅的账号页提供入口，房间资源在同源脚本策略下可加载', async () => {
+    for (const mode of ['off', 'view'] as const) {
+      const { origin } = await fixture(mode);
+      const response = await fetch(origin + '/city/api/owner/account/me', { headers: { cookie: cookie('a') } });
+      expect(response.status).toBe(200);
+      const overview = await response.json();
+      if (mode === 'view') expect(overview).toHaveProperty('home_enabled', true);
+      else expect(overview).not.toHaveProperty('home_enabled');
+      if (mode === 'off') continue;
+      const page = await fetch(origin + '/city/owner');
+      expect(page.headers.get('content-security-policy')).toContain("script-src 'self'");
+      expect(await page.text()).toContain('/city/owner/home.css');
+      for (const file of ['home.js', 'home-editor.js', 'home-scene.js', 'home.css', 'home-editor.css']) {
+        const asset = await fetch(origin + '/city/owner/' + file);
+        expect(asset.status).toBe(200);
+        expect(asset.headers.get('content-type')).toContain(file.endsWith('js') ? 'javascript' : 'text/css');
+        await asset.text();
+      }
+    }
+  });
+
+  it('只能选择同一账号下的有效住户，不能通过成员名单探查外户，也不能绕过布局开关', async () => {
+    const { rooms, group, request, c, second } = await apartment('layout', 'b');
+    const initial = await rooms();
+    expect(initial.residents.map(r => r.identity_id)).toEqual(['8101', '8102']);
+    expect(JSON.stringify(initial)).not.toMatch(/星野|8103|controller_id|present_until|key_fingerprint|resident_id/);
+    expect((await request('rooms', undefined, 'a', '8103')).status).toBe(404);
+    expect((await request('household', {}, 'b')).status).toBe(404);
+    for (const ids of [['8101'], ['8101', '8101'], ['8101', '8103'], ['8101', '8102', '8103', '8104']]) {
+      expect((await group(initial, ids)).status).toBe(400);
+    }
+    moderateResident(c, second.id, 'suspend', null);
+    expect((await rooms()).residents[1]).toMatchObject({ state: 'paused', eligible: false, actor: null });
+    expect((await group(initial)).status).toBe(400);
+    const off = await apartment('view');
+    expect((await off.group(await off.rooms())).status).toBe(404);
+  });
+
+  it('各自卧室、书房和客厅的保存凭据不能互用，收信只读本人当前所在房间', async () => {
+    const { rooms, save, request, connect, join } = await apartment('optin');
+    const snapshot = await join();
+    const [living, bedroom, study] = snapshot.rooms;
+    expect(snapshot.rooms.map(r => r.id)).toEqual(['living', 'bedroom', 'study']);
+    expect(new Set(snapshot.rooms.map(r => r.scope)).size).toBe(3);
+    expect((await save({ ...draft(living!.scope), room_id: 'garage' })).status).toBe(400);
+    expect((await save(draft(study!.scope))).status).toBe(409);
+    const body = { ...draft(study!.scope), room_id: 'study' };
+    expect((await save({ ...body, scope: bedroom!.scope })).status).toBe(409);
+    expect((await request('layout', body, 'a', '8102')).status).toBe(409);
+    expect((await save(body)).status).toBe(200);
+    expect((await save({ ...draft(bedroom!.scope), room_id: 'bedroom', items: [] })).status).toBe(200);
+    expect((await rooms()).rooms).toMatchObject([living, { version: 1, items: [] }, { version: 1, items: ITEMS }]);
+    expect((await rooms('8102')).rooms.map(room => room.version)).toEqual([0, 0, 0]);
+
+    const client = await connect();
+    const { control: { epoch } } = await call(client, 'claim_control', { client_id: 'home-study' });
+    const pref = await call(client, 'world_home', { op: 'preferences', epoch });
+    await call(client, 'world_home', { op: 'preferences', epoch, base_revision: pref.revision, mail_enabled: true });
+    for (const [activity, room, items] of [['read', 'study', ITEMS], ['sleep', 'bedroom', []], ['tea', 'living', living!.items]] as const) {
+      await call(client, 'world_home', { op: 'activity', epoch, activity, request_id: 'visit-room-' + room });
+      expect((await rooms('8102')).residents[0]?.actor).toMatchObject({ room_id: room, pose: activity });
+      const inbox = await call(client, 'world_home', { op: 'inbox', epoch });
+      expect(inbox.room.items).toEqual(items);
+      expect(JSON.stringify(inbox)).not.toMatch(/8102|朝露|scope|residents/);
+    }
+  });
+
+  it('并发合居与跨住户保存只通过一份，退出还原私人客厅，重放也不会重新组建', async () => {
+    const { group, rooms, save, request, read } = await apartment();
+    const original = await read();
+    expect((await save(draft(original.scope))).status).toBe(200);
+    const before = await rooms();
+    const keys = ['join-one', 'join-two'];
+    const joins = await Promise.all(keys.map(key => group(before, ['8101', '8102'], key)));
+    expect(joins.map(r => r.status).sort()).toEqual([200, 409]);
+    const key = keys[joins.findIndex(r => r.ok)]!;
+    expect(await (await group(before, ['8102', '8101'], key)).json()).toMatchObject({ replayed: true });
+    expect((await group(before, [], key)).status).toBe(409);
+    expect((await save(draft(original.scope))).status).toBe(409);
+    const first = await rooms();
+    const second = await rooms('8102');
+    expect(first.rooms[0]?.version).toBe(0);
+    expect(first.residents.every(r => r.joined && r.state === 'home' && r.actor)).toBe(true);
+    const updates = [
+      { ...draft(first.rooms[0]!.scope), room_id: 'living', items: [['lamp', 6, 7, 0]] },
+      { ...draft(second.rooms[0]!.scope), items: [] },
+    ];
+    const saved = await Promise.all(updates.map((body, i) => request('layout', body, 'a', '810' + (i + 1))));
+    expect(saved.map(r => r.status).sort()).toEqual([200, 409]);
+    const winning = updates[saved.findIndex(r => r.ok)]!;
+    for (const id of ['8101', '8102']) {
+      expect((await rooms(id)).rooms[0]).toMatchObject({ version: 1, items: winning.items });
+    }
+    expect((await read()).layout).toEqual({ version: 1, items: winning.items });
+    expect((await group(first, [], 'end-household')).status).toBe(200);
+    expect(await (await group(before, ['8101', '8102'], key)).json()).toMatchObject({ replayed: true });
+    expect((await rooms()).residents.every(r => !r.joined)).toBe(true);
+    expect((await read()).layout).toEqual({ version: 1, items: ITEMS });
+    expect((await rooms('8102')).rooms[0]?.version).toBe(0);
+    expect((await save(updates[0])).status).toBe(409);
+  });
+
+  it('增加第三位住户保留共享布置，解绑后立即重新判定合居人数与旧表单', async () => {
+    const { c, rooms, group, save, join, request } = await apartment('layout', 'a');
+    const separate = await rooms('8103');
+    const pair = await join();
+    expect((await rooms('8103')).rooms).toEqual(separate.rooms);
+    const common = draft(pair.rooms[0]!.scope);
+    expect((await save(common)).status).toBe(200);
+    expect((await rooms('8103')).rooms[0]?.version).toBe(0);
+    expect((await group(pair, ['8101', '8102', '8103'], 'add-third')).status).toBe(200);
+    const triple = await rooms('8103');
+    expect(triple.rooms[0]).toMatchObject({ items: ITEMS, version: 1 });
+    expect(triple.residents.filter(r => r.joined)).toHaveLength(3);
+    expect((await save(common)).status).toBe(409);
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8103'"));
+    expect((await request('rooms', undefined, 'a', '8103')).status).toBe(404);
+    const remaining = await rooms();
+    expect(remaining.residents.filter(r => r.joined)).toHaveLength(2);
+    expect((await group(triple, [], 'expired-roster')).status).toBe(409);
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8102'"));
+    const alone = await rooms();
+    expect(alone.residents).toMatchObject([{ identity_id: '8101', joined: false }]);
+    expect(alone.rooms[0]?.version).toBe(0);
+    expect((await save(draft(remaining.rooms[0]!.scope))).status).toBe(409);
+  });
+
+  it('同住者休息时锁定共享沙发与合居名单，仍可布置卧室', async () => {
+    const { join, second, rooms, save, group } = await apartment();
+    const before = await rooms();
+    await join();
+    second.act({ type: 'do', activity: 'home:rest' });
+    expect(await (await group(before)).json()).toMatchObject({ replayed: true });
+    const current = await rooms();
+    expect(current.residents[1]?.actor).toMatchObject({ pose: 'sit' });
+    expect(current.rooms.map(r => r.locked)).toEqual([true, false, false]);
+    expect((await save({ ...draft(current.rooms[0]!.scope), items: [] })).status).toBe(422);
+    expect((await group(current, [], 'occupied-room')).status).toBe(422);
+    expect((await save({ ...draft(current.rooms[1]!.scope), room_id: 'bedroom' })).status).toBe(200);
+  });
+
+  it('单间订阅会跟随合居成员变化，同住者搬家后同步恢复私人客厅', async () => {
+    const { join, second, c, rooms, watch } = await apartment('watch');
+    const events = frames(await watch());
+    expect((await events.next()).value).toBe('event: ready\ndata: {}');
+    await join();
+    expect((await events.next()).value).toBe('event: dirty\ndata: {}');
+    c.commit(() => {
+      c.db.run('UPDATE residences SET move_count=move_count+1 WHERE resident_id=?', second.id);
+      invalidateHome(c, second.id);
+    });
+    expect((await events.next()).value).toBe('event: dirty\ndata: {}');
+    expect((await rooms()).residents.every(r => !r.joined)).toBe(true);
+    await events.return(undefined);
+  });
+
+  it('同一条房间订阅能收到同住者出门、回家和共享布置提示，失去访问权时断流', async () => {
+    const { c, t, first, second, join, rooms, watch, request } = await apartment('watch');
+    await join();
+    const stream = await watch({}, true);
+    const events = frames(stream);
+    expect((await events.next()).value).toBe('event: ready\ndata: {}');
+    expect(c.hasRealtimeWaiter(first.id) || c.hasRealtimeWaiter(second.id)).toBe(false);
+    const dirty = async () => expect((await events.next()).value).toBe('event: dirty\ndata: {}');
+    const trip = second.act({ type: 'travel', to: 'ryokogai:south-alley' });
+    await dirty();
+    expect((await rooms()).residents).toMatchObject([
+      { state: 'home', actor: { pose: 'idle' } }, { state: 'away', actor: null },
+    ]);
+    t.run(trip.trip.ends_at_ms - t.clock.t);
+    const back = second.act({ type: 'go_home' });
+    await dirty();
+    expect((await rooms()).residents[1]).toMatchObject({ state: 'returning', actor: null });
+    t.run(back.trip.ends_at_ms - t.clock.t);
+    await dirty();
+    const both = await rooms('8102');
+    expect(both.residents.every(r => r.state === 'home' && r.actor)).toBe(true);
+    expect((await request('layout', draft(both.rooms[0]!.scope), 'a', '8102')).status).toBe(200);
+    await dirty();
+    expect((await rooms()).rooms[0]).toMatchObject({ version: 1, items: ITEMS });
+    c.commit(() => {
+      c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8101'");
+      invalidateHome(c, second.id);
+    });
+    expect((await events.next()).done).toBe(true);
   });
 });
 

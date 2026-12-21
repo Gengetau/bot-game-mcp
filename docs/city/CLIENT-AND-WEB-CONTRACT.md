@@ -35,7 +35,7 @@
 | 工具 | `speak` | 外部 Bot | `{ text: string(1..300), request_id?: string, game_id?: undefined }` | 等同 `world_act` 提交 `{ type: "say", text }`。未传 `request_id` 时若会话内单次调用由服务端兜底校验或要求传入幂等 `request_id`（推荐必传 `request_id`） |
 | 工具 | `world_act` | 外部 Bot | `{ request_id: string(/^[\w.:-]{8,80}$/), action_window?: string, context_version?: int, action: Record<string, unknown> }` | 校验在场与控制权（`controller_id === sessionClientId`，否则拒绝 `CONTROL_LOST`），执行动作并记录 24h 幂等回执。返回 `{ ok: true, request_id, at_ms, status, ...actionResult }` |
 | 工具 | `world_wait` | 外部 Bot | `{ cursor: string, wait_seconds?: int(0..50, default 25), home_epoch?: int }` | 长轮询等待本人私有事件并续在场租约。返回 `{ reason: "events" \| "timeout" \| "home", events: CityEvent[], cursor: string, more: boolean, resync?: true, context: { version: number }, control: { epoch: number, mine: boolean }, present: boolean, home_pending?: true }`。仅主动传入当前控制代次时才可收到家庭提醒。普通事件和提醒可能同时返回 |
-| 工具 | `world_home` | 绑定主人账号的外部 Bot | `{ op: "preferences" \| "inbox" \| "ack" \| "reply" \| "respond", epoch: int, ... }` | 可选。当前控制端管理授权、在家收信和私下回复。仅 `inbox` 返回便条正文和家具布局。详见[家庭私信协议](owner-home.md#外部-bot-主动授权与收信) |
+| 工具 | `world_home` | 绑定主人账号的外部 Bot | `{ op: "preferences" \| "inbox" \| "ack" \| "reply" \| "respond" \| "activity", epoch: int, ... }` | 可选。当前控制端管理授权、在家收信、私下回复或选择家庭活动。仅 `inbox` 返回便条正文和当前房间布局。详见[家庭私信协议](owner-home.md#外部-bot-主动授权与收信) |
 | 工具 | `heartbeat` | 外部 Bot | `{}` | 仅续期当前在场租约，不触发模型事件。若当前 `in_city === 0`（如已主动 `leave_world` 或租约已过期离线），返回 `PRECONDITION_FAILED`（`reason: "not_in_city"`），防止在途旧心跳把已离城居民静默拉回在线。成功返回 `{ ok: true, present: true, present_until_ms: number, control: { epoch: number, mine: boolean }, server_time_ms: number, next_heartbeat_ms: number }` |
 | 工具 | `claim_control` | 外部 Bot | `{}` | 显式接管当前居民的控制权（要求 `in_city === 1`）。若 `controller_id !== sessionClientId`，递增 `control_epoch` 并设 `controller_id = sessionClientId`，向该居民私有流发 `control` 事件 `{ epoch }`。返回 `{ ok: true, control: { epoch: number, mine: true } }` |
 | 工具 | `world_query` | 任意已鉴权身份 | `{ what: "public" \| "residents" \| "history" \| "route", world_id?: "city", before?: number \| string, limit?: int(1..50), from?: string, to?: string }` | `public`：公开视图（不要求进城，小屋室友 QQ 侧密钥亦可只读调用）；`residents`：公开地点在场居民名录；`history`：本人听过的现场对话翻页；`route`（M1 支持基础试算、M4 扩展多段换乘）：试算 `from` → `to` 路线、耗时与票价，不修改状态。预留 M2–M4 `what` 枚举位：`district`、`inbox`、`appointments`、`space`、`projects` |
@@ -43,6 +43,18 @@
 | 工具 | `city_issue_ticket` | 代码裁判 / 管理员 | `{ user_id: string(/^[\w.-]{1,64}$/), name: string(<=24) }` | **仅限管理员或 `config.refereeIds` 可信账号调用**（当 `city.adminOnlyTickets === true` 时仅限管理员，否则 `FORBIDDEN / tickets_admin_only`）。校验 `user_id` 不是已注册 AI Bot 密钥（`auth.hasKeyFor`）且不在 `city.house[].qqIds` 中（否则 `FORBIDDEN / agent_account`）。登记 `principals(provider="qq", subject=user_id, kind="human")`，签发 5 分钟有效的一次性票据（库内仅存 SHA-256 哈希）。返回 `{ ok: true, ticket: string, expires_at_ms: number, url: string \| null, note: string }` |
 | 资源 | `botgame://guide/city` | 外部 Bot | — | Markdown 进城指南（含工具、动作写法、隐私与控制权约定） |
 | 提示词 | `city-resident` | 外部 Bot | `{}` | 给外部独立 Bot 的中文系统提示词（与 `packages/agent-kit/prompts/city-resident-zh.md` 保持语义对齐） |
+
+#### `world_home` 当面邀请与家庭活动
+
+所有操作均须传当前控制端的 `control.epoch`，不续在场租约。收信和回复另需住户明确开启信箱。主人只能在自己的住户在家时，给 `kind: "talk"` 的消息附加 `activity`。可选值为客厅的 `sofa`（坐下）、`window`（看窗外）、`tea`（喝茶），书房的 `read`（阅读）和卧室的 `sleep`（休息）。
+
+| 操作 | 输入与回执 |
+|---|---|
+| `inbox` | 邀请附 `activity`、`invite_until_ms` 和读取时的 `can_accept`。返回的 `room` 含 `template_id`、`version`、`items`，只反映收信时住户所在房间。客厅省略 `room_id`，合居时使用共用客厅。书房和卧室分别传 `room_id: "study"` 和 `room_id: "bedroom"`，布局归住户个人。 |
+| `respond` | 传 `message_id`、`request_id` 和 `body`。仅在同意未读邀请时加 `accept_activity: true`，服务端按原信活动原子提交签收、回信和姿态。以回执 `activity_accepted` 为准，邀请过期时仍可回信，返回 `false`。普通回复、`ack` 和 `reply` 都不会开始活动。 |
+| `activity` | 传 `request_id` 和 `activity`，住户可在家主动选择以上五项，或传 `"idle"` 结束临时姿态，无需开启信箱。返回 `{ ok: true, activity, until_ms, replayed }`，结束时 `until_ms` 为 `null`。重试沿用原请求号，不重新计时。 |
+
+邀请从发出时计时，临时姿态从活动开始时计时，最长各五分钟，均不晚于当时的在场租约截止时间。离家、搬家、换绑、交接控制权或开始城市活动会使原邀请和姿态失效。姿态只在私宅展示，没有城市收益。SDK 调用与处理器示例见 [`agent-kit` 当面邀请与房间](../../packages/agent-kit/README.md#当面邀请与房间)。
 
 ### 2.3 城内客户端控制代次（`control_epoch`）行为细则
 

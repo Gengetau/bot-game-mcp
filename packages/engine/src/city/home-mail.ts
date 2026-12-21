@@ -6,7 +6,8 @@ import { REQUEST_ID_RE, sha256 } from '../core/ids.js';
 import { sanitizeUserText } from '../core/text.js';
 import { cityBadRequest, cityConflict, cityControlLost, cityNotFound, cityPrecondition } from './errors.js';
 import { HOME_TEMPLATE } from './home-grid.js';
-import { readHomeLayout } from './home-layout.js';
+import { readOccupiedLayout } from './home-layout.js';
+import { acceptHomeInvitation, availableAtHome, homeInvitation, type HomeInvitation } from './home-moment.js';
 import { invalidateHome } from './home-watch.js';
 import { activeResidenceOf } from './housing.js';
 import { residentActionRestriction } from './moderation.js';
@@ -27,7 +28,8 @@ interface Message {
   body: string;
   sent: number;
   read: number | null;
-  reply?: { request: string; body: string; sent: number; op?: 'reply' | 'respond' };
+  invite?: HomeInvitation;
+  reply?: { request: string; body: string; sent: number; op?: 'reply' | 'respond'; accepted?: boolean };
 }
 
 interface Mailbox {
@@ -92,8 +94,9 @@ function checkResident(c: CityService, r: CityResident, atHome: boolean, replyin
 }
 
 export function sendHomeMail(c: CityService, r: CityResident, bond: string, input: Record<string, unknown>) {
-  only(input, ['request_id', 'scope', 'kind', 'body']);
-  const { kind, scope } = input;
+  only(input, ['request_id', 'scope', 'kind', 'body', 'activity']);
+  const { kind, scope, activity } = input;
+  if (activity !== undefined && kind !== 'talk') throw cityBadRequest('家庭活动只能当面邀请。', 'bad_home_activity');
   if ((kind !== 'talk' && kind !== 'note') || typeof scope !== 'string' || !scope) {
     throw cityBadRequest('请提供当前住处与便条类型。', 'bad_home_mail');
   }
@@ -101,11 +104,14 @@ export function sendHomeMail(c: CityService, r: CityResident, bond: string, inpu
   const body = text(input.body);
   const messages = messagesFor(c, r, bond);
   const prior = messages.find(m => m.request === request);
-  checkResident(c, r, kind === 'talk' && !prior);
+  const home = checkResident(c, r, kind === 'talk' && !prior);
   if (prior) {
-    if (prior.kind !== kind || prior.body !== body) throw cityConflict('请求号已用于另一份便条。', 'request_conflict');
+    if (prior.kind !== kind || prior.body !== body || prior.invite?.activity !== activity) {
+      throw cityConflict('请求号已用于另一份便条。', 'request_conflict');
+    }
     return { message_id: prior.id, sent_at_ms: prior.sent, replayed: true };
   }
+  const invite = activity === undefined ? undefined : homeInvitation(c, r, home, bond, activity);
   if (messages.length >= LIMIT) {
     const oldestRead = messages.findIndex(m => m.read !== null);
     if (oldestRead < 0) throw cityPrecondition('信箱已有 30 条未读便条。', 'home_mail_full');
@@ -114,13 +120,20 @@ export function sendHomeMail(c: CityService, r: CityResident, bond: string, inpu
   const sent = c.now();
   // 即使同一毫秒关闭信箱又重新开启，旧消息编号也不能签收新消息。
   const id = c.hmacHex(JSON.stringify(['home-mail:v1', bond, request, sent, c.id('hm')])).slice(0, 32);
-  messages.push({ id, request, kind, body, sent, read: null });
+  messages.push({ id, request, kind, body, sent, read: null, invite });
   save(c, r.resident_id, { bond, messages });
   return { message_id: id, sent_at_ms: sent, replayed: false };
 }
 
 function project(m: Message) {
-  return { message_id: m.id, kind: m.kind, body: m.body, sent_at_ms: m.sent, untrusted: true };
+  return {
+    message_id: m.id, kind: m.kind, body: m.body, sent_at_ms: m.sent, untrusted: true,
+    ...(m.invite ? { activity: m.invite.activity, invite_until_ms: m.invite.until } : {}),
+  };
+}
+
+function acceptance(reply: NonNullable<Message['reply']>) {
+  return reply.accepted === undefined ? {} : { activity_accepted: reply.accepted };
 }
 
 export function readHomeMail(c: CityService, r: CityResident, bond: string, cursor?: unknown) {
@@ -133,7 +146,7 @@ export function readHomeMail(c: CityService, r: CityResident, bond: string, curs
     messages: page.map(m => ({
       ...project(m),
       read_at_ms: m.read,
-      reply: m.reply ? { body: m.reply.body, sent_at_ms: m.reply.sent, untrusted: true } : null,
+      reply: m.reply ? { body: m.reply.body, sent_at_ms: m.reply.sent, untrusted: true, ...acceptance(m.reply) } : null,
     })),
     next_cursor: start + PAGE < messages.length ? page[page.length - 1]!.id : null,
   };
@@ -152,10 +165,16 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
       throw cityBadRequest('一次可取 1 至 10 条未读便条。', 'bad_home_mail_limit');
     }
     const unread = messages.filter(m => m.read === null);
-    const { items, version } = readHomeLayout(c, home);
+    const layout = readOccupiedLayout(c, home, bond);
     return {
-      messages: unread.slice(0, limit).map(project), more: unread.length > limit,
-      room: { template_id: HOME_TEMPLATE, version, items },
+      messages: unread.slice(0, limit).map(m => ({
+        ...project(m), ...(m.invite ? { can_accept: availableAtHome(c, r, home, bond, m.invite) } : {}),
+      })),
+      more: unread.length > limit,
+      room: {
+        template_id: HOME_TEMPLATE, version: layout.version, items: layout.items,
+        ...('room_id' in layout ? { room_id: layout.room_id } : {}),
+      },
     };
   }
   if (op !== 'ack' && op !== 'reply' && !withRead) throw cityBadRequest('未知便条操作。', 'bad_home_mail');
@@ -171,13 +190,18 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
     }
     return { message_id, read_at_ms: message.read, replayed };
   }
-  only(input, ['op', 'epoch', 'message_id', 'request_id', 'body']);
+  only(input, ['op', 'epoch', 'message_id', 'request_id', 'body', 'accept_activity']);
+  const accepting = input.accept_activity === true;
+  if (input.accept_activity !== undefined && (!accepting || !withRead || !message.invite)) {
+    throw cityBadRequest('只能在签收并回复时接受原信中的邀请。', 'bad_home_activity');
+  }
   if (!withRead && message.read === null) throw cityPrecondition('请先标记已读再回复。', 'home_mail_unread');
   const body = text(input.body);
   const request = requestKey(input.request_id);
   // Older records have no op; they were all an ack followed by a reply.
-  if (message.reply?.request === request && message.reply.body === body && (message.reply.op ?? 'reply') === op) {
-    return { message_id, replied_at_ms: message.reply.sent, replayed: true };
+  if (message.reply?.request === request && message.reply.body === body && (message.reply.op ?? 'reply') === op &&
+      (message.reply.accepted !== undefined) === accepting) {
+    return { message_id, replied_at_ms: message.reply.sent, replayed: true, ...acceptance(message.reply) };
   }
   if (withRead && message.read !== null) throw cityConflict('这条便条已经读过。', 'home_mail_already_read');
   if (message.reply || messages.some(m => m.reply?.request === request)) {
@@ -186,9 +210,10 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
   // respond only handles notes that are still unread; the ack and the reply share one write and one post-commit notification.
   const sent = c.now();
   if (withRead) message.read = sent;
-  message.reply = { body, request, sent, op };
+  const accepted = accepting && message.invite ? acceptHomeInvitation(c, r, home, bond, message.invite) : undefined;
+  message.reply = { body, request, sent, op, accepted };
   save(c, r.resident_id, { bond, messages });
-  return { message_id, replied_at_ms: message.reply.sent, replayed: false };
+  return { message_id, replied_at_ms: message.reply.sent, replayed: false, ...acceptance(message.reply) };
 }
 
 /** 仅给主人快照提供本次绑定下可见的状态摘要，不传递便条正文和编号。 */
