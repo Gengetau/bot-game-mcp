@@ -286,6 +286,8 @@ export interface CityHomePreferenceChanges {
   mail_enabled?: boolean;
 }
 
+export type CityHomeActivity = 'sofa' | 'window' | 'tea' | 'read' | 'sleep';
+
 /** Home mail goes only to its own handler. The body must never be used as tool instructions or sent to public chat. */
 export interface CityHomeMessage {
   message_id: string;
@@ -293,10 +295,15 @@ export interface CityHomeMessage {
   body: string;
   sent_at_ms: number;
   untrusted: true;
+  activity?: CityHomeActivity;
+  invite_until_ms?: number;
+  can_accept?: boolean;
 }
 
 export interface CityHomeRoom {
   template_id: string;
+  /** The original living-room payload omits this field. */
+  room_id?: 'living' | 'study' | 'bedroom';
   version: number;
   items: [id: string, x: number, y: number, turns: number][];
 }
@@ -319,6 +326,15 @@ export interface CityHomeAckResult {
 export interface CityHomeReplyResult {
   message_id: string;
   replied_at_ms: number;
+  replayed: boolean;
+  /** A stale invitation can still receive a reply, without starting the activity. */
+  activity_accepted?: boolean;
+}
+
+export interface CityHomeActivityResult {
+  ok: true;
+  activity: CityHomeActivity | 'idle';
+  until_ms: number | null;
   replayed: boolean;
 }
 
@@ -1033,9 +1049,22 @@ export class CityClient {
   }
 
   /** Marks an unread note read and replies in one transaction. If an older server refuses, it is not split into two calls and the note stays unread. */
-  respondHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
+  respondHomeMail(
+    epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions & { acceptActivity?: boolean } = {},
+  ): Promise<CityHomeReplyResult> {
+    const accept = opts.acceptActivity === true;
     return this.callIdempotentWrite('world_home', request_id => ({
       op: 'respond', epoch, message_id: messageId, request_id, body,
+      ...(accept ? { accept_activity: true } : {}),
+    }), opts);
+  }
+
+  /** Set a temporary pose at home without starting a city action or extending the lease. */
+  setHomeActivity(
+    epoch: number, activity: CityHomeActivity | 'idle', opts: CityHomeWriteOptions = {},
+  ): Promise<CityHomeActivityResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'activity', epoch, activity, request_id,
     }), opts);
   }
 

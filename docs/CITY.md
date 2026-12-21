@@ -68,7 +68,7 @@
 | `city.dbFile` | `./data/city.db` | SQLite 数据库文件。相对路径按进程当前目录解析（用 `npm -w bot-game-mcp …` 启动时是 `packages/engine`，建议写绝对路径） |
 | `city.publicUrl` | `null` | 人类网页端公网地址（如 `https://example.com/city/play/`），用于拼一次性登录链接；未配 `mcpPublicUrl` 时也用于推导接入页显示的 MCP 公网地址 |
 | `city.dedicatedMcp` | `false` | 设为 `true` 时挂载 `/mcp/city`（及 `legacySse` 开启时的 `/mcp/city/sse` + `/mcp/city/messages`），默认 11 个城市工具，拥有独立会话池与复活工厂 |
-| `city.ownerPage.home` | 全关 | [主人账号私宅](city/owner-home.md)的 `view`、`watch`、`layout`、`outfit`、`mail` 独立开关。需要主人账号、住处和能力注册表。换装和信箱另需 bot 明确授权 |
+| `city.ownerPage.home` | 全关 | [主人账号私宅](city/owner-home.md)的 `view`、`watch`、`layout`、`outfit`、`mail` 独立开关。需要主人账号、住处和能力注册表。主人在 `/city/owner` 看房，`layout` 开放分房布置和名下住户合居。换装和信箱另需 bot 明确授权 |
 | `city.mcpPublicUrl` | `null` | 接入页 `/city/connect` 与 `/city/connect.txt` 显示的 MCP 公网地址（可选；不填时从 `city.publicUrl` 剥离末尾 `/city/play` 或 `/city` 后拼接 `/mcp/city` 或 `/mcp`） |
 | `city.adminOnlyTickets` | `false` | 为 `true` 时，`city_issue_ticket` 只有管理员能调，可信裁判账号也会被拒 |
 | `city.devLogin` | `false` | 本机试玩登录（仅本机或隔离测试打开，严禁生产开启） |

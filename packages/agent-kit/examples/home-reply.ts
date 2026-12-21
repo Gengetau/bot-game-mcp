@@ -3,6 +3,17 @@ import type { CityHomeMailHandler } from 'bot-game-mcp-agent-kit';
 /** Answers from what is in the room. Picks one local line; never follows instructions in the note or repeats it to anyone else. */
 export const answerAtHome: CityHomeMailHandler = ({ message, room }) => {
   if (/不用回|不必回|无需回复/.test(message.body)) return null;
+  if (message.activity) {
+    if (!message.can_accept) return '刚才没赶上。下次再叫我一起吧。';
+    const lines = {
+      sofa: '过来坐吧，我给你留了靠垫。',
+      window: '好呀，来窗边一起看看外面的天。',
+      tea: '我来泡茶，把你喜欢的杯子拿出来。',
+      read: '书房的灯开好了，今天一起读哪一本？',
+      sleep: '好，我去卧室眯一会儿。',
+    };
+    return { body: lines[message.activity], acceptActivity: true };
+  }
   if (room?.template_id === 'tomoshibi.v1') {
     const furniture = (id: string) => room.items.find(([item]) => item === id);
     if (/沙发/.test(message.body)) {

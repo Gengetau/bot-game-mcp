@@ -93,7 +93,23 @@ it('主人在空屋移动沙发并留言，住户到家才私下回答，在家�
     expect(await owner('/mail')).toMatchObject({
       messages: [{ read_at_ms: expect.any(Number), reply: null }, { body }],
     });
-    expect(JSON.stringify([decide.mock.calls, await bot.view()])).not.toMatch(/新沙发|沙发挨着窗户|先歇一会儿/);
+    await owner('/mail', { scope, request_id: 'talk-read-001', kind: 'talk', activity: 'read', body: '陪我去书房读书吧。' });
+    await vi.waitFor(() => expect(seen).toHaveLength(3), { timeout: 3000 });
+    await waiting();
+    expect(seen[2]?.message).toMatchObject({ activity: 'read', can_accept: true, invite_until_ms: expect.any(Number) });
+    expect(await owner('/mail')).toMatchObject({
+      messages: [{ activity: 'read', reply: { activity_accepted: true } }, { reply: null }, { body }],
+    });
+    expect(await owner()).toMatchObject({ actor: { pose: 'read', room_id: 'study', until_ms: expect.any(Number) } });
+    const { rooms } = await owner('/rooms') as { rooms: { id: string; items: unknown[] }[] };
+    const occupied = (id: string) => ({ room_id: id, items: rooms.find(room => room.id === id)!.items });
+    expect((await bot.homeInbox(epoch)).room).toMatchObject(occupied('study'));
+    expect(await bot.setHomeActivity(epoch, 'sleep')).toMatchObject({ activity: 'sleep', replayed: false });
+    expect(await owner()).toMatchObject({ actor: { pose: 'sleep', room_id: 'bedroom' } });
+    expect((await bot.homeInbox(epoch)).room).toMatchObject(occupied('bedroom'));
+    expect(await bot.setHomeActivity(epoch, 'idle')).toMatchObject({ activity: 'idle', until_ms: null });
+    expect(await owner()).toMatchObject({ actor: { pose: 'idle' } });
+    expect(JSON.stringify([decide.mock.calls, await bot.view()])).not.toMatch(/新沙发|沙发挨着窗户|先歇一会儿|书房读书|书房的灯/);
   } finally {
     await runner.stop();
     await bot?.close();

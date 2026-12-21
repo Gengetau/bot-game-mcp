@@ -1,0 +1,87 @@
+.home-editor-canvas { touch-action: none; cursor: grab; }
+.home-editor-canvas:active { cursor: grabbing; }
+.home-editor-canvas:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+
+.home-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.55rem;
+  font-size: 0.875rem;
+}
+.home-editor > div {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.3rem;
+}
+
+.home-editor button {
+  color: var(--ocean);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.3;
+  min-height: 2.6rem;
+  background: white;
+}
+.home-editor button:disabled { opacity: 0.48; }
+.home-editor button:focus-visible { outline: 3px solid var(--blue); outline-offset: 1px; }
+.home-editor button:enabled:hover { background: var(--sky); }
+.home-editor .furniture button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  position: relative;
+  padding-block: 0.5rem;
+  font-size: 0.8125rem;
+}
+.home-editor .furniture svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+.home-editor .furniture .stored { border-style: dashed; color: var(--sub); }
+.home-editor .furniture button[aria-pressed=true] {
+  color: var(--ocean);
+  background: var(--sky);
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.home-editor .furniture button[aria-pressed=true]::after {
+  content: '';
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.home-editor .position { color: var(--ocean); text-align: center; font-variant-numeric: tabular-nums; }
+.home-editor .placement button { background: #eff8fc; }
+.home-editor .history button { border-color: transparent; min-height: 2.35rem; }
+.home-editor .hint {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  min-height: 3em;
+  color: var(--sub);
+}
+.home-editor .hint.issue { color: var(--danger); }
+.home-editor .finish {
+  grid-template-columns: 1fr 2fr;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--line);
+}
+.home-editor .finish button:last-child { background: #096d99; color: white; border: none; }
+.home-editor .finish button:last-child:enabled:hover { background: var(--ocean); }
+
+@media (pointer: coarse) {
+  .home-editor button, .home-editor .history button { min-height: 2.75rem; }
+}

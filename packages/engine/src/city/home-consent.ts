@@ -1,8 +1,10 @@
 /** 家庭授权与私信只认固定外来身份及主人账号的当前绑定。 */
 import { homePlace } from './catalog.js';
+import { generationKey, homeBond } from './home-bond.js';
 import { CityError, cityBadRequest } from './errors.js';
 import { validateSharedLooks } from './home-closet.js';
 import { botHomeMail, clearHomeMail, hasUnreadHomeMail } from './home-mail.js';
+import { clearHomeMoment, revokeInvitedMoment, setHomeMoment } from './home-moment.js';
 import { invalidateHome } from './home-watch.js';
 import { residentActionRestriction } from './moderation.js';
 import type { CityResident, CityService } from './service.js';
@@ -15,19 +17,15 @@ interface Consent {
 }
 
 const key = (id: string) => 'owner-home:consent:v1:' + id;
-const generationKey = (id: string) => 'owner-home:generation:v1:' + id;
 
 /** 重新认领时旧账号的搭配授权、信件及表单全部失效，布置仍跟随住户。 */
 export function resetHomeBinding(c: CityService, residentId: string) {
   clearHomeMail(c, residentId);
+  clearHomeMoment(c, residentId);
   c.db.run('DELETE FROM meta WHERE key IN (?, ?)', key(residentId), 'owner-home:outfit:v1:' + residentId);
   const generation = Number(c.db.getMeta(generationKey(residentId)) ?? 0);
   c.db.setMeta(generationKey(residentId), String(generation + 1));
   invalidateHome(c, residentId);
-}
-
-export function homeBond(c: CityService, residentId: string, accountId: string, boundAtMs: number) {
-  return c.hmacHex(JSON.stringify(['owner-home:v1', residentId, accountId, boundAtMs, c.db.getMeta(generationKey(residentId))]));
 }
 
 export function homeConsent(c: CityService, residentId: string, bond: string): Consent {
@@ -82,13 +80,15 @@ export function botHomeCommand(
   if (restriction) throw restriction;
   const bond = currentBond(c, r);
   if (!bond) throw new CityError('NOT_FOUND', '没有已绑定的主人账号。');
+  if (input.op === 'activity') return setHomeMoment(c, r, bond, input);
   const current = homeConsent(c, r.resident_id, bond);
   if (input.op === 'preferences') {
     const view = (pref: Consent) => ({
       ok: true, mail_enabled: pref.mail, shared_skus: pref.shared,
       revision: c.hmacHex(JSON.stringify(['home-preferences:v1', bond, pref.revision])),
     });
-    if (input.body !== undefined || input.message_id !== undefined || input.request_id !== undefined || input.limit !== undefined) {
+    if (input.body !== undefined || input.message_id !== undefined || input.request_id !== undefined || input.limit !== undefined ||
+        input.activity !== undefined || input.accept_activity !== undefined) {
       throw cityBadRequest('授权设置不接受便条字段。', 'bad_home_preferences');
     }
     if (input.shared_skus === undefined && input.mail_enabled === undefined) return view(current);
@@ -103,7 +103,10 @@ export function botHomeCommand(
       if (input.base_revision !== view(current).revision) {
         throw new CityError('CONFLICT', '请先读取最新家庭授权，再确认变更。', 'home_preferences_changed');
       }
-      if (!mail) clearHomeMail(c, r.resident_id);
+      if (!mail) {
+        clearHomeMail(c, r.resident_id);
+        if (current.mail) revokeInvitedMoment(c, r, bond);
+      }
       const next: Consent = { bond, revision: current.revision + 1, mail, shared };
       c.db.setMeta(key(r.resident_id), JSON.stringify(next));
       invalidateHome(c, r.resident_id);

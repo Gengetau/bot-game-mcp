@@ -257,11 +257,14 @@ export interface CityHomeMailContext {
   signal: AbortSignal;
 }
 
+export type CityHomeAnswer = string | null | { body: string; acceptActivity: true };
+
 /**
- * Return one line to reply privately, or null to only mark the note read. Throw on failure to keep it unread.
+ * Return a single line for a private reply or null to only mark the note read. An invitation needs an explicit
+ * {body, acceptActivity: true} to start the activity. Throw on failure to keep the note unread.
  * If the server rejects the reply text itself, the runner marks the note read without a reply instead of retrying.
  */
-export type CityHomeMailHandler = (ctx: CityHomeMailContext) => string | null | Promise<string | null>;
+export type CityHomeMailHandler = (ctx: CityHomeMailContext) => CityHomeAnswer | Promise<CityHomeAnswer>;
 
 export interface CityMemorySaveEntry {
   residentId: string;
@@ -1135,9 +1138,14 @@ class CityResidentWorker implements CityResidentHandle {
       // respond marks read and replies in one transaction, so losing control, a validation error or a dropped connection cannot leave a note read but unanswered.
       if (answer === null) {
         await city.ackHomeMail(epoch, messageId, { signal });
-      } else if (typeof answer === 'string' && answer.trim()) {
+      } else {
+        const body = typeof answer === 'string' ? answer : answer?.body;
+        const acceptActivity = typeof answer === 'object' && answer?.acceptActivity === true;
+        if (typeof body !== 'string' || !body.trim() || (typeof answer !== 'string' && (!acceptActivity || !message.activity))) {
+          throw new Error('无效的私信答复');
+        }
         try {
-          await city.respondHomeMail(epoch, messageId, answer, { signal });
+          await city.respondHomeMail(epoch, messageId, body, { signal, ...(acceptActivity ? { acceptActivity } : {}) });
         } catch (e) {
           if (!isRejectedHomeReply(e)) throw e;
           // The server rejected this reply text (too long or not allowed). Retrying would fail the same way and spend
@@ -1146,8 +1154,6 @@ class CityResidentWorker implements CityResidentHandle {
           this.log('家庭便条回复未通过校验，已只标记已读');
           await city.ackHomeMail(epoch, messageId, { signal });
         }
-      } else {
-        throw new Error('无效的私信答复');
       }
       this.lastActivityAt = this.clock.now();
       this.homeFailures = 0;

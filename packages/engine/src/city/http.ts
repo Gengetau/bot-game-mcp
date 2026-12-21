@@ -132,7 +132,7 @@ import {
   topupOwnerWallet,
 } from './owner-dates.js';
 import { adminIssueNotice, adminListNotices, adminRevokeNotice } from './notices.js';
-import { homeSnapshot, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail, saveHomeLayout, type HomeAccess } from './owner-home.js';
+import { homeRooms, homeSnapshot, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail, saveHomeLayout, type HomeAccess } from './owner-home.js';
 import { homeStreams } from './home-stream.js';
 import {
   OWNER_ACCOUNT_SESSION_COOKIE,
@@ -314,6 +314,13 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'owner.html': { file: 'owner.html', mime: 'text/html; charset=utf-8' },
   'owner.js': { file: 'owner.js', mime: 'application/javascript; charset=utf-8' },
   'owner.css': { file: 'owner.css', mime: 'text/css; charset=utf-8' },
+  'home.js': { file: 'home.js', mime: 'application/javascript; charset=utf-8' },
+  'home-scene.js': { file: 'home-scene.js', mime: 'application/javascript; charset=utf-8' },
+  'home-resident.js': { file: 'home-resident.js', mime: 'application/javascript; charset=utf-8' },
+  'home-costume.js': { file: 'home-costume.js', mime: 'application/javascript; charset=utf-8' },
+  'home-editor.js': { file: 'home-editor.js', mime: 'application/javascript; charset=utf-8' },
+  'home.css': { file: 'home.css', mime: 'text/css; charset=utf-8' },
+  'home-editor.css': { file: 'home-editor.css', mime: 'text/css; charset=utf-8' },
   'icon.svg': { file: 'icon.svg', mime: 'image/svg+xml' },
 };
 
@@ -2209,6 +2216,38 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     next();
   });
   ownerAccountApi.get(homePath, apiSync((req) => homeSnapshot(c, homeAccess(req))));
+  const homePeers = (req: Request) => {
+    const session = requireOwnerAccountSession(req);
+    const peers = new Map<string, HomeAccess>();
+    for (const { identity_id } of c.db.all<{ identity_id: string }>(
+      'SELECT identity_id FROM owner_account_bots WHERE account_id=? ORDER BY bound_at, identity_id', session.accountId,
+    )) {
+      const peer = buildAccountBotAuthContext(c, ownerAccountAuth ?? opts.ownerAuth, session, identity_id);
+      const r = peer.authCtx.resident;
+      if (!peer.keyActive || !r || r.lifecycle_status === 'deleted' || r.origin !== 'external') continue;
+      peers.set(identity_id, {
+        accountId: session.accountId, boundAtMs: peer.boundAtMs, resident: r, expiresAtMs: session.expiresAtMs,
+      });
+    }
+    return peers;
+  };
+  ownerAccountApi.get(homePath + '/rooms', apiSync(req => ({
+    ...homeRooms(c, homeAccess(req), homePeers(req)), server_time_ms: c.now(),
+  })));
+  const allowHousehold = rateLimiter(6);
+  ownerAccountApi.post(homePath + '/household', apiSync(req => {
+    if (!c.ownerHome.layout) throw new CityError('NOT_FOUND', '没有这个接口。');
+    requireOwnerSameOrigin(req, { requireJson: true });
+    const input = jsonObj(req);
+    c.assertRunning();
+    return c.commit(() => {
+      const access = homeAccess(req);
+      if (!allowHousehold(access.accountId)) {
+        throw new CityError('RATE_LIMITED', '合居设置更改过于频繁，请稍后再试。', 'home_limit', { retryAfterMs: 60_000 });
+      }
+      return homeRooms(c, access, homePeers(req), input);
+    });
+  }));
   ownerAccountApi.get(homePath + '/closet', apiSync((req) => {
     if (!c.ownerHome.outfit || !c.wardrobeEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
     return ownerCloset(c, homeAccess(req));
@@ -2242,7 +2281,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   ownerAccountApi.get(homePath + '/events', apiSync((req, res) => {
     if (!c.ownerHome.watch) throw new CityError('NOT_FOUND', '没有这个接口。');
     requireOwnerSameOrigin(req, { requireJson: false });
-    streamHome(res, () => homeAccess(req));
+    streamHome(res, () => homeAccess(req), req.query.rooms === '1' ? () => homePeers(req) : undefined);
   }));
 
   const buildAccountBotSnippets = (key: string) => {
