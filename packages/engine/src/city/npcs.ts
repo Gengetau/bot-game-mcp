@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Row } from '../core/sqlite.js';
-import { publicPlace, type Place } from './catalog.js';
+import { localParts } from '../core/time.js';
+import { openAt, publicPlace, type Place } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { cityBadRequest, cityPrecondition } from './errors.js';
 import { MOUNTED_CONTENT_PACKS } from './packs/index.js';
@@ -132,6 +133,8 @@ function liveContext(
   const scope = c.publicPlaceFilter(viewer);
   const p = publicPlace(spec.placeId, scope);
   if (!p) return undefined;
+  // 公休当天整班取消，归途也不出现。栞堂和喫茶保留原有的店前备班、檐下避雨。
+  if (p.closedWeekdays?.includes(localParts(c.params.timezone, at).weekday)) return;
   const weather = weatherOf(c, p.area);
   const rain = weather?.rain === true;
   const minute = c.minuteOfDay(at);
@@ -141,6 +144,7 @@ function liveContext(
   const scheduled: NpcSpec = p.hours ? { ...spec, shift: [localMinute(p.hours.open), localMinute(p.hours.close)] } : spec;
   const state = deriveNpcState(scheduled, at, { rain, minuteOfDay: minute }, hooks, c.presentAt(spec.placeId).length);
   if (state === 'off' || (state === 'walking_home' && spec.routePlaceId && !publicPlace(spec.routePlaceId, scope))) return;
+  if (state !== 'walking_home' && spec.role_key !== 'bookseller' && spec.role_key !== 'barista' && !openAt(p, minute)) return;
   const hook = eventFor(spec, hooks);
   // 待用饮品台词钩子：仅在店长在岗（working）、有未过期可领杯、city.treats 有效且角色匹配时生效；
   // 室友视角（origin === 'house'）复用 checkHouseFinanceEligibility 核验资格：
@@ -188,7 +192,9 @@ function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, round: nu
   if (ctx.rain && (topic === 'weather' || topic === 'greet')) return 'weather';
   if (topic !== 'greet' || (round === 2 && !specialties[ctx.spec.role_key].length)) return 'specialty';
   if (tier >= 1) return 'familiar';
-  return ctx.minute < 11 * 60 ? 'morning' : 'welcome';
+  // 十点以后才开门的店没有「上午」，开门后头一个小时用开门台词。
+  const opening = ctx.spec.shift[0] > 10 * 60 ? ctx.spec.shift[0] + 60 : 11 * 60;
+  return ctx.minute < opening ? 'morning' : 'welcome';
 }
 
 function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: string, round = 1): string {

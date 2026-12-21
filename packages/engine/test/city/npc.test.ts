@@ -42,7 +42,7 @@ describe('棱光坊固定台词 NPC', () => {
     expect(deriveNpcState(npc, noon, { rain: false, minuteOfDay: 842 }, [], 5)).toBe('working');
     expect(deriveNpcState(npc, noon, { rain: false, minuteOfDay: 842 }, [{ key: 'evt:book-night:opening', npc_role_hints: ['bookseller'] }], 0)).toBe('working');
     expect(deriveNpcState(npc, noon, { rain: false, minuteOfDay: 842 }, [{ key: 'evt:tea:opening', npc_role_hints: ['barista'] }], 0)).toBe('break');
-    expect(RYOKOGAI_NPC_PACK.npcs).toHaveLength(4);
+    expect(RYOKOGAI_NPC_PACK.npcs).toHaveLength(6);
     for (const spec of RYOKOGAI_NPC_PACK.npcs) {
       expect(new Set(Object.values(spec.lines).flat()).size).toBeGreaterThanOrEqual(40);
     }
