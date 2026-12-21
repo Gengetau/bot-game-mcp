@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 
 // Keep this test independent of a DOM, native canvas libraries and the avatar renderer.
 const browserModule = '../../city/home-vision.js';
-const { suggestAppearance }: {
-  suggestAppearance(canvas: unknown): { hair: string; eyes: string; cut: number; ears: boolean; skin: number };
+type Suggestion = { hair: string; eyes: string; cut: number; ears: boolean; skin: number };
+const { suggestAppearance, readPortrait }: {
+  suggestAppearance(canvas: unknown): Suggestion;
+  readPortrait(canvas: unknown): Suggestion & {
+    ornament: string;
+    rightEye?: string;
+    tips?: string;
+    fringe?: number[];
+  };
 } = await import(browserModule);
 
 function crop(paint: (x: number, y: number) => number | null, size = 256) {
@@ -64,5 +71,80 @@ describe('头像本地配色与轮廓建议', () => {
     expect(() => suggestAppearance(crop(() => 0x808080))).toThrow();
     expect(() => suggestAppearance(crop(x => (x > 10 && x < 90 ? 0xff00ff : null)))).toThrow();
     expect(() => suggestAppearance(crop((_, y) => (y < 50 ? 0x4455cc : null)))).toThrow();
+  });
+});
+
+describe('从对齐的原画生成可编辑小人', () => {
+  function illustration(rightEye = 0xffae32, tip = 0xf5a3c9, sweep = 0) {
+    return crop((x, y) => {
+      const side = Math.min(x, 100 - x);
+      if (side < 12 || y < 9) return null;
+      if (y < 23 && side > 22) return 0xfff8fd;
+      if (side < 25 && y > 74) return tip;
+      const eye = Math.hypot(side - 37, y - 63);
+      if (eye <= 1) return 0xffffff;
+      if (eye <= 4) return x < 50 ? 0x8a41ee : rightEye;
+      if (side > 24 && y >= 48 + Math.max(0, 12 - Math.abs(x - 50 - sweep))) return 0xffeee6;
+      return 0x6b5aba;
+    });
+  }
+
+  it('保留屏幕左右的瞳色、发尾渐变和刘海的偏分位置', () => {
+    const a = readPortrait(illustration());
+    expect(a).toMatchObject({
+      hair: '#6b5aba', eyes: '#8a41ee', rightEye: '#ffae32', skin: 1, ornament: 'lace', tips: '#f5a3c9',
+    });
+    expect(a.fringe).toHaveLength(13);
+    expect(a.fringe?.every(y => Number.isInteger(y) && y >= 36 && y <= 63)).toBe(true);
+    expect(a.fringe![6]).toBeGreaterThan(a.fringe![1] + 6);
+    const b = readPortrait(illustration(0xffae32, 0xf5a3c9, 8));
+    expect(b.fringe![8]).toBeGreaterThan(b.fringe![6]);
+    expect(b.fringe).not.toEqual(a.fringe);
+  });
+
+  it('偏斜的脸颊进入取色范围时，清晰的蓝眼睛不会变成异色瞳', () => {
+    const image = crop((x, y) => {
+      if (y < 50) return 0xfacea2;
+      if (x >= 33 && x <= 41 && y >= 60 && y <= 65) return 0x97bafa;
+      if (x >= 59 && x <= 64 && y >= 60 && y <= 63) return 0xaac7ed;
+      if (x >= 59 && x <= 67 && y >= 60 && y <= 67) return 0xea9871;
+      return 0xffeee6;
+    });
+    const style = readPortrait(image);
+    expect(style.rightEye).toBeUndefined();
+    expect(style.eyes).toBe('#a1c1f4');
+  });
+
+  it('忽略左右眼的明暗差和单色发尾，避免看不清的脸被套成预设', () => {
+    const result = readPortrait(illustration(0x592a99, 0x6b5aba));
+    expect(result).not.toHaveProperty('rightEye');
+    expect(result).not.toHaveProperty('tips');
+    expect(() => readPortrait(crop(() => null))).toThrow();
+    expect(() => readPortrait(crop(() => 0xab44cf))).toThrow();
+    expect(() => readPortrait(crop((_, y) => y < 48 ? 0x345179 : 0xffeee6))).toThrow();
+  });
+
+  it('两侧都要有特征才选择耳机、双角或鳍耳，避免再叠一对猫耳', () => {
+    function sketch(item: string, paired = true) {
+      return crop((x, y) => {
+        const side = Math.min(x, 100 - x);
+        if (paired || x < 50) {
+          if (item === 'horns' && y < 28 && Math.abs(side - 16) < 0.4 * y) return 0xece6ff;
+          if (item === 'fins' && side < 22 && Math.abs(y - 60) < 1 + side * 0.3) return 0x49c4ff;
+          if (item === 'headphones') {
+            if (Math.hypot(side - 13, y - 60) < 10) return 0x292337;
+            if (side > 13 && side < 35 && y > 10 && y < 24) return y < 14 ? 0x36b1ec : 0x352f4b;
+          }
+        }
+        if (side < 22 || y < 19) return 0xffffff;
+        if (Math.hypot(side - 37, y - 63) < 4) return y < 62 ? 0x66352a : 0xfec765;
+        if (y < 50 || side < 25) return item === 'horns' ? 0xf5eef5 : 0x8957c1;
+        return 0xffeee6;
+      });
+    }
+    for (const item of ['horns', 'fins', 'headphones']) {
+      expect(readPortrait(sketch(item))).toMatchObject({ ornament: item, ears: false, eyes: '#fec765' });
+      expect(readPortrait(sketch(item, false)).ornament).not.toBe(item);
+    }
   });
 });

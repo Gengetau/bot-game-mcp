@@ -8,7 +8,11 @@ const { tideStyle } = await import(residentModule);
 
 function surface() {
   const noop = () => {};
+  const paths: string[] = [];
   vi.stubGlobal('Path2D', class {
+    constructor(d?: string) {
+      if (d) paths.push(d);
+    }
     moveTo = noop;
     lineTo = noop;
     roundRect = noop;
@@ -26,7 +30,7 @@ function surface() {
     },
     drawImage: vi.fn(),
   };
-  return { getContext: () => context, colors, images: context.drawImage };
+  return { getContext: () => context, colors, paths, images: context.drawImage };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -64,13 +68,85 @@ describe('家中住户形象', () => {
     expect(plain.colors).not.toContain('#ffb63e');
   });
 
+  it('六种发型都能戴猫耳和蕾丝发带，不再叠加两侧的鳍状缎带', () => {
+    for (let cut = 0; cut < 6; cut++) {
+      const ears = surface(), plain = surface();
+      drawAvatar(ears, '8101', '', { style: { ...tideStyle, cut, ears: true } });
+      drawAvatar(plain, '8101', '', { style: { ...tideStyle, cut } });
+      expect(ears.colors).toEqual(expect.arrayContaining(['#af5462', '#c4c6e1']));
+      expect(ears.colors).not.toContain('#dbecfa');
+      expect(plain.colors).toContain('#dbecfa');
+    }
+  });
+
+  it.each([
+    ['fins', '#95ceff'], ['horns', '#afa0cc85'], ['headphones', '#c6f7ff'],
+  ])('头像和动作预览共用原画里的发饰 %s', (ornament, color) => {
+    const face = surface(), pose = surface();
+    const art = { style: { ...style, ears: false, ornament } };
+    drawAvatar(face, '8101', '', art);
+    drawPortrait(pose, '8101', '毛衣', 'read', art);
+    for (const canvas of [face, pose]) {
+      expect(canvas.colors).toContain(color);
+      expect(canvas.colors).not.toContain('#af5462');
+    }
+  });
+
+  it('根据原画改变刘海轮廓，保留画面左右两侧的瞳色和发梢渐变', () => {
+    const fringe = [62, 60, 56, 51, 49, 54, 60, 56, 51, 47, 43, 46, 51];
+    const rightEye = '#f59422', tips = '#ec729c';
+    for (let cut = 0; cut < 6; cut++) {
+      const render = (samples: number[]) => {
+        const canvas = surface();
+        drawPortrait(canvas, '8101', 'default', 'window', {
+          style: { ...style, cut, rightEye, tips, fringe: samples },
+        });
+        return canvas;
+      };
+      const first = render(fringe), reversed = render([...fringe].reverse());
+      expect(first.paths).not.toEqual(reversed.paths);
+      expect(first.paths.join('')).not.toMatch(/NaN|undefined/);
+      expect(first.colors.filter(c => c === style.eyes || c === rightEye)).toEqual([style.eyes, rightEye]);
+      expect(first.colors).toContain(tips);
+      expect(first.images).not.toHaveBeenCalled();
+    }
+  });
+
+  it('原画衣装跟随动作，试穿仅替换衣物，头像没有尾翼残影', () => {
+    const garment = {
+      top: '#6693c4', bottom: '#273d69', drape: '#8877ee', accent: '#c88323', socks: '#d3dbff', shoes: '#412845',
+      hem: 'train', sleeve: 'puff', detail: 'ribbon', footwear: 'boots', tail: 'dragon', tailColor: '#85acd3', wings: true,
+    };
+    const art = { style: { ...style, garment } };
+    for (const pose of ['idle', 'sit', 'rest', 'tea', 'read', 'window', 'sleep']) {
+      const home = surface();
+      drawPortrait(home, '8101', 'default', pose, art);
+      expect(home.colors).toEqual(expect.arrayContaining([garment.top, garment.shoes, garment.tailColor, style.hair]));
+      expect(home.colors).not.toContain('#648fc8');
+    }
+    const closet = surface();
+    drawLook(closet, '8101', '白衬衣配黑色长裤', art);
+    expect(closet.colors).toContain(garment.tailColor);
+    expect(closet.colors).not.toContain(garment.top);
+    const face = surface();
+    drawAvatar(face, '8101', 'default', art);
+    expect(face.colors).not.toContain(garment.tailColor);
+  });
+
+  it('未单独选择发梢颜色时，海浪长发沿用所选发色的高光', () => {
+    const custom = surface();
+    drawAvatar(custom, '8101', '', { style: { ...style, cut: 4 } });
+    expect(custom.colors).toContain('#c5b5dd');
+    expect(custom.colors).not.toContain('#9eb2de');
+  });
+
   it('鲸蓝的发带和发色跟随住户，只有默认家居服带鲸鱼围裙', () => {
     const home = surface(), wardrobe = surface(), avatar = surface();
     drawPortrait(home, '8101', 'default', 'idle', { style: tideStyle });
     drawLook(wardrobe, '8101', '绿色针织衫配白色长裤', { style: tideStyle });
     drawAvatar(avatar, '8101', '红外套', { style: { ...tideStyle, ornament: 'auto' } });
     for (const { colors } of [home, wardrobe, avatar]) {
-      expect(colors).toEqual(expect.arrayContaining([tideStyle.hair, tideStyle.eyes, '#c4c6e1']));
+      expect(colors).toEqual(expect.arrayContaining([tideStyle.hair, tideStyle.eyes, '#c4c6e1', '#6790be']));
     }
     expect(home.colors).toContain('#648fc8');
     expect(wardrobe.colors).not.toContain('#648fc8');

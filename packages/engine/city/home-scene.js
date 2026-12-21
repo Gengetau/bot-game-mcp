@@ -584,7 +584,11 @@ export function drawAvatar(canvas, id, look, art) {
     return;
   }
   const style = art?.style ?? defaultAppearance(id);
-  b.local(34, style.ears ? 88 : 92, style.ears ? 0.64 : 0.71, () => drawResident(b, style, look, 'idle'));
+  const tall = style.ears || style.ornament === 'horns';
+  // The thumbnail ends at the shoulders. Keep tail and wing tips out of its corners.
+  /** @type {Appearance} */
+  const head = style.garment ? { ...style, garment: { ...style.garment, tail: 'none', wings: false } } : style;
+  b.local(34, tall ? 89 : 92, tall ? 0.68 : 0.71, () => drawResident(b, head, look, 'idle'));
 }
 
 /** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {string} pose @param {AppearanceArt} [art] */
@@ -645,7 +649,10 @@ function arrange(actors, furniture, room) {
     let best = Infinity, chosen = null;
     for (const cell of options) {
       const seated = seats.includes(cell);
-      const [x, foot] = project(cell[0] + 0.5, cell[1] + (seated ? 0.52 : 0.82));
+      const [center, foot] = project(cell[0] + 0.5, cell[1] + (seated ? 0.52 : 0.82));
+      const outfit = actor.art?.style?.garment;
+      const wide = outfit && (outfit.wings || outfit.tail !== 'none') && !actor.art?.sprite;
+      const x = wide ? Math.max(72, Math.min(WIDTH - 72, center)) : center;
       let score = Math.hypot(cell[0] - target[0], cell[1] - target[1]);
       if (seated) score -= 4;
       if (slots.some(s => Math.abs(s.x - x) < (s.seated && seated ? 80 : 132) && Math.abs(s.foot - foot) < 190)) score += 100;

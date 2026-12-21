@@ -37,6 +37,26 @@ function fixture() {
 }
 
 describe('私宅形象', () => {
+  it('全身造型只接收有限款式和色值，去掉衣装不影响旧造型和原画', () => {
+    const { read, save, draft } = fixture();
+    const garment = {
+      top: '#112233', bottom: '#274F67', drape: '#ffeedd', accent: '#eabb88', socks: '#fbf9ff', shoes: '#502843',
+      hem: 'shorts', sleeve: 'short', detail: 'stars', footwear: 'sneakers', tail: 'none', tailColor: '#37619a', wings: false,
+    };
+    for (const patch of [
+      { top: 'floralwhite' }, { accent: 'url(svg)' }, { socks: null }, { tailColor: '#1122' },
+      { hem: 'image' }, { detail: [] }, { sleeve: 1 }, { footwear: undefined }, { tail: 'path' },
+      { wings: 1 }, { image: images.avatar }, { path: 'M1 2' },
+    ]) {
+      rejects(() => save({ ...draft, style: { ...style, garment: { ...garment, ...patch } } }), 'BAD_REQUEST');
+    }
+    const { revision } = save({ ...draft, style: { ...style, garment } });
+    expect(read()).toMatchObject({ style: { ...style, garment }, images });
+    save({ ...draft, request_id: 'restore-base', base_revision: revision });
+    expect(read().style).toEqual(style);
+    expect(read().images).toEqual(images);
+  });
+
   it('鲸蓝预设只保存造型参数，可以保留原有头像和动作图', async () => {
     const { read, save, draft } = fixture();
     const { revision } = save(draft);
@@ -125,6 +145,9 @@ describe('私宅形象', () => {
     for (const patch of [
       { extra: true }, { hair: '#abc' }, { eyes: 'orange' }, { cut: -1 }, { cut: 6 }, { cut: 0.5 },
       { skin: -1 }, { skin: 5 }, { ears: 0 }, { ornament: 'custom' },
+      { rightEye: 'gold' }, { tips: '#bbb' }, { useFigure: 1 }, { fringe: 'M0 0' },
+      { fringe: Array(12).fill(43) }, { fringe: Array(14).fill(56) }, { fringe: Array(13).fill(47.5) },
+      { fringe: Array(13).fill(35) }, { fringe: Array(13).fill(64) },
     ]) rejects(() => save({ ...draft, style: { ...style, ...patch } }), 'BAD_REQUEST');
   });
 

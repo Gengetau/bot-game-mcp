@@ -253,8 +253,268 @@ function bodice(b, look, upper, lower, sleeves, trim) {
   }
 }
 
-/** @param {Brush} b @param {string} look @param {string} pose @param {{hand:string,crease:string}} skin */
-export function drawCostume(b, look, pose, skin) {
+// A sampled outfit uses the same shoulders, waist, hands and foot anchors as
+// the wardrobe. Shade each piece from its own swatch, including dark garments.
+/** @typedef {import('./home-resident.js').Garment} Garment */
+/** @typedef {{hand:string,crease:string}} Skin */
+
+/** @param {string} color @param {number} light */
+function tint(color, light) {
+  const target = light < 0 ? INK : MILK;
+  return '#' + [1, 3, 5].map(i => {
+    const a = parseInt(color.slice(i, i + 2), 16);
+    const z = parseInt(target.slice(i, i + 2), 16);
+    return Math.round(a + (z - a) * Math.abs(light)).toString(16).padStart(2, '0');
+  }).join('');
+}
+
+/** @param {Brush} b @param {string} color @param {number} from @param {number} to */
+function satin(b, color, from, to) {
+  return b.shade(from, to, tint(color, -0.44), color, tint(color, 0.25), color, tint(color, -0.28));
+}
+
+/** @param {Brush} b @param {string} color @param {number} y @param {number} size */
+function bow(b, color, y, size) {
+  b.local(0, y, size, () => {
+    const silk = satin(b, color, -4, 4);
+    pair(b, () => {
+      b.shape('M0 0 Q4 1 7 9 L4 8 2 10Z M1 0 Q12-10 10-1 Q11 7 1 1Z', silk, INK, 0.92);
+      b.shape('M1 0 7-1 8 1Z', SHADE);
+    });
+    b.oval(0, 0, 2.2, 2.5, GOLD, INK, 0.9);
+    b.oval(-0.5, -0.7, 0.9, 0.8, MILK);
+  });
+}
+
+/** @param {Brush} b @param {Garment} g @param {Skin} skin @param {boolean} seated */
+function legwear(b, g, skin, seated) {
+  const { c, shape, shade, oval, local } = b;
+  const hosiery = g.socks === 'bare' ? skin.hand : g.socks;
+  const boots = g.footwear === 'boots', sneakers = g.footwear === 'sneakers';
+  const leg = satin(b, hosiery, -29, -5), shoe = satin(b, g.shoes, -8, 0);
+  const seam = tint(g.shoes, -0.62);
+  pair(b, () => {
+    shape(seated ? 'M3-28 Q9-31 15-24 L13-9 H5Z' : 'M2-31 H12 L11-5 H3Z', leg, INK, 1.08);
+    if (g.socks !== 'bare') shape('M3-16 Q7-14 11-16 M3-14 Q7-12 11-14', null, '#fff9eebb', 0.76);
+    if (g.hem === 'pants') {
+      shape(seated ? 'M0-41 H13 Q18-34 14-13 Q8-10 4-13 L0-27Z' :
+        'M0-41 H13 Q16-31 13-23 L12-8 Q8-6 2-8 L0-25Z', satin(b, g.bottom, -39, -11), INK, 1.08);
+      shape('M5-18 12-20 12-17Z M4-14 12-11 4-12Z', SHADE);
+      shape(seated ? 'M4-16 14-17' : 'M2-10 Q7-8 12-10', null, g.drape, 1.18);
+    }
+    local(seated ? 9 : 7, seated ? -6 : 0, 1, () => {
+      if (seated) c.rotate(-0.18);
+      if (sneakers && g.socks === 'bare' && g.hem !== 'pants') {
+        shape('M-4-8 Q-6-11-4-12 L-5-14 Q0-12 5-14 Q6-13 4-11 L4-8Z', MILK, INK, 0.94);
+        shape('M-4-12 Q0-10 2-12', null, '#b9abc1', 0.7);
+      }
+      if (boots || sneakers) {
+        const h = boots ? 16 : 10;
+        shape(`M-4-4 L-5 ${-h} q5 2 10 0 L4-4Z`, shade(-h, -5, MILK, g.shoes, seam), INK, 1.06);
+        shape(`M-4 ${2-h} q4 2 8 0`, null, boots ? g.accent : MILK, 1.15);
+        if (boots) {
+          shape('M0-14 V-6 M-3-9 Q0-6 3-9', null, g.accent, 0.89);
+          star(b, 0, -11, 0.48);
+        } else {
+          shape('M-3-6 Q0-11 3-6Z', seam);
+          shape('M-2-8 2-6 M2-8-2-6', null, MILK, 0.82);
+        }
+      } else {
+        shape('M-4-8 Q0-6 4-8', null, INK, 1.8);
+        shape('M-4-8 Q0-6 4-8', null, g.shoes, 1.05);
+        oval(3.6, -7.7, 0.88, 0.88, GOLD, seam, 0.52);
+      }
+      shape('M-4.3-6 Q0-4 4-6 Q7-3 5-1 Q0 .5-4-.5 Q-6-3-4.3-6Z', shoe, INK, 1.08);
+      if (seated) {
+        oval(0.2, -3.1, 4.2, 3, seam, INK, 0.88);
+        shape('M-2-4 Q0-5 2-4 M-2-2 H2', null, '#fff4df7d', 0.8);
+      } else {
+        shape('M-4-2 Q0-.9 5-2', null, sneakers ? MILK : seam, 1.2);
+        oval(-1.8, -4, 1.45, 0.62, '#ffffffad');
+      }
+    });
+  });
+}
+
+/** @param {Brush} b @param {Garment} g */
+function gown(b, g) {
+  const { shape, oval, local } = b;
+  const lace = g.detail === 'lace' || g.detail === 'apron';
+  const long = g.hem === 'long', train = g.hem === 'train';
+  const outer = satin(b, g.drape, -40, -3);
+  const edge = tint(g.drape, -0.62);
+  // Fit the front over the knees. Leave the sides long on an open train.
+  local(0, -39, 1, () => {
+    b.c.scale(long ? 1.06 : 0.91, long ? 1.05 : train ? 0.61 : 0.72);
+    b.c.translate(0, 39);
+    if (lace || g.detail === 'ribbon') petticoat(b);
+    shape('M-13-41 C-14-34-25-30-27-17 Q-24-13-17-14 Q-11-10-6-12 Q0-9 6-12 Q11-10 17-14 Q24-13 27-17 C25-30 14-34 13-41Z',
+      satin(b, g.bottom, -40, -11), INK, 1.15);
+    pair(b, () => {
+      shape('M3-37 Q3-22 7-12 L3-13Z M9-36 Q10-24 16-14 L12-15Z M15-32 Q18-22 23-16 L19-16Z', SHADE);
+      shape('M6-30 Q7-21 10-16 L8-16Z M14-27 Q16-21 18-19 L16-19Z', '#fffbeb69');
+    });
+    if (!train && !long) {
+      shape('M-23-26 Q-19-22-7-21 Q0-20 7-21 Q19-22 23-26 L26-19 Q0-10-26-19Z', g.drape);
+    }
+    shape('M-26-19 Q-16-14-10-16 Q0-11 10-16 Q16-14 26-19', null, g.accent, 0.95);
+    if (lace || g.detail === 'ribbon') {
+      for (const x of [-21, -17, -13, -9, -5, 0, 5, 9, 13, 17, 21]) {
+        oval(x, -13.1 - 0.008 * x * x, 0.69, 0.78, g.detail === 'apron' ? MILK : GOLD);
+      }
+    }
+    if (g.detail === 'apron') {
+      shape('M-10-40 Q-16-35-14-31 Q-19-28-16-25 Q-20-21-14-20 Q-11-16-6-18 Q0-14 6-18 Q11-16 14-20 Q20-21 16-25 Q19-28 14-31 Q16-35 10-40Z',
+        b.shade(-40, -16, '#c5bfce', MILK, '#e9e4ee'), '#655976', 0.98);
+      shape('M-9-39 Q-12-34-13-24 Q0-16 13-24 Q12-34 9-39 M-5-37-6-30 M5-37 6-30', null, '#b4a8bc', 0.8);
+    }
+  });
+  if (!train && !long) return;
+  pair(b, () => {
+    shape('M10-40 Q22-34 24-24 Q27-12 34-7 Q24-2 14-5 Q17-13 11-23 Q6-31 10-40Z', outer, INK, 1.19);
+    shape('M18-30 Q18-17 28-8 L23-8Z M12-28 Q18-21 19-10 L16-19Z', SHADE);
+    shape('M11-39 C7-24 19-21 15-6 Q24-4 32-7', null, g.accent, 1.25);
+    shape('M14-36 Q21-30 23-22 M19-20 Q20-13 26-8', null, '#fffbef7f', 0.9);
+    if (lace) {
+      shape('M11-29 Q8-26 12-25 Q8-21 14-20 Q10-16 15-15 Q11-10 16-10 Q11-7 15-5 Q18-18 11-29Z',
+        MILK, edge, 0.68);
+      shape('M19-9 Q21-13 24-9 Q22-7 20-10', null, g.accent, 0.91);
+      oval(21, -13, 0.73, 0.73, GOLD);
+    } else if (g.detail !== 'plain') {
+      star(b, 20, -12, 0.7);
+      star(b, 16, -24, 0.47);
+      oval(18, -19, 0.85, 0.85, MILK);
+    }
+  });
+}
+
+/** @param {Brush} b @param {Garment} g @param {Skin} skin @param {boolean} held @param {boolean} seated */
+function drawSleeves(b, g, skin, held, seated) {
+  const { c, local, shape, oval } = b;
+  const bare = g.sleeve === 'bare', long = g.sleeve === 'long', puff = g.sleeve === 'puff';
+  const color = g.detail === 'apron' ? g.bottom : g.top;
+  const cuffs = g.detail === 'lace' || g.detail === 'apron';
+  pair(b, () => {
+    if (held) {
+      shape('M13-55 Q22-54 24-40 Q24-32 17-31 L10-35 14-45Z',
+        long ? satin(b, color, -55, -31) : skin.hand, INK, 1.13);
+      if (long) shape('M12-43 18-41 16-32 8-35Z', cuffs ? MILK : g.accent, INK, 0.87);
+    }
+    local(14, -55, 1, () => {
+      if (seated) c.rotate(0.21);
+      if (!held) {
+        shape('M0 1 Q6 0 8 9 L11 18 Q16 22 12 24 Q8 27 6 22 Q0 13 0 1Z', skin.hand, INK, 1.1);
+        shape('M9 23 Q9 22 11 21', null, skin.crease, 0.58);
+      }
+      if (bare) return;
+      if (long && !held) {
+        shape('M-2 0 Q6-2 8 8 Q13 11 11 17 L4 20 Q0 17 1 10Z', satin(b, color, 0, 18), INK, 1.08);
+        shape('M2 10 Q7 13 10 10 L7 14 5 16Z', SHADE);
+        shape('M3 17 L11 14 13 18 5 21Z', cuffs ? MILK : g.accent, INK, 0.88);
+        if (cuffs) shape('M4 20 13 16 Q16 19 12 19 Q11 22 9 21 Q7 24 4 20Z', MILK, '#6e6086', 0.7);
+      } else if (puff) {
+        shape('M-2 1 C7-4 14 8 9 13 L2 16 Q-3 15-2 1Z', satin(b, color, 0, 15), INK, 1.11);
+        shape('M2 13 10 10 12 14 3 17Z', g.accent, INK, 0.8);
+        shape('M0 4 3 12 M4 3 Q8 8 7 10', null, '#fff7f390', 0.81);
+        oval(6, 14, 1.55, 1.42, MILK, INK, 0.6);
+      } else if (!long) {
+        shape('M-2 0 Q6-2 10 8 L0 12Z', satin(b, g.top, 0, 12), INK, 1.1);
+        shape('M0 10 9 7', null, g.accent, 0.83);
+      }
+    });
+  });
+}
+
+/** @param {Brush} b @param {Garment} g @param {Skin} skin @param {boolean} held @param {boolean} seated */
+function tailored(b, g, skin, held, seated) {
+  const { shape, local, oval } = b;
+  const casual = g.hem === 'shorts' || g.hem === 'pants';
+  if (g.hem === 'train') {
+    shape(seated ? 'M-13-40 Q-27-30-29-14 Q0-7 29-14 Q27-30 13-40Z' :
+      'M-13-40 Q-27-30-29-6 Q0-1 29-6 Q27-30 13-40Z', tint(g.drape, -0.46), INK, 1);
+  }
+  legwear(b, g, skin, seated);
+  // Lift and widen the fabric at the lap without shifting the waistband.
+  local(0, -39, 1, () => {
+    if (seated) b.c.scale(1.05, 0.74);
+    b.c.translate(0, 39);
+    if (g.hem === 'shorts') {
+      shape('M-13-41 Q-18-33-16-23 Q-9-21-2-22 L0-26 2-22 Q9-21 16-23 Q18-33 13-41Z',
+        satin(b, g.bottom, -38, -21), INK, 1.16);
+      shape('M-16-25 Q-8-23-2-24 M2-24 Q8-23 16-25 M0-35 V-28', null, tint(g.bottom, 0.6), 0.84);
+      shape('M-14-35 Q-14-30-8-30 M14-35 Q14-30 8-30', null, g.drape, 1.02);
+    } else if (!casual) gown(b, g);
+  });
+  const blouse = satin(b, g.top, -57, casual ? -27 : -38);
+  if (casual) {
+    shape('M-8-60-15-55 Q-12-41-17-31 Q-10-26 0-31 Q8-34 17-29 Q13-42 15-55 L8-60Z', blouse, INK, 1.15);
+    shape('M-15-32 0-37-9-32 M9-35 13-42 13-36Z', SHADE);
+    shape('M-9-55 Q0-46 9-55', null, g.accent, 1.1);
+    if (g.detail === 'stars') {
+      local(-2, -42, 1.6, () => {
+        shape('M0-5 1.4-1.6 5-1.5 2 1 3 4 0 2-3 4-2 1-5-1.5-1.4-1.6Z', g.accent, INK, 0.7);
+      });
+      star(b, 7, -47, 0.74);
+      star(b, 9, -40, 0.45);
+    } else if (g.detail === 'ribbon') bow(b, g.accent, -49, 0.75);
+    else if (g.detail === 'lace') {
+      shape('M-10-54 Q-9-44 0-50 Q9-44 10-54 Q0-48-10-54Z', MILK, INK, 0.71);
+      for (const y of [-47, -43, -39]) oval(0, y, 0.84, 0.84, g.drape, INK, 0.5);
+    } else if (g.detail === 'apron') {
+      shape('M-8-55 H-5 L-4-45 H4 L5-55 H8 Q7-38 12-29 Q0-25-12-29 Q-7-38-8-55Z', MILK, INK, 0.85);
+      shape('M-6-37 H6 Q6-29 0-30 Q-6-29-6-37Z', null, g.accent, 0.8);
+    }
+  } else {
+    shape('M-7-60 L-15-55 Q-17-47-12-39 Q0-36 12-39 Q17-47 15-55 L7-60Z', blouse, INK, 1.15);
+    if (g.sleeve === 'bare') {
+      shape('M-9-56 H9 Q6-51 0-48 Q-6-51-9-56Z', skin.hand, INK, 0.82);
+      shape('M-9-56 Q0-42 9-56', null, g.accent, 1.15);
+      if (g.detail === 'ribbon' || g.detail === 'plain') {
+        oval(0, -48, 1.7, 2.16, g.drape, GOLD, 0.78);
+        oval(-0.54, -48.81, 0.57, 0.56, MILK);
+      }
+    }
+    if (g.detail === 'apron' || g.detail === 'lace') {
+      pair(b, () => {
+        shape('M7-42 10-56 Q18-57 15-53 Q18-50 14-49 Q16-45 12-45 L11-42Z', MILK, INK, 0.76);
+        shape('M10-44 12-53 M11-47 14-46 M12-51 15-50', null, '#ada0b5', 0.68);
+      });
+      shape('M-12-44 Q0-42 12-44 L13-38 Q0-36-13-38Z', satin(b, g.drape, -44, -37), INK, 0.85);
+      if (g.detail === 'lace') {
+        shape('M-4-43 4-39 M4-43-4-39', null, GOLD, 0.75);
+        shape('M-6-52-4-45 M6-52 4-45', null, g.drape, 0.98);
+      }
+      for (const x of [-8, -5, 5, 8]) oval(x, -40, 0.7, 0.85, GOLD);
+      bow(b, g.accent, -51.5, 0.65);
+    } else {
+      shape('M-14-52 Q-12-43-5-39 L-12-39Z M14-52 Q10-44 4-39 L12-39Z', SHADE);
+      shape('M-12-41 Q0-37 12-41 L12-38 Q0-34-12-38Z', g.accent, INK, 0.74);
+      if (g.detail === 'ribbon') bow(b, g.accent, -39, 0.99);
+      else if (g.detail === 'stars') {
+        star(b, 0, -47, 0.87);
+        star(b, 7, -39, 0.68);
+      } else oval(0, -39, 2.3, 1.9, GOLD, INK, 0.81);
+    }
+  }
+  drawSleeves(b, g, skin, held, seated);
+}
+
+/** @param {Brush} b @param {string} look @param {string} pose @param {Skin} skin @param {Garment} [garment] */
+export function drawCostume(b, look, pose, skin, garment) {
+  const seated = pose === 'sit' || pose === 'rest';
+  const reading = pose === 'read' || pose === 'reading';
+  const holding = reading || pose === 'tea';
+  if (garment && look === 'default') tailored(b, garment, skin, holding, seated);
+  else wardrobe(b, look, skin, holding, seated);
+  if (!holding) return;
+  b.local(0, -34, reading ? 0.9 : 0.84, () => {
+    b.c.translate(0, 31);
+    drawHeldItem(b, reading, skin);
+  });
+}
+
+/** @param {Brush} b @param {string} look @param {Skin} skin @param {boolean} holding @param {boolean} seated */
+function wardrobe(b, look, skin, holding, seated) {
   const { c, shape, oval, shade, local } = b;
   const [top, other = ''] = look.split('配');
   const home = look === 'default';
@@ -262,10 +522,6 @@ export function drawCostume(b, look, pose, skin) {
   const pants = /长裤|牛仔裤/.test(look);
   const shorts = /短裤/.test(look);
   const lace = home || /蕾丝|荷叶边/.test(look);
-  const seated = pose === 'sit' || pose === 'rest';
-  const reading = pose === 'read' || pose === 'reading';
-  const tea = pose === 'tea';
-  const holding = reading || tea;
   const upper = home ? ['#585989', '#373960', '#232441'] : cloth(top);
   const lower = /裤|半身裙/.test(other) ? cloth(other) : upper;
   const outer = /夹克|开衫|外套|大衣|披肩/.test(other) ? cloth(other) : upper;
@@ -317,11 +573,6 @@ export function drawCostume(b, look, pose, skin) {
       }
       shape('M4 18 L11 15.6', null, lace ? '#9c95b6' : outer[0], 0.63);
     });
-  });
-  if (!holding) return;
-  local(0, -34, reading ? 0.9 : 0.84, () => {
-    c.translate(0, 31);
-    drawHeldItem(b, reading, skin);
   });
 }
 

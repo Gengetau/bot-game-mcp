@@ -48,18 +48,21 @@ function shade(samples, fraction) {
 }
 
 /** Prefer chromatic midtones over lashes, catchlights and nearby skin.
- * @param {RGB[]} samples @param {RGB} face */
-function iris(samples, face) {
+ * @param {RGB[]} samples @param {RGB} face @param {boolean} [aligned] */
+function iris(samples, face, aligned = false) {
   const ranked = samples.map(color => {
     const low = Math.min(...color);
     const high = Math.max(...color);
-    const contrast = Math.min(1, distance(color, face) / 32 ** 2);
+    // With the iris isolated, favour the lit lower half over the shadow of
+    // the upper lashes. The broader legacy samples include the cheeks.
     const light = high + low;
-    const midtone = Math.min(1, light / 160, (510 - light) / 255);
-    const score = (high - low + 12) * (510 - low) * midtone * contrast;
+    const visibility = aligned
+      ? Math.min(1, high / 210, (375 - low) / 250) * Math.min(1, Math.sqrt(distance(color, face)) / 70)
+      : (510 - low) * Math.min(1, light / 160, (510 - light) / 255) * Math.min(1, distance(color, face) / 32 ** 2);
+    const score = (high - low + 12) * visibility;
     return { color, score };
   });
-  const best = ranked.sort((a, b) => b.score - a.score).slice(0, 4);
+  const best = ranked.sort((a, b) => b.score - a.score).slice(0, aligned ? 5 : 4);
   return [0, 1, 2].map(i => best.reduce((sum, { color }) => sum + color[i], 0) / best.length);
 }
 
@@ -100,12 +103,8 @@ function silhouette(mask) {
   return { cut: closest(scores), ears };
 }
 
-/**
- * Best-effort local suggestions for one centered, upright portrait with the eyes
- * about 60% down the crop. No face detection or image storage.
- * @param {HTMLCanvasElement} canvas
- */
-export function suggestAppearance(canvas) {
+/** @param {HTMLCanvasElement} canvas @param {boolean} aligned */
+function sample(canvas, aligned) {
   const { width, height } = canvas;
   const ctx = canvas.getContext('2d');
   if (!ctx || width !== height || width < 32 || width > 1024) throw new Error('请使用正方形头像');
@@ -122,35 +121,181 @@ export function suggestAppearance(canvas) {
   const right = pixel(97, 2);
   const bg = left && right && distance(left, right) < 32 ** 2 ? left : null;
   const mask = new Uint8Array(10000);
-  /** @type {RGB[]} */
-  const hair = [];
-  /** @type {RGB[]} */
-  const skin = [];
-  /** @type {RGB[]} */
-  const eyes = [];
   for (let y = 0; y < 100; y++) {
     for (let x = 0; x < 100; x++) {
       const color = pixel(x, y);
-      if (!color) continue;
-      if (!bg || distance(color, bg) > 18 ** 2) mask[100 * y + x] = 1;
-      // Stay below the headband and sample the bridge and irises below the long fringe.
-      if (y >= 28 && y < 42 && x >= 32 && x < 68) hair.push(color);
-      if (y >= 61 && y < 70 && x >= 47 && x < 53) skin.push(color);
-      const side = Math.min(x, 99 - x);
-      if (y >= 59 && y < 69 && side >= 31 && side < 43) eyes.push(color);
+      if (color && (!bg || distance(color, bg) > 18 ** 2)) mask[100 * y + x] = 1;
     }
   }
+
+  /** @param {number} x @param {number} y @param {number} w @param {number} h @param {boolean} [foreground] */
+  function region(x, y, w, h, foreground = false) {
+    const colors = [];
+    for (let j = y; j < y + h; j++) {
+      for (let i = x; i < x + w; i++) {
+        const c = pixel(i, j);
+        if (c && (!foreground || !bg || distance(c, bg) > 30 ** 2)) colors.push(c);
+      }
+    }
+    return colors;
+  }
+
+  // Stay below the headband. With the two eye marks aligned, sample skin
+  // further down the bridge, away from any long fringe.
+  const hair = aligned ? region(32, 31, 36, 11) : region(32, 28, 36, 14);
+  const skin = aligned ? region(47, 67, 6, 8) : region(47, 61, 6, 9);
   // Require at least a quarter of each sampling window to be visible.
-  if (skin.length < 14 || hair.length < 126 || eyes.length < 60 || !mask.includes(1)) {
+  if (skin.length < 14 || hair.length < 126 || !mask.includes(1)) {
     throw new Error('请让正脸居中，并保留发顶和双眼');
   }
-  const face = shade(skin, 0.5);
-  const shape = silhouette(mask);
+  const face = shade(skin, aligned ? 0.6 : 0.5);
   const base = shade(hair, 0.45);
+  const skinTone = closest(tones.map(tone => distance(tone, face)));
+  return { shape: silhouette(mask), pixel, region, base, face, skinTone };
+}
+
+/** Legacy palette and silhouette suggestions for a cropped avatar.
+ * @param {HTMLCanvasElement} canvas */
+export function suggestAppearance(canvas) {
+  const { shape, region, base, face, skinTone } = sample(canvas, false);
+  const eyes = [...region(31, 59, 12, 10), ...region(57, 59, 12, 10)];
+  if (eyes.length < 60) throw new Error('请让正脸居中，并保留发顶和双眼');
   const eye = iris(eyes, face);
   if (distance(face, base) < 16 ** 2 && distance(face, eye) < 16 ** 2) {
     throw new Error('头像颜色太接近，请换一张更清晰的正脸图');
   }
-  const skinTone = closest(tones.map(tone => distance(tone, face)));
   return { hair: hex(base), eyes: hex(eye), skin: skinTone, ...shape };
+}
+
+/** @typedef {ReturnType<typeof sample>} Samples */
+
+// Trace where the bangs end and the forehead begins. A thin line, glint or
+// eyebrow should not supply the edge. Require a patch of skin below each point.
+/** @param {Samples} samples */
+function traceFringe({ pixel, base, face }) {
+  if (distance(base, face) < 26 ** 2) return;
+  const points = [];
+  let found = 0;
+  for (let x = 26; x <= 74; x += 4) {
+    let run = 0;
+    const bottom = x >= 46 && x <= 54 ? 65 : 58;
+    let edge = Math.min(bottom, 63);
+    for (let y = 36; y <= bottom; y++) {
+      let matches = 0;
+      for (let dx = -1; dx <= 1; dx++) {
+        const c = pixel(x + dx, y);
+        if (c && distance(c, face) < Math.min(54 ** 2, distance(c, base))) matches++;
+      }
+      run = matches >= 2 ? run + 1 : 0;
+      if (run === 3) {
+        edge = y - 2;
+        break;
+      }
+    }
+    if (run === 3) found++;
+    points.push(edge);
+  }
+  return found >= 3 ? points : undefined;
+}
+
+/** @param {Samples} portrait @param {number} x */
+function readEye({ region, face }, x) {
+  const samples = region(x - 4, 60, 9, 8).filter(c => distance(c, face) > 40 ** 2);
+  if (samples.length < 5) throw new Error('请调整图片，让两只眼睛都对准标记。');
+  // A tilted face can put more warm cheek than iris in the lower half.
+  // Prefer a cluster of cool iris pixels over isolated blush and stray bangs.
+  const cool = samples.filter(([r, g, b]) => Math.max(g, b) > r + 26 && Math.max(g, b) > 118);
+  if (cool.length >= 9 && cool.length >= samples.length * 0.16) return iris(cool, face, true);
+  return iris(samples, face, true);
+}
+
+/** @param {RGB} c */
+function chroma(c) {
+  return Math.max(...c) - Math.min(...c);
+}
+
+/** Compare colour direction independently of the light falling on one eye.
+ * @param {RGB} a @param {RGB} b */
+function differentHue(a, b) {
+  /** @param {RGB} c */
+  const hue = c => c.map(v => (v - Math.min(...c)) / chroma(c));
+  return Math.min(chroma(a), chroma(b)) > 26 && distance(a, b) > 52 ** 2 && distance(hue(a), hue(b)) > 0.55;
+}
+
+/** @param {Samples} portrait @param {RGB[][]} sides @param {RGB[][]} corners
+ * @returns {'none' | 'lace' | 'bow' | 'flower' | 'stars' | 'headphones' | 'horns' | 'fins'} */
+function headwear({ region, base }, sides, corners) {
+  // Counts refer to a 100x100 grid. Check both sides for dark cups with
+  // bright rims, light peaks at the temples or blue flares at eye level.
+  const headphones = [13, 61].every(x => {
+    const rim = region(x, 8, 26, 24, true);
+    const cup = region(x < 50 ? 0 : 78, 40, 22, 31, true);
+    return rim.filter(c => Math.max(...c) < 112).length > 80
+      && rim.filter(([r, g, b]) => b > 145 && b > r + 49 && b >= g).length > 8
+      && cup.filter(c => Math.max(...c) < 112).length > 36;
+  });
+  if (headphones) return 'headphones';
+  if (Math.min(...base) > 185 && corners.every(colors =>
+    colors.length < 560 && colors.filter(([r, g, b]) => b > 195 && g > 157 && r > 175 && b >= r - 2).length > 40))
+    return 'horns';
+  /** @param {RGB} color */
+  const luminous = ([r, g, b]) => b > 205 && b > r + 49 && g > r + 25;
+  if ([0, 82].every(x => region(x, 50, 18, 19, true).filter(luminous).length >
+    40 + region(x, 30, 18, 19, true).filter(luminous).length)) return 'fins';
+  const band = region(23, 1, 54, 26, true);
+  // Keep bright hair and bare light backgrounds out of the lace count.
+  if (Math.min(...base) < 185 && band.filter(c => Math.min(...c) > 214).length > 110) return 'lace';
+  const gold = sides.map(s => s.filter(([r, g, b]) => r > 210 && g > 130 && r - g < 83 && g - b > 45).length);
+  const dark = sides.map(s => s.filter(c => Math.max(...c) < 95).length);
+  if (Math.max(...gold) > 22 && Math.max(...gold) > Math.min(...gold) * 2)
+    return Math.max(...dark) > 65 ? 'flower' : 'stars';
+  if (Math.min(...base) > 105 && Math.abs(dark[0] - dark[1]) > 105) return 'bow';
+  return 'none';
+}
+
+/** @param {Samples} portrait */
+function details(portrait) {
+  const { region, base, face, shape } = portrait;
+  const sides = [region(0, 26, 25, 29, true), region(75, 26, 25, 29, true)];
+  const corners = [region(0, 0, 25, 27, true), region(75, 0, 25, 27, true)];
+  const ornament = headwear(portrait, sides, corners);
+  // Headbands and loose strands can obscure the gap between the ears.
+  const pinkEars = corners.every(c => c.filter(([r, g, b]) =>
+    r > 203 && r - g > 24 && Math.abs(g - b) < 32).length > 36);
+  const ears = !['horns', 'headphones', 'fins'].includes(ornament) && (shape.ears || pinkEars);
+
+  // Compare both locks below the cheeks. An isolated shadow or a bright
+  // accessory on one side isn't evidence of a gradient.
+  const locks = [region(12, 77, 13, 18, true), region(75, 77, 13, 18, true)]
+    .map(colors => colors.filter(c => distance(c, face) > 35 ** 2));
+  const long = locks.every(colors => colors.length >= 75);
+  const cut = long && (shape.cut !== 2 || sides.some(s => s.length < 350)) ? 4 : shape.cut;
+  if (long) {
+    const tips = locks.map(colors => shade(colors, 0.7));
+    if (distance(tips[0], tips[1]) < 55 ** 2 && tips.every(c =>
+      differentHue(base, c) || (distance(base, c) > 52 ** 2 && chroma(c) > chroma(base) + 22))) {
+      return { cut, ears, ornament, tips: hex(tips[0].map((v, i) => (v + tips[1][i]) / 2)) };
+    }
+  }
+  return { cut, ears, ornament };
+}
+
+/**
+ * Generate a complete, editable character from an aligned illustration.
+ * Coordinates are percentages, with the eye centres at (37,63) and (63,63).
+ * @param {HTMLCanvasElement} canvas
+ */
+export function readPortrait(canvas) {
+  const portrait = sample(canvas, true);
+  const left = readEye(portrait, 37), right = readEye(portrait, 63);
+  const two = differentHue(left, right);
+  const fringe = traceFringe(portrait);
+  return {
+    hair: hex(portrait.base),
+    skin: portrait.skinTone,
+    eyes: hex(two ? left : left.map((c, i) => (c + right[i]) / 2)),
+    ...details(portrait),
+    ...(two && { rightEye: hex(right) }),
+    ...(fringe && { fringe }),
+  };
 }
