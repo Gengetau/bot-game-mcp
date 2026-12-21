@@ -46,6 +46,19 @@ describe('头像本地配色与轮廓建议', () => {
     expect(suggestAppearance(portrait(0x1f2552, 0x895543))).toMatchObject({ eyes: '#3975cd', skin: 4 });
   });
 
+  it('提取窄脸长卷发，避开浅色发带和垂到眼前的刘海', () => {
+    const image = crop((x, y) => {
+      const side = Math.min(x, 100 - x);
+      if (y < 14 || side < (y < 35 ? 21 : y < 70 ? 11 : y < 85 ? 8 : 3)) return null;
+      if (y < 27) return 0xfff7ed;
+      if (y < 59 || (Math.abs(x - 50) < 4 && y < 64)) return 0x434f87;
+      if (Math.hypot(side - 38, y - 66) < 3) return 0x4f86ca;
+      if (side > 24 && y < 78) return 0xffeee6;
+      return 0x353969;
+    });
+    expect(suggestAppearance(image)).toEqual({ hair: '#434f87', eyes: '#4f86ca', cut: 4, ears: false, skin: 1 });
+  });
+
   it('空图、单色块或缺少脸部时不生成随机参数', () => {
     expect(() => suggestAppearance(crop(() => null))).toThrow();
     expect(() => suggestAppearance(crop(() => 0x808080))).toThrow();

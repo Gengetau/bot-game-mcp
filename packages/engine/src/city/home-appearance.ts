@@ -7,7 +7,7 @@ import type { CityService } from './service.js';
 const color = z.string().regex(/^#[\da-f]{6}$/i);
 const styleSchema = z.strictObject({
   hair: color, eyes: color, cut: z.int().min(0).max(5), ears: z.boolean(),
-  ornament: z.enum(['auto', 'none', 'bow', 'flower', 'pins', 'stars']), skin: z.int().min(0).max(4),
+  ornament: z.enum(['auto', 'none', 'bow', 'flower', 'pins', 'stars', 'lace']), skin: z.int().min(0).max(4),
 });
 export type Appearance = z.infer<typeof styleSchema>;
 

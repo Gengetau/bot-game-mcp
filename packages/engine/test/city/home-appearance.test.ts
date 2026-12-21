@@ -37,6 +37,15 @@ function fixture() {
 }
 
 describe('私宅形象', () => {
+  it('鲸蓝预设只保存造型参数，可以保留原有头像和动作图', async () => {
+    const { read, save, draft } = fixture();
+    const { revision } = save(draft);
+    const residentModule = '../../city/home-resident.js';
+    const { tideStyle } = await import(residentModule);
+    save({ ...draft, request_id: 'tide-style', base_revision: revision, style: tideStyle });
+    expect(read()).toMatchObject({ style: { ...tideStyle, ornament: 'lace' }, images: draft.images });
+  });
+
   it('摘要只读轻量记录，提交后唤醒，回滚、重试和换绑不泄漏图片', () => {
     const { c, read, save, draft } = fixture();
     const initial = read();

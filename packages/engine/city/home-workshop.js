@@ -1,5 +1,6 @@
 // @ts-check
 import { defaultAppearance, drawAvatar, drawPortrait } from './home-scene.js';
+import { tideStyle } from './home-resident.js';
 
 /**
  * @typedef {import('./home-scene.js').Appearance} Appearance
@@ -7,9 +8,17 @@ import { defaultAppearance, drawAvatar, drawPortrait } from './home-scene.js';
  * @typedef {{studio:HTMLElement,panel:HTMLElement,id:string,name:string,profile:Profile,look:string,
  *   save:(data:object)=>void, cancel:()=>void, reload:()=>void}} WorkshopOptions
  */
-const cuts = ['高丸子', '短碎发', '双卷发', '齐耳发', '长直发', '双丸子'];
+const cuts = ['高丸子', '短碎发', '双卷发', '齐耳发', '海浪长发', '双丸子'];
 const poses = { idle: '站立', sit: '坐下', rest: '休息', tea: '喝茶', read: '读书', window: '看窗', sleep: '小睡' };
-const ornaments = { auto: '随发型', none: '无', bow: '蝴蝶结', flower: '花朵', pins: '发夹', stars: '星星' };
+const ornaments = {
+  auto: '随发型',
+  none: '无',
+  lace: '蕾丝发带',
+  bow: '蝴蝶结',
+  flower: '花朵',
+  pins: '发夹',
+  stars: '星星',
+};
 const sections = ['捏脸', '原画', '动作与套装'];
 const budget = 512 * 1024;
 
@@ -125,6 +134,8 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   const images = { ...profile.images };
   const defaults = defaultAppearance(id);
   let style = profile.style;
+  /** @type {Appearance|null|undefined} */
+  let beforeTide;
   let tab = 0,
     pose = 'idle',
     slot = 'idle',
@@ -166,6 +177,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   const controls = el('div', 'atelier-fields');
   const message = el('p', 'atelier-note');
   message.setAttribute('role', 'status');
+  message.hidden = true;
   const footer = el('div', 'atelier-footer');
   const submit = button(
     '保存形象',
@@ -199,7 +211,12 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   }
   /** @param {string} [text] */
   function changed(text = '') {
-    nonce = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    // Undoing the preset can restore the original style while leaving new uploads in the draft.
+    const unchanged =
+      style === profile.style &&
+      Object.keys(images).length === Object.keys(profile.images).length &&
+      Object.keys(images).every((slot) => images[slot] === profile.images[slot]);
+    nonce = unchanged ? '' : crypto.getRandomValues(new Uint32Array(4)).join('-');
     note(text);
     status();
   }
@@ -244,7 +261,8 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     original = false;
     changed();
     preview();
-    for (const [i, canvas] of [...controls.querySelectorAll('canvas')].entries()) {
+    for (const [i, canvas] of [...controls.querySelectorAll('.atelier-cuts canvas')].entries()) {
+      if (!(canvas instanceof HTMLCanvasElement)) continue;
       drawAvatar(canvas, id, look, { style: { ...style, cut: i } });
       canvas.parentElement?.setAttribute('aria-pressed', String(style.cut === i));
     }
@@ -280,13 +298,35 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     ears.type = 'checkbox';
     ears.checked = current.ears;
     ears.onchange = () => adjust({ ears: ears.checked });
-    const extras = el('div', 'atelier-pair');
+    const preset = button(
+      beforeTide === undefined ? '鲸蓝预设' : '撤销预设',
+      () => {
+        if (beforeTide === undefined) {
+          beforeTide = style;
+          style = { ...tideStyle };
+        } else {
+          style = beforeTide;
+          beforeTide = undefined;
+        }
+        original = false;
+        changed();
+        render();
+      },
+      'atelier-preset',
+    );
+    const thumb = el('canvas');
+    drawAvatar(thumb, id, look, { style: tideStyle });
+    preset.prepend(thumb);
+    const extras = el('div', 'atelier-extras');
     extras.append(
       field('猫耳', ears),
+      preset,
       button(
         '还原小人',
         () => {
           style = null;
+          beforeTide = undefined;
+          original = false;
           changed();
           render();
         },
@@ -481,6 +521,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
               ctx.drawImage(image, 0, 0, 256, 256);
               const guess = suggestAppearance(crop);
               style = { ...getStyle(), ...guess };
+              beforeTide = undefined;
               tab = 0;
               changed('已按头像估算发型、颜色和猫耳，请微调后保存。');
               render();

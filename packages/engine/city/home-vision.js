@@ -6,23 +6,23 @@ const tones = [
   [255, 227, 197], [255, 238, 230], [255, 199, 175], [220, 155, 109], [148, 90, 66],
 ];
 
-// Silhouette prototypes measured from drawAvatar, one per cut. The ear framing is
-// smaller and hides the high bun, so its last feature uses the exposed crown.
+// Each pair covers the original and softer silhouettes of the same cut.
+// With ears, a smaller framing hides the bun, so compare the exposed crown instead.
 const cuts = [
-  [76, 77, 77, 75, 50],
-  [74, 77, 45, 59, 4],
-  [71, 96, 88, 99, 0],
-  [72, 77, 79, 59, 0],
-  [73, 78, 77, 75, 0],
-  [95, 82, 80, 89, 0],
+  [[76, 77, 77, 75, 50], [63, 76, 73, 56, 60]],
+  [[74, 77, 45, 59, 4], [60, 77, 43, 54, 8]],
+  [[71, 96, 88, 99, 0], [55, 97, 96, 93, 7]],
+  [[72, 77, 79, 59, 0], [59, 76, 74, 56, 7]],
+  [[73, 78, 77, 75, 0], [58, 78, 84, 95, 7]],
+  [[95, 82, 80, 89, 0], [92, 82, 81, 80, 0]],
 ];
 const cutsWithEars = [
-  [75, 70, 69, 68, 1],
-  [75, 70, 40, 54, 6],
-  [75, 87, 80, 88, 16],
-  [75, 70, 71, 54, 16],
-  [75, 71, 69, 68, 16],
-  [82, 75, 72, 78, 0],
+  [[75, 70, 69, 68, 1], [75, 67, 65, 52, 5]],
+  [[75, 70, 40, 54, 6], [75, 70, 38, 52, 8]],
+  [[75, 87, 80, 88, 16], [75, 86, 88, 84, 12]],
+  [[75, 70, 71, 54, 16], [75, 68, 66, 52, 12]],
+  [[75, 71, 69, 68, 16], [75, 67, 76, 86, 12]],
+  [[82, 75, 72, 78, 0], [80, 74, 73, 70, 0]],
 ];
 
 /** @param {number[]} a @param {number[]} b */
@@ -30,9 +30,8 @@ function distance(a, b) {
   return a.reduce((sum, v, i) => sum + (v - b[i]) ** 2, 0);
 }
 
-/** @param {number[][]} choices @param {number[]} feature */
-function closest(choices, feature) {
-  const scores = choices.map(choice => distance(choice, feature));
+/** @param {number[]} scores */
+function closest(scores) {
   return scores.indexOf(Math.min(...scores));
 }
 
@@ -60,7 +59,7 @@ function iris(samples, face) {
     const score = (high - low + 12) * (510 - low) * midtone * contrast;
     return { color, score };
   });
-  const best = ranked.sort((a, b) => b.score - a.score).slice(0, 10);
+  const best = ranked.sort((a, b) => b.score - a.score).slice(0, 4);
   return [0, 1, 2].map(i => best.reduce((sum, { color }) => sum + color[i], 0) / best.length);
 }
 
@@ -97,7 +96,8 @@ function silhouette(mask) {
     fill(0, 90, 100, 96),
     ears ? fill(38, 10, 62, 16) / 3 : Math.abs(fill(10, 12, 38, 23) - fill(62, 12, 90, 23)),
   ];
-  return { cut: closest(ears ? cutsWithEars : cuts, feature), ears };
+  const scores = (ears ? cutsWithEars : cuts).map(([a, b]) => Math.min(distance(a, feature), distance(b, feature)));
+  return { cut: closest(scores), ears };
 }
 
 /**
@@ -133,23 +133,24 @@ export function suggestAppearance(canvas) {
       const color = pixel(x, y);
       if (!color) continue;
       if (!bg || distance(color, bg) > 18 ** 2) mask[100 * y + x] = 1;
-      if (y >= 23 && y < 41 && x >= 32 && x < 68) hair.push(color);
-      if (y >= 57 && y < 69 && x >= 47 && x < 53) skin.push(color);
+      // Stay below the headband and sample the bridge and irises below the long fringe.
+      if (y >= 28 && y < 42 && x >= 32 && x < 68) hair.push(color);
+      if (y >= 61 && y < 70 && x >= 47 && x < 53) skin.push(color);
       const side = Math.min(x, 99 - x);
-      if (y >= 55 && y < 68 && side >= 31 && side < 43) eyes.push(color);
+      if (y >= 59 && y < 69 && side >= 31 && side < 43) eyes.push(color);
     }
   }
   // Require at least a quarter of each sampling window to be visible.
-  if (skin.length < 18 || hair.length < 162 || eyes.length < 78 || !mask.includes(1)) {
+  if (skin.length < 14 || hair.length < 126 || eyes.length < 60 || !mask.includes(1)) {
     throw new Error('请让正脸居中，并保留发顶和双眼');
   }
   const face = shade(skin, 0.5);
   const shape = silhouette(mask);
-  // Ear framing puts the highlight lower into the hair sampling window.
-  const base = shade(hair, shape.ears ? 0.34 : 0.41);
+  const base = shade(hair, 0.45);
   const eye = iris(eyes, face);
   if (distance(face, base) < 16 ** 2 && distance(face, eye) < 16 ** 2) {
     throw new Error('头像颜色太接近，请换一张更清晰的正脸图');
   }
-  return { hair: hex(base), eyes: hex(eye), skin: closest(tones, face), ...shape };
+  const skinTone = closest(tones.map(tone => distance(tone, face)));
+  return { hair: hex(base), eyes: hex(eye), skin: skinTone, ...shape };
 }

@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // The browser modules are type-checked separately with the DOM library.
 const browserModule = '../../city/home-scene.js';
 const { defaultAppearance, drawAvatar, drawLook, drawPortrait, drawRoom } = await import(browserModule);
+const residentModule = '../../city/home-resident.js';
+const { tideStyle } = await import(residentModule);
 
 function surface() {
   const noop = () => {};
@@ -60,6 +62,18 @@ describe('家中住户形象', () => {
     expect(plain.colors).toContain(style.hair);
     expect(plain.colors).not.toContain('#af5462');
     expect(plain.colors).not.toContain('#ffb63e');
+  });
+
+  it('鲸蓝的发带和发色跟随住户，只有默认家居服带鲸鱼围裙', () => {
+    const home = surface(), wardrobe = surface(), avatar = surface();
+    drawPortrait(home, '8101', 'default', 'idle', { style: tideStyle });
+    drawLook(wardrobe, '8101', '绿色针织衫配白色长裤', { style: tideStyle });
+    drawAvatar(avatar, '8101', '红外套', { style: { ...tideStyle, ornament: 'auto' } });
+    for (const { colors } of [home, wardrobe, avatar]) {
+      expect(colors).toEqual(expect.arrayContaining([tideStyle.hair, tideStyle.eyes, '#c4c6e1']));
+    }
+    expect(home.colors).toContain('#648fc8');
+    expect(wardrobe.colors).not.toContain('#648fc8');
   });
 
   it('头像只用于头像位，全身图在换装、坐姿与合居房间等比落脚', () => {

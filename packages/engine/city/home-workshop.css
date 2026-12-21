@@ -66,6 +66,13 @@
 }
 .atelier-cuts canvas { width: 56px; max-width: 100%; aspect-ratio: 1; }
 .atelier-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.atelier-extras { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.atelier-preset {
+  display: flex; align-items: center; gap: 5px; border-radius: 18px; padding: 3px 10px 3px 4px;
+  background: #eff3ff; color: #3d5085; border: 1px solid #c4d0ec; font-size: 13px; font-weight: 650;
+}
+.atelier-preset canvas { width: 30px; height: 30px; border-radius: 50%; background: #fffbef; }
+.atelier-preset:hover { border-color: var(--blue); }
 .atelier-field {
   justify-content: space-between; min-height: 38px; gap: 4px;
   color: var(--ocean); font-weight: 600; font-size: 13px; white-space: nowrap;
