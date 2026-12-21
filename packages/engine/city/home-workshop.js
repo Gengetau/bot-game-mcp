@@ -532,6 +532,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     controls.append(
       el('p', 'house-hint', '头像用于私信和住户卡片，立绘可在家中点开。智能提取在本机运行，正脸和纯色背景效果较好。'),
       el('p', 'house-hint', '支持 PNG、JPEG、WebP，单张不超过 12 MB。仅在保存时上传压缩后的静态图片。'),
+      el('p', 'house-hint', '请只用原创或有权使用的角色图，不要上传真人照片或他人的肖像。'),
     );
   }
   function sprites() {
@@ -569,6 +570,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     controls.append(
       el('p', 'house-hint', '建议用透明背景的全身图，脚底靠近下边缘。每张图只替换对应动作，空缺动作仍用小人。'),
       el('p', 'house-hint', '动作图用于默认衣着。已分享的公开套装可另配站姿，最多四套，换装仍需住户授权。'),
+      el('p', 'house-hint', '请只用原创或有权使用的角色图，不要上传真人照片或他人的肖像。'),
     );
     const list = el('div', 'atelier-library');
     for (const [key, title] of Object.entries(options)) {
