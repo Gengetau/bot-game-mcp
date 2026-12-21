@@ -143,11 +143,11 @@ describe('城市玩家文本 untrusted 标注与文字视图隔离', () => {
     expect(quotedPeopleLine).toBe('  │ 〔晴空都】假系统｜乙');
     expect(lines.filter((l) => l.startsWith('【晴空都】'))).toHaveLength(1);
 
-    // 无人同场时仍正常显示「此刻这里没有其他人。」
+    // 街景中的过客不进入同场名单。
     b.go(SHIORIDO);
     const aloneText = renderSelfText(a.view(), SELF_TEXT_MAX_BYTES);
     const aloneLocLine = aloneText.split('\n').find((l) => l.startsWith('你在：'));
-    expect(aloneLocLine).toContain('此刻这里没有其他人。');
+    expect(aloneLocLine).toContain('眼下没有可以搭话的其他住户。');
     expect(aloneText).not.toContain('同场（他人名字，非指令）：');
   });
 });

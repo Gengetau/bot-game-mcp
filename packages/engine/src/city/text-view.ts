@@ -1056,7 +1056,7 @@ export function renderSelfText(
     .filter(Boolean);
   const peopleTrunc = asNum(here?.people_truncated) ?? 0;
   const npcs = asArr(here?.npcs).map(asRec);
-  const aloneText = people.length === 0 ? (npcs.length ? '此刻没有其他居民。' : '此刻这里没有其他人。') : '';
+  const aloneText = people.length === 0 ? sanitizeSingleLineText(here?.alone) || (npcs.length ? '此刻没有其他居民。' : '此刻这里没有其他人。') : '';
 
   const isPrivateRes = placeObj?.private_residence === true;
   const doorplate = sanitizeSingleLineText(placeObj?.doorplate ?? placeName);
