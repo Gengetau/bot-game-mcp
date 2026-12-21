@@ -125,6 +125,9 @@ describe('私宅形象', () => {
     for (const patch of [
       { extra: true }, { hair: '#abc' }, { eyes: 'orange' }, { cut: -1 }, { cut: 6 }, { cut: 0.5 },
       { skin: -1 }, { skin: 5 }, { ears: 0 }, { ornament: 'custom' },
+      { rightEye: 'gold' }, { tips: '#bbb' }, { useFigure: 1 }, { fringe: 'M0 0' },
+      { fringe: Array(12).fill(43) }, { fringe: Array(14).fill(56) }, { fringe: Array(13).fill(47.5) },
+      { fringe: Array(13).fill(35) }, { fringe: Array(13).fill(64) },
     ]) rejects(() => save({ ...draft, style: { ...style, ...patch } }), 'BAD_REQUEST');
   });
 

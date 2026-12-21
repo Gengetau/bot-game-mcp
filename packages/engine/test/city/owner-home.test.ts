@@ -524,7 +524,7 @@ describe('主人账号多房间与合居', () => {
       expect(await page.text()).toContain('/city/owner/home.css');
       for (const file of [
         'home.js', 'home-editor.js', 'home-scene.js', 'home-resident.js', 'home-costume.js', 'home.css', 'home-editor.css',
-        'home-workshop.css', 'home-workshop.js', 'home-vision.js',
+        'home-workshop.css', 'home-workshop.js', 'home-vision.js', 'home-framing.js', 'home-reference.js',
       ]) {
         const asset = await fetch(origin + '/city/owner/' + file);
         expect(asset.status, file).toBe(200);
@@ -548,7 +548,11 @@ describe('主人账号多房间与合居', () => {
     const roommate = await load('8102');
     expect(initial).toEqual({ revision: expect.any(String), style: null, images: {}, looks: [] });
     expect(roommate.revision).not.toBe(initial.revision);
-    const style = { hair: '#775544', eyes: '#11bbdd', cut: 3, ears: true, skin: 2, ornament: 'flower' };
+    const style = {
+      hair: '#775544', eyes: '#11bbdd', cut: 3, ears: true, skin: 2, ornament: 'flower',
+      rightEye: '#e3b446', tips: '#f57bb0', fringe: [53, 54, 52, 55, 52, 56, 62, 57, 51, 55, 52, 51, 52],
+      useFigure: true,
+    };
     const idle = homeSprite();
     const body = { request_id: 'appearance-01', base_revision: initial.revision, style, images: { idle } };
     expect((await request('appearance', {}, 'a', '8101', { 'content-type': 'text/plain' })).status).toBe(400);

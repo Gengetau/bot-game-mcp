@@ -532,7 +532,8 @@ export function openHome(first, onClose, fmtTime) {
     const pictures = entry && entry.revision === bot.appearance?.revision ? entry.pictures : undefined;
     const variant = bot.appearance?.variant || fitting;
     const slot = look === 'default' ? pose : pose === 'idle' && variant ? 'outfit:' + look : '';
-    return { style: bot.appearance?.style ?? null, avatar: pictures?.avatar, sprite: pictures?.[slot] };
+    const style = bot.appearance?.style ?? null;
+    return { style, avatar: pictures?.avatar, sprite: style?.useFigure ? undefined : pictures?.[slot] };
   }
 
   /** @param {Item[]} items @param {string|null} [selected] @param {boolean} [valid] */

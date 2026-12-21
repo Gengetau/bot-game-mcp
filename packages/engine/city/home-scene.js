@@ -584,7 +584,8 @@ export function drawAvatar(canvas, id, look, art) {
     return;
   }
   const style = art?.style ?? defaultAppearance(id);
-  b.local(34, style.ears ? 88 : 92, style.ears ? 0.64 : 0.71, () => drawResident(b, style, look, 'idle'));
+  const tall = style.ears || style.ornament === 'horns';
+  b.local(34, tall ? 89 : 92, tall ? 0.68 : 0.71, () => drawResident(b, style, look, 'idle'));
 }
 
 /** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {string} pose @param {AppearanceArt} [art] */

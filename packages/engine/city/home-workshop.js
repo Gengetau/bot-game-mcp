@@ -18,6 +18,9 @@ const ornaments = {
   flower: '花朵',
   pins: '发夹',
   stars: '星星',
+  headphones: '猫耳耳机',
+  horns: '双角',
+  fins: '鳍耳',
 };
 const sections = ['捏脸', '原画', '动作与套装'];
 const budget = 512 * 1024;
@@ -136,6 +139,8 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   let style = profile.style;
   /** @type {Appearance|null|undefined} */
   let beforeTide;
+  /** @type {ReturnType<typeof import('./home-reference.js').createReference>|null} */
+  let reference = null;
   let tab = 0,
     pose = 'idle',
     slot = 'idle',
@@ -206,6 +211,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     submit.disabled = working || conflict || !nonce || used > budget || !!source;
     refresh.hidden = !conflict;
     controls.inert = tabs.inert = working;
+    if (reference) reference.box.inert = working;
     if (conflict) note('另一处已更新形象，当前草稿无法覆盖。');
     else if (used > budget) note('图片总量超出 512 KB，请移除部分图片再保存。');
   }
@@ -223,26 +229,33 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   let frame = 0;
   function preview() {
     const current = ++frame;
-    const showPhoto = !source && !!images.portrait && (original || tab === 1);
-    compare.hidden = tab === 1 || !images.portrait;
+    const comparing = tab === 0 && !!reference;
+    const showPhoto = !source && !comparing && !!images.portrait && (original || tab === 1);
+    const showReference = comparing && original;
+    if (reference) {
+      reference.box.hidden = !comparing || original;
+      reference.full.hidden = !showReference;
+    }
+    board.classList.toggle('with-reference', comparing && !original);
+    compare.hidden = tab === 1 || (!comparing && !images.portrait);
     compare.textContent = original ? '返回预览' : '对照原画';
     crop.hidden = !source;
     photo.hidden = !showPhoto;
     if (showPhoto) photo.src = images.portrait;
-    figure.hidden = showPhoto || !!source;
-    face.hidden = !!source;
+    figure.hidden = showPhoto || !!source || showReference;
+    face.hidden = !!source || comparing;
     tag.hidden = !!source;
-    stance.hidden = tab !== 0 || showPhoto;
+    stance.hidden = tab !== 0 || figure.hidden;
     const action = tab === 2 ? (slot.startsWith('outfit:') ? 'idle' : slot) : pose;
     const costume = tab === 2 ? (slot.startsWith('outfit:') ? slot.slice(7) : 'default') : look;
-    tag.textContent = showPhoto ? '立绘' : tab === 2 && images[slot] ? '专属素材' : '小人预览';
+    tag.textContent = showReference ? '本地参考图' : showPhoto ? '立绘' : tab === 2 && images[slot] ? '专属素材' : '小人预览';
     figure.setAttribute('aria-label', name + ' · ' + poseNames[action] + ' · ' + tag.textContent);
     for (const b of stance.children) b.setAttribute('aria-pressed', String(b.textContent === poseNames[pose]));
-    drawAvatar(face, id, look, { style });
+    if (!face.hidden) drawAvatar(face, id, look, { style });
     if (!figure.hidden) drawPortrait(figure, id, costume, action, { style });
     const avatar = images.avatar,
       sprite = tab === 2 ? images[slot] : '';
-    if (avatar)
+    if (avatar && !face.hidden)
       void decode(avatar)
         .then((img) => {
           if (frame === current) drawAvatar(face, id, look, { style, avatar: img });
@@ -267,7 +280,99 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       canvas.parentElement?.setAttribute('aria-pressed', String(style.cut === i));
     }
   }
+  const hasSprites = () => Object.keys(images).some((k) => k !== 'avatar' && k !== 'portrait');
+
+  function clearReference() {
+    reference?.box.remove();
+    reference?.full.remove();
+    reference = null;
+  }
+
+  /** @param {ImageBitmap|HTMLImageElement} image */
+  async function fromImage(image) {
+    const { createReference } = await import('./home-reference.js');
+    if (destroyed) return;
+    const prior = style;
+    const priorTide = beforeTide;
+    const next = createReference(image, (guess) => {
+      beforeTide = undefined;
+      style = hasSprites() ? { ...guess, useFigure: true } : guess;
+      original = false;
+      changed();
+      render();
+    }, () => {
+      clearReference();
+      style = prior;
+      beforeTide = priorTide;
+      original = false;
+      changed();
+      render();
+    });
+    clearReference();
+    reference = next;
+    board.append(next.box, next.full);
+    tab = 0;
+    pose = 'idle';
+    original = false;
+    note('');
+    render();
+    next.start();
+    studio.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** @param {Appearance} current */
+  function details(current) {
+    const group = el('details', 'atelier-details');
+    group.append(el('summary', '', '渐变发尾、异色瞳与刘海'));
+    for (const key of /** @type {const} */ (['tips', 'rightEye'])) {
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = !!current[key];
+      const color = el('input');
+      color.type = 'color';
+      color.value = current[key] ?? (key === 'tips' ? current.hair : current.eyes);
+      color.disabled = !toggle.checked;
+      color.setAttribute('aria-label', key === 'tips' ? '发尾颜色' : '画面右侧瞳色');
+      color.oninput = () => adjust({ [key]: color.value });
+      toggle.onchange = () => {
+        color.disabled = !toggle.checked;
+        adjust({ [key]: toggle.checked ? color.value : undefined });
+      };
+      const row = el('div', 'atelier-pair');
+      row.append(field(key === 'tips' ? '渐变发尾' : '异色瞳', toggle), color);
+      group.append(row);
+    }
+    if (current.fringe) {
+      const fringe = current.fringe;
+      const length = el('input');
+      length.type = 'range';
+      length.min = '-9';
+      length.max = '9';
+      length.value = '0';
+      length.oninput = () => adjust({ fringe: fringe.map((y) => Math.max(36, Math.min(63, y + Number(length.value)))) });
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = true;
+      toggle.onchange = () => {
+        length.disabled = !toggle.checked;
+        if (toggle.checked) length.dispatchEvent(new Event('input'));
+        else adjust({ fringe: undefined });
+      };
+      group.append(field('沿用原图刘海', toggle), field('刘海长度', length));
+    }
+    controls.append(group);
+  }
+
   function editor() {
+    const generate = upload('reference', reference ? '换图生成小人' : '上传图片生成小人');
+    generate.classList.add('atelier-generate');
+    const saved = images.portrait || images.avatar;
+    if (saved) {
+      generate.append(
+        button(images.portrait ? '用已有立绘' : '用已有头像', () => void run(async () => fromImage(await decode(saved))), 'house-link'),
+      );
+    }
+    controls.append(el('small', 'atelier-private', '选有权使用的单人正面角色图，参考图只在本机处理。'));
     const grid = el('div', 'atelier-cuts');
     const current = getStyle();
     cuts.forEach((label, cut) => {
@@ -324,6 +429,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       button(
         '还原小人',
         () => {
+          clearReference();
           style = null;
           beforeTide = undefined;
           original = false;
@@ -334,6 +440,14 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       ),
     );
     controls.append(grid, colors, choices, extras);
+    details(current);
+    if (hasSprites()) {
+      const show = el('input');
+      show.type = 'checkbox';
+      show.checked = !!current.useFigure;
+      show.onchange = () => adjust({ useFigure: show.checked });
+      controls.append(field('房间优先显示小人，保留动作图', show));
+    }
   }
   /** @param {()=>Promise<void>} task */
   async function run(task) {
@@ -362,7 +476,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       input,
       button(text, () => input.click(), 'atelier-add'),
     );
-    if (images[key]) {
+    if (key !== 'reference' && images[key]) {
       const thumb = el('img');
       thumb.src = images[key];
       thumb.alt = '';
@@ -393,6 +507,10 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
         try {
           if (destroyed) return;
           if (bitmap.width * bitmap.height > 24000000) throw new Error('原图过大，请先缩小到 2400 万像素以内。');
+          if (key === 'reference') {
+            await fromImage(bitmap);
+            return;
+          }
           if (key === 'avatar') {
             source = await decode(encode(bitmap, 'portrait'));
             note('');
@@ -408,6 +526,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       });
     };
     controls.append(row);
+    return row;
   }
   /** @param {HTMLImageElement} image */
   function cropping(image) {
@@ -468,7 +587,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
         () => {
           images.avatar = encode(crop, 'avatar');
           source = null;
-          changed('头像已裁好，可以智能提取或直接保存。');
+          changed('头像已裁好，可以生成小人或直接保存。');
           render();
         },
         'atelier-add',
@@ -504,33 +623,13 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
           'house-link',
         ),
       );
-    if (images.avatar)
-      controls.append(
-        button(
-          '智能提取',
-          () =>
-            void run(async () => {
-              const [{ suggestAppearance }, image] = await Promise.all([
-                import('./home-vision.js'),
-                decode(images.avatar),
-              ]);
-              if (destroyed) return;
-              const ctx = crop.getContext('2d');
-              if (!ctx) throw new Error('当前设备不支持提取。');
-              ctx.clearRect(0, 0, 256, 256);
-              ctx.drawImage(image, 0, 0, 256, 256);
-              const guess = suggestAppearance(crop);
-              style = { ...getStyle(), ...guess };
-              beforeTide = undefined;
-              tab = 0;
-              changed('已按头像估算发型、颜色和猫耳，请微调后保存。');
-              render();
-            }),
-          'atelier-add',
-        ),
-      );
+    for (const key of ['portrait', 'avatar']) {
+      if (!images[key]) continue;
+      controls.append(button(key === 'portrait' ? '从立绘生成小人' : '从头像生成小人',
+        () => void run(async () => fromImage(await decode(images[key]))), 'atelier-add'));
+    }
     controls.append(
-      el('p', 'house-hint', '头像用于私信和住户卡片，立绘可在家中点开。智能提取在本机运行，正脸和纯色背景效果较好。'),
+      el('p', 'house-hint', '头像用于私信和住户卡片，立绘可在家中点开。生成小人会在本机识别正脸，可继续捏脸。'),
       el('p', 'house-hint', '支持 PNG、JPEG、WebP，单张不超过 12 MB。仅在保存时上传压缩后的静态图片。'),
       el('p', 'house-hint', '请只用原创或有权使用的角色图，不要上传真人照片或他人的肖像。'),
     );
@@ -632,6 +731,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     },
     destroy: () => {
       destroyed = true;
+      clearReference();
       frame++;
       source = null;
     },

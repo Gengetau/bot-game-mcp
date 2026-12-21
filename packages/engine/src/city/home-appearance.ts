@@ -7,7 +7,10 @@ import type { CityService } from './service.js';
 const color = z.string().regex(/^#[\da-f]{6}$/i);
 const styleSchema = z.strictObject({
   hair: color, eyes: color, cut: z.int().min(0).max(5), ears: z.boolean(),
-  ornament: z.enum(['auto', 'none', 'bow', 'flower', 'pins', 'stars', 'lace']), skin: z.int().min(0).max(4),
+  ornament: z.enum(['auto', 'none', 'bow', 'flower', 'pins', 'stars', 'lace', 'headphones', 'horns', 'fins']), skin: z.int().min(0).max(4),
+  rightEye: color.optional(), tips: color.optional(), useFigure: z.boolean().optional(),
+  // Thirteen heights across the brow. Never accept arbitrary paths or drawing commands.
+  fringe: z.array(z.int().min(36).max(63)).length(13).optional(),
 });
 export type Appearance = z.infer<typeof styleSchema>;
 
