@@ -128,7 +128,10 @@ export interface StationStampSpec {
   emblem: StationStampEmblem;
 }
 
-export type NpcRole = 'bookseller' | 'barista' | 'chaya_host' | 'station_staff';
+export type NpcRole =
+  | 'bookseller' | 'barista' | 'chaya_host' | 'station_staff'
+  | 'baker' | 'florist' | 'sento_keeper' | 'librarian' | 'shrine_keeper' | 'shopkeeper'
+  | 'conbini_clerk' | 'pier_staff' | 'gallery_staff' | 'exchange_clerk' | 'dyer' | 'usher';
 export type NpcLinePool = 'welcome' | 'specialty' | 'weather' | 'break' | 'closing' | 'route' | 'familiar' | 'event' | 'morning' | 'farewell';
 
 export interface NpcSpec {

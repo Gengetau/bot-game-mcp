@@ -9,7 +9,7 @@
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
 import { onboardingActions, onboardingFields } from './onboarding.js';
-import { npcIssue, npcPresenceAt } from './npcs.js';
+import { npcIssue, npcPresenceAt, type NpcPresence } from './npcs.js';
 import { wearingName } from './wardrobe.js';
 import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
@@ -767,6 +767,7 @@ export function sceneView(
     dropChronicle?: boolean;
     dropRegion?: boolean;
     dropNpcs?: boolean;
+    npcs?: readonly NpcPresence[];
     dropBounties?: boolean;
     salonsCap?: number;
     homeItemsCap?: number;
@@ -1082,7 +1083,7 @@ export function sceneView(
   const ambiance = localEvent?.body ?? (c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined);
   const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
-  const npcs = opts.dropNpcs ? [] : npcPresenceAt(c, placeId, at, viewer);
+  const npcs = opts.dropNpcs ? [] : opts.npcs ?? npcPresenceAt(c, placeId, at, viewer);
   const bounties = c.financeCreditEffective && !opts.dropBounties
     ? placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at)
     : [];
@@ -1434,6 +1435,8 @@ export function selfView(
       )
     : c.db.all<Row>("SELECT order_id, type, yen FROM orders WHERE resident_id = ? AND status = 'pending' ORDER BY created_at", r.resident_id);
   const pending = pendingRows.map((o) => ({ order_id: String(o.order_id), what: itemName(String(o.type)), yen: Number(o.yen) }));
+  const presentNpcs = inCity && !trip && r.place_id ? npcPresenceAt(c, r.place_id, now, r) : [];
+  let npcExample: ViewOption['example'];
   const useCapRegistry = c.capabilityRegistryEnabled;
   let allOptions: ViewOption[] | undefined;
   let actions: string[];
@@ -1442,6 +1445,7 @@ export function selfView(
     // V2.1（AD-1 / #757）：开启能力注册表开关时走双层 preflight；can 保留等于 options 动作名列表以兼容旧客户端
     const evaluated = evaluateViewCapabilities(c, r, trip, visit, now);
     allOptions = evaluated.options;
+    npcExample = allOptions.find(o => o.type === 'talk_npc')?.example;
     actions = allOptions.map((o) => o.type);
     allBlocked = evaluated.blocked;
   } else {
@@ -1527,9 +1531,12 @@ export function selfView(
         regionHere(c, r.place_id, now, r.origin, r.resident_id)?.act) actions.push('region_join');
     actions = actions.filter(type => !residentActionRestriction(c, r, { type }));
     allBlocked = computeBlockers(c, r, trip, now);
-    if (c.npcEffective && inCity && !trip && r.place_id && visit?.state !== 'returning' &&
-        npcPresenceAt(c, r.place_id, now, r).some((npc) => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now))) {
-      actions.push('talk_npc');
+    if (presentNpcs.length && visit?.state !== 'returning' && !canLegacyStop && !residentActionRestriction(c, r, { type: 'talk_npc' })) {
+      const target = presentNpcs.find(npc => !npcIssue(c, r, { npcId: npc.id, topic: 'greet' }, now));
+      if (target) {
+        npcExample = { type: 'talk_npc', npc_id: target.id, topic: 'greet' };
+        actions.push('talk_npc');
+      }
     }
     if (c.microEffective && inCity && hasPendingMicro(c, r.resident_id) && !residentActionRestriction(c, r, { type: 'micro_choose' })) {
       actions.push('micro_choose');
@@ -1613,7 +1620,8 @@ export function selfView(
   let consignmentsCap: number | undefined;
   let dropHereAmbiance = false;
   let dropHereChronicle = false;
-  let dropHereNpcs = false;
+  // 复用通过预检的目标；即使 options 被裁掉，现场也有一条能直接提交的示例。
+  const hereNpcs = presentNpcs.map(npc => npcExample?.npc_id === npc.id ? { ...npc, act: npcExample } : npc);
   let dropHereBounties = false;
   let salonsCap = 3;
   let dropHereFamiliarity = false;
@@ -1791,7 +1799,7 @@ export function selfView(
               ...(consignmentsCap !== undefined ? { consignmentsCap } : {}),
               dropChronicle: dropHereChronicle,
               dropRegion: !showRegion,
-              dropNpcs: dropHereNpcs,
+              npcs: hereNpcs,
               dropBounties: dropHereBounties,
               salonsCap,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
@@ -1844,10 +1852,8 @@ export function selfView(
       whileAwayInboxLatestCap = 0;
     } else if (showOnboarding && inboxLatestCap > 1) {
       inboxLatestCap = 1;
-    } else if (showOnboarding) {
+    } else if (showOnboarding && !hereNpcs.length) {
       showOnboarding = false;
-    } else if (!dropHereNpcs && out.here && typeof out.here === 'object' && 'npcs' in out.here) {
-      dropHereNpcs = true;
     } else if (useCapRegistry && !dropBlockedFix && blockedCap > 0) {
       dropBlockedFix = true;
     } else if (!compactBlocked && blockedCap > 0) {
@@ -2007,6 +2013,8 @@ export function selfView(
       dropOptionExamples = true;
     } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {
       dropOptions = true;
+    } else if (showOnboarding) {
+      showOnboarding = false;
     } else if (chatCap > 2) {
       chatCap = Math.max(2, chatCap - 2);
     } else if (itemCap > 6 && lockerCap > 6) {
@@ -2172,12 +2180,6 @@ export function enforceSelfViewBudget(
   if (bytes(out) <= maxBytes) return out;
   delete out.buffs;
   if (bytes(out) <= maxBytes) return out;
-  if (out.here && typeof out.here === 'object' && 'npcs' in out.here) {
-    const here = { ...out.here as Record<string, unknown> };
-    delete here.npcs;
-    out.here = here;
-    if (bytes(out) <= maxBytes) return out;
-  }
   if (out.event_here && typeof out.event_here === 'object') {
     const event = { ...out.event_here as Record<string, unknown> };
     delete event.act;
@@ -2299,6 +2301,12 @@ export function enforceSelfViewBudget(
     if (bytes(out) <= maxBytes) return out;
   }
 
+  if (out.here && typeof out.here === 'object' && 'npcs' in out.here) {
+    const here = { ...out.here as Record<string, unknown> };
+    delete here.npcs;
+    out.here = here;
+    if (bytes(out) <= maxBytes) return out;
+  }
   if (out.while_away) {
     delete out.while_away;
     if (bytes(out) <= maxBytes) return out;
