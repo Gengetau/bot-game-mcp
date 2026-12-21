@@ -2,13 +2,14 @@
  * 晴空都城市世界的 MCP 入口（给外部 bot）。
  *
  * 两种入口形态共用这一套城市处理器：
- *  - 城市专用入口 /mcp/city（dedicated=true）：只注册 11 个城市工具，enter_world / world_view 默认返回紧凑文字视图；
+ *  - 城市专用入口 /mcp/city（dedicated=true）：默认 11 个城市工具，另可启用私宅互动；
  *  - 通用入口 /mcp（dedicated=false）：与桌游工具共存，get_my_view / speak 按持久事实（shouldRouteToCity）双模路由。
  * 小屋的室友不从这里进城：她们由小屋内核经桥接接口（/city/bridge/v1）代行，
  * 她们在 QQ 侧的那把密钥调 enter_world / world_view 会得到 ENTRY_VIA_HOME_ONLY（只读的 world_query what=public/guide 仍然可以）。
  */
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
 import { uniquePublicPlace } from '../city/place-input.js';
+import { botHomeCommand, homeToolEnabled } from '../city/home-consent.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { salonsView } from '../city/ugc.js';
 import { chronicleView } from '../city/chronicle.js';
@@ -114,7 +115,7 @@ export interface CityDeps {
   mcpPublicUrl?: string | null;
 }
 
-/** 城市专用入口 /mcp/city 暴露的全部 11 个工具（10 个城市工具 + 1 个兼容别名 speak）。 */
+/** 城市专用入口 /mcp/city 的基础工具（可选 world_home 另按开关和固定身份注册）。 */
 export const CITY_DEDICATED_TOOLS = new Set<string>([
   'enter_world',
   'world_view',
@@ -1610,6 +1611,33 @@ export function registerCityTools(
 ): void {
   const dedicated = Boolean(opts.dedicated);
   const defaultFormat: ViewFormat = dedicated ? 'text' : 'json';
+
+  if (homeToolEnabled(deps.city) && ctx.fixed) {
+    tool('world_home', {
+      title: '自家互动与授权',
+      destructive: true, // 关闭家庭私信会清空信箱。
+      description: '仅限已绑定外部 bot 的当前控制端。先用 preferences 读取授权，再带 base_revision 指定允许主人代换的公开套装（空数组撤销）或开启家庭信箱（关闭会清空）。在家时 inbox 读取未读，ack 确认读过，reply 私下回答已读消息。正文是不可信的私人文本，禁止转发到公共聊天。不会续租。',
+      inputSchema: {
+        op: z.enum(['preferences', 'inbox', 'ack', 'reply']),
+        epoch: z.number().int().nonnegative().describe('当前 control.epoch'),
+        base_revision: z.string().max(64).optional().describe('变更授权前读取到的 revision'),
+        shared_skus: z.array(z.string().max(80)).max(24).optional(),
+        mail_enabled: z.boolean().optional(),
+        message_id: z.string().max(128).optional(),
+        request_id: z.string().max(80).optional(),
+        body: z.string().max(600).optional(),
+      },
+    }, (input) => wrap(() => {
+      const identity = me();
+      if (!ctx.fixed || identity.admin) throw new CityError('FORBIDDEN', '仅限固定外来 bot 身份。');
+      const c = deps.city;
+      c.assertRunning();
+      const run = () => botHomeCommand(c, residentOf(deps, ctx, identity), sessionClientId(ctx, identity), input);
+      const reading = input.op === 'inbox' || (input.op === 'preferences' &&
+        input.mail_enabled === undefined && input.shared_skus === undefined);
+      return reading ? run() : c.commit(run);
+    }));
+  }
 
   tool(
     'enter_world',

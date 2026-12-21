@@ -9,6 +9,7 @@
  *    敲门/便签写进 house_inbox（外人仅带显示名、地点与不透明句柄）、室友出入交接点向门前与坂上街口投一行。
  */
 import { parseJson, type Row } from '../core/sqlite.js';
+import { invalidateHome } from './home-watch.js';
 import {
   HOUSE_DOOR,
   HOUSE_ENTRANCE,
@@ -676,6 +677,7 @@ export function executePlaceItem(c: CityService, who: CityResident, input: Place
     input.is_public ? 1 : 0,
     at,
   );
+  invalidateHome(c, who.resident_id);
 
   return {
     status: 'completed',
@@ -765,6 +767,7 @@ export function executeRemoveItem(c: CityService, who: CityResident, input: Remo
   const item = c.db.get<ItemRow & Row>('SELECT * FROM items WHERE item_id = ?', row.item_id)!;
 
   c.db.run('DELETE FROM home_displays WHERE resident_id = ? AND slot = ?', who.resident_id, row.slot);
+  invalidateHome(c, who.resident_id);
 
   let finalItemId = item.item_id;
   if (input.to === 'box') {

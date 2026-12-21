@@ -1,0 +1,388 @@
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import express from 'express';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { apparelWindowForPlace } from '../../src/city/apparel-catalog.js';
+import { mountCity } from '../../src/city/http.js';
+import { leaveCity, moderateResident, OWNER_ACCOUNT_SESSION_COOKIE } from '../../src/city/index.js';
+import { sha256 } from '../../src/core/ids.js';
+import { GameManager } from '../../src/core/manager.js';
+import { SeededRng } from '../../src/core/rng.js';
+import { createRegistry } from '../../src/games/index.js';
+import { Authenticator } from '../../src/mcp/auth.js';
+import { createCityMcpServer, createMcpServer } from '../../src/mcp/server.js';
+import { HOUR, KISSA, makeCity, T0 } from './helpers.js';
+
+const HOME = 'ryokogai:home:tomoshibi-201';
+const ITEMS = [['sofa', 1, 1, 0]];
+const cookie = (account: string) => `${OWNER_ACCOUNT_SESSION_COOKIE}=session-${account}`;
+const draft = (scope: string) => ({ request_id: 'layout-001', scope, base_version: 0, items: ITEMS });
+
+async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'layout') {
+  const t = makeCity({
+    ownerPage: mode === 'off' ? { enabled: true } : {
+      enabled: true, home: {
+        view: true, layout: mode !== 'view', watch: mode === 'watch',
+        outfit: mode === 'optin', mail: mode === 'optin',
+      },
+    },
+    ownerAccounts: { enabled: true },
+    params: { wardrobeEnabled: true },
+    capabilityRegistry: { enabled: true },
+    housing: { enabled: true, openDistricts: ['south-alley'] },
+    activities: { enabled: true },
+  });
+  const { c } = t;
+  // 预置两个已登录账号，只给甲绑定外部 bot。路由仍需走真实会话、密钥和当前绑定检查。
+  c.commit(() => {
+    for (const account of ['a', 'b']) {
+      c.db.run(
+        `INSERT INTO owner_accounts(account_id,username,username_norm,password_hash,referral_code,created_at,password_changed_at)
+         VALUES (?,?,?,'unused',?,?,?)`, account, account, account, account, T0, T0,
+      );
+      c.db.run('INSERT INTO owner_emails(account_id,email,verified_at) VALUES (?,?,?)', account, `${account}@example.test`, T0);
+      c.db.run(
+        'INSERT INTO owner_account_sessions(token_hash,account_id,created_at,expires_at) VALUES (?,?,?,?)',
+        sha256(`session-${account}`), account, T0, T0 + 24 * HOUR,
+      );
+    }
+    c.db.run("INSERT INTO owner_account_bots(account_id,identity_id,source,bound_at) VALUES ('a','8101','claimed',?)", T0);
+  });
+  const manager = new GameManager({ registry: createRegistry(), rng: new SeededRng('owner-home') });
+  const key = 'bgk_test_home_0123456789abcdef';
+  const auth = new Authenticator({
+    mode: 'keys', adminKeys: [], issuedKeysFile: null,
+    agents: [{ key, id: '8101', name: '青羽', scope: 'city' }],
+  }, manager);
+  const connect = async (create = createCityMcpServer, fixed = true) => {
+    const mcp = create({ manager, auth, version: 'test', city: { city: c } }, {
+      identity: auth.identityFromKey(key)!, fixed, transport: 'memory',
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'owner-home', version: '1.0.0' });
+    await mcp.connect(b);
+    await client.connect(a);
+    onTestFinished(() => client.close());
+    return client;
+  };
+  const app = express();
+  const unmount = mountCity(app, c, () => undefined, { ownerAuth: auth, ownerAccounts: { auth } });
+  const server = app.listen(0, '127.0.0.1');
+  onTestFinished(async () => {
+    unmount();
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+    c.close();
+  });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `${origin}/city/api/owner/account/bots/8101/home`;
+  const get = (extra: Record<string, string> = {}) => fetch(url, { headers: { cookie: cookie('a'), ...extra } });
+  const watch = (extra: Record<string, string> = {}) => fetch(`${url}/events`, {
+    headers: { origin, cookie: cookie('a'), ...extra }, signal: AbortSignal.timeout(5000),
+  });
+  const save = (body: unknown, extra: Record<string, string> = {}) => fetch(`${url}/layout`, {
+    method: 'POST', headers: { origin, cookie: cookie('a'), 'content-type': 'application/json', ...extra },
+    body: JSON.stringify(body),
+  });
+  const read = async () => {
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    return await res.json() as { scope: string; layout: { version: number; items: unknown[] } };
+  };
+  const moveIn = () => {
+    const bot = t.bot('青羽', { id: '8101', entry: 'ryokogai:station' });
+    bot.act({ type: 'move_in', home: HOME });
+    const home = bot.act({ type: 'go_home' });
+    t.run(home.trip.ends_at_ms - t.clock.t);
+    return bot;
+  };
+  const request = (endpoint: 'closet' | 'outfit' | 'mail', body?: Record<string, unknown>, account = 'a') =>
+    fetch(`${url}/${endpoint}`, {
+      headers: { origin, cookie: cookie(account), 'content-type': 'application/json' },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    });
+  return { t, c, get, read, save, watch, moveIn, request, connect };
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown>) {
+  const res = await client.callTool({ name, arguments: args });
+  const [content] = res.content as { text: string }[];
+  expect(res.isError, content?.text).not.toBe(true);
+  return JSON.parse(content!.text);
+}
+
+// SSE 帧边界不依赖 HTTP 数据包边界。断流时若还有半帧也应使断言失败。
+async function* frames(response: Response) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      expect(pending).toBe('');
+      return;
+    }
+    const chunks = (pending + decoder.decode(value, { stream: true })).split('\n\n');
+    pending = chunks.pop()!;
+    yield* chunks;
+  }
+}
+
+describe('主人账号私宅 HTTP', () => {
+  it('默认关闭，读写独立门控', async () => {
+    const off = await fixture('off');
+    const mcp = await off.connect();
+    expect((await mcp.listTools()).tools.some(tool => tool.name === 'world_home')).toBe(false);
+    expect((await off.get()).status).toBe(404);
+    expect((await off.save({})).status).toBe(404);
+    const view = await fixture('view');
+    view.moveIn();
+    const room = await view.read();
+    expect(room).toMatchObject({ capabilities: { layout: false } });
+    expect((await view.save(draft(room.scope))).status).toBe(404);
+    expect((await view.watch()).status).toBe(404);
+  });
+
+  it('仅当前账号有权读写，拒绝令牌、跨站与跨户，解绑后成功回执也不可重放', async () => {
+    const { c, get, read, save, moveIn } = await fixture();
+    moveIn();
+    const body = draft((await read()).scope);
+    expect((await get({ cookie: '' })).status).toBe(401);
+    for (const [headers, status] of [
+      [{ authorization: 'Bearer read-only' }, 403],
+      [{ cookie: cookie('b') }, 404],
+    ] as const) {
+      expect((await get(headers)).status).toBe(status);
+      expect((await save(body, headers)).status).toBe(status);
+    }
+    expect((await save(body, { origin: 'https://other.example' })).status).toBe(403);
+    expect((await save(body, { 'content-type': 'text/plain' })).status).toBe(400);
+    expect((await save(body)).status).toBe(200);
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8101'"));
+    expect((await get()).status).toBe(404);
+    expect((await save(body)).status).toBe(404);
+  });
+
+  it('看房不建档、不续租、不占控制权、不产生实时等待者', async () => {
+    const { c, read, moveIn } = await fixture();
+    const changes = () => c.db.scalar('SELECT total_changes()');
+    const empty = changes();
+    expect(await read()).toMatchObject({ state: 'unsettled' });
+    expect(changes()).toBe(empty);
+    const bot = moveIn();
+    const before = changes();
+    const room = await read();
+    expect(room).toMatchObject({
+      state: 'home', actor: { pose: expect.any(String) }, residence: { home_id: HOME },
+      layout: { version: 0 }, capabilities: { layout: true },
+    });
+    expect(JSON.stringify(room)).not.toMatch(/home_box|wallet|controller_id|present_until|control_epoch|key_fingerprint/);
+    expect(changes()).toBe(before);
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(false);
+  });
+
+  it('暂停和恢复会改变房间状态，租约到期但定时任务尚未运行也显示空屋', async () => {
+    const { c, t, read, moveIn, save } = await fixture();
+    const bot = moveIn();
+    const { scope } = await read();
+    moderateResident(c, bot.id, 'suspend', null);
+    expect(await read()).toMatchObject({ state: 'paused', actor: null, capabilities: { layout: false } });
+    expect((await save(draft(scope))).status).toBe(403);
+    moderateResident(c, bot.id, 'restore', null);
+    expect(await read()).toMatchObject({ state: 'home' });
+    t.clock.t = c.mustResident(bot.id).present_until;
+    expect(await read()).toMatchObject({ state: 'offline', actor: null });
+    expect(c.mustResident(bot.id).in_city).toBe(1);
+  });
+
+  it('穿着只显示公开款，私密款与默认外观的整份快照相同', async () => {
+    const { c, read, moveIn } = await fixture();
+    const bot = moveIn();
+    const initial = await read();
+    const regular = apparelWindowForPlace('ryokogai:suzuran-closet')[0]!;
+    const privateLook = apparelWindowForPlace('kumominato:velours-intime')[0]!;
+    for (const { sku } of [regular, privateLook]) {
+      c.commit(() => c.db.run('INSERT INTO resident_wardrobe(resident_id,outfit_sku,acquired_at) VALUES (?,?,?)',
+        bot.id, sku, c.now()));
+      bot.act({ type: 'wear_outfit', outfit_sku: sku });
+      if (sku === regular.sku) expect(await read()).toMatchObject({ actor: { look: regular.name } });
+    }
+    expect(await read()).toEqual(initial);
+  });
+
+  it('出发即空屋，外出保存的布局在实际到达后用于休息，离线保留地点也不出人', async () => {
+    const { t, c, read, save, moveIn } = await fixture();
+    const bot = moveIn();
+    const trip = bot.act({ type: 'travel', to: KISSA });
+    expect(await read()).toMatchObject({ state: 'away', actor: null });
+    t.run(trip.trip.ends_at_ms - t.clock.t);
+    const away = await read();
+    expect(away).toMatchObject({ state: 'away', actor: null });
+    expect((await save(draft(away.scope))).status).toBe(200);
+    const back = bot.act({ type: 'go_home' });
+    expect(await read()).toMatchObject({ state: 'returning', actor: null });
+    t.run(back.trip.ends_at_ms - t.clock.t);
+    bot.act({ type: 'do', activity: 'home:rest' });
+    expect(await read()).toMatchObject({
+      state: 'home', actor: { pose: 'sit', cell: [1, 2], seat: [1, 1] }, layout: { items: ITEMS, version: 1 },
+    });
+    const remove = { ...draft(away.scope), request_id: 'layout-002', base_version: 1, items: [] };
+    expect((await save(remove)).status).toBe(422);
+    t.run(HOUR);
+    leaveCity(c, bot.id);
+    expect(c.mustResident(bot.id).place_id).toBe(HOME);
+    expect(await read()).toMatchObject({ state: 'offline', actor: null, layout: { items: ITEMS, version: 1 } });
+  });
+
+  it('格子冲突不占版本，双端同时提交只成功一次，同号重试不重复写', async () => {
+    const { read, save, moveIn } = await fixture();
+    moveIn();
+    const body = draft((await read()).scope);
+    expect((await save({ ...body, items: [['lamp', 4, 7, 0]] })).status).toBe(422);
+    const drafts = [body, { ...body, request_id: 'layout-002' }];
+    const results = await Promise.all(drafts.map((d) => save(d)));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = results.findIndex((r) => r.ok);
+    expect(await results[winner]!.json()).toMatchObject({ version: 1, replayed: false, snapshot: { layout: { items: ITEMS } } });
+    expect(await (await save(drafts[winner])).json()).toMatchObject({ version: 1, replayed: true });
+    expect((await save({ ...drafts[winner], items: [] })).status).toBe(409);
+    expect((await read()).layout).toMatchObject({ items: ITEMS, version: 1 });
+    expect((await save({ ...body, request_id: 'layout-003', base_version: 1, items: [] })).status).toBe(200);
+    expect(await (await save(drafts[winner])).json()).toMatchObject({
+      replayed: true, version: 1, snapshot: { layout: { version: 2, items: [] } },
+    });
+  });
+
+  it('搬家后拒绝旧房间表单', async () => {
+    const { read, save, moveIn } = await fixture();
+    const bot = moveIn();
+    const old = await read();
+    bot.go('ryokogai:south-alley');
+    bot.act({ type: 'move_home', home: 'ryokogai:home:tomoshibi-202' });
+    expect((await read()).scope).not.toBe(old.scope);
+    expect((await save(draft(old.scope))).status).toBe(409);
+  });
+
+  it('独立订阅只发空提示，不续租，解绑后丢弃待发通知并断流', async () => {
+    const { t, c, watch, read, save, moveIn } = await fixture('watch');
+    const bot = moveIn();
+    t.online.delete(bot.id);
+    const before = c.mustResident(bot.id);
+    t.run(1_000);
+    expect((await watch({ origin: 'https://other.example' })).status).toBe(403);
+    expect((await watch({ cookie: cookie('b') })).status).toBe(404);
+    const stream = await watch();
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    expect(stream.headers.get('cache-control')).toBe('private, no-store');
+    const events = frames(stream);
+    expect((await events.next()).value).toBe('event: ready\ndata: {}');
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(false);
+    const { scope } = await read();
+    expect((await save(draft(scope))).status).toBe(200);
+    expect((await events.next()).value).toBe('event: dirty\ndata: {}');
+    expect(c.mustResident(bot.id)).toEqual(before);
+    t.run(before.present_until - t.clock.t);
+    expect((await events.next()).value).toBe('event: dirty\ndata: {}');
+    expect(await read()).toMatchObject({ state: 'offline', actor: null });
+    t.bot('青羽', { id: '8101' });
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8101'"));
+    expect((await events.next()).done).toBe(true);
+  });
+
+  it('bot 明确授权的公开款才能由主人穿上，撤销后旧表单不可重放', async () => {
+    const { c, moveIn, connect, read, request } = await fixture('optin');
+    const bot = moveIn();
+    const open = await connect(createCityMcpServer, false);
+    expect((await open.listTools()).tools.some(tool => tool.name === 'world_home')).toBe(false);
+    // 仅限城市的密钥从通用 /mcp 接入时，同样可以使用已启用的私宅工具。
+    const client = await connect(createMcpServer);
+    const { control: { epoch } } = await call(client, 'claim_control', { client_id: 'home-desk' });
+    const look = apparelWindowForPlace('ryokogai:suzuran-closet')[0]!;
+    c.commit(() => c.db.run('INSERT INTO resident_wardrobe(resident_id,outfit_sku,acquired_at) VALUES (?,?,?)',
+      bot.id, look.sku, c.now()));
+    const { scope } = await read();
+    expect((await request('closet')).status).toBe(403);
+    const initial = await call(client, 'world_home', { op: 'preferences', epoch });
+    const preferences = { op: 'preferences', epoch, base_revision: initial.revision, shared_skus: [look.sku], mail_enabled: false };
+    const shared = await call(client, 'world_home', preferences);
+    expect(shared).toMatchObject({ ok: true, shared_skus: [look.sku] });
+    expect((await request('closet', undefined, 'b')).status).toBe(404);
+    const closet = await request('closet');
+    expect(closet.status).toBe(200);
+    const { guard, looks } = await closet.json() as { guard: string; looks: unknown[] };
+    expect(looks).toMatchObject([{ sku: look.sku, name: look.name }]);
+    const apply = { scope, guard, sku: look.sku, request_id: 'outfit-001' };
+    expect((await request('outfit', apply, 'b')).status).toBe(404);
+    const worn = await request('outfit', apply);
+    expect(worn.status).toBe(200);
+    expect(await worn.json()).toMatchObject({ applied: true, replayed: false, snapshot: { actor: { look: look.name } } });
+    expect(await read()).toMatchObject({ actor: { look: look.name }, layout: { version: 0 } });
+    await call(client, 'world_home', { ...preferences, base_revision: shared.revision, shared_skus: [] });
+    expect((await client.callTool({ name: 'world_home', arguments: preferences })).isError).toBe(true);
+    expect((await request('outfit', apply)).status).toBe(403);
+  });
+
+  it('主人邮件只走私宅收发，确认、回复及重放都要求当前控制者和代次', async () => {
+    const { c, moveIn, connect, read, request } = await fixture('optin');
+    moveIn();
+    const first = await connect();
+    const { control: { epoch } } = await call(first, 'claim_control', { client_id: 'home-desk' });
+    const { scope } = await read();
+    const letter = { scope, request_id: 'letter-001', kind: 'talk', body: '晴天给你留了窗边的座位' };
+    expect((await request('mail', letter)).status).toBe(403);
+    const initial = await call(first, 'world_home', { op: 'preferences', epoch });
+    const preferences = { op: 'preferences', epoch, base_revision: initial.revision, shared_skus: [], mail_enabled: true };
+    const enabled = await call(first, 'world_home', preferences);
+    expect(enabled).toMatchObject({ ok: true, mail_enabled: true });
+    const sent = await request('mail', letter);
+    expect(sent.status).toBe(200);
+    const { message_id } = await sent.json() as { message_id: string };
+    expect((await request('mail', undefined, 'b')).status).toBe(404);
+    expect(await call(first, 'world_home', { op: 'inbox', epoch })).toMatchObject({
+      messages: [{ message_id, body: letter.body, untrusted: true }],
+    });
+    const readBack = async () => {
+      const history = await request('mail');
+      expect(history.status).toBe(200);
+      return history.json();
+    };
+    expect(await readBack()).toMatchObject({ messages: [{ message_id, read_at_ms: null, reply: null }] });
+    await call(first, 'world_home', { op: 'ack', epoch, message_id });
+    const reply = { op: 'reply', epoch, message_id, request_id: 'reply-001', body: '我刚在窗边读完了书' };
+    expect(await call(first, 'world_home', reply)).toMatchObject({ message_id, replayed: false });
+    expect(await readBack()).toMatchObject({
+      messages: [{ message_id, read_at_ms: expect.any(Number), reply: { body: reply.body, untrusted: true } }],
+    });
+    for (const table of ['chat_messages', 'resident_events', 'public_events', 'bridge_outbox', 'owner_action_log']) {
+      const rows = JSON.stringify(c.db.all(`SELECT * FROM ${table}`));
+      expect(rows).not.toContain(letter.body);
+      expect(rows).not.toContain(reply.body);
+    }
+    const second = await connect();
+    const { control } = await call(second, 'claim_control', { client_id: 'home-phone' });
+    expect(control.epoch).not.toBe(epoch);
+    // 新控制端携带旧代次、旧控制端拿到新代次，均不能以相同请求号取回原回执。
+    for (const [client, args] of [[second, reply], [first, { ...reply, epoch: control.epoch }]] as const) {
+      const stale = await client.callTool({ name: 'world_home', arguments: args });
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale.content)).toContain('CONTROL_LOST');
+    }
+    await call(second, 'world_home', { ...preferences, epoch: control.epoch, base_revision: enabled.revision, mail_enabled: false });
+    expect((await request('mail')).status).toBe(403);
+  });
+
+  it('同一间房最多同时观看两路', async () => {
+    const { moveIn, watch } = await fixture('watch');
+    moveIn();
+    const first = await watch();
+    const second = await watch();
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((await watch()).status).toBe(429);
+    await Promise.all([first.body!.cancel(), second.body!.cancel()]);
+  });
+});

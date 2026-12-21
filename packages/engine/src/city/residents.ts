@@ -8,6 +8,7 @@
  *    她们只能经「外出访问」从小屋门口进城（visits.ts），QQ 侧那把密钥进不来（ENTRY_VIA_HOME_ONLY）。
  */
 import { assertResidentAction, cancelAutoResume, residentActionRestriction } from './moderation.js';
+import { invalidateHome } from './home-watch.js';
 import { randomBytes } from 'node:crypto';
 import { sanitizeName, sanitizeUserText } from '../core/text.js';
 import type { Row } from '../core/sqlite.js';
@@ -551,6 +552,7 @@ export function enterCity(
       r.resident_id,
     );
     c.reschedule('presence_expire', `pres:${r.resident_id}`, until, { residentId: r.resident_id });
+    if (!wasPresent || r.place_id !== placeId) invalidateHome(c, r.resident_id);
     if (!wasPresent && !created) {
       recordResidentEnter(c, r.resident_id, prevLastSeenAt, now);
     }
@@ -783,6 +785,7 @@ function depart(c: CityService, r: CityResident, at: number, bumpEpoch = false):
     r.resident_id,
   );
   c.cancelJob(`pres:${r.resident_id}`);
+  invalidateHome(c, r.resident_id);
   recordResidentDepart(c, r.resident_id, at);
   for (const fn of c.hooks.departPlace) fn(r.resident_id, r.place_id, bumpEpoch ? 'left_city' : 'presence_expire', at);
   if (r.place_id && publicPlace(r.place_id, c.publicPlaceFilter())) {

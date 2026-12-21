@@ -1,5 +1,6 @@
 import { apparelBySku, type ApparelCatalogEntry } from './apparel-catalog.js';
 import { cityPrecondition } from './errors.js';
+import { invalidateHome } from './home-watch.js';
 import { heldItems, takeItems, trustedAssetIdOf, type ItemRow } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 
@@ -78,5 +79,6 @@ export function wearOutfit(c: CityService, r: CityResident, sku: string | null):
   const outfit = sku === null ? undefined : apparelBySku(sku);
   c.db.run('UPDATE resident_wardrobe SET is_worn = 0 WHERE resident_id = ? AND is_worn = 1', r.resident_id);
   if (outfit) c.db.run('UPDATE resident_wardrobe SET is_worn = 1 WHERE resident_id = ? AND outfit_sku = ?', r.resident_id, outfit.sku);
+  invalidateHome(c, r.resident_id);
   return { status: 'completed', outfit: outfit ? { sku: outfit.sku, name: outfit.name } : null };
 }

@@ -414,6 +414,14 @@ export const configSchema = z.object({
           statusCard: z.boolean().default(false),
           /** V2.4b 主人管理（暂停/恢复、改名、注销 7 天冷静期）开关：默认关；须同时开启 ownerPage.enabled 且达到 schema v32 才生效 */
           manage: z.boolean().default(false),
+          /** 主人账号私宅，各能力独立启用，换装和私信还须住户主动授权。 */
+          home: z.object({
+            view: z.boolean().optional(),
+            layout: z.boolean().optional(),
+            watch: z.boolean().optional(),
+            outfit: z.boolean().optional(),
+            mail: z.boolean().optional(),
+          }).strict().optional(),
           /** 可选：公开场景静帧目录（含 manifest.json 与公开地点 .webp），仅服务公开地点，绝不挂载私有静帧卷 */
           scenesDir: z.string().nullable().optional(),
           /** 可选：公开场景静帧 URL 前缀（设置 scenesDir 且未填此项时默认 /city/scenes） */

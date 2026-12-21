@@ -9,6 +9,7 @@
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
 import { advanceOnboarding } from './onboarding.js';
+import { invalidateHome } from './home-watch.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { hasCalendarOpenOverrideAt } from './calendar.js';
 import { formatKongbi } from './currency.js';
@@ -747,6 +748,7 @@ export function startTrip(
     FARE_RULE_VERSION,
   );
   c.db.run('UPDATE residents SET place_id = NULL, trip_id = ?, revision = revision + 1 WHERE resident_id = ?', tripId, r.resident_id);
+  invalidateHome(c, r.resident_id);
   for (const fn of c.hooks.departPlace) fn(r.resident_id, fromId, purpose === 'return' ? 'trip_return' : 'trip_depart', at);
   // 别人只知道「走了」，不知道去哪儿（目的地可能是不公开的节点）
   if (!place(fromId)?.hidden && r.in_city) {
@@ -830,6 +832,7 @@ function beginLeg(c: CityService, trip: TripRow, legs: Leg[], n: number, visit: 
 function finishTrip(c: CityService, trip: TripRow, status: TripRow['status'], at: number, placeId: string, reason: string | null): CityResident {
   c.db.run('UPDATE trips SET status = ?, stop_reason = ?, finished_at = ? WHERE trip_id = ?', status, reason, at, trip.trip_id);
   c.db.run('UPDATE residents SET place_id = ?, trip_id = NULL, revision = revision + 1 WHERE resident_id = ?', placeId, trip.resident_id);
+  invalidateHome(c, trip.resident_id);
   return c.mustResident(trip.resident_id);
 }
 

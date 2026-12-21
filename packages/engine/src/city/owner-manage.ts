@@ -12,6 +12,8 @@
  * 关开关时全部管理端点返回 404，但既有已进入冷静期的持久作业与已生效的暂停/冻结限制仍照常执行。
  */
 import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
+import { invalidateHome } from './home-watch.js';
+import { resetHomeBinding } from './home-consent.js';
 import type { Row } from '../core/sqlite.js';
 import { validateInviteBotName } from '../mcp/invites.js';
 import { interruptRunningActivity } from './activities.js';
@@ -231,6 +233,7 @@ export function pauseResidentByOwner(
       now,
       r.resident_id,
     );
+    invalidateHome(c, r.resident_id);
     // 推送 paused 居民事件，owner-page.ts 的 notify 投影自动识别为 kind='paused'
     c.emitTo(
       [r.resident_id],
@@ -286,6 +289,7 @@ export function resumeResidentByOwner(
       'UPDATE residents SET owner_paused_at = NULL, revision = revision + 1 WHERE resident_id = ?',
       r.resident_id,
     );
+    invalidateHome(c, r.resident_id);
     c.emitTo(
       [r.resident_id],
       'owner_resumed',
@@ -381,6 +385,7 @@ export function renameResidentByOwner(
       r.resident_id,
     );
     c.db.run('UPDATE principals SET display_name = ? WHERE principal_id = ?', check.name, r.principal_id);
+    invalidateHome(c, r.resident_id);
     c.emitTo(
       [r.resident_id],
       'owner_renamed',
@@ -456,6 +461,7 @@ export function requestDeletionByOwner(
       r.resident_id,
     );
     c.reschedule('deletion_finalize', `del:${r.resident_id}`, scheduledAt, { residentId: r.resident_id });
+    invalidateHome(c, r.resident_id);
     c.emitTo(
       [r.resident_id],
       'paused',
@@ -511,6 +517,7 @@ export function cancelDeletionByOwner(
        WHERE resident_id = ?`,
       r.resident_id,
     );
+    invalidateHome(c, r.resident_id);
     c.emitTo(
       [r.resident_id],
       'deletion_cancelled',
@@ -649,6 +656,7 @@ export function finalizeResidentDeletion(c: CityService, residentId: string, at:
       residentId,
     );
 
+    resetHomeBinding(c, residentId);
     c.emitTo(
       [residentId],
       'resident_deleted',
