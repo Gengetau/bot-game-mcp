@@ -739,17 +739,22 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
       params: { tracesEnabled: true, houseViewTraces: true, presenceLeaseMs: 2 * HOUR },
     });
 
+    // 关闭栈桥不影响云港站自己的活动，现场和候选均不得再显示栈桥活动。
+    const assertStationActivities = (v: any) => {
+      expect(v.here.activities.map((a: { id: string }) => a.id)).toEqual(['kumominato:departures']);
+      expect(v.can).toContain('do');
+      expect(JSON.stringify(v.options)).not.toContain('skyport:');
+    };
     const assertBlockedAtStation = (resId: string, reqPrefix: string) => {
       const r = t2.c.mustResident(resId);
       expect(r.place_id).toBe('kumominato:station');
       expect(r.trip_id).toBeNull();
       const v = selfView(t2.c, r) as any;
       expect(v.here.place.id).toBe('kumominato:station');
-      expect(v.here.activities).toBeUndefined();
+      assertStationActivities(v);
       expect((v.here.exits as Array<{ id: string }>).map((e) => e.id)).not.toContain(SKYPORT_PIER);
-      expect(v.can).not.toContain('do');
       expect(v.can).not.toContain('leave_trace');
-      expect((v.options as Array<{ type: string }>).map((o) => o.type)).not.toContain('do');
+      expect((v.options as Array<{ type: string }>).map((o) => o.type)).toContain('do');
       expect((v.options as Array<{ type: string }>).map((o) => o.type)).not.toContain('leave_trace');
       rejects(
         () => cityCommand(t2.c, resId, `${reqPrefix}-do`, { type: 'do', activity: 'skyport:watch-airships' }),
@@ -773,13 +778,12 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
     const interruptedAct = t2.c.db.get<any>('SELECT status, result_json FROM activities WHERE activity_id = ?', onlineAct2Id);
     expect(interruptedAct?.status).toBe('interrupted');
 
-    // B) 仍在线的室友（claire）：启动恢复已疏散回云港站，视图与桥接动作均不再暴露栈桥与 do
+    // B) 仍在线的室友（claire）：启动恢复已疏散回云港站，视图与桥接动作均不再暴露栈桥活动
     const claireAfterBoot = t2.c.mustResident(claireResId);
     expect(claireAfterBoot.place_id).toBe('kumominato:station');
     const claireView = selfView(t2.c, claireAfterBoot) as any;
     expect(claireView.here.place.id).toBe('kumominato:station');
-    expect(claireView.here.activities).toBeUndefined();
-    expect(claireView.can).not.toContain('do');
+    assertStationActivities(claireView);
     rejects(
       () =>
         visitAct(t2.c, claireVisitId, {
@@ -845,7 +849,7 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
     });
     assertBlockedAtStation(freshMultiId, 'req-multi-after');
 
-    // E3) 在途室友（nia）：改道回云港站并收到 diverted decision_wake，视图与动作均无栈桥与 do，且可正常返家对账
+    // E3) 在途室友（nia）：改道回云港站并收到 diverted decision_wake，视图与动作均无栈桥活动，且可正常返家对账
     const niaTripRow = t2.c.db.get<any>('SELECT status, stop_reason FROM trips WHERE trip_id = ?', niaTripId);
     expect(niaTripRow).toMatchObject({ status: 'diverted', stop_reason: 'place_disabled' });
     const niaAfter = t2.c.mustResident(niaResId);
@@ -857,8 +861,7 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
     ).toBe(true);
     const niaView = selfView(t2.c, niaAfter) as any;
     expect(niaView.here.place.id).toBe('kumominato:station');
-    expect(niaView.here.activities).toBeUndefined();
-    expect(niaView.can).not.toContain('do');
+    assertStationActivities(niaView);
     rejects(
       () =>
         visitAct(t2.c, niaVisitId, {
@@ -911,8 +914,7 @@ describe('Wave 1 云港飞艇栈桥：开开关端到端体验与关开关安全
     expect(overdueRes.trip_id).toBeNull();
     const overdueView = selfView(t4.c, overdueRes) as any;
     expect(overdueView.here.place.id).toBe('kumominato:station');
-    expect(overdueView.here.activities).toBeUndefined();
-    expect(overdueView.can).not.toContain('do');
+    assertStationActivities(overdueView);
     expect(runReconcile(t4.c, 'w1_overdue_switch_off').ok).toBe(true);
     t4.c.close();
   });
