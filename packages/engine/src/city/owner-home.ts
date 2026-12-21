@@ -3,7 +3,8 @@ import { REQUEST_ID_RE, sha256 } from '../core/ids.js';
 import { runningActivity } from './activities.js';
 import { homePlace, itemType } from './catalog.js';
 import { CityError, cityBadRequest, cityPrecondition } from './errors.js';
-import { DEFAULT_FURNITURE, HOME_TEMPLATE, homeActivityTarget, validateFurniture, type FurniturePlacement } from './home-grid.js';
+import { HOME_TEMPLATE, homeActivityTarget, validateFurniture } from './home-grid.js';
+import { layoutKey, readHomeLayout, type LayoutRecord } from './home-layout.js';
 import { invalidateHome } from './home-watch.js';
 import { homeBond, homeConsent } from './home-consent.js';
 import { applyHomeLook, homeCloset } from './home-closet.js';
@@ -23,16 +24,6 @@ export interface HomeAccess {
   resident: CityResident | null;
 }
 
-interface LayoutRecord {
-  lease: string;
-  version: number;
-  items: FurniturePlacement[];
-  receipts: { id: string; digest: string; version: number }[];
-}
-
-// 与陈设槽中的实物分开。每户只保留一份有界布局，旧版服务可以忽略这个 meta 键。
-const layoutKey = (id: string) => 'owner-home:layout:v1:' + id;
-
 function room(c: CityService, access: HomeAccess) {
   const r = access.resident;
   if (r && (r.origin !== 'external' || isResidentDeleted(r))) throw new CityError('NOT_FOUND', '找不到这位住户。');
@@ -42,13 +33,9 @@ function room(c: CityService, access: HomeAccess) {
   const spec = home?.home_id ? homePlace(home.home_id)?.homeSpec : undefined;
   if (!home?.home_id || !spec) return { state: 'unsettled' } as const;
 
-  const lease = JSON.stringify([r.resident_id, home.home_id, home.move_count, home.moved_in_at, HOME_TEMPLATE]);
+  const { lease, saved, items, version } = readHomeLayout(c, home);
   const bond = homeBond(c, r.resident_id, access.accountId, access.boundAtMs);
   const scope = c.hmacHex(JSON.stringify(['home:v1', bond, lease]));
-  const stored = c.db.getMeta(layoutKey(r.resident_id));
-  const saved: LayoutRecord | undefined = stored ? JSON.parse(stored) : undefined;
-  const items = saved?.lease === lease ? saved.items : DEFAULT_FURNITURE;
-  const version = saved?.version ?? 0;
   let state: 'paused' | 'offline' | 'returning' | 'away' | 'home';
   if (residentActionRestriction(c, r)) state = 'paused';
   else if (!r.in_city || r.present_until <= c.now()) state = 'offline';

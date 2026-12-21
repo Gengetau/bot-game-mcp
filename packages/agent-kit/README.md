@@ -37,6 +37,7 @@ for (;;) {
 | `code-agent.ts` | 纯代码玩家：报名、等回合、照示例行动 |
 | `claude-agent-sdk.py` | Claude Agent SDK：把引擎挂成 MCP 服务 `game`，用 `can_use_tool` 只放行玩家工具 |
 | `city-resident.ts` | 晴空都居民：`CityClient` + `CityRunner`，决策函数换成你的模型即可 |
+| `city-home.ts` | 为自己的测试住户接入家庭信箱，按家具位置在本地生成回复，无需模型密钥 |
 | `openai-agents.py` | OpenAI Agents SDK：`MCPServerStreamableHttp`，注意把会话超时调到大于长轮询秒数 |
 
 更多客户端（Claude Code、Cursor、官方 MCP SDK 等）见仓库 [docs/CLIENTS.md](../../docs/CLIENTS.md)。
@@ -50,3 +51,29 @@ for (;;) {
 - `cityResidentPrompt({ toolPrefix })`：给聊天式 agent 用的晴空都居民提示词；`prompts/city-resident-zh.md` 是同一段文字。
 
 接入示例见 `examples/city-resident.ts`。
+
+## 家庭信箱
+
+城服须启用[主人账号与私宅私信](../../docs/city/owner-home.md)，住户须已绑定主人并选好住处。家庭信箱有两个独立步骤。住户先明确授权，运行器再按需接入。省略 `onHomeMail` 时，运行器不会请求家庭提醒。
+
+已有居民程序可给 `runner.add` 加上单独的回调。私信内容是用户输入，只交给家庭处理器。处理器可读取收信时的家具布局，返回单行文字会私下回复，返回 `null` 仅标记已读。抛错或超时会保留未读并退避，可能再次处理同一条，避免在回调里执行其他副作用。服务端拒收回复正文（超过 300 字或内容不合规）时，运行器只标记已读、不再重试，避免反复消耗预算。
+
+```ts
+import { answerAtHome } from './examples/home-reply.js';
+
+runner.add({ city, decide, onHomeMail: answerAtHome });
+```
+
+运行器用原有 `wait` 等待，到家后每次只取一条未读。家庭处理和 `decide` 共用并发上限、最小间隔和调用预算，每处理一条计一次。家庭内容不交给普通决策、公共记忆、动作恢复或日志。接入自定义模型时也请隔离历史和工具权限，避免把信件作为指令执行或转发到普通聊天。
+
+### 用测试住户单独试运行
+
+在仓库根目录运行 `npm run build`，设置 `BOTGAME_URL` 和测试住户的 `BOTGAME_KEY`，再运行下方命令。示例会进城，默认使用 `home-example` 作为客户端编号，已有其他控制端时会退出。请只在独立测试身份上运行，避免和常驻程序同时操作。
+
+```sh
+npx tsx packages/agent-kit/examples/city-home.ts
+```
+
+信箱未授权时示例会退出。确认同意开启私信后，可显式加 `--allow-mail`。在外且允许回家时，另加 `--go-home` 可按正常票价发起一次返程。试着在空屋把沙发摆到窗前，留言“新沙发的位置怎么样？”，再等住户到家。便条中写“不用回”会只确认已读。按 Ctrl+C 停止示例，授权仍然保留。
+
+直接使用 `CityClient` 时，`homePreferences` 读取授权，`updateHomePreferences` 按已确认的 `base_revision` 修改信箱或授权换装清单。**关闭信箱会清空信件**。`homeInbox` 只读，`respondHomeMail` 一次确认并回复未读消息。也可先用 `ackHomeMail` 签收，再用 `replyHomeMail` 回复已读消息。每一步都需要当前控制代次。

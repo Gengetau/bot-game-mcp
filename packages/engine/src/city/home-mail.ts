@@ -5,6 +5,8 @@
 import { REQUEST_ID_RE, sha256 } from '../core/ids.js';
 import { sanitizeUserText } from '../core/text.js';
 import { cityBadRequest, cityConflict, cityControlLost, cityNotFound, cityPrecondition } from './errors.js';
+import { HOME_TEMPLATE } from './home-grid.js';
+import { readHomeLayout } from './home-layout.js';
 import { invalidateHome } from './home-watch.js';
 import { activeResidenceOf } from './housing.js';
 import { residentActionRestriction } from './moderation.js';
@@ -25,7 +27,7 @@ interface Message {
   body: string;
   sent: number;
   read: number | null;
-  reply?: { request: string; body: string; sent: number };
+  reply?: { request: string; body: string; sent: number; op?: 'reply' | 'respond' };
 }
 
 interface Mailbox {
@@ -67,14 +69,26 @@ function only(input: Record<string, unknown>, keys: string[]) {
   if (Object.keys(input).some(k => !keys.includes(k))) throw cityBadRequest('便条包含多余字段。', 'bad_home_mail');
 }
 
+function mailResidence(c: CityService, r: CityResident, atHome: boolean) {
+  if (!c.housingEffective || (atHome && (!r.in_city || r.present_until <= c.now() || r.trip_id))) return;
+  const home = activeResidenceOf(c, r.resident_id);
+  if (atHome && home?.home_id !== r.place_id) return;
+  return home;
+}
+
+/** The caller checks the controller and mailbox consent. Only says whether unread mail can be fetched at home right now; loads no layout and marks nothing read. */
+export function hasUnreadHomeMail(c: CityService, r: CityResident, bond: string): boolean {
+  if (r.origin !== 'external' || residentActionRestriction(c, r) || !mailResidence(c, r, true)) return false;
+  return messagesFor(c, r, bond).some(m => m.read === null);
+}
+
 function checkResident(c: CityService, r: CityResident, atHome: boolean, replying = false) {
   if (r.origin !== 'external') throw cityNotFound();
   const issue = residentActionRestriction(c, r, replying ? { type: 'write_letter' } : undefined);
   if (issue) throw issue;
-  const home = activeResidenceOf(c, r.resident_id);
-  if (!c.housingEffective || !home || (atHome && (!r.in_city || r.present_until <= c.now() || r.trip_id || r.place_id !== home.home_id))) {
-    throw cityPrecondition('住户目前无法在家收发便条。', 'home_mail_unavailable');
-  }
+  const home = mailResidence(c, r, atHome);
+  if (!home) throw cityPrecondition('住户目前无法在家收发便条。', 'home_mail_unavailable');
+  return home;
 }
 
 export function sendHomeMail(c: CityService, r: CityResident, bond: string, input: Record<string, unknown>) {
@@ -128,14 +142,23 @@ export function readHomeMail(c: CityService, r: CityResident, bond: string, curs
 export function botHomeMail(c: CityService, r: CityResident, bond: string, input: Record<string, unknown>) {
   const { op, epoch, message_id } = input;
   if (epoch !== r.control_epoch) throw cityControlLost(r.control_epoch);
-  checkResident(c, r, true, op === 'reply');
+  const withRead = op === 'respond';
+  const home = checkResident(c, r, true, op === 'reply' || withRead);
   const messages = messagesFor(c, r, bond);
   if (op === 'inbox') {
-    only(input, ['op', 'epoch']);
+    only(input, ['op', 'epoch', 'limit']);
+    const { limit = PAGE } = input;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > PAGE) {
+      throw cityBadRequest('一次可取 1 至 10 条未读便条。', 'bad_home_mail_limit');
+    }
     const unread = messages.filter(m => m.read === null);
-    return { messages: unread.slice(0, PAGE).map(project), more: unread.length > PAGE };
+    const { items, version } = readHomeLayout(c, home);
+    return {
+      messages: unread.slice(0, limit).map(project), more: unread.length > limit,
+      room: { template_id: HOME_TEMPLATE, version, items },
+    };
   }
-  if (op !== 'ack' && op !== 'reply') throw cityBadRequest('未知便条操作。', 'bad_home_mail');
+  if (op !== 'ack' && op !== 'reply' && !withRead) throw cityBadRequest('未知便条操作。', 'bad_home_mail');
   const message = messages.find(m => m.id === message_id);
   if (!message) throw cityNotFound();
   if (op === 'ack') {
@@ -149,16 +172,21 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
     return { message_id, read_at_ms: message.read, replayed };
   }
   only(input, ['op', 'epoch', 'message_id', 'request_id', 'body']);
-  if (message.read === null) throw cityPrecondition('请先标记已读再回复。', 'home_mail_unread');
+  if (!withRead && message.read === null) throw cityPrecondition('请先标记已读再回复。', 'home_mail_unread');
   const body = text(input.body);
   const request = requestKey(input.request_id);
-  if (message.reply?.request === request && message.reply.body === body) {
+  // Older records have no op; they were all an ack followed by a reply.
+  if (message.reply?.request === request && message.reply.body === body && (message.reply.op ?? 'reply') === op) {
     return { message_id, replied_at_ms: message.reply.sent, replayed: true };
   }
+  if (withRead && message.read !== null) throw cityConflict('这条便条已经读过。', 'home_mail_already_read');
   if (message.reply || messages.some(m => m.reply?.request === request)) {
     throw cityConflict('已有回复或请求号已用。', 'request_conflict');
   }
-  message.reply = { body, request, sent: c.now() };
+  // respond only handles notes that are still unread; the ack and the reply share one write and one post-commit notification.
+  const sent = c.now();
+  if (withRead) message.read = sent;
+  message.reply = { body, request, sent, op };
   save(c, r.resident_id, { bond, messages });
   return { message_id, replied_at_ms: message.reply.sent, replayed: false };
 }

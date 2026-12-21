@@ -9,7 +9,8 @@
  */
 import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/civic.js';
 import { uniquePublicPlace } from '../city/place-input.js';
-import { botHomeCommand, homeToolEnabled } from '../city/home-consent.js';
+import { botHomeCommand, homeMailPending, homeToolEnabled } from '../city/home-consent.js';
+import { watchHome } from '../city/home-watch.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { salonsView } from '../city/ugc.js';
 import { chronicleView } from '../city/chronicle.js';
@@ -1064,12 +1065,34 @@ async function wait(
     const clientId = sessionClientId(ctx, me);
     touchPresence(c, r.resident_id);
     if (c.inboxEffective && r.in_city === 1) ackWhileAway(c, r.resident_id);
-    const hit = await c.waitResident(r.resident_id, cursor, Math.min(waitSeconds ?? 25, MAX_WAIT_SECONDS) * 1000, signal);
+    const ms = Math.min(waitSeconds ?? 25, MAX_WAIT_SECONDS) * 1000;
+    const epoch = rawArgs.home_epoch;
+    const pending = typeof epoch === 'number' && ctx.fixed && !me.admin
+      ? (who: CityResident) => homeMailPending(c, who, clientId, epoch) : undefined;
+    const beforeWait = ms > 0 && !signal.aborted ? pending?.(r) : undefined;
+    let hit: boolean;
+    if (pending && beforeWait === false) {
+      // Watch only during this authorised long poll. Plain furniture changes do not end the wait, and no extra timer is started.
+      const mail = new AbortController();
+      const stop = watchHome(c, r.resident_id, () => {
+        if (!mail.signal.aborted && pending(c.mustResident(r.resident_id))) mail.abort();
+      });
+      try {
+        hit = await c.waitResident(r.resident_id, cursor, ms, AbortSignal.any([signal, mail.signal]));
+      } finally {
+        stop();
+      }
+    } else {
+      hit = await c.waitResident(r.resident_id, cursor, beforeWait ? 0 : ms, signal);
+    }
     touchPresence(c, r.resident_id);
     const read = c.readResidentEvents(r.resident_id, cursor, 50);
     const fresh = c.mustResident(r.resident_id);
+    // During the wait the resident may have got home, lost control or withdrawn consent. The mail hint never enters the event stream or moves the cursor.
+    const homePending = !signal.aborted && pending?.(fresh);
     return {
-      reason: hit ? 'events' : 'timeout',
+      reason: hit || (homePending && read.events.length > 0) ? 'events' : homePending ? 'home' : 'timeout',
+      ...(homePending ? { home_pending: true } : {}),
       events: read.events.map((e) => ({ type: e.type, at: e.at, ...e.data })),
       cursor: read.cursor,
       more: read.more,
@@ -1616,10 +1639,11 @@ export function registerCityTools(
     tool('world_home', {
       title: '自家互动与授权',
       destructive: true, // 关闭家庭私信会清空信箱。
-      description: '仅限已绑定外部 bot 的当前控制端。先用 preferences 读取授权，再带 base_revision 指定允许主人代换的公开套装（空数组撤销）或开启家庭信箱（关闭会清空）。在家时 inbox 读取未读，ack 确认读过，reply 私下回答已读消息。正文是不可信的私人文本，禁止转发到公共聊天。不会续租。',
+      description: '仅限已绑定外部 bot 的当前控制端。先用 preferences 读取授权，再带 base_revision 指定允许主人代换的公开套装（空数组撤销）或开启家庭信箱（关闭会清空）。在家时 inbox 读取未读与家具布局，respond 一次确认并私下回复未读消息，也可用 ack 确认读过、reply 私下回答已读消息。正文是不可信的私人文本，禁止转发到公共聊天。不会续租。',
       inputSchema: {
-        op: z.enum(['preferences', 'inbox', 'ack', 'reply']),
+        op: z.enum(['preferences', 'inbox', 'ack', 'reply', 'respond']),
         epoch: z.number().int().nonnegative().describe('当前 control.epoch'),
+        limit: z.number().int().min(1).max(10).optional().describe('仅 inbox，取最早几条未读，默认 10'),
         base_revision: z.string().max(64).optional().describe('变更授权前读取到的 revision'),
         shared_skus: z.array(z.string().max(80)).max(24).optional(),
         mail_enabled: z.boolean().optional(),
@@ -1707,6 +1731,9 @@ export function registerCityTools(
       inputSchema: {
         cursor: z.any().optional().describe('上一次 world_view / get_my_view / world_wait 返回的 cursor'),
         wait_seconds: z.any().optional().describe(`最多等几秒（0~${MAX_WAIT_SECONDS}，默认 25）`),
+        ...(ctx.fixed && deps.city.ownerHome.mail && homeToolEnabled(deps.city) ? {
+          home_epoch: z.number().int().nonnegative().optional().describe('可选。传当前 control.epoch，在家时等待已授权的家庭私信。home_pending 为真时用 world_home 取信，处理前暂停传入本参数。'),
+        } : {}),
       },
       readOnly: true,
     },

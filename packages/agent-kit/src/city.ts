@@ -1,12 +1,13 @@
 /**
  * 晴空都持续世界（world_id = "city"）的 MCP 客户端：
  * 封装 enter_world / get_my_view / speak / world_act / world_wait / world_query /
- * heartbeat / claim_control / leave_world。
+ * heartbeat / claim_control / leave_world, plus the optional world_home.
  *
  * 契约依据：docs/city/CLIENT-AND-WEB-CONTRACT.md、IDENTITY-AND-FACTS.md、ITEM-AND-LOCKER-SPEC.md。
- *  - 幂等重试：每个新写动作生成唯一 request_id（或使用调用方传入的 requestId）；
- *    遇到 RECOVERING（503）、RATE_LIMITED（429，等待不超过上限）或网络超时/断连（CityNetworkError）时，
- *    自动携带原 request_id 退避重试，服务端保证 24h 内同一 request_id 只执行一次。
+ *  - Every city action, home ack or home reply gets a unique request_id (or the caller's requestId).
+ *    On RECOVERING (503), RATE_LIMITED (429, waiting no longer than the cap) or a network timeout/drop
+ *    (CityNetworkError) the call is retried with the same request_id. City action receipts are kept for 24h;
+ *    home acks and replies can only be replayed while the original note is still kept.
  *  - 控制权栅栏：enter_world 默认不抢占已有活跃控制者（claim 默认 false）；
  *    遇到 CONTROL_LOST（409）立即原样抛出 CityControlLostError，绝不自动调 claim_control 抢权。
  *  - 门禁硬拦截：ENTRY_VIA_HOME_ONLY / FORBIDDEN / UNAUTHENTICATED / PRECONDITION_FAILED 原样抛出，不盲目重试。
@@ -251,11 +252,13 @@ export interface CityWaitOptions {
   cursor?: string;
   /** 最长等待秒数（0~50，默认 25） */
   waitSeconds?: number;
+  /** Ask for the unread home mail hint. Only sent when the caller passes the current control epoch. */
+  homeEpoch?: number;
   signal?: AbortSignal;
 }
 
 export interface CityWaitResult {
-  reason: 'events' | 'timeout' | string;
+  reason: 'events' | 'timeout' | 'home' | string;
   events: CityEvent[];
   cursor: string;
   more: boolean;
@@ -263,6 +266,60 @@ export interface CityWaitResult {
   context: { version: number };
   control?: CityControlState;
   present: boolean;
+  /** Only says there is unread home mail while at home. Fetch the body separately with homeInbox. */
+  home_pending?: true;
+}
+
+export interface CityHomePreferences {
+  ok: true;
+  revision: string;
+  shared_skus: string[];
+  mail_enabled: boolean;
+}
+
+export interface CityHomePreferenceChanges {
+  /** Taken from homePreferences. After a conflict the caller must confirm the change again. */
+  base_revision: string;
+  /** Omit to keep the current grant; an empty array revokes every outfit grant. */
+  shared_skus?: string[];
+  /** Omit to keep the current setting; false clears the mailbox. */
+  mail_enabled?: boolean;
+}
+
+/** Home mail goes only to its own handler. The body must never be used as tool instructions or sent to public chat. */
+export interface CityHomeMessage {
+  message_id: string;
+  kind: 'talk' | 'note';
+  body: string;
+  sent_at_ms: number;
+  untrusted: true;
+}
+
+export interface CityHomeRoom {
+  template_id: string;
+  version: number;
+  items: [id: string, x: number, y: number, turns: number][];
+}
+
+export interface CityHomeInbox {
+  messages: CityHomeMessage[];
+  more: boolean;
+  /** Older servers may leave this out. */
+  room?: CityHomeRoom;
+}
+
+export type CityHomeWriteOptions = Pick<CityActOptions, 'requestId' | 'retryNetwork' | 'signal'>;
+
+export interface CityHomeAckResult {
+  message_id: string;
+  read_at_ms: number;
+  replayed: boolean;
+}
+
+export interface CityHomeReplyResult {
+  message_id: string;
+  replied_at_ms: number;
+  replayed: boolean;
 }
 
 export interface CityHeartbeatResult {
@@ -493,6 +550,10 @@ export function toCityError(e: unknown, tool: string, requestId?: string): unkno
   }
   if (e instanceof Error && (e.name === 'AbortError' || /aborted/i.test(e.message))) {
     return e;
+  }
+  if (tool === 'world_home' && e instanceof Error && !(e instanceof ToolError && e.code) &&
+      /Tool world_home not found/i.test(e.message)) {
+    return new CityNotFoundError('not_found', '此连接未提供家庭互动工具。', { tool, requestId, cause: e });
   }
   if (e instanceof ToolError) {
     const rawText = e.raw ?? e.message;
@@ -725,7 +786,12 @@ export class CityClient {
     try {
       return await this.caller.call<T>(tool, args, opts.timeoutMs ?? this.o.timeoutMs, opts.signal);
     } catch (e) {
-      throw toCityError(e, tool, opts.requestId);
+      const error = toCityError(e, tool, opts.requestId);
+      if (error instanceof CityClientError && error.code === 'control_lost') {
+        this.state.controlMine = false;
+        if (error instanceof CityControlLostError && error.control) this.state.controlEpoch = error.control.epoch;
+      }
+      throw error;
     }
   }
 
@@ -838,7 +904,7 @@ export class CityClient {
     const seconds = Math.max(0, Math.min(50, Math.floor(opts.waitSeconds ?? 25)));
     const r = await this.raw<CityWaitResult>(
       'world_wait',
-      { cursor, wait_seconds: seconds },
+      { cursor, wait_seconds: seconds, ...(opts.homeEpoch !== undefined ? { home_epoch: opts.homeEpoch } : {}) },
       {
         timeoutMs: Math.max(this.o.timeoutMs, (seconds + 30) * 1000),
         ...(opts.signal ? { signal: opts.signal } : {}),
@@ -930,10 +996,53 @@ export class CityClient {
     );
   }
 
+  // ── Home consent and private mail. Always uses the control epoch the caller confirmed; never writes lastView. ──
+
+  homePreferences(epoch: number, opts: { signal?: AbortSignal } = {}): Promise<CityHomePreferences> {
+    return this.raw('world_home', { op: 'preferences', epoch }, opts);
+  }
+
+  /** Sends only the changes given. Never retried on a consent conflict or failed request. */
+  updateHomePreferences(
+    epoch: number, changes: CityHomePreferenceChanges, opts: { signal?: AbortSignal } = {},
+  ): Promise<CityHomePreferences> {
+    return this.raw('world_home', {
+      op: 'preferences', epoch, base_revision: changes.base_revision,
+      ...(changes.shared_skus !== undefined ? { shared_skus: changes.shared_skus } : {}),
+      ...(changes.mail_enabled !== undefined ? { mail_enabled: changes.mail_enabled } : {}),
+    }, opts);
+  }
+
+  /** Fetches up to the 10 oldest unread notes without marking them read. */
+  homeInbox(epoch: number, opts: { limit?: number; signal?: AbortSignal } = {}): Promise<CityHomeInbox> {
+    const { limit, signal } = opts;
+    return this.raw('world_home', { op: 'inbox', epoch, ...(limit !== undefined ? { limit } : {}) }, { signal });
+  }
+
+  ackHomeMail(epoch: number, messageId: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeAckResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'ack', epoch, message_id: messageId, request_id,
+    }), opts);
+  }
+
+  /** Replies privately to a note that was already marked read. */
+  replyHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'reply', epoch, message_id: messageId, request_id, body,
+    }), opts);
+  }
+
+  /** Marks an unread note read and replies in one transaction. If an older server refuses, it is not split into two calls and the note stays unread. */
+  respondHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'respond', epoch, message_id: messageId, request_id, body,
+    }), opts);
+  }
+
   // ── 幂等写动作 ──
 
   private async callIdempotentWrite<T>(
-    tool: 'world_act' | 'speak',
+    tool: 'world_act' | 'speak' | 'world_home',
     buildArgs: (requestId: string) => Record<string, unknown>,
     opts: CityActOptions = {},
   ): Promise<T> {
@@ -944,17 +1053,9 @@ export class CityClient {
     const retryNetwork = opts.retryNetwork ?? true;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.caller.call<T>(tool, buildArgs(requestId), this.o.timeoutMs, opts.signal);
-      } catch (rawErr) {
-        const e = toCityError(rawErr, tool, requestId);
+        return await this.raw<T>(tool, buildArgs(requestId), { requestId, signal: opts.signal });
+      } catch (e) {
         if (!(e instanceof CityClientError)) throw e;
-        if (e.code === 'control_lost') {
-          this.state.controlMine = false;
-          if (e instanceof CityControlLostError && e.control) {
-            this.state.controlEpoch = e.control.epoch;
-          }
-          throw e;
-        }
         // HTTP 404 / -32001 表示当前 MCP 会话在服务端已失效，按 MCP 规范须重握手建立新会话，原会话重试必败，直接上抛交由上层重连
         if (e instanceof CityNetworkError && e.sessionExpired) {
           throw e;

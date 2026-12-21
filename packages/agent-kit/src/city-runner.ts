@@ -28,10 +28,13 @@ import {
   type CityActResult,
   type CityAction,
   type CityClaimResult,
+  type CityClient,
   type CityEnterOptions,
   type CityEnterResult,
   type CityEvent,
   type CityHeartbeatResult,
+  type CityHomeMessage,
+  type CityHomeRoom,
   type CityView,
   type CityViewOptions,
   type CityWaitOptions,
@@ -67,7 +70,7 @@ export type EventClass = 'urgent' | 'normal' | 'ignore';
 // ───────────────────────── 接口定义 ─────────────────────────
 
 /** CityRunner 依赖的最小城市客户端端口（CityClient 满足；单测可注入桩实现）。 */
-export interface CityPort {
+export interface CityPort extends Partial<Pick<CityClient, 'homeInbox' | 'ackHomeMail' | 'respondHomeMail'>> {
   enterWorld(opts?: CityEnterOptions): Promise<CityEnterResult>;
   view(opts?: CityViewOptions): Promise<CityView>;
   viewText?(opts?: Omit<CityViewOptions, 'resetCursor'>): Promise<string>;
@@ -246,6 +249,20 @@ export interface CityDecision {
 
 export type CityDecideFn = (ctx: CityDecisionContext) => Promise<CityDecision | null> | CityDecision | null;
 
+/** Private home mail is handled on its own. The body is untrusted user input: never run it as instructions or pass it to public decisions. */
+export interface CityHomeMailContext {
+  residentId: string;
+  message: Readonly<CityHomeMessage>;
+  room?: CityHomeRoom;
+  signal: AbortSignal;
+}
+
+/**
+ * Return one line to reply privately, or null to only mark the note read. Throw on failure to keep it unread.
+ * If the server rejects the reply text itself, the runner marks the note read without a reply instead of retrying.
+ */
+export type CityHomeMailHandler = (ctx: CityHomeMailContext) => string | null | Promise<string | null>;
+
 export interface CityMemorySaveEntry {
   residentId: string;
   decisionId: string;
@@ -363,6 +380,8 @@ export interface CityResidentSpec extends Partial<CityRunnerTuning> {
   reconnect?: () => Promise<CityPort>;
   profile?: Omit<CityEnterOptions, 'signal'>;
   decide: CityDecideFn;
+  /** Optional. Only serves a mailbox the bot already opted into; never grants consent for it. One note per call, sharing budget with decide. */
+  onHomeMail?: CityHomeMailHandler;
   memory?: CityResidentMemory;
   journal?: CityResidentJournal;
   sharedBudget?: CitySharedBudgetPool;
@@ -489,6 +508,17 @@ function isRecoverableCityError(e: unknown): e is CityClientError {
   );
 }
 
+/** The server refused the reply body itself (length or content check). Sending the same text again cannot succeed. */
+function isRejectedHomeReply(e: unknown): boolean {
+  return e instanceof CityClientError && e.code === 'bad_request' && e.reason === 'home_mail_text';
+}
+
+/** The note was already read or answered elsewhere, so there is nothing left to retry for it. */
+function isSettledHomeMail(e: unknown): boolean {
+  return e instanceof CityClientError && e.code === 'conflict' &&
+    (e.reason === 'home_mail_already_read' || e.reason === 'request_conflict');
+}
+
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
@@ -500,6 +530,7 @@ function specTuning(spec: CityResidentSpec): Partial<CityRunnerTuning> {
     reconnect: _reconnect,
     profile: _profile,
     decide: _decide,
+    onHomeMail: _onHomeMail,
     memory: _memory,
     journal: _journal,
     sharedBudget: _shared,
@@ -597,6 +628,9 @@ class CityResidentWorker implements CityResidentHandle {
   private seen = new Set<string>();
   private inflight: Promise<void> | null = null;
   private lastDecisionAt = Number.NEGATIVE_INFINITY;
+  private homeEpoch: number | undefined;
+  private homeRetryAt = 0;
+  private homeFailures = 0;
   private backoffUntil = 0;
   private failStreak = 0;
   private netFails = 0;
@@ -835,15 +869,23 @@ class CityResidentWorker implements CityResidentHandle {
         if (plan.sleepMs > 0) {
           await this.clock.sleep(plan.sleepMs, this.ac.signal);
         }
+        const { homeEpoch, waitSeconds } = this.planHomeWait(plan.seconds);
         const res = await this.city.wait({
           cursor: this.cursor ?? undefined,
-          waitSeconds: plan.seconds,
+          waitSeconds,
+          ...(homeEpoch !== undefined ? { homeEpoch } : {}),
           signal: this.ac.signal,
         });
         this.netFails = 0;
         await this.ingest(res);
         if (this.verifyControl && this.status === 'running') {
           await this.checkControl();
+        }
+        // City events that are due for a decision go first, so a backlog of notes cannot keep taking the next free slot.
+        if (homeEpoch !== undefined && res.home_pending && !res.resync && res.control?.mine &&
+            res.control.epoch === homeEpoch && this.homeEpoch === homeEpoch && this.status === 'running' &&
+            this.clock.now() < this.readyAt()) {
+          await this.handleHomeMail(homeEpoch);
         }
         await this.checkIdleLeave();
       } catch (e) {
@@ -951,11 +993,14 @@ class CityResidentWorker implements CityResidentHandle {
 
   private adoptView(v: CityView, initial = false): void {
     if (initial) this.residentId = v.me?.id ?? this.residentId;
+    this.homeEpoch = v.me?.origin === 'external' && v.me.id === this.residentId && v.control.mine && isViewInCity(v)
+      ? v.control.epoch : undefined;
     this.inTransit = Boolean(v.location && 'in_transit' in v.location && v.location.in_transit);
   }
 
   private setPassive(reason: 'control_lost' | 'away' | 'left'): void {
     if (this.status === reason) return;
+    this.homeEpoch = undefined;
     this.status = reason;
     if (reason === 'control_lost') this.stats.controlLost++;
     this.pending = null;
@@ -1041,12 +1086,99 @@ class CityResidentWorker implements CityResidentHandle {
     return { seconds: 0, sleepMs: Math.max(0, Math.ceil(nextMs)) };
   }
 
+  // An unread note ends the long poll at once. When budget or the minimum interval would not allow handling it, omit home_epoch and wait for city events as usual.
+  private planHomeWait(waitSeconds: number): CityWaitOptions {
+    if (!this.spec.onHomeMail || this.homeEpoch === undefined || !this.city.homeInbox ||
+        !this.city.ackHomeMail || !this.city.respondHomeMail || !this.canSpendBudget()) return { waitSeconds };
+    const ready = Math.max(this.homeRetryAt, this.lastDecisionAt + this.t.minIntervalMs);
+    const delay = ready - this.clock.now();
+    if (delay > 0) return { waitSeconds: Math.min(waitSeconds, Math.ceil(delay / 1000)) };
+    return { waitSeconds, homeEpoch: this.homeEpoch };
+  }
+
+  // Bypasses addTrigger, the backlog, public memory and action recovery. The journal only persists the budget timestamps.
+  private async handleHomeMail(epoch: number): Promise<void> {
+    const { onHomeMail } = this.spec;
+    const city = this.city;
+    if (!onHomeMail || !city.homeInbox || !city.ackHomeMail || !city.respondHomeMail || this.stopped) return;
+    const signal = this.ac.signal;
+    let release: (() => void) | undefined;
+    try {
+      release = await this.sem.acquire(signal);
+      if (this.stopped) return;
+      const { messages, room } = await city.homeInbox(epoch, { limit: 1, signal });
+      const message = messages[0];
+      if (this.stopped) return;
+      if (!message || message.untrusted !== true) {
+        // Another connection may have handled it already; back off briefly so a stale hint cannot cause a busy loop.
+        this.homeRetryAt = this.clock.now() + 5_000;
+        return;
+      }
+      const now = this.clock.now();
+      if (!this.tryConsumeBudget(now)) {
+        this.stats.budgetBlocked++;
+        this.homeRetryAt = now + 30_000;
+        return;
+      }
+      this.lastDecisionAt = now;
+      this.stats.decisions++;
+      await this.saveJournal();
+      if (this.stopped) return;
+
+      const messageId = message.message_id;
+      const ctrl = new AbortController();
+      const ctx = { residentId: this.residentId, message, room, signal: AbortSignal.any([signal, ctrl.signal]) };
+      const answer = await this.withTimeout(onHomeMail(ctx), this.t.decideTimeoutMs, ctrl);
+      release();
+      release = undefined;
+      if (this.stopped) return;
+      // respond marks read and replies in one transaction, so losing control, a validation error or a dropped connection cannot leave a note read but unanswered.
+      if (answer === null) {
+        await city.ackHomeMail(epoch, messageId, { signal });
+      } else if (typeof answer === 'string' && answer.trim()) {
+        try {
+          await city.respondHomeMail(epoch, messageId, answer, { signal });
+        } catch (e) {
+          if (!isRejectedHomeReply(e)) throw e;
+          // The server rejected this reply text (too long or not allowed). Retrying would fail the same way and spend
+          // budget each time, so mark the note read without a reply. Neither the reply nor the error is logged.
+          this.stats.failures++;
+          this.log('家庭便条回复未通过校验，已只标记已读');
+          await city.ackHomeMail(epoch, messageId, { signal });
+        }
+      } else {
+        throw new Error('无效的私信答复');
+      }
+      this.lastActivityAt = this.clock.now();
+      this.homeFailures = 0;
+    } catch (e) {
+      if (this.stopped) return;
+      if (e instanceof CityClientError && e.code === 'control_lost') {
+        this.setPassive('control_lost');
+        return;
+      }
+      if (isSettledHomeMail(e)) {
+        // Already read or answered by another connection. Nothing to retry for this note: check again shortly.
+        this.homeRetryAt = this.clock.now() + 5_000;
+        return;
+      }
+      // Handler and transport errors may carry the note text. Back off on our own and never hand the error to public logs or block normal chat.
+      this.stats.failures++;
+      if (e instanceof DecideTimeout) this.stats.timeouts++;
+      this.homeRetryAt = this.clock.now() + Math.min(300_000, 30_000 * 2 ** Math.min(this.homeFailures++, 4));
+      this.log('家庭便条处理未完成，稍后重新检查');
+    } finally {
+      release?.();
+    }
+  }
+
   private async ingest(res: CityWaitResult): Promise<void> {
     if (res.control && !res.control.mine) {
       this.setPassive('control_lost');
       await this.saveJournal();
       return;
     }
+    if (res.control && this.homeEpoch !== undefined) this.homeEpoch = res.control.epoch;
     if (res.resync) {
       this.stats.resyncs++;
       const v = await this.city.view({ resetCursor: true, signal: this.ac.signal });
