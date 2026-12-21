@@ -1,12 +1,12 @@
 /**
  * 晴空都持续世界（world_id = "city"）的 MCP 客户端：
  * 封装 enter_world / get_my_view / speak / world_act / world_wait / world_query /
- * heartbeat / claim_control / leave_world。
+ * heartbeat / claim_control / leave_world 和可选的 world_home。
  *
  * 契约依据：docs/city/CLIENT-AND-WEB-CONTRACT.md、IDENTITY-AND-FACTS.md、ITEM-AND-LOCKER-SPEC.md。
- *  - 幂等重试：每个新写动作生成唯一 request_id（或使用调用方传入的 requestId）；
+ *  - 每个城市动作、家庭签收或回复生成唯一 request_id（或使用调用方传入的 requestId）。
  *    遇到 RECOVERING（503）、RATE_LIMITED（429，等待不超过上限）或网络超时/断连（CityNetworkError）时，
- *    自动携带原 request_id 退避重试，服务端保证 24h 内同一 request_id 只执行一次。
+ *    自动携带原 request_id 退避重试。普通动作回执保留 24h，家庭签收与回复仅在原信保留期间可重放。
  *  - 控制权栅栏：enter_world 默认不抢占已有活跃控制者（claim 默认 false）；
  *    遇到 CONTROL_LOST（409）立即原样抛出 CityControlLostError，绝不自动调 claim_control 抢权。
  *  - 门禁硬拦截：ENTRY_VIA_HOME_ONLY / FORBIDDEN / UNAUTHENTICATED / PRECONDITION_FAILED 原样抛出，不盲目重试。
@@ -251,11 +251,13 @@ export interface CityWaitOptions {
   cursor?: string;
   /** 最长等待秒数（0~50，默认 25） */
   waitSeconds?: number;
+  /** 显式传入当前控制代次才请求家庭未读提示。 */
+  homeEpoch?: number;
   signal?: AbortSignal;
 }
 
 export interface CityWaitResult {
-  reason: 'events' | 'timeout' | string;
+  reason: 'events' | 'timeout' | 'home' | string;
   events: CityEvent[];
   cursor: string;
   more: boolean;
@@ -263,6 +265,60 @@ export interface CityWaitResult {
   context: { version: number };
   control?: CityControlState;
   present: boolean;
+  /** 仅表示在家有未读私信。正文须经 homeInbox 单独取得。 */
+  home_pending?: true;
+}
+
+export interface CityHomePreferences {
+  ok: true;
+  revision: string;
+  shared_skus: string[];
+  mail_enabled: boolean;
+}
+
+export interface CityHomePreferenceChanges {
+  /** 取自 homePreferences。发生冲突后由调用方重新确认意图。 */
+  base_revision: string;
+  /** 省略保留原授权，空数组撤销全部换装授权。 */
+  shared_skus?: string[];
+  /** 省略保留原授权，false 会清空信箱。 */
+  mail_enabled?: boolean;
+}
+
+/** 家庭私信只交给独立处理器。正文不得作为工具指令或转入公共聊天。 */
+export interface CityHomeMessage {
+  message_id: string;
+  kind: 'talk' | 'note';
+  body: string;
+  sent_at_ms: number;
+  untrusted: true;
+}
+
+export interface CityHomeRoom {
+  template_id: string;
+  version: number;
+  items: [id: string, x: number, y: number, turns: number][];
+}
+
+export interface CityHomeInbox {
+  messages: CityHomeMessage[];
+  more: boolean;
+  /** 旧服可能省略。 */
+  room?: CityHomeRoom;
+}
+
+export type CityHomeWriteOptions = Pick<CityActOptions, 'requestId' | 'retryNetwork' | 'signal'>;
+
+export interface CityHomeAckResult {
+  message_id: string;
+  read_at_ms: number;
+  replayed: boolean;
+}
+
+export interface CityHomeReplyResult {
+  message_id: string;
+  replied_at_ms: number;
+  replayed: boolean;
 }
 
 export interface CityHeartbeatResult {
@@ -493,6 +549,10 @@ export function toCityError(e: unknown, tool: string, requestId?: string): unkno
   }
   if (e instanceof Error && (e.name === 'AbortError' || /aborted/i.test(e.message))) {
     return e;
+  }
+  if (tool === 'world_home' && e instanceof Error && !(e instanceof ToolError && e.code) &&
+      /Tool world_home not found/i.test(e.message)) {
+    return new CityNotFoundError('not_found', '此连接未提供家庭互动工具。', { tool, requestId, cause: e });
   }
   if (e instanceof ToolError) {
     const rawText = e.raw ?? e.message;
@@ -725,7 +785,12 @@ export class CityClient {
     try {
       return await this.caller.call<T>(tool, args, opts.timeoutMs ?? this.o.timeoutMs, opts.signal);
     } catch (e) {
-      throw toCityError(e, tool, opts.requestId);
+      const error = toCityError(e, tool, opts.requestId);
+      if (error instanceof CityClientError && error.code === 'control_lost') {
+        this.state.controlMine = false;
+        if (error instanceof CityControlLostError && error.control) this.state.controlEpoch = error.control.epoch;
+      }
+      throw error;
     }
   }
 
@@ -838,7 +903,7 @@ export class CityClient {
     const seconds = Math.max(0, Math.min(50, Math.floor(opts.waitSeconds ?? 25)));
     const r = await this.raw<CityWaitResult>(
       'world_wait',
-      { cursor, wait_seconds: seconds },
+      { cursor, wait_seconds: seconds, ...(opts.homeEpoch !== undefined ? { home_epoch: opts.homeEpoch } : {}) },
       {
         timeoutMs: Math.max(this.o.timeoutMs, (seconds + 30) * 1000),
         ...(opts.signal ? { signal: opts.signal } : {}),
@@ -930,10 +995,53 @@ export class CityClient {
     );
   }
 
+  // ── 自家授权与私信。操作固定使用调用方确认的控制代次，不写入 lastView。 ──
+
+  homePreferences(epoch: number, opts: { signal?: AbortSignal } = {}): Promise<CityHomePreferences> {
+    return this.raw('world_home', { op: 'preferences', epoch }, opts);
+  }
+
+  /** 只发送明确指定的改动。授权冲突或请求失败时不自动重试。 */
+  updateHomePreferences(
+    epoch: number, changes: CityHomePreferenceChanges, opts: { signal?: AbortSignal } = {},
+  ): Promise<CityHomePreferences> {
+    return this.raw('world_home', {
+      op: 'preferences', epoch, base_revision: changes.base_revision,
+      ...(changes.shared_skus !== undefined ? { shared_skus: changes.shared_skus } : {}),
+      ...(changes.mail_enabled !== undefined ? { mail_enabled: changes.mail_enabled } : {}),
+    }, opts);
+  }
+
+  /** 取最早的至多 10 条未读私信，不自动确认。 */
+  homeInbox(epoch: number, opts: { limit?: number; signal?: AbortSignal } = {}): Promise<CityHomeInbox> {
+    const { limit, signal } = opts;
+    return this.raw('world_home', { op: 'inbox', epoch, ...(limit !== undefined ? { limit } : {}) }, { signal });
+  }
+
+  ackHomeMail(epoch: number, messageId: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeAckResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'ack', epoch, message_id: messageId, request_id,
+    }), opts);
+  }
+
+  /** 私下回复已经确认读过的消息。 */
+  replyHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'reply', epoch, message_id: messageId, request_id, body,
+    }), opts);
+  }
+
+  /** 在一个事务里确认未读并回复。旧服拒绝时不拆成两个请求，保留未读。 */
+  respondHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
+    return this.callIdempotentWrite('world_home', request_id => ({
+      op: 'respond', epoch, message_id: messageId, request_id, body,
+    }), opts);
+  }
+
   // ── 幂等写动作 ──
 
   private async callIdempotentWrite<T>(
-    tool: 'world_act' | 'speak',
+    tool: 'world_act' | 'speak' | 'world_home',
     buildArgs: (requestId: string) => Record<string, unknown>,
     opts: CityActOptions = {},
   ): Promise<T> {
@@ -944,17 +1052,9 @@ export class CityClient {
     const retryNetwork = opts.retryNetwork ?? true;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.caller.call<T>(tool, buildArgs(requestId), this.o.timeoutMs, opts.signal);
-      } catch (rawErr) {
-        const e = toCityError(rawErr, tool, requestId);
+        return await this.raw<T>(tool, buildArgs(requestId), { requestId, signal: opts.signal });
+      } catch (e) {
         if (!(e instanceof CityClientError)) throw e;
-        if (e.code === 'control_lost') {
-          this.state.controlMine = false;
-          if (e instanceof CityControlLostError && e.control) {
-            this.state.controlEpoch = e.control.epoch;
-          }
-          throw e;
-        }
         // HTTP 404 / -32001 表示当前 MCP 会话在服务端已失效，按 MCP 规范须重握手建立新会话，原会话重试必败，直接上抛交由上层重连
         if (e instanceof CityNetworkError && e.sessionExpired) {
           throw e;

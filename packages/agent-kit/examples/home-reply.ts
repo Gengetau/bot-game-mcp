@@ -1,0 +1,22 @@
+import type { CityHomeMailHandler } from 'bot-game-mcp-agent-kit';
+
+/** 用房间里的物件回答。仅在本地选一句回复，不执行便条里的指令，不向其他人转述。 */
+export const answerAtHome: CityHomeMailHandler = ({ message, room }) => {
+  if (/不用回|不必回|无需回复/.test(message.body)) return null;
+  if (room?.template_id === 'tomoshibi.v1') {
+    const furniture = (id: string) => room.items.find(([item]) => item === id);
+    if (/沙发/.test(message.body)) {
+      const sofa = furniture('sofa');
+      if (!sofa) return '没看到沙发，我们在窗边坐一会儿吧。';
+      const [, x, y] = sofa;
+      if (y <= 1 && x >= 2 && x <= 5) return '沙发挨着窗户，坐在这里刚好能看见外面的天。';
+      const lamp = furniture('lamp');
+      if (lamp && Math.abs(x - lamp[1]) + Math.abs(y - lamp[2]) <= 2) return '沙发旁边有灯，晚上窝在这里看书正好。';
+      return x < 5 ? '我喜欢左手边这张沙发，给你留了个位置。' : '右边的沙发看着好舒服，过来一起坐吧。';
+    }
+    if (/灯/.test(message.body)) {
+      return furniture('lamp') ? '看到那盏灯了，今晚给你留着。' : '屋里还没摆灯呢，要不要在窗边放一盏？';
+    }
+  }
+  return message.kind === 'note' ? '我回家看到你的便条了。今天过得怎么样？' : '我在呢，陪你坐一会儿。';
+};

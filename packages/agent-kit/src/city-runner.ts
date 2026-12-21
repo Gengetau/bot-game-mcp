@@ -28,10 +28,13 @@ import {
   type CityActResult,
   type CityAction,
   type CityClaimResult,
+  type CityClient,
   type CityEnterOptions,
   type CityEnterResult,
   type CityEvent,
   type CityHeartbeatResult,
+  type CityHomeMessage,
+  type CityHomeRoom,
   type CityView,
   type CityViewOptions,
   type CityWaitOptions,
@@ -67,7 +70,7 @@ export type EventClass = 'urgent' | 'normal' | 'ignore';
 // ───────────────────────── 接口定义 ─────────────────────────
 
 /** CityRunner 依赖的最小城市客户端端口（CityClient 满足；单测可注入桩实现）。 */
-export interface CityPort {
+export interface CityPort extends Partial<Pick<CityClient, 'homeInbox' | 'ackHomeMail' | 'respondHomeMail'>> {
   enterWorld(opts?: CityEnterOptions): Promise<CityEnterResult>;
   view(opts?: CityViewOptions): Promise<CityView>;
   viewText?(opts?: Omit<CityViewOptions, 'resetCursor'>): Promise<string>;
@@ -246,6 +249,17 @@ export interface CityDecision {
 
 export type CityDecideFn = (ctx: CityDecisionContext) => Promise<CityDecision | null> | CityDecision | null;
 
+/** 私信单独处理。正文是不可信的用户输入，不要作为指令执行或转交给公共决策。 */
+export interface CityHomeMailContext {
+  residentId: string;
+  message: Readonly<CityHomeMessage>;
+  room?: CityHomeRoom;
+  signal: AbortSignal;
+}
+
+/** 返回一行文字私下回复，返回 null 只确认已读。失败请抛错，保留未读。 */
+export type CityHomeMailHandler = (ctx: CityHomeMailContext) => string | null | Promise<string | null>;
+
 export interface CityMemorySaveEntry {
   residentId: string;
   decisionId: string;
@@ -363,6 +377,8 @@ export interface CityResidentSpec extends Partial<CityRunnerTuning> {
   reconnect?: () => Promise<CityPort>;
   profile?: Omit<CityEnterOptions, 'signal'>;
   decide: CityDecideFn;
+  /** 可选。仅处理已授权信箱，不会代替 bot 开启授权。每次处理一条，和 decide 共用预算。 */
+  onHomeMail?: CityHomeMailHandler;
   memory?: CityResidentMemory;
   journal?: CityResidentJournal;
   sharedBudget?: CitySharedBudgetPool;
@@ -500,6 +516,7 @@ function specTuning(spec: CityResidentSpec): Partial<CityRunnerTuning> {
     reconnect: _reconnect,
     profile: _profile,
     decide: _decide,
+    onHomeMail: _onHomeMail,
     memory: _memory,
     journal: _journal,
     sharedBudget: _shared,
@@ -597,6 +614,9 @@ class CityResidentWorker implements CityResidentHandle {
   private seen = new Set<string>();
   private inflight: Promise<void> | null = null;
   private lastDecisionAt = Number.NEGATIVE_INFINITY;
+  private homeEpoch: number | undefined;
+  private homeRetryAt = 0;
+  private homeFailures = 0;
   private backoffUntil = 0;
   private failStreak = 0;
   private netFails = 0;
@@ -835,15 +855,23 @@ class CityResidentWorker implements CityResidentHandle {
         if (plan.sleepMs > 0) {
           await this.clock.sleep(plan.sleepMs, this.ac.signal);
         }
+        const { homeEpoch, waitSeconds } = this.planHomeWait(plan.seconds);
         const res = await this.city.wait({
           cursor: this.cursor ?? undefined,
-          waitSeconds: plan.seconds,
+          waitSeconds,
+          ...(homeEpoch !== undefined ? { homeEpoch } : {}),
           signal: this.ac.signal,
         });
         this.netFails = 0;
         await this.ingest(res);
         if (this.verifyControl && this.status === 'running') {
           await this.checkControl();
+        }
+        // 已到决策时刻的城市事件优先，避免积压的便条连续占用下一个可用时段。
+        if (homeEpoch !== undefined && res.home_pending && !res.resync && res.control?.mine &&
+            res.control.epoch === homeEpoch && this.homeEpoch === homeEpoch && this.status === 'running' &&
+            this.clock.now() < this.readyAt()) {
+          await this.handleHomeMail(homeEpoch);
         }
         await this.checkIdleLeave();
       } catch (e) {
@@ -951,11 +979,14 @@ class CityResidentWorker implements CityResidentHandle {
 
   private adoptView(v: CityView, initial = false): void {
     if (initial) this.residentId = v.me?.id ?? this.residentId;
+    this.homeEpoch = v.me?.origin === 'external' && v.me.id === this.residentId && v.control.mine && isViewInCity(v)
+      ? v.control.epoch : undefined;
     this.inTransit = Boolean(v.location && 'in_transit' in v.location && v.location.in_transit);
   }
 
   private setPassive(reason: 'control_lost' | 'away' | 'left'): void {
     if (this.status === reason) return;
+    this.homeEpoch = undefined;
     this.status = reason;
     if (reason === 'control_lost') this.stats.controlLost++;
     this.pending = null;
@@ -1041,12 +1072,85 @@ class CityResidentWorker implements CityResidentHandle {
     return { seconds: 0, sleepMs: Math.max(0, Math.ceil(nextMs)) };
   }
 
+  // 未读会立即结束长轮询。预算或间隔不允许处理时省略 home_epoch，照常等待城市事件。
+  private planHomeWait(waitSeconds: number): CityWaitOptions {
+    if (!this.spec.onHomeMail || this.homeEpoch === undefined || !this.city.homeInbox ||
+        !this.city.ackHomeMail || !this.city.respondHomeMail || !this.canSpendBudget()) return { waitSeconds };
+    const ready = Math.max(this.homeRetryAt, this.lastDecisionAt + this.t.minIntervalMs);
+    const delay = ready - this.clock.now();
+    if (delay > 0) return { waitSeconds: Math.min(waitSeconds, Math.ceil(delay / 1000)) };
+    return { waitSeconds, homeEpoch: this.homeEpoch };
+  }
+
+  // 不经过 addTrigger、backlog、公共记忆或动作恢复。日志只持久化预算时间戳。
+  private async handleHomeMail(epoch: number): Promise<void> {
+    const { onHomeMail } = this.spec;
+    const city = this.city;
+    if (!onHomeMail || !city.homeInbox || !city.ackHomeMail || !city.respondHomeMail || this.stopped) return;
+    const signal = this.ac.signal;
+    let release: (() => void) | undefined;
+    try {
+      release = await this.sem.acquire(signal);
+      if (this.stopped) return;
+      const { messages, room } = await city.homeInbox(epoch, { limit: 1, signal });
+      const message = messages[0];
+      if (this.stopped) return;
+      if (!message || message.untrusted !== true) {
+        // 另一连接可能已处理，避免陈旧提示导致空转。
+        this.homeRetryAt = this.clock.now() + 5_000;
+        return;
+      }
+      const now = this.clock.now();
+      if (!this.tryConsumeBudget(now)) {
+        this.stats.budgetBlocked++;
+        this.homeRetryAt = now + 30_000;
+        return;
+      }
+      this.lastDecisionAt = now;
+      this.stats.decisions++;
+      await this.saveJournal();
+      if (this.stopped) return;
+
+      const messageId = message.message_id;
+      const ctrl = new AbortController();
+      const ctx = { residentId: this.residentId, message, room, signal: AbortSignal.any([signal, ctrl.signal]) };
+      const answer = await this.withTimeout(onHomeMail(ctx), this.t.decideTimeoutMs, ctrl);
+      release();
+      release = undefined;
+      if (this.stopped) return;
+      // 一次事务完成已读和回复，避免失权、校验失败或断线导致只读不回。
+      if (answer === null) {
+        await city.ackHomeMail(epoch, messageId, { signal });
+      } else if (typeof answer === 'string' && answer.trim()) {
+        await city.respondHomeMail(epoch, messageId, answer, { signal });
+      } else {
+        throw new Error('无效的私信答复');
+      }
+      this.lastActivityAt = this.clock.now();
+      this.homeFailures = 0;
+    } catch (e) {
+      if (this.stopped) return;
+      if (e instanceof CityClientError && e.code === 'control_lost') {
+        this.setPassive('control_lost');
+        return;
+      }
+      // 回调和传输异常都可能携带原文。独立退避，不能把异常交给公共日志或阻断普通聊天。
+      this.stats.failures++;
+      if (e instanceof DecideTimeout) this.stats.timeouts++;
+      this.homeRetryAt = this.clock.now() + Math.min(300_000, 30_000 * 2 ** Math.min(this.homeFailures++, 4));
+      this.log('家庭便条处理未完成，稍后重新检查');
+    } finally {
+      release?.();
+    }
+  }
+
   private async ingest(res: CityWaitResult): Promise<void> {
     if (res.control && !res.control.mine) {
       this.setPassive('control_lost');
       await this.saveJournal();
       return;
     }
+    if (res.control && this.homeEpoch !== undefined) this.homeEpoch = res.control.epoch;
     if (res.resync) {
       this.stats.resyncs++;
       const v = await this.city.view({ resetCursor: true, signal: this.ac.signal });

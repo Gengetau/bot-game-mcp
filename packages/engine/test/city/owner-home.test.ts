@@ -3,9 +3,11 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import express from 'express';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { apparelWindowForPlace } from '../../src/city/apparel-catalog.js';
+import { invalidateHome } from '../../src/city/home-watch.js';
 import { mountCity } from '../../src/city/http.js';
+import { ownerPostMail } from '../../src/city/owner-home.js';
 import { leaveCity, moderateResident, OWNER_ACCOUNT_SESSION_COOKIE } from '../../src/city/index.js';
 import { sha256 } from '../../src/core/ids.js';
 import { GameManager } from '../../src/core/manager.js';
@@ -384,5 +386,119 @@ describe('主人账号私宅 HTTP', () => {
     expect(second.status).toBe(200);
     expect((await watch()).status).toBe(429);
     await Promise.all([first.body!.cancel(), second.body!.cancel()]);
+  });
+});
+
+describe('world_wait 家庭私信提示', () => {
+  async function setup() {
+    const f = await fixture('optin');
+    const bot = f.moveIn();
+    const client = await f.connect();
+    const { control: { epoch } } = await call(client, 'claim_control', { client_id: 'home-desk' });
+    const pref = await call(client, 'world_home', { op: 'preferences', epoch });
+    await call(client, 'world_home', { op: 'preferences', epoch, base_revision: pref.revision, mail_enabled: true });
+    const { scope } = await f.read();
+    const letter = { scope, request_id: 'window-001', kind: 'note', body: '茶几上给你留了杏仁糕' };
+    const args = () => ({ cursor: bot.view().cursor, home_epoch: epoch, wait_seconds: 0 });
+    const listening = () => vi.waitFor(() => expect(f.c.hasRealtimeWaiter(bot.id)).toBe(true));
+    return { ...f, bot, client, epoch, letter, args, listening };
+  }
+
+  it('来信在提交后唤醒，家具变动不唤醒，普通等待和本人视图没有私信标识', async () => {
+    const { c, bot, client, epoch, save, request, letter, args, listening } = await setup();
+    const input = args();
+    const waiting = call(client, 'world_wait', { ...input, wait_seconds: 10 });
+    await listening();
+    expect((await save(draft(letter.scope))).status).toBe(200);
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(true);
+    const sent = await request('mail', letter);
+    expect(sent.status).toBe(200);
+    const { message_id } = await sent.json() as { message_id: string };
+    const woke = await waiting;
+    expect(woke).toMatchObject({ reason: 'home', home_pending: true, events: [], cursor: input.cursor });
+    expect(JSON.stringify(woke)).not.toContain(letter.body);
+    expect(JSON.stringify(woke)).not.toContain(message_id);
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(false);
+    expect(await call(client, 'world_view', { format: 'json' })).not.toHaveProperty('home_pending');
+    expect(await call(client, 'world_wait', { cursor: input.cursor, wait_seconds: 0 })).not.toHaveProperty('home_pending');
+    expect(await call(client, 'world_wait', { ...input, home_epoch: epoch + 1 })).not.toHaveProperty('home_pending');
+    // 再次等待时已经有未读，不需要第二封信或一次额外的轮询。
+    expect(await call(client, 'world_wait', { ...input, wait_seconds: 10 })).toMatchObject({ home_pending: true });
+    const answered = await call(client, 'world_home', {
+      op: 'respond', epoch, message_id, request_id: 'answer-001', body: '我回来啦，看到茶几了。',
+    });
+    expect(answered).toMatchObject({ message_id, replayed: false });
+    expect(await call(client, 'world_wait', input)).not.toHaveProperty('home_pending');
+  });
+
+  it('未传 home_epoch 的普通长轮询不会因私信提前返回', async () => {
+    const { c, bot, client, request, letter, args, listening, connect } = await setup();
+    const waiting = call(client, 'world_wait', { cursor: args().cursor, wait_seconds: 10 });
+    await listening();
+    expect((await request('mail', letter)).status).toBe(200);
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(true);
+    await call(await connect(), 'claim_control', { client_id: 'home-phone' });
+    const result = await waiting;
+    expect(result).toMatchObject({ reason: 'events', control: { mine: false } });
+    expect(result).not.toHaveProperty('home_pending');
+  });
+
+  it('外出和返程都无提示，到站时并行交付原事件，旧控制端得不到提示', async () => {
+    const { t, client, request, letter, args, listening, connect } = await setup();
+    const out = await call(client, 'world_act', { request_id: 'leave-home', action: { type: 'travel', to: 'ryokogai:south-alley' } });
+    t.run(out.trip.ends_at_ms - t.clock.t);
+    expect((await request('mail', letter)).status).toBe(200);
+    expect(await call(client, 'world_wait', args())).not.toHaveProperty('home_pending');
+    const back = await call(client, 'world_act', { request_id: 'come-home', action: { type: 'go_home' } });
+    expect(await call(client, 'world_wait', args())).not.toHaveProperty('home_pending');
+    const waiting = call(client, 'world_wait', { ...args(), wait_seconds: 10 });
+    await listening();
+    t.run(back.trip.ends_at_ms - t.clock.t);
+    const result = await waiting;
+    expect(result).toMatchObject({ reason: 'events', home_pending: true });
+    expect(result.events).toContainEqual(expect.objectContaining({ type: 'you_arrived' }));
+    expect(JSON.stringify(result.events)).not.toContain(letter.body);
+    const next = await connect(createMcpServer);
+    const { control: { epoch } } = await call(next, 'claim_control', { client_id: 'home-phone' });
+    const fresh = { ...args(), home_epoch: epoch };
+    expect(await call(client, 'world_wait', fresh)).not.toHaveProperty('home_pending');
+    expect(await call(next, 'world_wait', args())).not.toHaveProperty('home_pending');
+    expect(await call(next, 'world_wait', fresh)).toMatchObject({ home_pending: true });
+  });
+
+  it('回滚不唤醒，提交后、返回前被解绑也不发提示', async () => {
+    const { c, bot, client, letter, args, listening } = await setup();
+    const waiting = call(client, 'world_wait', { ...args(), wait_seconds: 10 });
+    await listening();
+    const post = () => ownerPostMail(c, {
+      accountId: 'a', expiresAtMs: T0 + 24 * HOUR, boundAtMs: T0, resident: c.mustResident(bot.id),
+    }, letter);
+    expect(() => c.commit(() => { post(); throw new Error('rollback'); })).toThrow('rollback');
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(true);
+    c.commit(post);
+    expect(c.hasRealtimeWaiter(bot.id)).toBe(false);
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8101'"));
+    expect(await waiting).not.toHaveProperty('home_pending');
+  });
+
+  it.each(['取消', '超时'])('等待%s后居民和家庭的监听都释放', async mode => {
+    const { c, bot, client, args, listening } = await setup();
+    const ac = new AbortController();
+    const waiting = client.callTool({ name: 'world_wait', arguments: { ...args(), wait_seconds: 1 } }, undefined, { signal: ac.signal });
+    await listening();
+    const deferred = vi.spyOn(c, 'deferPostCommit');
+    invalidateHome(c, bot.id);
+    expect(deferred).toHaveBeenCalledTimes(1);
+    if (mode === '取消') {
+      ac.abort();
+      await expect(waiting).rejects.toBeDefined();
+    } else {
+      expect((await waiting).isError).not.toBe(true);
+    }
+    await vi.waitFor(() => expect(c.hasRealtimeWaiter(bot.id)).toBe(false));
+    deferred.mockClear();
+    invalidateHome(c, bot.id);
+    expect(deferred).not.toHaveBeenCalled();
+    deferred.mockRestore();
   });
 });

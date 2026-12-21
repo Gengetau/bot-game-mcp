@@ -11,12 +11,14 @@ import {
   CityNetworkError,
   CityPreconditionError,
   CityRunner,
+  InMemoryCityJournal,
   SlidingWindowBudgetPool,
   defaultCityClassify,
   type CityAction,
   type CityEnterOptions,
   type CityEnterResult,
   type CityEvent,
+  type CityHomeInbox,
   type CityPort,
   type CityView,
   type CityWaitOptions,
@@ -212,6 +214,177 @@ class FakeCityPort implements CityPort {
     return { ok: true as const };
   }
 }
+
+class HomePort extends FakeCityPort {
+  waits: CityWaitOptions[] = [];
+  inboxCalls = 0;
+  unread = ['note-001', 'note-002'];
+  writes: unknown[] = [];
+
+  override async wait(opts: CityWaitOptions = {}): Promise<CityWaitResult> {
+    this.waits.push(opts);
+    const pending = this.unread.length && opts.homeEpoch === this.controlEpoch;
+    const result = await super.wait(pending ? { ...opts, waitSeconds: 0 } : opts);
+    return pending ? { ...result, home_pending: true } : result;
+  }
+
+  async homeInbox(_epoch: number, opts: { limit?: number } = {}): Promise<CityHomeInbox> {
+    this.inboxCalls++;
+    const limit = opts.limit ?? 10;
+    return {
+      room: { template_id: 'tomoshibi.v1', version: 2, items: [['sofa', 2, 1, 0]] },
+      messages: this.unread.slice(0, limit).map(message_id => ({
+        message_id, kind: 'note', body: '便条私密内容', sent_at_ms: 1, untrusted: true,
+      })),
+      more: this.unread.length > limit,
+    };
+  }
+
+  async ackHomeMail(epoch: number, id: string) {
+    this.writes.push([epoch, id]);
+    this.unread.shift();
+    return { message_id: id, read_at_ms: 10, replayed: false };
+  }
+
+  async respondHomeMail(epoch: number, id: string, body: string) {
+    this.writes.push([epoch, id, body]);
+    this.unread.shift();
+    return { message_id: id, replied_at_ms: 10, replayed: false };
+  }
+}
+
+describe('CityRunner 家庭私信', () => {
+  it('默认不订阅，有处理器也不轮询空信箱', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    const runner = new CityRunner({ clock, decideOnStart: false });
+    const first = runner.add({ city, decide: () => null });
+    await clock.advance(60_000);
+    expect(city.waits).toHaveLength(3);
+    expect(city.waits.every(w => !('homeEpoch' in w))).toBe(true);
+    await first.stop();
+    city.unread = [];
+    runner.add({ city, decide: () => null, onHomeMail: () => null });
+    await clock.advance(60_000);
+    expect(city.waits).toHaveLength(6);
+    expect(city.waits[3]?.homeEpoch).toBe(1);
+    expect(city.inboxCalls).toBe(0);
+    expect(runner.stats.decisions).toBe(0);
+    await runner.stop();
+  });
+
+  it('按最早未读逐条处理，私下回复和仅已读各一次，与普通聊天共用间隔和预算，记忆与日志不见原文', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    const journal = new InMemoryCityJournal();
+    const observed: unknown[] = [];
+    const received: unknown[] = [];
+    const runner = new CityRunner({ clock, decideOnStart: false, log: s => observed.push(s) });
+    const bot = runner.add({
+      city, journal, budgetPerHour: 3,
+      decide: ctx => { observed.push(ctx); return null; },
+      memory: { load: ctx => observed.push(ctx), save: entry => { observed.push(entry); } },
+      onHomeMail({ message, room }) {
+        received.push([message.body, room?.version, room?.items[0]]);
+        return message.message_id === 'note-001' ? '私密回复' : null;
+      },
+    });
+    await clock.advance(9_999);
+    expect(city.writes).toEqual([[1, 'note-001', '私密回复']]);
+    expect(observed).toEqual([]);
+    await clock.advance(1);
+    expect(city.writes[1]).toEqual([1, 'note-002']);
+    expect(received).toEqual(Array(2).fill(['便条私密内容', 2, ['sofa', 2, 1, 0]]));
+    expect(bot.budget().remainingHour).toBe(1);
+    city.emit({ type: 'chat', text: '城里的问候' });
+    await clock.advance(10_000);
+    expect(bot.budget().remainingHour).toBe(0);
+    expect(JSON.stringify(observed)).toContain('城里的问候');
+    expect(JSON.stringify([observed, journal.state])).not.toMatch(/私密|note-00|sofa/);
+    expect(city.acts).toEqual([]);
+    await runner.stop();
+  });
+
+  it('共享额度耗尽后不再请求未读提示，消息保留到下一次可用', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    const runner = new CityRunner({ clock, decideOnStart: false, sharedBudget: new SlidingWindowBudgetPool(1, 1) });
+    runner.add({ city, decide: () => null, onHomeMail: () => null });
+    await clock.advance(60_000);
+    expect(city.inboxCalls).toBe(1);
+    expect(city.unread).toEqual(['note-002']);
+    expect(city.waits.slice(1).map(w => w.homeEpoch)).toEqual([undefined, undefined, undefined]);
+    await runner.stop();
+  });
+
+  it('同时收到现场聊天和家庭未读时，先响应普通聊天，再单独处理私信', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    const runner = new CityRunner({ clock, decideOnStart: false });
+    const order: string[] = [];
+    // 用上次运行保存的游标恢复，使进城前到达的现场消息和未读提示出现在同一批。
+    const journal = new InMemoryCityJournal();
+    journal.save({ cursor: city.buildView().cursor, seen: [], calls: [], pending: null });
+    city.emit({ type: 'chat', text: '早' });
+    runner.add({
+      city, journal, decide: ctx => { order.push(...ctx.triggers); return null; },
+      onHomeMail: () => { order.push('home'); return null; },
+    });
+    await clock.advance(9_999);
+    expect(order).toEqual(['chat']);
+    await clock.advance(1);
+    expect(order).toEqual(['chat', 'home']);
+    await runner.stop();
+  });
+
+  it('回调出错或超时保留未读，退避时不阻塞公开聊天，停止时取消回调', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    const logs: string[] = [];
+    const calls: AbortSignal[] = [];
+    const runner = new CityRunner({ clock, decideOnStart: false, decideTimeoutMs: 500, log: s => logs.push(s) });
+    let publicCalls = 0;
+    runner.add({
+      city, decide: () => { publicCalls++; return null; },
+      onHomeMail({ signal, message }) {
+        calls.push(signal);
+        if (calls.length === 1) throw new Error(message.body);
+        return new Promise<null>(() => {});
+      },
+    });
+    await clock.advance(10_000);
+    city.emit({ type: 'chat', text: '早' });
+    await clock.advance(19_999);
+    expect(city.inboxCalls).toBe(1);
+    expect(publicCalls).toBe(1);
+    await clock.advance(501);
+    expect(calls[1]?.aborted).toBe(true);
+    expect(runner.stats.timeouts).toBe(1);
+    await clock.advance(60_000);
+    expect(runner.decisionsInFlight).toBe(1);
+    await runner.stop();
+    expect(calls[2]?.aborted).toBe(true);
+    expect(city.writes).toEqual([]);
+    expect(runner.decisionsInFlight).toBe(0);
+    expect(JSON.stringify(logs)).not.toContain('私密');
+  });
+
+  it('回复遇到 CONTROL_LOST 立即停写且不抢权', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    city.respondHomeMail = async () => {
+      throw new CityControlLostError('control_lost', '已接管', { tool: 'world_home' });
+    };
+    const runner = new CityRunner({ clock, decideOnStart: false });
+    const bot = runner.add({ city, decide: () => null, onHomeMail: () => '回来了' });
+    await clock.advance(90_000);
+    expect(bot.status).toBe('control_lost');
+    expect(city.claimCalls).toBe(0);
+    expect(city.inboxCalls).toBe(1);
+    expect(city.writes).toEqual([]);
+    await runner.stop();
+  });
+});
 
 describe('CityRunner：事件分级、3s–10s 短窗合并、预算治理与 CONTROL_LOST 停写栅栏', () => {
   it('defaultCityClassify 严格区分 urgent / normal / ignore（过滤自身回显与途经站）', () => {

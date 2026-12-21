@@ -1,7 +1,8 @@
 /** 家庭授权与私信只认固定外来身份及主人账号的当前绑定。 */
+import { homePlace } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
 import { validateSharedLooks } from './home-closet.js';
-import { botHomeMail, clearHomeMail } from './home-mail.js';
+import { botHomeMail, clearHomeMail, hasUnreadHomeMail } from './home-mail.js';
 import { invalidateHome } from './home-watch.js';
 import { residentActionRestriction } from './moderation.js';
 import type { CityResident, CityService } from './service.js';
@@ -41,16 +42,11 @@ export function homeToolEnabled(c: CityService): boolean {
     (c.ownerHome.mail || (c.ownerHome.outfit && c.wardrobeEffective)));
 }
 
-/** MCP 不代替 world_wait，不碰在线期限、控制权或原有消息游标。 */
-export function botHomeCommand(
-  c: CityService, r: CityResident, clientId: string, input: Record<string, unknown>,
-) {
-  if (!homeToolEnabled(c) || r.origin !== 'external') throw new CityError('NOT_FOUND', '家庭互动未开放。');
-  if (!r.in_city || r.present_until <= c.now() || r.controller_id !== clientId || r.control_epoch !== input.epoch) {
-    throw new CityError('CONTROL_LOST', '请使用当前控制端及最新的控制代次。');
-  }
-  const restriction = residentActionRestriction(c, r, input.op === 'reply' ? { type: 'write_letter' } : undefined);
-  if (restriction) throw restriction;
+function homeController(c: CityService, r: CityResident, clientId: string, epoch: unknown): boolean {
+  return !!r.in_city && r.present_until > c.now() && r.controller_id === clientId && r.control_epoch === epoch;
+}
+
+function currentBond(c: CityService, r: CityResident) {
   const owner = c.db.get<{ account_id: string; bound_at: number }>(
     `SELECT b.account_id, b.bound_at FROM principals p
        JOIN owner_account_bots b ON b.identity_id=p.subject
@@ -58,15 +54,38 @@ export function botHomeCommand(
       WHERE p.principal_id=? AND p.provider='qq' AND p.kind='agent' AND a.disabled_at IS NULL`,
     r.principal_id,
   );
-  if (!owner) throw new CityError('NOT_FOUND', '没有已绑定的主人账号。');
-  const bond = homeBond(c, r.resident_id, owner.account_id, owner.bound_at);
+  return owner && homeBond(c, r.resident_id, owner.account_id, owner.bound_at);
+}
+
+/** 仅供主动选择的固定身份等待。undefined 时无需监听，未授权的客户端也不能通过等待耗时察觉来信。 */
+export function homeMailPending(c: CityService, r: CityResident, clientId: string, epoch: number): boolean | undefined {
+  if (!c.ownerHome.mail || !homeToolEnabled(c) || r.origin !== 'external' || !homeController(c, r, clientId, epoch) ||
+      r.trip_id || !r.place_id || !homePlace(r.place_id) || residentActionRestriction(c, r)) return;
+  const bond = currentBond(c, r);
+  if (!bond || !homeConsent(c, r.resident_id, bond).mail) return;
+  return hasUnreadHomeMail(c, r, bond);
+}
+
+/** MCP 不代替 world_wait，不碰在线期限、控制权或原有消息游标。 */
+export function botHomeCommand(
+  c: CityService, r: CityResident, clientId: string, input: Record<string, unknown>,
+) {
+  if (!homeToolEnabled(c) || r.origin !== 'external') throw new CityError('NOT_FOUND', '家庭互动未开放。');
+  if (!homeController(c, r, clientId, input.epoch)) {
+    throw new CityError('CONTROL_LOST', '请使用当前控制端及最新的控制代次。');
+  }
+  const replying = input.op === 'reply' || input.op === 'respond';
+  const restriction = residentActionRestriction(c, r, replying ? { type: 'write_letter' } : undefined);
+  if (restriction) throw restriction;
+  const bond = currentBond(c, r);
+  if (!bond) throw new CityError('NOT_FOUND', '没有已绑定的主人账号。');
   const current = homeConsent(c, r.resident_id, bond);
   if (input.op === 'preferences') {
     const view = (pref: Consent) => ({
       ok: true, mail_enabled: pref.mail, shared_skus: pref.shared,
       revision: c.hmacHex(JSON.stringify(['home-preferences:v1', bond, pref.revision])),
     });
-    if (input.body !== undefined || input.message_id !== undefined || input.request_id !== undefined) {
+    if (input.body !== undefined || input.message_id !== undefined || input.request_id !== undefined || input.limit !== undefined) {
       throw cityBadRequest('授权设置不接受便条字段。', 'bad_home_preferences');
     }
     if (input.shared_skus === undefined && input.mail_enabled === undefined) return view(current);
