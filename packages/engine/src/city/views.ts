@@ -8,6 +8,11 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { cityName, goodName, hours } from './i18n/catalog.js';
+import { areaNames, areaBlurbs, placeNames, placeBlurbs, districtNames, buildingNames, districtBlurbs } from './i18n/places.js';
+import { stationNames, lineNames, stampTitles, sourceTitles, sourceNotes, sourceLicenses } from './i18n/transit.js';
+import { eventText } from './i18n/weather.js';
+import { word, type Lang } from './i18n/words.js';
 import { onboardingActions, onboardingFields } from './onboarding.js';
 import { npcIssue, npcPresenceAt, type NpcPresence } from './npcs.js';
 import { wearingName } from './wardrobe.js';
@@ -185,6 +190,11 @@ function readMissedWakes(c: CityService, residentId: string): number {
 }
 
 /** 供 world_query what=history（读取最新页时）清零漏唤醒计数。 */
+
+/** 折扣标签的日英译名；表里没有的标签原样显示中文。 */
+const DISCOUNT_LABELS: Record<string, readonly [string, string]> = {
+  晚间八折: ['夜の2割引', '20% off in the evening'],
+};
 export function clearMissedWakes(c: CityService, residentId: string): void {
   const key = missedWakesKey(residentId);
   if (!c.db.getMeta(key)) return;
@@ -338,15 +348,15 @@ export function buildFirstEntryWelcome(c: CityService, r: CityResident, grantedY
   };
 }
 
-function placeCard(c: CityService, p: Place, at: number, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
+function placeCard(c: CityService, p: Place, at: number, viewer?: Pick<CityResident, 'origin'>, lang: Lang = 'zh'): Record<string, unknown> {
   const o = placeOpen(c, p, at, viewer);
   return {
     id: p.id,
-    name: p.name,
+    name: word(lang, placeNames, p.id, p.name),
     area: p.area,
     type: p.type,
     indoor: p.indoor,
-    hours: formatPlaceHours(p),
+    hours: hours(lang, p, formatPlaceHours(p)),
     open: o.open,
     ...(o.open ? {} : { closed_reason: o.why === 'closed_rain' ? 'rain' : 'hours' }),
     fictional: p.fictional,
@@ -482,7 +492,7 @@ export interface SelfViewOptions {
   includeTraces?: boolean;
 }
 
-export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>): Record<string, unknown> {
+export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>, lang: Lang = 'zh'): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now, viewer);
   const places = publicPlaces(c.publicPlaceFilter(viewer));
@@ -495,9 +505,12 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
   const edgeList = visibleTransitEdges(scope);
   const activeLineIds = new Set(edgeList.map((e) => e.lineId).filter((id): id is string => Boolean(id)));
   const sourceList = hasExpansionView ? ALL_SOURCES : SOURCES;
+  const sources = isQingkongMode(c)
+    ? sourceList.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s))
+    : sourceList;
   return {
     world_id: c.worldId,
-    name: c.worldName,
+    name: cityName(lang, c.worldName),
     at_ms: now,
     local_time: c.clock(now),
     local_time_at: c.isoTime(now),
@@ -516,33 +529,41 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
         ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
         ...(hasExpansionView && a.mapCenterKm ? { map_center_km: a.mapCenterKm } : {}),
         ...(hasExpansionView && a.stationCode ? { station_code: a.stationCode } : {}),
-        name: a.name,
-        ...(a.ward && a.ward !== a.name ? { ward: a.ward } : {}),
-        blurb: a.blurb,
-        weather: isCataloged ? null : weatherBrief(c, a.id),
+        name: word(lang, areaNames, a.id, a.name),
+        ...(a.ward && a.ward !== a.name ? { ward: word(lang, areaNames, a.id, a.ward) } : {}),
+        blurb: word(lang, areaBlurbs, a.id, a.blurb),
+        weather: isCataloged ? null : weatherBrief(c, a.id, lang),
         places: isCataloged
           ? []
           : places
               .filter((p) => p.area === a.id)
               .map((p) => ({
-                ...placeCard(c, p, now, viewer),
-                blurb: p.blurb,
+                ...placeCard(c, p, now, viewer, lang),
+                blurb: word(lang, placeBlurbs, p.id, p.blurb),
                 walk_minutes_from_station: p.walkMinutes,
                 rain_policy: p.rain,
                 goods: goodsForPlace(p, ct).map((g) => ({
                   sku: g.sku,
-                  name: g.name,
+                  name: goodName(lang, p.id, g.sku, g.name),
                   price_yen: g.priceYen,
                   ...(g.originalPriceYen !== undefined ? { original_price_yen: g.originalPriceYen } : {}),
-                  ...(g.discountLabel ? { discount_label: g.discountLabel } : {}),
+                  ...(g.discountLabel ? { discount_label: lang === 'zh' ? g.discountLabel : DISCOUNT_LABELS[g.discountLabel]?.[lang === 'ja' ? 0 : 1] ?? g.discountLabel } : {}),
                 })),
                 here: c.presentAt(p.id).map((r) => ({ id: r.resident_id, name: r.name, untrusted: true as const })),
               })),
       };
     }),
-    ...(c.housingEffective ? { residential_districts: publicResidentialSummary(c) } : {}),
+    ...(c.housingEffective ? { residential_districts: publicResidentialSummary(c).map(d => ({
+      ...d,
+      name: word(lang, districtNames, d.id, d.name),
+      area_name: word(lang, areaNames, d.area, d.area_name),
+      building_name: word(lang, buildingNames, d.id, d.building_name),
+      blurb: word(lang, districtBlurbs, d.id, d.blurb),
+    })) } : {}),
     transit: {
-      note: '耗时、票价与首末班时间都是模拟值，不是真实时刻表和实时运价。',
+      note: lang === 'en' ? 'Journey times, fares and first and last departures are simulated.'
+        : lang === 'ja' ? '所要時間、運賃、始発・終発時刻はすべてシミュレーション上の値です。'
+        : '耗时、票价与首末班时间都是模拟值，不是真实时刻表和实时运价。',
       source: 'simulated',
       rule_version: FARE_RULE_VERSION,
       stations: stationList.map((s) => {
@@ -552,9 +573,9 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
         return {
           id: s.id,
           place_id: s.placeId,
-          name: s.name,
+          name: word(lang, stationNames, s.id, s.name),
           area: s.area,
-          lines: s.stops.map((x) => x.line),
+          lines: s.stops.map((x) => word(lang, lineNames, x.lineId, x.line)),
           ...(hasExpansionView
             ? {
                 openness: effStOpenness,
@@ -563,7 +584,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
                 ...(areaMeta?.mapCenterKm ? { map_center_km: areaMeta.mapCenterKm } : {}),
               }
             : {}),
-          ...(stp ? { stamp: { stamp_id: stp.stampId, title: stp.title, ink_color: stp.inkColor, emblem: stp.emblem } } : {}),
+          ...(stp ? { stamp: { stamp_id: stp.stampId, title: word(lang, stampTitles, stp.stampId, stp.title), ink_color: stp.inkColor, emblem: stp.emblem } } : {}),
         };
       }),
       edges: edgeList.map((e) => {
@@ -575,9 +596,9 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
           to_station: e.b,
           from_place: station(e.a)!.placeId,
           to_place: station(e.b)!.placeId,
-          from: station(e.a)!.name,
-          to: station(e.b)!.name,
-          line: e.line,
+          from: word(lang, stationNames, e.a, station(e.a)!.name),
+          to: word(lang, stationNames, e.b, station(e.b)!.name),
+          line: word(lang, lineNames, e.lineId, e.line),
           ...(hasExpansionView && e.lineId ? { line_id: e.lineId } : {}),
           ...(hasExpansionView ? { mode: transitModeOf(e) } : {}),
           ...(e.operator ? { operator: e.operator } : {}),
@@ -604,7 +625,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
             lines: TRANSIT_LINES.filter((l) => includeCataloged || activeLineIds.has(l.id)).map((l) => ({
               id: l.id,
               code: l.code,
-              name: l.name,
+              name: word(lang, lineNames, l.id, l.name),
               mode: l.mode,
               color: l.color,
               is_loop: deriveLoopOperationalState(l.id, scope),
@@ -619,17 +640,21 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
       OWNER_PROVIDER,
     ),
     events_today: eventsToday(c, now).map((e) => ({
-      ...e,
+      ...eventText(lang, e, lang !== 'zh' && e.kind.startsWith('region:') && c.regionEventsSchemaReady &&
+        Boolean(c.db.scalar('SELECT degraded_once FROM dynamic_event_instances WHERE event_id = ?', e.event_id))),
       starts_at: c.isoTime(e.starts_at_ms),
       ends_at: c.isoTime(e.ends_at_ms),
     })),
-    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now, 7, viewer) } : {}),
+    ...(c.calendarEffective ? { calendar_week: calendarWeekView(c, now, 7, viewer, lang) } : {}),
     ...(c.enforcementSchemaReady && (c.lawEffective || c.autoEnforceEffective)
-      ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20 }, now) }
+      ? { recent_enforcements: recentEnforcementSummaries(c, { limit: 20, lang }, now) }
       : {}),
-    sources: isQingkongMode(c)
-      ? sourceList.map((s) => (s.id === 'open-meteo' ? QINGKONG_WEATHER_SOURCE_REF : s))
-      : sourceList,
+    sources: lang === 'zh' ? sources : sources.map(s => ({
+      ...s,
+      title: word(lang, sourceTitles, s.id, s.title),
+      note: word(lang, sourceNotes, s.id, s.note),
+      ...(s.license ? { license: word(lang, sourceLicenses, s.id, s.license) } : {}),
+    })),
   };
 }
 
@@ -1200,6 +1225,7 @@ export function routePreview(
   fromRaw: string,
   toRaw: string,
   viewer?: Pick<CityResident, 'origin'> | null,
+  lang: Lang = 'zh',
 ): Record<string, unknown> {
   const filter = c.publicPlaceFilter(viewer);
   const scope = c.catalogScope(viewer);
@@ -1259,10 +1285,10 @@ export function routePreview(
     legs: r.legs.map((l) => ({
       mode: l.mode,
       from: l.from,
-      from_name: place(l.from)?.name ?? l.from,
+      from_name: word(lang, placeNames, l.from, place(l.from)?.name ?? l.from),
       to: l.to,
-      to_name: place(l.to)?.name ?? l.to,
-      ...(l.line ? { line: l.line } : {}),
+      to_name: word(lang, placeNames, l.to, place(l.to)?.name ?? l.to),
+      ...(l.line ? { line: word(lang, lineNames, l.lineId, l.line) } : {}),
       minutes: l.minutes,
       fare_yen: l.fareYen,
     })),

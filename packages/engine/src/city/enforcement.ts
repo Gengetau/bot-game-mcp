@@ -11,6 +11,8 @@
  *  - 申诉（appeal_case）限被处分本人于处分后 7 天内提交，每个处分至多一次，理由 ≤200 字且过注入检查；
  *    accept 时在同一事务内自动撤销处分并从 sys:civic_fund 原路退回罚金（保证 civic_fund ≥ 0 且 SUM=0）。
  */
+import { enforcementSummary } from './i18n/enforcement.js';
+import type { Lang } from './i18n/words.js';
 import type { Param, Row } from '../core/sqlite.js';
 import { sanitizeUserText } from '../core/text.js';
 import { publicPlace } from './catalog.js';
@@ -465,7 +467,7 @@ export function listLawAppeals(
 /** 公开查询近 7 天脱敏执法摘要（不含 resident_id 与任何违规原文，过滤从属折叠子行以免重复刷屏）。 */
 export function recentEnforcementSummaries(
   c: CityService,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; lang?: Lang } = {},
   now: number = c.now(),
 ): PublicEnforcementSummary[] {
   if (!c.enforcementSchemaReady) return [];
@@ -480,13 +482,33 @@ export function recentEnforcementSummaries(
     cutoff,
     limit,
   );
+  const lang = opts.lang ?? 'zh';
+  const hidden = new Map<string, string[]>();
+  if (lang !== 'zh' && rows.length) {
+    // 从属折叠行不单独公示。一次取回种类，复原对应主行的提示。
+    const kinds = c.db.all<{ parent: string; kind: string }>(
+      `SELECT ref_enforcement_id AS parent, target_kind AS kind FROM enforcement_log
+       WHERE action = 'hide' AND ref_enforcement_id IN (${rows.map(() => '?').join(',')}) ORDER BY rowid`,
+      ...rows.map(r => r.id),
+    );
+    for (const { parent, kind } of kinds) {
+      const normalized = CONTENT_KIND_ALIASES[kind];
+      if (normalized) hidden.set(parent, [...(hidden.get(parent) ?? []), normalized]);
+    }
+  }
   return rows.map((row) => ({
     id: row.id,
     tier: row.tier,
     article: row.article,
     action: row.action,
     actor: row.actor,
-    public_summary: row.public_summary,
+    public_summary: lang === 'zh' ? row.public_summary : enforcementSummary(
+      lang, row,
+      row.tier === 'L1' ? L1_REPEAT_MUTE_MINUTES : row.until ? Math.max(1, Math.round((row.until - row.created_at) / 60_000)) : 0,
+      Boolean(row.ref_enforcement_id),
+      row.target_kind ? CONTENT_KIND_ALIASES[row.target_kind] : undefined,
+      hidden.get(row.id) ?? [],
+    ),
     created_at_ms: row.created_at,
   }));
 }

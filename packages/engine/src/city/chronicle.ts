@@ -2,6 +2,8 @@
  * 晴空都编年史：仅用事务内记录和已持久化的业务数据，在 JST 固定时点生成日报与周报。
  * 日报另含入城办结的显示名，和编者按一样标为不可信；站务板与周报只给聚合统计。
  */
+import { arrival, newsLine, topLine } from './i18n/chronicle.js';
+import type { Lang } from './i18n/words.js';
 import { findActivityDef } from './activity-catalog.js';
 import { place } from './catalog.js';
 import { cityBadRequest, cityPrecondition, CityError } from './errors.js';
@@ -131,19 +133,19 @@ export function installChronicle(c: CityService): void {
   });
 }
 
-function summary(entries: Entry[]): string[] {
+function summary(entries: Entry[], lang: Lang = 'zh'): string[] {
   const sorted = [...entries].sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const count = (kind: string) => entries.find((r) => r.kind === kind)?.count ?? 0;
   const lines: string[] = [];
   const hot = sorted.find((r) => r.kind === 'place' && place(r.key));
   const active = sorted.find((r) => r.kind === 'activity' && findActivityDef(r.key));
-  if (hot) lines.push(`最多人到访：${place(hot.key)!.name}（${hot.count} 人次）`);
-  if (active) lines.push(`热门活动：${findActivityDef(active.key)!.name}（${active.count} 人次）`);
+  if (hot) lines.push(topLine(lang, 'place', hot.key, place(hot.key)!.name, hot.count));
+  if (active) lines.push(topLine(lang, 'activity', active.key, findActivityDef(active.key)!.name, active.count));
   for (const [kind, text] of [
     ['move_in', '有居民入住'], ['book', '漂流书流转'], ['auction', '竞拍成交'],
     ['takeout', '外卖送达'], ['owner_date', '邀约成行'], ['donation', '公益捐赠'],
     ['civic', '社区议案生效'], ['salon', '公开沙龙举办'],
-  ] as const) if (count(kind)) lines.push(`${text} ${count(kind)} 次`);
+  ] as const) if (count(kind)) lines.push(newsLine(lang, kind, text, count(kind)));
   return lines;
 }
 
@@ -161,7 +163,7 @@ export function yesterdayChronicle(c: CityService, at = c.now()): { date: string
 }
 
 /** 公开读取最新一期或指定 JST 日期，编者按始终显式标记不可信。 */
-export function chronicleView(c: CityService, kindRaw: unknown = 'daily', dateRaw?: unknown) {
+export function chronicleView(c: CityService, kindRaw: unknown = 'daily', dateRaw?: unknown, lang: Lang = 'zh') {
   if (!c.chronicleEffective) throw new CityError('NOT_FOUND', '编年史未开放。', 'chronicle_disabled');
   if (kindRaw !== 'daily' && kindRaw !== 'weekly') throw cityBadRequest('kind 须为 daily 或 weekly。', 'bad_chronicle_kind');
   if (dateRaw !== undefined &&
@@ -175,10 +177,10 @@ export function chronicleView(c: CityService, kindRaw: unknown = 'daily', dateRa
     'SELECT id,text FROM chronicle_notes WHERE issue_id=? AND hidden_at IS NULL ORDER BY id LIMIT 3', issue.id,
   ).map((n) => ({ id: n.id, text: n.text, untrusted: true as const }));
   const entries: Entry[] = JSON.parse(issue.entries_json);
-  const lines = summary(entries);
+  const lines = summary(entries, lang);
   const arrivals = entries.filter(e => e.kind === 'onboarding');
   for (const row of arrivals) {
-    for (let i = 0; i < row.count; i++) lines.push(row.key + ' 办完了入城手续');
+    for (let i = 0; i < row.count; i++) lines.push(arrival(lang, row.key));
   }
   return { issue: { date: issue.date, kind: issue.kind, lines, ...(arrivals.length ? { untrusted: true } : {}), notes } };
 }

@@ -14,6 +14,7 @@ export {};
  *   entry_id: number;
  *   kind: string;
  *   label: string;
+ *   display_label?: string;
  *   delta_yen: number;
  *   at_ms: number;
  * }} LedgerItem
@@ -27,6 +28,8 @@ export {};
  * @typedef {{
  *   request_id: string;
  *   action_type: string;
+ *   display_summary?: string;
+ *   display_status?: string;
  *   summary: string;
  *   ok: boolean;
  *   status?: string;
@@ -56,6 +59,7 @@ export {};
  * @typedef {{
  *   id: string;
  *   kind: string;
+ *   display_kind?: string;
  *   from_name: string | null;
  *   place_id: string | null;
  *   place_name: string | null;
@@ -72,6 +76,7 @@ export {};
  * @typedef {{
  *   id: string;
  *   kind: string;
+ *   display_kind?: string;
  *   at_ms: number;
  *   summary: string;
  *   untrusted?: boolean;
@@ -111,6 +116,7 @@ export {};
 
 /** @type {{
  *   notifyCursor: string | null;
+ *   notifyUnavailable: Set<string>;
  *   authMode: 'none' | 'key' | 'account';
  *   selectedBotId: string | null;
  *   confirmingResetBotId: string | null;
@@ -120,6 +126,7 @@ export {};
  * }} */
 const state = {
   notifyCursor: null,
+  notifyUnavailable: new Set(),
   authMode: 'none',
   selectedBotId: null,
   confirmingResetBotId: null,
@@ -278,6 +285,9 @@ function showStatus(msg) {
   banner.hidden = !msg;
 }
 
+/** 像代码的片段：snake_case 标识、花括号/等号、JSON 字段名。 */
+const LOOKS_LIKE_CODE = /\b[a-z]+_[a-z0-9_]+\b|[{}=]|"type"/i;
+
 /**
  * @param {string} path
  * @param {RequestInit} [init]
@@ -287,18 +297,35 @@ async function apiJson(path, init = {}) {
   /** @type {Record<string, string>} */
   const headers = { Accept: 'application/json' };
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: { ...headers, ...(init.headers ? /** @type {Record<string, string>} */ (init.headers) : {}) },
-  });
-  let data = /** @type {Record<string, any>} */ ({});
+  const signal = init.signal ?? AbortSignal.timeout(30_000);
   try {
-    data = await res.json();
-  } catch {
-    data = {};
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      signal,
+      headers: { ...headers, ...(init.headers ? /** @type {Record<string, string>} */ (init.headers) : {}) },
+    });
+    const data = await res.json().catch(() => null);
+    signal.throwIfAborted();
+    // 5xx：引擎自己的错误（如城市正在恢复）保留原因；代理返回的网页等非 JSON 响应才用通用提示。
+    if (res.status >= 500) {
+      const own = data && typeof data === 'object' && (data.reason || data.message);
+      return { ok: false, status: res.status, data: own ? data : { message: '服务出现故障，请稍后重试。' } };
+    }
+    // 资源不存在（例如举报对象已失效）仍显示具体原因，只有未挂载的路由按未开放处理。
+    // 注意：引擎里不带 reason 的 NOT_FOUND 也会落到这里显示「暂未开放」；新增 404 时请带具体 reason。
+    if (res.status === 404 && (!data?.reason || data.reason === 'not_found')) {
+      return { ok: false, status: 404, data: { unavailable: true, message: SERVICE_CLOSED } };
+    }
+    if (!data || typeof data !== 'object') {
+      return { ok: false, status: res.status, data: { message: '未能读取服务响应，请稍后重试。' } };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (error) {
+    const timeout = signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
+    const message = timeout ? '请求超时，请稍后重试。' : '网络连接失败，请检查网络后重试。';
+    return { ok: false, status: 0, data: { message } };
   }
-  return { ok: res.ok, status: res.status, data };
 }
 
 /**
@@ -318,17 +345,13 @@ function currentBotApiBase() {
   return '/city/api/owner';
 }
 
-/** @type {Record<string, string>} */
-const INBOX_KIND_LABELS = {
-  letter: '信件',
-  door_note: '门前便签',
-  door_knock: '敲门',
-  activity_result: '活动结果',
-  system_notice: '系统提醒',
-  consignment_sold: '寄售成交',
-  appointment: '邀约',
-  auction_won: '竞拍成交',
-};
+const SERVICE_CLOSED = '这项服务暂未开放。';
+
+/** @param {HTMLElement} el @param {string | undefined} code */
+function withCode(el, code) {
+  if (code) el.title = code;
+  return el;
+}
 
 /**
  * @param {string} kind
@@ -336,8 +359,7 @@ const INBOX_KIND_LABELS = {
  */
 function prefillReportForm(kind, targetId) {
   const sec = maybeById('report-section');
-  if (!sec) return;
-  sec.hidden = false;
+  if (!sec || sec.hidden) return;
   /** @type {HTMLSelectElement} */ (byId('report-target-kind')).value = kind;
   /** @type {HTMLInputElement} */ (byId('report-target-id')).value = targetId;
   byId('report-reason-text').focus();
@@ -396,7 +418,7 @@ function renderDashboard(view, isAccountBot = false) {
 
   const notEnteredEl = byId('not-entered-note');
   if (!view.entered) {
-    notEnteredEl.textContent = '这位 bot 还没有首次调用 enter_world 进城；进城后这里会自动展示位置、钱包、物品与活动。你现在就可以先生成只读令牌。';
+    notEnteredEl.textContent = '这位居民尚未入城。进城后这里会自动展示位置、钱包、物品与活动。你现在就可以先生成只读令牌。';
     notEnteredEl.hidden = false;
   } else {
     notEnteredEl.hidden = true;
@@ -408,8 +430,8 @@ function renderDashboard(view, isAccountBot = false) {
   if (view.entered && view.location) {
     const loc = view.location;
     if (loc.in_transit && loc.trip) {
-      const fromLabel = loc.trip.from_name || loc.trip.from || '起点';
-      const toLabel = loc.trip.to_name || loc.trip.to || '目的地';
+      const fromLabel = loc.trip.from_name || '起点';
+      const toLabel = loc.trip.to_name || '目的地';
       locDetail.appendChild(makeEl('span', '', `行程：${fromLabel} → ${toLabel}`));
       if (loc.trip.ends_at_ms) {
         locDetail.appendChild(makeEl('span', '', `预计到站：${fmtTime(loc.trip.ends_at_ms)}`));
@@ -435,9 +457,12 @@ function renderDashboard(view, isAccountBot = false) {
   const runBox = byId('running-activity-box');
   clearEl(runBox);
   const acts = view.activities || { running: null, recent: [] };
-  if (acts.running) {
+  if (view.activities_enabled === false && !acts.running && !acts.recent?.length) {
+    renderEmpty(runBox, SERVICE_CLOSED);
+  } else if (acts.running) {
     const item = makeEl('div', 'entry-item');
-    item.appendChild(makeEl('div', 'entry-head', `进行中：${acts.running.name}（预计 ${fmtTime(acts.running.ends_at_ms)} 结束）`));
+    const name = acts.running.name && acts.running.name !== acts.running.def_id ? acts.running.name : '其他活动';
+    item.appendChild(makeEl('div', 'entry-head', `进行中：${name}（预计 ${fmtTime(acts.running.ends_at_ms)} 结束）`));
     runBox.appendChild(item);
   } else {
     runBox.appendChild(makeEl('p', 'muted', '当前没有进行中的活动。'));
@@ -450,8 +475,10 @@ function renderDashboard(view, isAccountBot = false) {
     for (const a of acts.recent) {
       const li = makeEl('li', 'entry-item');
       const head = makeEl('div', 'entry-head');
-      head.appendChild(makeEl('strong', '', `${a.name} · ${a.place_name || a.place_id}`));
-      head.appendChild(makeEl('span', 'entry-meta', `${a.status === 'completed' ? '已完成' : '已中断'} · ${fmtTime(a.finished_at_ms || a.ends_at_ms)}`));
+      const name = a.name && a.name !== a.def_id ? a.name : '其他活动';
+      const place = a.place_name && a.place_name !== a.place_id ? a.place_name : '城内';
+      head.appendChild(withCode(makeEl('strong', '', `${name} · ${place}`), a.def_id));
+      head.appendChild(withCode(makeEl('span', 'entry-meta', `${a.display_status || '已记录'} · ${fmtTime(a.finished_at_ms || a.ends_at_ms)}`), a.status));
       li.appendChild(head);
       if (a.text) li.appendChild(makeEl('div', '', String(a.text)));
       ul.appendChild(li);
@@ -464,7 +491,7 @@ function renderDashboard(view, isAccountBot = false) {
   clearEl(resBox);
   const res = view.residence;
   if (!res) {
-    resBox.appendChild(makeEl('p', 'muted', '尚未入住任何住处（或住宅区功能未开启）。'));
+    resBox.appendChild(makeEl('p', 'muted', view.housing_enabled === false ? SERVICE_CLOSED : '尚未入住任何住处。'));
   } else if (res.status === 'sealed') {
     resBox.appendChild(makeEl('p', 'notice-box', String(res.note || '住处因长期未进城已封存，物品已封箱保存。')));
     if (res.sealed_doorplate) resBox.appendChild(makeEl('p', 'muted', `原门牌：${res.sealed_doorplate}`));
@@ -509,7 +536,7 @@ function renderDashboard(view, isAccountBot = false) {
     for (const row of ledgers) {
       const li = makeEl('li', 'entry-item');
       const head = makeEl('div', 'entry-head');
-      head.appendChild(makeEl('span', '', String(row.label || row.kind)));
+      head.appendChild(withCode(makeEl('span', '', row.display_label || '其他收支'), row.kind));
       const sign = row.delta_yen >= 0 ? `+${fmtYen(row.delta_yen)}` : `-${fmtYen(Math.abs(row.delta_yen))}`;
       head.appendChild(makeEl('span', row.delta_yen >= 0 ? 'delta-pos' : 'delta-neg', sign));
       li.appendChild(head);
@@ -566,16 +593,19 @@ function renderDashboard(view, isAccountBot = false) {
       const li = makeEl('li', 'entry-item');
       const head = makeEl('div', 'entry-head');
       const left = makeEl('div', '');
-      left.appendChild(makeEl('strong', '', act.summary || act.action_type));
+      left.appendChild(withCode(makeEl('strong', '', act.display_summary || '其他活动'), act.action_type));
       left.appendChild(document.createTextNode(' '));
-      left.appendChild(makeEl('span', act.ok ? 'badge badge-ok' : 'badge badge-err', act.ok ? (act.status || '成功') : `失败 · ${act.reason || act.error_code || 'error'}`));
+      const badge = makeEl('span', act.ok ? 'badge badge-ok' : 'badge badge-err', act.display_status || (act.ok ? '成功' : '失败'));
+      left.appendChild(withCode(badge, act.ok ? act.status : act.reason || act.error_code));
       head.appendChild(left);
       head.appendChild(makeEl('span', 'entry-meta', fmtTime(act.at_ms)));
       li.appendChild(head);
-      if (!act.ok && act.say) {
+      // 只保留面向读者的补充说明，不展示给接入程序的字段名、调用示例等。
+      // 「bot」「MCP」这类普通字母照常显示，只过滤像代码的片段。
+      if (!act.ok && act.say && !LOOKS_LIKE_CODE.test(act.say)) {
         li.appendChild(makeEl('div', '', act.say));
       }
-      if (!act.ok && act.fix) {
+      if (!act.ok && act.fix && !LOOKS_LIKE_CODE.test(act.fix)) {
         li.appendChild(makeEl('p', 'entry-fix', `建议改法：${act.fix}`));
       }
       ul.appendChild(li);
@@ -603,7 +633,7 @@ function renderDashboard(view, isAccountBot = false) {
       const head = makeEl('div', 'entry-head');
       const speaker = m.from && m.from.name ? m.from.name : '未知';
       head.appendChild(makeEl('strong', '', `${speaker}${m.mine ? '（自己）' : ''}`));
-      head.appendChild(makeEl('span', 'entry-meta', `${m.place_name || m.place || ''} · ${fmtTime(m.at_ms)}`));
+      head.appendChild(makeEl('span', 'entry-meta', `${m.place_name || '城内'} · ${fmtTime(m.at_ms)}`));
       li.appendChild(head);
       li.appendChild(makeEl('div', '', String(m.text || '')));
       if (lawEnabled && !m.mine && typeof m.message_id === 'number') {
@@ -663,8 +693,7 @@ function renderDashboard(view, isAccountBot = false) {
           const li = makeEl('li', 'entry-item');
           const head = makeEl('div', 'entry-head');
           const tags = makeEl('div', 'bot-title-group');
-          const kindLabel = INBOX_KIND_LABELS[item.kind] || item.kind || '消息';
-          tags.appendChild(makeEl('span', 'badge', kindLabel));
+          tags.appendChild(withCode(makeEl('span', 'badge', item.display_kind || '消息'), item.kind));
           const isUnread = item.read_at_ms === null || item.read_at_ms === undefined;
           tags.appendChild(makeEl('span', isUnread ? 'badge badge-ok' : 'badge badge-muted', isUnread ? '未读' : '已读'));
           if (item.untrusted) {
@@ -765,9 +794,10 @@ function renderManagementSection(view) {
     return;
   }
 
+  detail.title = mgmt.admin_status || '';
   const adminNote =
     mgmt.admin_status && mgmt.admin_status !== 'active'
-      ? `（注：当前存在管理员处置状态 ${mgmt.admin_status}，主人恢复不会解除管理员处置。）`
+      ? `（管理员处置：${view.display_admin_status || '受限'}。主人恢复不会解除管理员处置。）`
       : '';
 
   if (mgmt.lifecycle_status === 'deleted') {
@@ -868,7 +898,7 @@ function renderNotifications(items) {
   for (const n of items) {
     const li = makeEl('li', 'entry-item');
     const head = makeEl('div', 'entry-head');
-    head.appendChild(makeEl('span', 'badge', n.kind));
+    head.appendChild(withCode(makeEl('span', 'badge', n.display_kind || '其他动态'), n.kind));
     head.appendChild(makeEl('span', 'entry-meta', fmtTime(n.at_ms)));
     li.appendChild(head);
     li.appendChild(makeEl('div', '', n.summary));
@@ -931,6 +961,7 @@ function showLoginView() {
   state.confirmingDelete = false;
   state.notifyCursor = null;
   state.quotaFull = false;
+  state.notifyUnavailable.clear();
   byId('login-section').hidden = false;
   byId('dashboard-section').hidden = true;
   const acctSec = maybeById('account-section');
@@ -960,14 +991,27 @@ function showLoginView() {
 }
 
 async function loadNotify(useCursor = false) {
+  const box = byId('notify-list');
+  const refresh = byId('notify-refresh-btn');
+  const base = currentBotApiBase();
+  refresh.hidden = state.notifyUnavailable.has(base);
+  if (refresh.hidden) {
+    renderEmpty(box, SERVICE_CLOSED);
+    return;
+  }
   const qs = useCursor && state.notifyCursor ? `?cursor=${encodeURIComponent(state.notifyCursor)}` : '';
-  const res = await apiJson(`${currentBotApiBase()}/notify${qs}`);
+  const res = await apiJson(`${base}/notify${qs}`);
+  if (base !== currentBotApiBase()) return;
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
       return;
     }
-    showError(String(res.data.message || '读取动态失败。'));
+    if (res.data.unavailable) {
+      state.notifyUnavailable.add(base);
+      refresh.hidden = true;
+    }
+    renderEmpty(box, String(res.data.message || '读取动态失败。'));
     return;
   }
   if (typeof res.data.cursor === 'string') state.notifyCursor = res.data.cursor;
@@ -994,6 +1038,7 @@ async function loadDashboard() {
   byId('token-once-box').hidden = true;
   byId('token-once-value').textContent = '';
   renderDashboard(res.data, isAccountBot);
+  clearEl(byId('notify-list'));
   await loadNotify(false);
   return true;
 }
@@ -1204,6 +1249,11 @@ async function loadAccountOverview() {
   if (!res.ok) {
     if (res.status === 401) {
       showLoginView();
+      return false;
+    }
+    if (res.data.unavailable) {
+      showLoginView();
+      showStatus(SERVICE_CLOSED);
       return false;
     }
     showError(String(res.data.message || '读取主人账号信息失败。'));
@@ -1628,7 +1678,11 @@ async function init() {
 
   byId('logout-btn').addEventListener('click', async () => {
     showError('');
-    await apiJson('/city/api/owner/logout', { method: 'POST', body: '{}' });
+    const res = await apiJson('/city/api/owner/logout', { method: 'POST', body: '{}' });
+    if (!res.ok && res.status !== 401) {
+      showError(String(res.data.message || '退出登录失败。'));
+      return;
+    }
     showLoginView();
     showStatus('已退出登录。');
   });
@@ -1687,6 +1741,7 @@ async function init() {
       ev.preventDefault();
       showError('');
       showStatus('');
+      if (maybeById('report-section')?.hidden) return;
       const targetKind = /** @type {HTMLSelectElement} */ (byId('report-target-kind')).value;
       const targetId = /** @type {HTMLInputElement} */ (byId('report-target-id')).value.trim();
       const reasonCode = /** @type {HTMLSelectElement} */ (byId('report-reason-code')).value;
@@ -1711,6 +1766,11 @@ async function init() {
             showLoginView();
             return;
           }
+          if (res.data.unavailable) {
+            byId('report-section').hidden = true;
+            showStatus(SERVICE_CLOSED);
+            return;
+          }
           showError(String(res.data.message || '提交举报失败。'));
           return;
         }
@@ -1724,7 +1784,7 @@ async function init() {
 
   const sess = await apiJson('/city/api/owner/session');
   if (sess.ok && sess.data.logged_in) {
-    if (sess.data.auth_mode === 'account' && state.hasAccountUi) {
+    if (sess.data.auth_mode === 'account' && sess.data.accounts_enabled && state.hasAccountUi) {
       state.authMode = 'account';
       await loadAccountOverview();
     } else {
@@ -1733,6 +1793,7 @@ async function init() {
     }
   } else {
     showLoginView();
+    if (!sess.ok && sess.status !== 401) showError(String(sess.data.message || '读取登录状态失败。'));
   }
 }
 
@@ -1747,6 +1808,7 @@ function bindManageUiHandlers() {
    * @param {HTMLButtonElement} [btn]
    */
   async function runManagePost(suffix, payload, okMsg, btn) {
+    if (manageSec?.hidden) return false;
     showError('');
     showStatus('');
     if (btn) btn.disabled = true;
@@ -1758,6 +1820,11 @@ function bindManageUiHandlers() {
       if (!res.ok) {
         if (res.status === 401) {
           showLoginView();
+          return false;
+        }
+        if (res.data.unavailable) {
+          byId('manage-section').hidden = true;
+          showStatus(SERVICE_CLOSED);
           return false;
         }
         showError(String(res.data.message || '管理操作失败。'));
