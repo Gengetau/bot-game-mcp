@@ -1,12 +1,17 @@
 // @ts-check
 import { drawCostume } from './home-costume.js';
+import { drawTail } from './home-tail.js';
 
 /**
  * The room, wardrobe and portraits share a single 128-unit figure, anchored at the feet.
  * @typedef {import('./home-scene.js').Brush} Brush
  * @typedef {typeof colors[number]} Palette
+ * @typedef {{top:string, bottom:string, drape:string, accent:string, socks:string, shoes:string,
+ *   hem:'short'|'long'|'train'|'shorts'|'pants', sleeve:'bare'|'short'|'puff'|'long',
+ *   detail:'plain'|'apron'|'lace'|'stars'|'ribbon', footwear:'shoes'|'boots'|'sneakers',
+ *   tail:'none'|'cat'|'fluffy'|'dragon', tailColor:string, wings:boolean}} Garment
  * @typedef {{hair:string, eyes:string, cut:number, ears:boolean, rightEye?:string, tips?:string, fringe?:number[],
- *   useFigure?:boolean,
+ *   useFigure?:boolean, garment?:Garment,
  *   ornament:'auto'|'none'|'bow'|'flower'|'pins'|'stars'|'lace'|'horns'|'fins'|'headphones', skin:number}} Appearance
  */
 const ink = '#403347';
@@ -642,8 +647,9 @@ export function drawResident(b, style, look, pose) {
   const p = palette(style);
   const tone = skinTones[style.skin];
   if (pose === 'sit' || pose === 'rest') c.translate(0, 6);
+  if (style.garment) drawTail(b, style.garment, pose);
   backHair(b, p, style);
-  drawCostume(b, look, pose, tone);
+  drawCostume(b, look, pose, tone, style.garment);
   local(0, -57, 1, () => {
     if (pose === 'window') c.rotate(-0.105);
     if (pose === 'rest' || pose === 'tea') c.rotate(0.085);

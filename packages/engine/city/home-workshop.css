@@ -54,6 +54,7 @@
 }
 .atelier-tabs { border-radius: 13px; padding: 4px; background: #ebf5f8; gap: 0; }
 .atelier-tabs button { flex: 1; padding: 5px 0; border-color: transparent; }
+.atelier-tabs button:last-child { flex: 1.6; }
 .atelier-tabs [aria-pressed=false] { background: transparent; }
 .atelier-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; font-size: 14px; }
 .atelier-cuts, .atelier-library { display: grid; gap: 6px; grid-template-columns: repeat(3,minmax(0,1fr)); }
@@ -97,6 +98,9 @@
   width: 100%; border-radius: 9px; border: 1px solid var(--line); height: 34px; background: white;
 }
 .atelier-details input:disabled { opacity: .45; }
+.atelier-garment { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px 12px; }
+.atelier-garment select, .atelier-garment input[type=color] { flex: 1; }
+.atelier-garment input:disabled { opacity: .45; }
 .with-reference .atelier-figure {
   left: 38%; width: 62%; aspect-ratio: .91; height: auto; max-height: 100%; margin: auto 0; object-fit: cover;
 }
@@ -111,6 +115,12 @@
   display: block; width: 100%; border-radius: inherit; cursor: grab; touch-action: none;
 }
 .atelier-target canvas:active { cursor: grabbing; }
+.atelier-body-target { position: relative; border-radius: 9px; background: #f4f8fa; overflow: hidden; }
+.atelier-body-target canvas { display: block; width: 100%; max-height: 39cqi; object-fit: contain; }
+.atelier-body-target.adjusting::after {
+  content: ''; position: absolute; top: var(--sole); margin-top: -2px; inset-inline: 0;
+  border-top: 2px dashed var(--ocean); background: #fffe; box-shadow: 0 0 0 1px white;
+}
 .atelier-reference.aligning .atelier-target::before, .atelier-reference.aligning .atelier-target::after {
   content: ''; position: absolute; pointer-events: none; top: 63%; left: 37%; transform: translate(-50%,-50%);
   width: 10%; aspect-ratio: 1; border-radius: 50%; border: 2px solid white; box-shadow: 0 0 0 1px #066b8b;
@@ -142,6 +152,7 @@
 }
 @container atelier (max-width: 595px) {
   .atelier-board.with-reference { aspect-ratio: auto; min-height: max(312px, 46cqi + 125px); }
+  .atelier-body-target canvas { max-height: max(162px, 39cqi); }
   .atelier-reference { width: 41%; left: 2%; padding: 6px; gap: 4px; }
   .atelier-reference p { font-size: 11px; }
   .with-reference .atelier-figure { left: 43%; width: 57%; }

@@ -332,6 +332,8 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'home-vision.js': { file: 'home-vision.js', mime: 'application/javascript; charset=utf-8' },
   'home-framing.js': { file: 'home-framing.js', mime: 'application/javascript; charset=utf-8' },
   'home-reference.js': { file: 'home-reference.js', mime: 'application/javascript; charset=utf-8' },
+  'home-garment.js': { file: 'home-garment.js', mime: 'application/javascript; charset=utf-8' },
+  'home-tail.js': { file: 'home-tail.js', mime: 'application/javascript; charset=utf-8' },
   'icon.svg': { file: 'icon.svg', mime: 'image/svg+xml' },
 };
 

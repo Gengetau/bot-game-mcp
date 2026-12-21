@@ -4,6 +4,7 @@ import { tideStyle } from './home-resident.js';
 
 /**
  * @typedef {import('./home-scene.js').Appearance} Appearance
+ * @typedef {import('./home-resident.js').Garment} Garment
  * @typedef {{revision:string, style:Appearance|null, images:Record<string,string>, looks:string[]}} Profile
  * @typedef {{studio:HTMLElement,panel:HTMLElement,id:string,name:string,profile:Profile,look:string,
  *   save:(data:object)=>void, cancel:()=>void, reload:()=>void}} WorkshopOptions
@@ -22,7 +23,6 @@ const ornaments = {
   horns: '双角',
   fins: '鳍耳',
 };
-const sections = ['捏脸', '原画', '动作与套装'];
 const budget = 512 * 1024;
 
 /** @template {keyof HTMLElementTagNameMap} T @param {T} tag @param {string} [cls] @param {string} [label] */
@@ -141,7 +141,8 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   let beforeTide;
   /** @type {ReturnType<typeof import('./home-reference.js').createReference>|null} */
   let reference = null;
-  let tab = 0,
+  const sections = { 捏脸: editor, 全身: body, 原画: originals, 动作与套装: sprites };
+  let tab = editor,
     pose = 'idle',
     slot = 'idle',
     original = false;
@@ -150,6 +151,9 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     working = false;
   let nonce = '';
   const getStyle = () => style ?? defaults;
+  let tryOn = 'default';
+  /** @type {Garment|undefined} */
+  let removed;
   const total = () => Object.values(images).reduce((sum, src) => sum + bytes(src), 0);
   const poseNames = /** @type {Record<string,string>} */ ({ ...poses });
   const variants = () => Object.keys(images).filter((k) => k.startsWith('outfit:'));
@@ -229,15 +233,17 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
   let frame = 0;
   function preview() {
     const current = ++frame;
-    const comparing = tab === 0 && !!reference;
-    const showPhoto = !source && !comparing && !!images.portrait && (original || tab === 1);
+    const dressing = tab === editor || tab === body;
+    const comparing = dressing && !!reference;
+    const showPhoto = !source && !comparing && !!images.portrait && (original || tab === originals);
     const showReference = comparing && original;
     if (reference) {
+      reference.showBody(tab === body);
       reference.box.hidden = !comparing || original;
       reference.full.hidden = !showReference;
     }
     board.classList.toggle('with-reference', comparing && !original);
-    compare.hidden = tab === 1 || (!comparing && !images.portrait);
+    compare.hidden = tab === originals || (!comparing && !images.portrait);
     compare.textContent = original ? '返回预览' : '对照原画';
     crop.hidden = !source;
     photo.hidden = !showPhoto;
@@ -245,16 +251,18 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     figure.hidden = showPhoto || !!source || showReference;
     face.hidden = !!source || comparing;
     tag.hidden = !!source;
-    stance.hidden = tab !== 0 || figure.hidden;
-    const action = tab === 2 ? (slot.startsWith('outfit:') ? 'idle' : slot) : pose;
-    const costume = tab === 2 ? (slot.startsWith('outfit:') ? slot.slice(7) : 'default') : look;
-    tag.textContent = showReference ? '本地参考图' : showPhoto ? '立绘' : tab === 2 && images[slot] ? '专属素材' : '小人预览';
+    stance.hidden = !dressing || figure.hidden;
+    const action = tab === sprites ? (slot.startsWith('outfit:') ? 'idle' : slot) : pose;
+    const costume = tab === sprites ? (slot.startsWith('outfit:') ? slot.slice(7) : 'default')
+      : tab === body && style?.garment ? tryOn : look;
+    tag.textContent = showReference ? '本地参考图' : showPhoto ? '立绘' : tab === sprites && images[slot] ? '专属素材'
+      : dressing && style?.garment ? (costume === 'default' ? '原画衣装' : '衣柜搭配') : '小人预览';
     figure.setAttribute('aria-label', name + ' · ' + poseNames[action] + ' · ' + tag.textContent);
     for (const b of stance.children) b.setAttribute('aria-pressed', String(b.textContent === poseNames[pose]));
     if (!face.hidden) drawAvatar(face, id, look, { style });
     if (!figure.hidden) drawPortrait(figure, id, costume, action, { style });
     const avatar = images.avatar,
-      sprite = tab === 2 ? images[slot] : '';
+      sprite = tab === sprites ? images[slot] : '';
     if (avatar && !face.hidden)
       void decode(avatar)
         .then((img) => {
@@ -294,9 +302,18 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     if (destroyed) return;
     const prior = style;
     const priorTide = beforeTide;
+    const priorRemoved = removed;
+    const priorTab = tab;
     const next = createReference(image, (guess) => {
       beforeTide = undefined;
-      style = hasSprites() ? { ...guess, useFigure: true } : guess;
+      // A headshot may change the face without replacing an existing outfit.
+      const garment = guess.garment ?? style?.garment;
+      style = { ...guess, ...(garment && { garment }), ...(hasSprites() && { useFigure: true }) };
+      if (guess.garment) {
+        removed = undefined;
+        tryOn = 'default';
+        tab = body;
+      }
       original = false;
       changed();
       render();
@@ -304,14 +321,21 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       clearReference();
       style = prior;
       beforeTide = priorTide;
+      removed = priorRemoved;
+      tab = priorTab === originals ? editor : priorTab;
       original = false;
       changed();
+      render();
+    }, (garment) => {
+      removed = undefined;
+      tryOn = 'default';
+      adjust({ garment });
       render();
     });
     clearReference();
     reference = next;
     board.append(next.box, next.full);
-    tab = 0;
+    tab = editor;
     pose = 'idle';
     original = false;
     note('');
@@ -363,7 +387,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     controls.append(group);
   }
 
-  function editor() {
+  function uploader() {
     const generate = upload('reference', reference ? '换图生成小人' : '上传图片生成小人');
     generate.classList.add('atelier-generate');
     const saved = images.portrait || images.avatar;
@@ -372,7 +396,11 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
         button(images.portrait ? '用已有立绘' : '用已有头像', () => void run(async () => fromImage(await decode(saved))), 'house-link'),
       );
     }
-    controls.append(el('small', 'atelier-private', '选有权使用的单人正面角色图，参考图只在本机处理。'));
+    controls.append(el('small', 'atelier-private', '正面全身图可生成衣装，头像只改脸。图片在本机识别。'));
+  }
+
+  function editor() {
+    uploader();
     const grid = el('div', 'atelier-cuts');
     const current = getStyle();
     cuts.forEach((label, cut) => {
@@ -408,7 +436,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       () => {
         if (beforeTide === undefined) {
           beforeTide = style;
-          style = { ...tideStyle };
+          style = { ...tideStyle, garment: style?.garment, useFigure: style?.useFigure };
         } else {
           style = beforeTide;
           beforeTide = undefined;
@@ -431,6 +459,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
         () => {
           clearReference();
           style = null;
+          removed = undefined;
           beforeTide = undefined;
           original = false;
           changed();
@@ -441,10 +470,110 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
     );
     controls.append(grid, colors, choices, extras);
     details(current);
+  }
+
+  function body() {
+    uploader();
+    const garment = style?.garment;
+    if (!garment) {
+      controls.append(
+        el('p', 'house-hint', '选一张从头顶到鞋底都清晰的立绘，或自己搭配衣装。'),
+        button(removed ? '恢复上套衣装' : '手动搭配衣装', () => {
+          const outfit = removed ?? {
+            top: '#fff4ea', bottom: '#414575', drape: '#414575', accent: '#eeb561',
+            socks: '#fff7ef', shoes: '#3c3963', hem: 'short', sleeve: 'long', detail: 'ribbon',
+            footwear: 'shoes', tail: 'none', tailColor: getStyle().hair, wings: false,
+          };
+          tryOn = 'default';
+          adjust({ garment: outfit, ...(hasSprites() && { useFigure: true }) });
+          render();
+        }, 'atelier-add'),
+      );
+      return;
+    }
+
+    outfitEditor(garment);
+  }
+
+  /** @param {Garment} garment */
+  function outfitEditor(garment) {
+    const looks = new Set(profile.looks);
+    if (look !== 'default') looks.add(look);
+    const options = Object.fromEntries([['default', '原画衣装'], ...Array.from(looks, (name) => [name, name])]);
+    const fitting = select(options, tryOn, (value) => {
+      original = false;
+      tryOn = value;
+      preview();
+    });
+    if (looks.size) {
+      controls.append(field('试穿', fitting));
+    }
+
+    const form = el('div', 'atelier-garment');
+    controls.append(form);
+    /** @param {Partial<Garment>} patch */
+    function change(patch) {
+      fitting.value = tryOn = 'default';
+      garment = { ...garment, ...patch };
+      adjust({ garment });
+    }
+    /** @param {'hem'|'sleeve'|'detail'|'footwear'|'tail'} key @param {string} title @param {Record<string,string>} values */
+    function choice(key, title, values) {
+      const menu = select(values, garment[key], (value) => change({ [key]: value }));
+      form.append(field(title, menu));
+    }
+    /** @param {string} title @param {boolean} checked @param {(value:boolean)=>void} update */
+    function check(title, checked, update) {
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = checked;
+      toggle.onchange = () => update(toggle.checked);
+      form.append(field(title, toggle));
+    }
+    /** @param {'top'|'bottom'|'drape'|'accent'|'socks'|'shoes'|'tailColor'} key @param {string} title */
+    function color(key, title) {
+      const input = el('input');
+      input.type = 'color';
+      input.value = garment[key] === 'bare' ? '#fff7ef' : garment[key];
+      input.oninput = () => change({ [key]: input.value });
+      form.append(field(title, input));
+      return input;
+    }
+    choice('hem', '下装', { short: '短裙', long: '长裙', train: '拖尾裙', shorts: '短裤', pants: '长裤' });
+    choice('sleeve', '袖型', { bare: '无袖', short: '短袖', puff: '泡泡袖', long: '长袖' });
+    choice('detail', '装饰', { plain: '素色', apron: '围裙', lace: '蕾丝', stars: '星星', ribbon: '蝴蝶结' });
+    choice('footwear', '鞋型', { shoes: '单鞋', boots: '靴子', sneakers: '运动鞋' });
+    color('top', '上衣');
+    color('bottom', '下装色');
+    color('drape', '外层');
+    color('accent', '点缀');
+    color('shoes', '鞋色');
+    const socks = color('socks', '袜色');
+    socks.disabled = garment.socks === 'bare';
+    check('穿袜', !socks.disabled, (on) => {
+      socks.disabled = !on;
+      change({ socks: on ? socks.value : 'bare' });
+    });
+    check('翅膀', garment.wings, (wings) => change({ wings }));
+    choice('tail', '尾巴', { none: '无', cat: '猫尾', fluffy: '蓬松尾', dragon: '龙尾' });
+    color('tailColor', '尾色');
+    controls.append(
+      el('small', 'atelier-private', look === 'default'
+        ? '保存后用作家居服。换上衣柜搭配时，保留尾巴和翅膀。'
+        : '房间正穿着「' + look + '」。原画衣装用于默认穿着，试穿不会更换衣柜搭配。'),
+      button('移除衣装、尾巴和翅膀', () => {
+        removed = getStyle().garment;
+        adjust({ garment: undefined });
+        render();
+      }, 'house-link'),
+    );
+  }
+
+  function spritePreference() {
     if (hasSprites()) {
       const show = el('input');
       show.type = 'checkbox';
-      show.checked = !!current.useFigure;
+      show.checked = !!getStyle().useFigure;
       show.onchange = () => adjust({ useFigure: show.checked });
       controls.append(field('房间优先显示小人，保留动作图', show));
     }
@@ -629,7 +758,7 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
         () => void run(async () => fromImage(await decode(images[key]))), 'atelier-add'));
     }
     controls.append(
-      el('p', 'house-hint', '头像用于私信和住户卡片，立绘可在家中点开。生成小人会在本机识别正脸，可继续捏脸。'),
+      el('p', 'house-hint', '头像用于私信和住户卡片，立绘可在家中点开。生成小人时，完整立绘还能提取衣装。'),
       el('p', 'house-hint', '支持 PNG、JPEG、WebP，单张不超过 12 MB。仅在保存时上传压缩后的静态图片。'),
       el('p', 'house-hint', '请只用原创或有权使用的角色图，不要上传真人照片或他人的肖像。'),
     );
@@ -694,18 +823,21 @@ export function createWorkshop({ studio, panel, id, name, profile, look, save, c
       crop.onkeydown = crop.onpointerdown = crop.onpointermove = null;
       crop.width = 256;
     }
-    for (const [i, b] of [...tabs.children].entries()) b.setAttribute('aria-pressed', String(i === tab));
+    for (const [i, b] of [...tabs.children].entries()) {
+      b.setAttribute('aria-pressed', String(Object.values(sections)[i] === tab));
+    }
     controls.replaceChildren();
-    [editor, originals, sprites][tab]();
+    tab();
+    if (tab === editor || tab === body) spritePreference();
     preview();
     status();
   }
-  for (const [i, label] of sections.entries()) {
+  for (const [label, section] of Object.entries(sections)) {
     tabs.append(
       button(label, () => {
-        if (i === tab) return;
+        if (section === tab) return;
         if (source && !window.confirm('放弃正在裁剪的头像？')) return;
-        tab = i;
+        tab = section;
         original = false;
         source = null;
         note('');

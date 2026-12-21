@@ -112,6 +112,27 @@ describe('家中住户形象', () => {
     }
   });
 
+  it('原画衣装跟随动作，试穿仅替换衣物，头像没有尾翼残影', () => {
+    const garment = {
+      top: '#6693c4', bottom: '#273d69', drape: '#8877ee', accent: '#c88323', socks: '#d3dbff', shoes: '#412845',
+      hem: 'train', sleeve: 'puff', detail: 'ribbon', footwear: 'boots', tail: 'dragon', tailColor: '#85acd3', wings: true,
+    };
+    const art = { style: { ...style, garment } };
+    for (const pose of ['idle', 'sit', 'rest', 'tea', 'read', 'window', 'sleep']) {
+      const home = surface();
+      drawPortrait(home, '8101', 'default', pose, art);
+      expect(home.colors).toEqual(expect.arrayContaining([garment.top, garment.shoes, garment.tailColor, style.hair]));
+      expect(home.colors).not.toContain('#648fc8');
+    }
+    const closet = surface();
+    drawLook(closet, '8101', '白衬衣配黑色长裤', art);
+    expect(closet.colors).toContain(garment.tailColor);
+    expect(closet.colors).not.toContain(garment.top);
+    const face = surface();
+    drawAvatar(face, '8101', 'default', art);
+    expect(face.colors).not.toContain(garment.tailColor);
+  });
+
   it('未单独选择发梢颜色时，海浪长发沿用所选发色的高光', () => {
     const custom = surface();
     drawAvatar(custom, '8101', '', { style: { ...style, cut: 4 } });

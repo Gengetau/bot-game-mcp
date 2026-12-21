@@ -525,6 +525,7 @@ describe('主人账号多房间与合居', () => {
       for (const file of [
         'home.js', 'home-editor.js', 'home-scene.js', 'home-resident.js', 'home-costume.js', 'home.css', 'home-editor.css',
         'home-workshop.css', 'home-workshop.js', 'home-vision.js', 'home-framing.js', 'home-reference.js',
+        'home-garment.js', 'home-tail.js',
       ]) {
         const asset = await fetch(origin + '/city/owner/' + file);
         expect(asset.status, file).toBe(200);
@@ -551,6 +552,10 @@ describe('主人账号多房间与合居', () => {
     const style = {
       hair: '#775544', eyes: '#11bbdd', cut: 3, ears: true, skin: 2, ornament: 'flower',
       rightEye: '#e3b446', tips: '#f57bb0', fringe: [53, 54, 52, 55, 52, 56, 62, 57, 51, 55, 52, 51, 52],
+      garment: {
+        top: '#c5bbef', bottom: '#ebf0fa', drape: '#ccb7df', accent: '#eece76', socks: 'bare', shoes: '#3b2443',
+        hem: 'train', sleeve: 'puff', detail: 'ribbon', footwear: 'boots', tail: 'dragon', tailColor: '#8762c8', wings: true,
+      },
       useFigure: true,
     };
     const idle = homeSprite();

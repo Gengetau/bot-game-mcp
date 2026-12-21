@@ -202,6 +202,10 @@ function traceFringe({ pixel, base, face }) {
 function readEye({ region, face }, x) {
   const samples = region(x - 4, 60, 9, 8).filter(c => distance(c, face) > 40 ** 2);
   if (samples.length < 5) throw new Error('请调整图片，让两只眼睛都对准标记。');
+  // A tilted face can put more warm cheek than iris in the lower half.
+  // Prefer a cluster of cool iris pixels over isolated blush and stray bangs.
+  const cool = samples.filter(([r, g, b]) => Math.max(g, b) > r + 26 && Math.max(g, b) > 118);
+  if (cool.length >= 9 && cool.length >= samples.length * 0.16) return iris(cool, face, true);
   return iris(samples, face, true);
 }
 

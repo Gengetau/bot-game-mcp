@@ -5,12 +5,22 @@ import { invalidateHome } from './home-watch.js';
 import type { CityService } from './service.js';
 
 const color = z.string().regex(/^#[\da-f]{6}$/i);
+const garmentSchema = z.strictObject({
+  top: color, bottom: color, drape: color, accent: color,
+  socks: z.union([color, z.literal('bare')]), shoes: color,
+  hem: z.enum(['short', 'long', 'train', 'shorts', 'pants']),
+  sleeve: z.enum(['bare', 'short', 'puff', 'long']),
+  detail: z.enum(['plain', 'apron', 'lace', 'stars', 'ribbon']),
+  footwear: z.enum(['shoes', 'boots', 'sneakers']),
+  tail: z.enum(['none', 'cat', 'fluffy', 'dragon']), tailColor: color, wings: z.boolean(),
+});
 const styleSchema = z.strictObject({
   hair: color, eyes: color, cut: z.int().min(0).max(5), ears: z.boolean(),
   ornament: z.enum(['auto', 'none', 'bow', 'flower', 'pins', 'stars', 'lace', 'headphones', 'horns', 'fins']), skin: z.int().min(0).max(4),
   rightEye: color.optional(), tips: color.optional(), useFigure: z.boolean().optional(),
   // Thirteen heights across the brow. Never accept arbitrary paths or drawing commands.
   fringe: z.array(z.int().min(36).max(63)).length(13).optional(),
+  garment: garmentSchema.optional(),
 });
 export type Appearance = z.infer<typeof styleSchema>;
 

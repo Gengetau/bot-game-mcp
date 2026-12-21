@@ -102,6 +102,19 @@ describe('从对齐的原画生成可编辑小人', () => {
     expect(b.fringe).not.toEqual(a.fringe);
   });
 
+  it('偏斜的脸颊进入取色范围时，清晰的蓝眼睛不会变成异色瞳', () => {
+    const image = crop((x, y) => {
+      if (y < 50) return 0xfacea2;
+      if (x >= 33 && x <= 41 && y >= 60 && y <= 65) return 0x97bafa;
+      if (x >= 59 && x <= 64 && y >= 60 && y <= 63) return 0xaac7ed;
+      if (x >= 59 && x <= 67 && y >= 60 && y <= 67) return 0xea9871;
+      return 0xffeee6;
+    });
+    const style = readPortrait(image);
+    expect(style.rightEye).toBeUndefined();
+    expect(style.eyes).toBe('#a1c1f4');
+  });
+
   it('忽略左右眼的明暗差和单色发尾，避免看不清的脸被套成预设', () => {
     const result = readPortrait(illustration(0x592a99, 0x6b5aba));
     expect(result).not.toHaveProperty('rightEye');
