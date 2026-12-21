@@ -99,6 +99,8 @@ export const cityParamsSchema = z.object({
   capabilityRegistryEnabled: z.boolean().default(false),
   /** V2.3 持久活动开关（供测试/参数覆盖；生产配置以 city.activities.enabled 为准，须同时开启 capabilityRegistryEnabled 才生效，默认关） */
   activitiesEnabled: z.boolean().default(false),
+  /** 活城 S1：公开地点的分时街景，关闭后沿用原活动开关控制的现场描写。 */
+  streetScenesEnabled: z.boolean().default(true),
   /** 住宅区与住处开关（供测试/参数覆盖；生产配置以 city.housing.enabled 为准，须同时开启 capabilityRegistryEnabled 才生效，默认关） */
   housingEnabled: z.boolean().default(false),
   /** 栖光馆门前独立子开关（供测试/参数覆盖；生产配置以 city.housing.houseDoor.enabled 为准，须同时开启 housingEnabled 与 capabilityRegistryEnabled 才生效，默认关） */

@@ -20,6 +20,7 @@ import { yesterdayChronicle } from './chronicle.js';
 import { hasPendingMicro, microHistory } from './micro-events.js';
 import { regionHere, regionStationBoard } from './region-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
+import { localParts } from '../core/time.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
   latestPendingActivityNotice,
@@ -38,7 +39,7 @@ import {
   listConsignmentsAtPlace,
 } from './consignment.js';
 import { appointmentsSelfView } from './appointments.js';
-import { calendarUpcomingForSelf, calendarWeekView } from './calendar.js';
+import { calendarUpcomingForSelf, calendarWeekView, readCalendarDaySpecs } from './calendar.js';
 import { pendingTradeOffersFor } from './trade.js';
 import { formatKongbi } from './currency.js';
 import {
@@ -91,7 +92,7 @@ import {
 } from './catalog.js';
 import { CityError, areaNotOpenError, cityBadRequest } from './errors.js';
 import { activeNoticesForPlace, isNoticeBoardPlace } from './notices.js';
-import { REGULAR_VISIT_THRESHOLD, regularBlurbForPlace } from './place-atmosphere.js';
+import { REGULAR_VISIT_THRESHOLD, pickStreetScene, regularBlurbForPlace, weatherKindFromSnapshot } from './place-atmosphere.js';
 import {
   activeResidenceOf,
   publicResidentialSummary,
@@ -142,7 +143,7 @@ import { effectiveVisitReturnSchedule, openVisitOf, visibleVisitPlan, type Visit
 import { hasWalletMigrationTables, isHouseFinanceEligible, visitFundingOf } from './wallet-migration.js';
 import { venueSceneProjection, venueSelfProjection } from './venue-games.js';
 import { selfBuffs } from './buffs.js';
-import { eventsToday, isQingkongMode, isTransitWeatherSuspended, weatherBrief } from './weather.js';
+import { eventsToday, isQingkongMode, isTransitWeatherSuspended, weatherBrief, weatherOf } from './weather.js';
 import {
   acquaintanceHandleFor,
   acquaintanceSetFor,
@@ -1080,7 +1081,24 @@ export function sceneView(
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
   const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
   const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin, viewer.resident_id) : undefined;
-  const ambiance = localEvent?.body ?? (c.activitiesEffective && !opts.dropAmbiance ? projectPlaceAtmosphere(c, p, at) : undefined);
+  // 街景只投影到描写里。按本地整日查当日场次，避免开场、散场时在同一时段内换句。
+  const street = c.params.streetScenesEnabled;
+  let ambiance = localEvent?.body;
+  if (!ambiance && !opts.dropAmbiance) {
+    if (street) {
+      const wx = weatherOf(c, p.area);
+      const { date, hour } = localParts(c.params.timezone, at);
+      ambiance = pickStreetScene(p.id, {
+        date,
+        hour,
+        weather: weatherKindFromSnapshot(wx),
+        breezy: wx?.breeze_level === 'breezy' || wx?.breeze_level === 'gusty',
+        eventToday: c.calendarEffective && readCalendarDaySpecs(c, date, viewer).some((s) => s.placeId === p.id),
+      });
+    } else if (c.activitiesEffective) {
+      ambiance = projectPlaceAtmosphere(c, p, at);
+    }
+  }
   const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const npcs = opts.dropNpcs ? [] : opts.npcs ?? npcPresenceAt(c, placeId, at, viewer);
@@ -1106,6 +1124,7 @@ export function sceneView(
       ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
+    ...(street && !allPeers.length ? { alone: '眼下没有可以搭话的其他住户。' } : {}),
     ...(ambiance ? { ambiance } : {}),
     ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
@@ -1961,7 +1980,7 @@ export function selfView(
       dropHereActions = true;
     } else if (c.activitiesEffective && !compactActivityNotice && rawActivityNotice) {
       compactActivityNotice = true;
-    } else if (c.activitiesEffective && !dropHereAmbiance && herePlaceObj && !herePlaceObj.hidden) {
+    } else if ((c.activitiesEffective || c.params.streetScenesEnabled) && !dropHereAmbiance && herePlaceObj && !herePlaceObj.hidden) {
       dropHereAmbiance = true;
     } else if (c.activitiesEffective && !dropHereActivities && herePlaceObj) {
       dropHereActivities = true;
