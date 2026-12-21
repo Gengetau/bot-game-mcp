@@ -25,22 +25,25 @@ import { localToUtc, nextDate } from '../core/time.js';
 import type { VerifiedBotKey } from '../mcp/auth.js';
 import { findActivityDef } from './activity-catalog.js';
 import { calendarActivityVisible } from './calendar.js';
-import { projectRunningActivityForSelf, type ActivityResultPayload } from './activities.js';
+import { activityOrJobName, projectRunningActivityForSelf, type ActivityResultPayload } from './activities.js';
 import { selfBuffs } from './buffs.js';
 import {
   area as areaById,
+  findBridgeActivity,
   homePlace,
   itemName,
+  itemType,
   place,
   publicPlace,
   residentialDistrict,
+  resolvePublicPlaceInput,
   station as stationById,
 } from './catalog.js';
 import { CityError, cityBadRequest } from './errors.js';
 import { formatKongbi } from './currency.js';
 import { activeResidenceOf, hasHousingTables, residenceViewFor } from './housing.js';
 import { formatHomeBoxItemSummary, homeBoxItems } from './housing-door.js';
-import { ownerInboxViewFor } from './inbox.js';
+import { ownerInboxViewFor, resolveAcquaintanceHandle } from './inbox.js';
 import {
   activeLockerDepositsBySender,
   activeLockerDepositsForRecipient,
@@ -59,6 +62,7 @@ import {
   isIntimatePlaceId,
   isIntimateReceiptResponse,
 } from './owner-privacy.js';
+import { actionDisplay, inboxText, ledgerLabel, notifyText, ownerText, statusText, type OwnerLanguage, type ActionRow } from './owner-text.js';
 import { resolvePublicPlaceStill } from './owner-scenes.js';
 import { projectOwnerManagementState } from './owner-manage.js';
 import { isHouseIdentity, type CityPrincipal } from './residents.js';
@@ -699,7 +703,7 @@ function buildStatusLine(
   runningAct: ReturnType<typeof projectRunningActivityForSelf>,
 ): string {
   if (!r || !loc) {
-    return `${identityName} 尚未进入晴空都（首次调用 enter_world 后建立居民档案）`;
+    return `${identityName} 尚未进入晴空都（首次入城后建立居民档案）`;
   }
   const name = r.name;
   if (r.lifecycle_status === 'deleted') {
@@ -712,7 +716,7 @@ function buildStatusLine(
     return loc.in_city && loc.place ? `${name} 已暂停 · ${loc.place.name}` : `${name} 已暂停 · 当前不在城里`;
   }
   if (loc.in_transit && loc.trip) {
-    const destName = typeof loc.trip.to_name === 'string' ? loc.trip.to_name : String(loc.trip.to ?? '目的地');
+    const destName = typeof loc.trip.to_name === 'string' ? loc.trip.to_name : '目的地';
     const eta = typeof loc.trip.ends_at_ms === 'number' ? `（预计 ${c.clock(loc.trip.ends_at_ms)} 晴空都时间到站）` : '';
     return loc.in_city
       ? `${name} 在城 · 在路上前往${destName}${eta}`
@@ -723,7 +727,8 @@ function buildStatusLine(
   }
   const where = loc.place ? loc.place.name : '城内';
   if (runningAct) {
-    return `${name} 在城 · ${where} · 正在「${runningAct.name}」（预计 ${c.clock(runningAct.ends_at_ms)} 晴空都时间结束）`;
+    const activity = runningAct.name === runningAct.def_id ? '其他活动' : runningAct.name;
+    return `${name} 在城 · ${where} · 正在「${activity}」（预计 ${c.clock(runningAct.ends_at_ms)} 晴空都时间结束）`;
   }
   return `${name} 在城 · ${where}`;
 }
@@ -794,7 +799,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
   };
 }
 
-function recentLedgerForResident(c: CityService, residentId: string, limit = 20): Array<Record<string, unknown>> {
+function recentLedgerForResident(c: CityService, residentId: string, lang: OwnerLanguage, limit = 20): Array<Record<string, unknown>> {
   return c.db
     .all<Row>(
       `SELECT e.entry_id, t.transaction_id, t.cause_key, t.kind, t.label, e.delta, t.created_at
@@ -818,6 +823,7 @@ function recentLedgerForResident(c: CityService, residentId: string, limit = 20)
         entry_id: Number(row.entry_id),
         kind: String(row.kind),
         label: folded ? INTIMATE_LEDGER_NEUTRAL_LABEL : rawLabel,
+        display_label: folded ? INTIMATE_LEDGER_NEUTRAL_LABEL : ledgerLabel(String(row.kind), rawLabel, lang),
         delta_yen: Number(row.delta),
         at_ms: Number(row.created_at),
       };
@@ -832,7 +838,7 @@ function filterYieldsForOwner(c: CityService, rawYields: unknown): unknown[] {
   });
 }
 
-function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8): Array<Record<string, unknown>> {
+function recentActivitiesForResident(c: CityService, r: CityResident, lang: OwnerLanguage, limit = 8): Array<Record<string, unknown>> {
   if (!c.activitiesSchemaReady) return [];
   return c.db
     .all<Row>(
@@ -859,6 +865,7 @@ function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8)
         place_id: pl?.id ?? String(row.place_id),
         place_name: pl?.name ?? String(row.place_id),
         status: String(row.status),
+        display_status: ownerText(statusText, String(row.status), lang),
         started_at_ms: Number(row.started_at),
         ends_at_ms: Number(row.ends_at),
         finished_at_ms: row.finished_at === null ? null : Number(row.finished_at),
@@ -869,8 +876,10 @@ function recentActivitiesForResident(c: CityService, r: CityResident, limit = 8)
     });
 }
 
-function recentActionsForResident(c: CityService, residentId: string, limit = 20): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = [];
+function recentActionsForResident(c: CityService, residentId: string, limit = 20) {
+  const out: Array<ActionRow & {
+    request_id: string; at_ms: number; log_id?: number; say?: string; fix?: string;
+  }> = [];
   const seenReq = new Set<string>();
   const fetchLimit = Math.max(limit * 5, 100);
   if (c.ownerPageSchemaReady) {
@@ -977,12 +986,16 @@ function recentActionsForResident(c: CityService, residentId: string, limit = 20
 }
 
 /** GET /city/api/owner/view：主人页完整只读视图（仅会话 Cookie 可调；严格等同于本人 world_view 范围）。 */
-export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record<string, unknown> {
+export function ownerFullView(c: CityService, authCtx: OwnerAuthContext, lang: OwnerLanguage = 'zh'): Record<string, unknown> {
   if (authCtx.kind !== 'session') {
     throw new CityError('FORBIDDEN', '只有主人页登录会话可以读取完整主人页视图。', 'session_required');
   }
   const now = c.now();
-  const base = ownerNowView(c, authCtx);
+  const base: Record<string, unknown> = {
+    ...ownerNowView(c, authCtx),
+    housing_enabled: c.housingEffective,
+    activities_enabled: c.activitiesEffective || c.jobsEffective || c.craftEffective || c.ugcEffective,
+  };
   const tokenMeta = getOwnerTokenMeta(c, authCtx.identity.id);
   const r = authCtx.resident ? (c.resident(authCtx.resident.resident_id) ?? null) : null;
   if (!r) {
@@ -1071,10 +1084,36 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     };
   });
 
+  // 名称只从可见目录、摘要中已出现的交往对象及本人已过滤的物品列表取得。
+  const itemNames = new Map([...held, ...locker, ...homeBox, ...lockerPickups, ...lockerDeposits]
+    .map(i => [i.item_id, String(i.name)]));
+  const names = {
+    item: (id: string) => itemNames.get(id),
+    peer: (target: string) => {
+      const id = target.startsWith('acq_') ? resolveAcquaintanceHandle(c, r.resident_id, target) : target;
+      const peer = id ? c.resident(id) : null;
+      return peer && peer.lifecycle_status !== 'deleted' ? peer.name : undefined;
+    },
+    place: (target: string) => {
+      const hit = resolvePublicPlaceInput(target, c.publicPlaceFilter(r));
+      const p = visiblePlaceLabel(c, r, hit && 'place' in hit ? hit.place.id : target);
+      if (!p) return undefined;
+      const short = /「([^」]+)」$/u.exec(p.name)?.[1] ?? p.name;
+      return `${p.area_name}·${short}`;
+    },
+    activity: (id: string) => {
+      if (!calendarActivityVisible(c, id, r)) return undefined;
+      const name = activityOrJobName(id);
+      return name === id ? findBridgeActivity(id)?.label : name;
+    },
+  };
+  const actions = recentActionsForResident(c, r.resident_id).map(row => ({ ...row, ...actionDisplay(row, names, lang) }));
+  const inbox = c.inboxEffective ? ownerInboxViewFor(c, r.resident_id) : null;
+
   return {
     ...base,
     token: tokenMeta,
-    recent_ledger: recentLedgerForResident(c, r.resident_id, 20),
+    recent_ledger: recentLedgerForResident(c, r.resident_id, lang),
     items: {
       held,
       locker,
@@ -1085,13 +1124,17 @@ export function ownerFullView(c: CityService, authCtx: OwnerAuthContext): Record
     residence,
     activities: {
       running: base.activity ?? null,
-      recent: recentActivitiesForResident(c, r, 8),
+      recent: recentActivitiesForResident(c, r, lang),
     },
-    recent_actions: recentActionsForResident(c, r.resident_id, 20),
+    recent_actions: actions,
     recent_chat: recentChat,
     missed_wakes: readMissedWakesReadOnly(c, r.resident_id),
     stamps: stampBookView(c, r.resident_id),
-    ...(c.inboxEffective ? { inbox: ownerInboxViewFor(c, r.resident_id) } : {}),
+    ...(inbox ? { inbox: {
+      ...inbox,
+      items: inbox.items.map(item => ({ ...item, display_kind: ownerText(inboxText, item.kind, lang) })),
+    } } : {}),
+    ...(c.ownerPageManageEffective ? { display_admin_status: ownerText(statusText, r.status, lang) } : {}),
     ...(c.lawEffective ? { law_enabled: true } : {}),
   };
 }
@@ -1147,7 +1190,7 @@ function projectResidentEventToNotify(
     if (isIntimatePlaceId(placeId) || isIntimateItem(item, c)) {
       return null;
     }
-    const itemLabel = String(item.name ?? item.type ?? '物品');
+    const itemLabel = item.name && item.name !== item.type ? String(item.name) : itemType(String(item.type))?.name ?? '物品';
     const qty = typeof item.qty === 'number' ? item.qty : 1;
     const pl = visiblePlaceLabel(c, r, placeId);
     return {
@@ -1165,10 +1208,10 @@ function projectResidentEventToNotify(
   }
   if (type === 'activity_finish') {
     if (!calendarActivityVisible(c, String(data.def_id), r, String(data.place))) return null;
-    const actName = String(data.name ?? data.def_id ?? '活动');
+    const actName = data.name && data.name !== data.def_id ? String(data.name) : '活动';
     const rawPlace = typeof data.place === 'string' ? data.place : '';
     const pl = rawPlace ? visiblePlaceLabel(c, r, rawPlace) : null;
-    const placeName = pl?.name ?? String(data.place_name ?? '');
+    const placeName = pl?.name ?? (data.place_name !== rawPlace ? String(data.place_name ?? '') : '');
     return {
       id,
       kind: 'activity_finished',
@@ -1329,7 +1372,9 @@ export function ownerNotifyView(
   authCtx: OwnerAuthContext,
   cursorRaw?: string | null,
   limitRaw?: number,
+  lang: OwnerLanguage = 'zh',
 ): Record<string, unknown> {
+  const display = ({ item }: CandidateNotify) => ({ ...item, display_kind: ownerText(notifyText, item.kind, lang) });
   const now = c.now();
   const limit = Math.max(1, Math.min(50, Math.floor(limitRaw ?? 20) || 20));
   const r = authCtx.resident ? (c.resident(authCtx.resident.resident_id) ?? null) : null;
@@ -1462,7 +1507,7 @@ export function ownerNotifyView(
     return {
       entered: true,
       at_ms: now,
-      notifications: slice.map((x) => x.item),
+      notifications: slice.map(display),
       cursor: headCursor,
       more: false,
       resync: false,
@@ -1578,7 +1623,7 @@ export function ownerNotifyView(
   return {
     entered: true,
     at_ms: now,
-    notifications: page.map((x) => x.item),
+    notifications: page.map(display),
     cursor: c.encodeOwnerNotifyCursor(r.resident_id, nextEv, nextLog),
     more,
     resync: false,
