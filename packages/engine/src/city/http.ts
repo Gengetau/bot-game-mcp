@@ -98,6 +98,7 @@ import { getHousePresence, updateHousePresence } from './housing-door.js';
 import { clientSnippets, renderConnectJson, renderConnectText, resolveMcpPublicUrl, type ConnectPageOptions } from './connect.js';
 import { createMailTransport, dispatchMail, normalizeEmail } from './mail.js';
 import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
+import { SITE_STYLE } from './site-style.js';
 import { noticesReadable, startFundAvailable } from './onboarding.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import {
@@ -975,7 +976,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     res.setHeader('Content-Security-Policy', PLAY_CSP);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.send(readFileSync(filePath));
+    res.send(spec.file === 'owner.css' ? SITE_STYLE + readFileSync(filePath, 'utf8') : readFileSync(filePath));
   });
 
   // 公开地点静帧 WebP 只读静态分发（独立媒体桶，不占主桶；严格按 manifest 公开地点白名单放行，支持 ETag / Last-Modified / Range）

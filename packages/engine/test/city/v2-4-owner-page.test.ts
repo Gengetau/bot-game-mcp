@@ -232,6 +232,58 @@ describe('V2.4 主人页 1：开关门控（city.ownerPage.enabled 默认关）'
 // ───────────────────────── 2. 静态页面、安全头与纯文本防 XSS ─────────────────────────
 
 describe('V2.4 主人页 2：页面静态资源、安全头、禁 URL 传参、纯文本防 XSS 审计', () => {
+  it('两种主人页保留脚本使用的控件和表单字段，并通过原样式表加载官网主题', async () => {
+    const { base } = await mountTestServer({
+      cityOpts: { ownerPage: { enabled: true }, ownerAccounts: { enabled: true } },
+    });
+    const get = async (file: string) => {
+      const response = await fetch(`${base}/city/owner/${file}`);
+      expect(response.status, file).toBe(200);
+      return response.text();
+    };
+    const accounts = await get('owner-accounts.html');
+    const keyOnly = await get('owner.html');
+    const script = await get('owner.js');
+    const css = await get('owner.css');
+    for (const token of ['ink', 'blue', 'sub', 'sky', 'gold']) {
+      expect(css).toMatch(new RegExp(`--${token}:\\s*#[0-9a-f]{6}`, 'i'));
+    }
+
+    // 除直接查找外，还要覆盖标签页定义、改密参数和三组拼接出来的邮箱验证控件。
+    const ids = new Set<string>();
+    for (const match of script.matchAll(/(?:byId|maybeById|input|getElementById)\(['"]([^'"]+)['"]|(?:tab|panel): ['"]([^'"]+)['"]/g)) {
+      ids.add((match[1] ?? match[2])!);
+    }
+    for (const call of script.matchAll(/wirePasswordForm\(([^)]+)\)/g)) {
+      for (const arg of call[1]!.matchAll(/'([^']+)'/g)) ids.add(arg[1]!);
+    }
+    for (const [, key] of script.matchAll(/bindVerification\('([^']+)'/g)) {
+      ids.add(key === 'reg' ? 'account-register-form' : `${key}-start`);
+      for (const suffix of ['verify', 'target', 'code', 'email', 'back', 'resend']) ids.add(`${key}-${suffix}`);
+    }
+
+    for (const html of [accounts, keyOnly]) {
+      expect(html).toContain('href="/"');
+      expect(html).toContain('href="/city/owner/owner.css"');
+      const markupIds = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+      expect(new Set(markupIds).size).toBe(markupIds.length);
+      for (const [, ref] of html.matchAll(/(?:for|aria-controls|aria-labelledby)="([^"]+)"/g)) {
+        expect(markupIds).toContain(ref);
+      }
+      // 举报只在纯密钥模板，账号、发放密钥和切换面板的控件只在三入口模板。
+      const accountOnly = /^(account|acct|back|bind|change|claim|cp|dashboard-account|dashboard-bot|email|force|forgot|issue|issued|panel|referral|reg|reset|snippet|tab)(-|$)/;
+      for (const id of ids) {
+        if (html === keyOnly ? accountOnly.test(id) : id.startsWith('report-')) continue;
+        expect(markupIds).toContain(id);
+      }
+      // 脚本按 id 读值；另外锁定两个模板中所有带 name 的字段。
+      const names = [...html.matchAll(/<(?:input|select)\b[^>]*\bname="([^"]+)"/g)].map(m => m[1]);
+      expect(names).toEqual(html === keyOnly
+        ? ['key', 'target_kind', 'target_id', 'reason_code', 'reason_text', 'name']
+        : ['username', 'password', 'username', 'password', 'confirm_password', 'key', 'name', 'bio', 'key', 'name']);
+    }
+  });
+
   it('GET /city/owner 与资源返回正确安全头；?key= 被拒绝 400；owner.js 零 innerHTML 拼接', async () => {
     const { base } = await mountTestServer();
 

@@ -3,30 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <title>晴空都 · 主人页</title>
   <link rel="icon" href="/city/owner/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/city/owner/owner.css">
 </head>
-<body>
+<body class="daylight">
   <header class="site-header">
-    <div class="header-brand">
-      <img src="/city/owner/icon.svg" alt="" width="30" height="30" class="brand-icon">
-      <div>
-        <h1 class="site-title">晴空都 · 主人页</h1>
-        <p class="site-subtitle" id="header-clock">管理你的外来 bot 与只读查看近况</p>
-      </div>
-    </div>
+    <a class="brand" href="/" aria-label="晴空都首页">
+      <svg viewBox="0 0 52 44" aria-hidden="true">
+        <path fill="currentColor" d="M1 9Q21 13 46 2L25 21Q9 23 1 9M9 23Q21 27 38 16L22 32Q14 31 9 23M16 34Q23 36 30 29L20 42Z"/>
+        <path fill="#ffda74" d="M42 19Q43 28 51 29Q43 30 42 39Q41 30 33 29Q41 28 42 19"/>
+      </svg>
+      <span>晴空都<small>QINGKONGDU</small></span>
+    </a>
     <nav class="header-actions" aria-label="页面操作">
-      <a class="btn btn-ghost" href="/city/">城市页</a>
-      <a class="btn btn-ghost" href="/city/connect">接入说明</a>
+      <a href="/city/">城市页</a>
+      <a href="/city/connect">接入说明</a>
+    </nav>
+    <div class="session-actions">
       <span class="badge" id="header-identity-badge" hidden></span>
       <button type="button" class="btn btn-secondary" id="refresh-btn" hidden>刷新</button>
       <button type="button" class="btn btn-ghost" id="logout-btn" hidden>退出登录</button>
-    </nav>
+    </div>
   </header>
 
   <main id="main-content" class="main-shell">
+    <div class="page-intro">
+      <span class="pass-label" aria-hidden="true">OWNER PASS</span>
+      <h1 class="site-title">晴空都 · 主人页</h1>
+      <p class="site-subtitle" id="header-clock">管理你的外来 bot 与只读查看近况</p>
+    </div>
     <div id="status-banner" class="banner banner-info" role="status" aria-live="polite" hidden></div>
     <div id="error-banner" class="banner banner-error" role="alert" hidden></div>
 
