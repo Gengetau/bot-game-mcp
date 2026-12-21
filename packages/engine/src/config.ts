@@ -368,6 +368,18 @@ export const configSchema = z.object({
           joinHowTo: z.string().max(1000).nullable().optional(),
         })
         .default({ enabled: false }),
+      /**
+       * Old engine pages that redirect (301) to the public site (src/city/legacy-pages.ts).
+       * siteUrl: the site's home page, e.g. https://seikuucity.com/; null = no redirects.
+       * redirect: which pages move: welcome (/city/welcome), city (/city/), play (/city/play/),
+       * owner (/city/owner). Default: none, so every page is served as before.
+       */
+      legacyPages: z
+        .object({
+          siteUrl: z.string().url().nullable().default(null),
+          redirect: z.array(z.enum(['welcome', 'city', 'play', 'owner'])).default([]),
+        })
+        .default({ siteUrl: null, redirect: [] }),
       /** 对外公开媒体索引（GET /city/api/media）与公开静态分发（/city/media/*、/city/scenes/*）开关与目录配置；默认关 */
       publicMedia: z
         .object({
@@ -567,6 +579,7 @@ export const configSchema = z.object({
         reservedNames: [...DEFAULT_INVITE_RESERVED_NAMES],
       },
       publicPortal: { enabled: false },
+      legacyPages: { siteUrl: null, redirect: [] },
       publicMedia: { enabled: false },
       transferGuard: { sameAccount: false },
       ownerPage: { enabled: false, statusCard: false, manage: false },

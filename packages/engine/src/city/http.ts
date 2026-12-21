@@ -105,6 +105,7 @@ import { clientSnippets, renderConnectJson, renderConnectText, resolveMcpPublicU
 import { createMailTransport, dispatchMail, normalizeEmail } from './mail.js';
 import { JOIN_PAGE_CSP, renderJoinErrorPage, renderJoinPage, renderJoinResultPage, type JoinPageOptions } from './join.js';
 import { SITE_STYLE } from './site-style.js';
+import { legacyPageTarget, sendLegacyRedirect, type LegacyPagesConfig } from './legacy-pages.js';
 import { noticesReadable, startFundAvailable } from './onboarding.js';
 import { PORTAL_CACHE_TTL_MS, portalStatusView, renderPortalPage } from './portal.js';
 import {
@@ -297,6 +298,8 @@ export interface CityHttpOptions {
   publicMedia?: Partial<PublicMediaConfig> | undefined;
   /** 主人页（/city/owner）开关（config.city.ownerPage.enabled），控制门户页与兑换结果页是否展示 /city/owner 入口链接，默认关 */
   ownerPageEnabled?: boolean | undefined;
+  /** Old engine pages that now redirect to the public site (config.city.legacyPages); see legacy-pages.ts. */
+  legacyPages?: LegacyPagesConfig | undefined;
 }
 
 const MAX_WAIT_MS = 50_000;
@@ -762,8 +765,18 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   };
 
   const publicPortalEnabled = opts.publicPortal?.enabled === true;
+  const legacyPages = opts.legacyPages;
+  // Where the connect guides send people for the live city and the owner centre: the site once
+  // those old pages redirect there, the engine pages otherwise (unchanged default wording).
+  const siteCityUrl = legacyPageTarget(legacyPages, 'city');
+  const siteOwnerUrl = legacyPageTarget(legacyPages, 'owner');
 
-  app.get(['/city', '/city/'], guard, (_req, res) => {
+  app.get(['/city', '/city/'], guard, (req, res) => {
+    const moved = legacyPageTarget(legacyPages, 'city', req.query.lang);
+    if (moved) {
+      sendLegacyRedirect(res, moved);
+      return;
+    }
     try {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -834,8 +847,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     dedicatedMcp: opts.dedicatedMcp === true,
     ownerPageEnabled: c.ownerPageEffective,
     ownerAccountsEnabled: c.ownerAccountsEffective,
-    publicPortalEnabled,
+    // A portal that redirects to the site is no longer listed as its own page.
+    publicPortalEnabled: publicPortalEnabled && !legacyPageTarget(legacyPages, 'welcome'),
     invitesEnabled: Boolean(c.invitesEnabled || invitesOpt),
+    ...(siteCityUrl ? { cityPageUrl: siteCityUrl } : {}),
+    ...(siteOwnerUrl ? { ownerUrl: siteOwnerUrl } : {}),
   });
 
   const joinOpts = (): JoinPageOptions => ({
@@ -850,7 +866,12 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     maxDailyRedemptions: invitesOpt?.config.maxDailyRedemptions ?? 10,
   });
 
-  if (publicPortalEnabled) {
+  // The old intro page redirects to the site whether or not the portal itself is switched on.
+  if (legacyPageTarget(legacyPages, 'welcome')) {
+    app.get(['/city/welcome', '/city/welcome/'], guard, (req, res) => {
+      sendLegacyRedirect(res, legacyPageTarget(legacyPages, 'welcome', req.query.lang)!);
+    });
+  } else if (publicPortalEnabled) {
     app.get(['/city/welcome', '/city/welcome/'], guard, (_req, res) => {
       try {
         // 每次请求生成独立 CSP nonce，仅允许内联状态刷新脚本执行，同时禁止缓存含 nonce 的 HTML
@@ -931,6 +952,13 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   // ───────────────────────── 人类文字网页端（/city/play/） ─────────────────────────
   app.get(['/city/play', '/city/play/', '/city/play/:asset'], guard, (req, res) => {
     const rawAsset = req.params.asset;
+    if (!rawAsset) {
+      const moved = legacyPageTarget(legacyPages, 'play', req.query.lang);
+      if (moved) {
+        sendLegacyRedirect(res, moved);
+        return;
+      }
+    }
     if (!rawAsset && !req.path.endsWith('/')) {
       const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
       res.redirect(302, `/city/play/${qs}`);
@@ -985,6 +1013,14 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
     const rawAsset = Array.isArray(req.params.asset) ? req.params.asset.join('/') : req.params.asset;
     const isIndex = !rawAsset;
+    // Only the page itself moves to the site; its scripts and styles stay here for the site to load.
+    if (isIndex || rawAsset === 'owner-accounts.html') {
+      const moved = legacyPageTarget(legacyPages, 'owner', req.query.lang);
+      if (moved) {
+        sendLegacyRedirect(res, moved);
+        return;
+      }
+    }
     const spec = isIndex
       ? { file: c.ownerAccountsEffective ? 'owner-accounts.html' : 'owner.html', mime: 'text/html; charset=utf-8' }
       : rawAsset === 'owner-accounts.html'
