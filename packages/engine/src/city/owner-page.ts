@@ -1802,7 +1802,7 @@ function collectTodayPublicHighlights(c: CityService, r: CityResident, now: numb
 }
 
 /** 读取本人私有公寓的陈设位列表（附带 origin_json 供 S2 intimate 过滤，严格只读）。 */
-function ownerHomeDisplaysFiltered(c: CityService, residentId: string): Array<Record<string, unknown>> {
+export function ownerHomeDisplaysFiltered(c: CityService, residentId: string): Array<Record<string, unknown>> {
   if (!hasHousingTables(c)) return [];
   const rows = c.db.all<Row>(
     `SELECT d.slot, d.item_id, d.is_public, d.placed_at, i.type, i.instance, i.origin_json, i.meta_json

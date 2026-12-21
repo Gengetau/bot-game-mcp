@@ -1,0 +1,35 @@
+import type { CityService } from './service.js';
+
+// 看房不计入 hasRealtimeWaiter；只为有人看的住户保留内存订阅。
+type Watcher = () => void;
+const homes = new WeakMap<CityService, Map<string, Set<Watcher>>>();
+
+export function watchHome(c: CityService, residentId: string, callback: Watcher): () => void {
+  let city = homes.get(c);
+  if (!city) {
+    city = new Map();
+    homes.set(c, city);
+  }
+  let watchers = city.get(residentId);
+  if (!watchers) {
+    watchers = new Set();
+    city.set(residentId, watchers);
+  }
+  // 同一回调重订时也要区分新旧连接。
+  const notify = () => callback();
+  watchers.add(notify);
+  return () => {
+    if (watchers.delete(notify) && watchers.size === 0) city.delete(residentId);
+  };
+}
+
+/** 仅提示上层在提交后重新鉴权并比较可见投影，不向客户端传递原始事件。 */
+export function invalidateHome(c: CityService, residentId: string): void {
+  const watchers = homes.get(c)?.get(residentId);
+  if (!watchers) return;
+  for (const notify of watchers) {
+    c.deferPostCommit(() => {
+      if (watchers.has(notify)) notify();
+    });
+  }
+}

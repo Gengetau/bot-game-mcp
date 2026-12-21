@@ -172,7 +172,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
         let res: CallToolResult;
         try {
           // 城市专用密钥（scope='city'）访问通用入口时，切面兜底拦截所有非城市工具
-          if (ctx.identity?.scope === 'city' && !CITY_DEDICATED_TOOLS.has(name)) {
+          if (ctx.identity?.scope === 'city' && !CITY_DEDICATED_TOOLS.has(name) && name !== 'world_home') {
             throw cityToGameError(
               new CityError('FORBIDDEN', `当前密钥仅限晴空都城市工具，不能调用「${name}」。`, 'city_scope_only', scopeHint),
             );
@@ -905,7 +905,7 @@ export function createMcpServer(deps: ServerDeps, ctx: SessionContext): McpServe
 
 /**
  * 晴空都城市世界专用 MCP 服务器（挂载于 /mcp/city 及配套 SSE）：
- * 只注册 10 个城市工具 + 1 个 speak 兼容别名（共 11 个），不暴露任何桌游工具、票据签发、管理或主人凭据工具。
+ * 默认 11 个基础工具，另按配置启用 world_home，不暴露桌游工具、票据签发、管理或主人凭据工具。
  */
 export function createCityMcpServer(deps: ServerDeps, ctx: SessionContext): McpServer {
   if (!deps.city) throw new Error('createCityMcpServer 需要开启晴空都（deps.city）。');

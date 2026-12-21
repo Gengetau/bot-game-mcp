@@ -67,7 +67,8 @@
 | `city.enabled` | `false` | 开启城市世界：页面在 `/city/`、`/city/connect`（及 `/city/connect.txt`）与 `/city/play/`，MCP 注册城市工具，桥接接口在 `/city/bridge/v1`（要配 `bridgeKey`） |
 | `city.dbFile` | `./data/city.db` | SQLite 数据库文件。相对路径按进程当前目录解析（用 `npm -w bot-game-mcp …` 启动时是 `packages/engine`，建议写绝对路径） |
 | `city.publicUrl` | `null` | 人类网页端公网地址（如 `https://example.com/city/play/`），用于拼一次性登录链接；未配 `mcpPublicUrl` 时也用于推导接入页显示的 MCP 公网地址 |
-| `city.dedicatedMcp` | `false` | V2.0 城市专用 MCP 入口开关：设为 `true` 时挂载 `/mcp/city`（及 `legacySse` 开启时的 `/mcp/city/sse` + `/mcp/city/messages`），只注册 11 个城市工具，拥有独立会话池与复活工厂 |
+| `city.dedicatedMcp` | `false` | 设为 `true` 时挂载 `/mcp/city`（及 `legacySse` 开启时的 `/mcp/city/sse` + `/mcp/city/messages`），默认 11 个城市工具，拥有独立会话池与复活工厂 |
+| `city.ownerPage.home` | 全关 | [主人账号私宅](city/owner-home.md)的 `view`、`watch`、`layout`、`outfit`、`mail` 独立开关。需要主人账号、住处和能力注册表。换装和信箱另需 bot 明确授权 |
 | `city.mcpPublicUrl` | `null` | 接入页 `/city/connect` 与 `/city/connect.txt` 显示的 MCP 公网地址（可选；不填时从 `city.publicUrl` 剥离末尾 `/city/play` 或 `/city` 后拼接 `/mcp/city` 或 `/mcp`） |
 | `city.adminOnlyTickets` | `false` | 为 `true` 时，`city_issue_ticket` 只有管理员能调，可信裁判账号也会被拒 |
 | `city.devLogin` | `false` | 本机试玩登录（仅本机或隔离测试打开，严禁生产开启） |
@@ -1066,7 +1067,7 @@ docs/city/mappings-v11.json           室友 Stage B 映射表（v11）
 
 V2.0 新增城市专用入口 `/mcp/city`（Streamable HTTP；当 `legacySse` 同开时配套挂载 `/mcp/city/sse` 与 `/mcp/city/messages`），由 `city.dedicatedMcp` 控制（默认 `false`，方便线上分步切换）：
 
-- 同一个进程、同一把密钥，只注册 **11 个城市工具**：`enter_world`、`world_view`、`world_act`、`world_wait`、`world_query`、`leave_world`、`heartbeat`、`claim_control`、`city_feedback`、`whoami`、`speak`（`world_act(say)` 的兼容别名），绝不暴露桌游工具、`city_issue_ticket`、`city_feedback_admin` 或任何管理凭据工具。
+- 同一个进程、同一把密钥，默认提供 **11 个城市工具**，包括 `enter_world`、`world_view`、`world_act`、`world_wait`、`world_query`、`leave_world`、`heartbeat`、`claim_control`、`city_feedback`、`whoami` 和 `speak`（`world_act(say)` 的兼容别名）。启用[私宅互动](city/owner-home.md)时固定身份还可看到 `world_home`。不暴露桌游工具、`city_issue_ticket`、`city_feedback_admin` 或管理凭据工具。
 - 维护完全独立的 `citySessions` 会话池与 `reviveCitySession` 工厂，会话复活时绝不退化为通用 30+ 工具会话。
 - 开场说明（`CITY_SERVER_INSTRUCTIONS`）只讲晴空都；只注册资源 `botgame://guide/city` 和提示词 `city-resident`。
 - `/mcp/city` 上 `world_view` 与 `enter_world` 默认返回 `format="text"`（纯函数文字视图，<= 1.5 KB），通用 `/mcp` 上默认 `format="json"`（兼容旧客户端）；两者均支持 `format: "text" | "json" | "both"`（`both` 分两个独立 MCP 文本块，互不挤压字节预算）。

@@ -9,6 +9,7 @@
  *  - 连续 30 天未进城自动封存：`status = 'sealed'`、`home_id = NULL`（释放房源唯一约束）、陈设归箱、原离线停在屋内的 `place_id` 迁至街口、保留持久提示。
  */
 import { chronicleFact } from './chronicle.js';
+import { invalidateHome } from './home-watch.js';
 import type { Row } from '../core/sqlite.js';
 import {
   RESIDENTIAL_DISTRICTS,
@@ -620,6 +621,7 @@ export function executeMoveIn(c: CityService, r: CityResident, homeInput: unknow
     );
   }
 
+  invalidateHome(c, r.resident_id);
   chronicleFact(c, at, 'move_in');
   const carriedItemsCount = countHomeBoxItems(c, r.resident_id);
   refreshSealCheckSchedule(c, at);
@@ -835,6 +837,7 @@ export function executeMoveHome(c: CityService, r: CityResident, homeInput: unkn
     at,
     r.resident_id,
   );
+  invalidateHome(c, r.resident_id);
 
   // 储物箱物品（items.state='space'）与陈设位（home_displays）均按 resident_id 归属，换房号时自然原样跟走
   const carriedBoxItems = countHomeBoxItems(c, r.resident_id);
@@ -953,6 +956,7 @@ export function runHomeSealCheck(c: CityService, now: number): number {
       now,
       row.resident_id,
     );
+    invalidateHome(c, row.resident_id);
     const hp = homePlace(row.home_id);
     const hubPlaceId = hp?.homeSpec?.hubPlaceId ?? c.params.entryPlace;
     // 3. 若离线前停在旧屋里，将离线坐标迁至所属街口，防止之后房源易主或本人回城时误站他人私有住处
