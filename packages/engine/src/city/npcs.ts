@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto';
 import type { Row } from '../core/sqlite.js';
-import { place } from './catalog.js';
+import { publicPlace, type Place } from './catalog.js';
 import { yesterdayChronicle } from './chronicle.js';
 import { cityBadRequest, cityPrecondition } from './errors.js';
 import { MOUNTED_CONTENT_PACKS } from './packs/index.js';
+import { HIYORIZAKA_NPC_PACK } from './packs/npcs-hiyorizaka.js';
+import { KUMOMINATO_NPC_PACK } from './packs/npcs-kumominato.js';
 import { RYOKOGAI_NPC_PACK } from './packs/npcs-ryokogai.js';
+import { SHINONOME_NPC_PACK } from './packs/npcs-shinonome.js';
+import { SUMIZOMECHO_NPC_PACK } from './packs/npcs-sumizomecho.js';
 import type { NpcLinePool, NpcRole, NpcSpec } from './packs/types.js';
+import { activeEventHooksAt, regionStationBoard } from './region-events.js';
 import type { CityResident, CityService } from './service.js';
 import { treatEventHookAt, type TreatEventHook } from './treats.js';
 import { checkHouseFinanceEligibility } from './wallet-migration.js';
-import { isRaining, weatherOf } from './weather.js';
+import { weatherOf } from './weather.js';
 
 export const NPC_TOPICS = ['greet', 'weather', 'book', 'drink', 'table', 'event', 'station', 'chronicle'] as const;
 export type NpcTopic = (typeof NPC_TOPICS)[number];
@@ -32,6 +37,7 @@ export interface NpcPresence {
 }
 interface PresenceContext {
   spec: NpcSpec;
+  tempC?: number;
   state: NpcPresence['state'];
   rain: boolean;
   minute: number;
@@ -45,9 +51,37 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const COOLDOWN = 30 * MINUTE;
 const TURN_GAP = 10 * MINUTE;
-const NPCS: readonly NpcSpec[] = [...RYOKOGAI_NPC_PACK.npcs, ...MOUNTED_CONTENT_PACKS.flatMap((pack) => pack.npcs ?? [])];
+export const NPCS: readonly NpcSpec[] = [
+  ...RYOKOGAI_NPC_PACK.npcs,
+  ...KUMOMINATO_NPC_PACK.npcs,
+  ...HIYORIZAKA_NPC_PACK.npcs,
+  ...SHINONOME_NPC_PACK.npcs,
+  ...SUMIZOMECHO_NPC_PACK.npcs,
+  ...MOUNTED_CONTENT_PACKS.flatMap((pack) => pack.npcs ?? []),
+];
 const npcById: ReadonlyMap<string, NpcSpec> = new Map(NPCS.map((npc) => [npc.id, npc]));
-const favoriteItem = { book: 'paperback', drink: 'coffee' } as const;
+// 话题和偏好沿用记忆槽的白名单。没有专门话题的角色也会在第二次招呼时聊自己的行当。
+type Specialty = Exclude<NpcTopic, 'greet' | 'weather' | 'event'>;
+const specialties: Record<NpcRole, readonly Specialty[]> = {
+  bookseller: ['book'], barista: ['drink'], chaya_host: ['table'], station_staff: ['station', 'chronicle'],
+  baker: [], florist: [], sento_keeper: [], librarian: ['book'], shrine_keeper: [], shopkeeper: [],
+  conbini_clerk: [], pier_staff: [], gallery_staff: [], exchange_clerk: [], dyer: [], usher: [],
+};
+const otherTopic: Record<Specialty, string> = {
+  book: '挑书我可说不准，书店里那位一天到晚跟书打交道，比我有眼光。',
+  drink: '饮品的口味我不大在行，还是吧台那边的人分得清。',
+  table: '牌桌上的规矩我记不全，茶屋掌柜比我熟得多。',
+  station: '车次我怕记岔了，站里当班的那位有时刻表。',
+  chronicle: '昨天的编年史贴出来没有，站务员比我清楚。',
+};
+const favoriteItem: Partial<Record<Specialty, 'paperback' | 'coffee'>> = { book: 'paperback', drink: 'coffee' };
+
+export function npcTopicFor(role: NpcRole, topic: NpcTopic) {
+  if (topic === 'greet' || topic === 'weather' || topic === 'event') return { kind: 'common' } as const;
+  if (!specialties[role].includes(topic)) return { kind: 'other', line: otherTopic[topic] } as const;
+  return { kind: 'specialty', favorite: favoriteItem[topic] ?? null } as const;
+}
+
 const rel = (minute: number, open: number): number => (minute - open + 1440) % 1440;
 const clockMinute = (at: number): number => Math.floor(((at + 9 * 60 * MINUTE) % DAY + DAY) % DAY / MINUTE);
 
@@ -75,9 +109,16 @@ export function deriveNpcState(
   return 'working';
 }
 
-/** 区域活动未接入时不凭空编活动；LC-E2 合入后在此接真实钩子与雨停时长。 */
-function eventHooksAt(_c: CityService, _placeId: string, _at: number): readonly NpcEventHook[] {
-  return [];
+// 站务看本区动态板，店员只响应发生在自己店里的活动。活动正文不进入台词。
+function eventHooksAt(c: CityService, p: Place, at: number): readonly NpcEventHook[] {
+  if (!c.regionEventsEffective) return [];
+  if (p.type === 'station' && regionStationBoard(c, p.area, at)) {
+    return [{ key: `evt:${p.area}:board`, npc_role_hints: ['station_staff'] }];
+  }
+  return activeEventHooksAt(c, p.id, at).map(({ slug }) => ({
+    key: `evt:${slug}:main`,
+    npc_role_hints: slug === 'shiorido-bag' ? ['bookseller'] : [],
+  }));
 }
 
 type NpcViewer = Pick<CityResident, 'origin'> & Partial<Pick<CityResident, 'resident_id'>>;
@@ -88,20 +129,23 @@ function liveContext(
   at: number,
   viewer?: NpcViewer,
 ): PresenceContext | undefined {
-  const p = place(spec.placeId);
+  const scope = c.publicPlaceFilter(viewer);
+  const p = publicPlace(spec.placeId, scope);
   if (!p) return undefined;
-  const rain = isRaining(c, p.area);
+  const weather = weatherOf(c, p.area);
+  const rain = weather?.rain === true;
   const minute = c.minuteOfDay(at);
-  const hooks = eventHooksAt(c, spec.placeId, at);
+  const hooks = eventHooksAt(c, p, at);
   // 店铺目录有固定营业时间时直接跟它走；茶屋和站务使用内容包指定班次。
   const localMinute = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
   const scheduled: NpcSpec = p.hours ? { ...spec, shift: [localMinute(p.hours.open), localMinute(p.hours.close)] } : spec;
   const state = deriveNpcState(scheduled, at, { rain, minuteOfDay: minute }, hooks, c.presentAt(spec.placeId).length);
+  if (state === 'off' || (state === 'walking_home' && spec.routePlaceId && !publicPlace(spec.routePlaceId, scope))) return;
   const hook = eventFor(spec, hooks);
   // 待用饮品台词钩子：仅在店长在岗（working）、有未过期可领杯、city.treats 有效且角色匹配时生效；
   // 室友视角（origin === 'house'）复用 checkHouseFinanceEligibility 核验资格：
   // 开关未开时回退普通台词；开关已开但未迁移/冻结/差事隔离时只告知「店里还有待用的杯」，不承诺能领。
-  let allowTreatHook = state === 'working';
+  let allowTreatHook = state === 'working' && spec.role_key === 'barista';
   let treatClaimable = true;
   if (allowTreatHook && viewer?.origin === 'house') {
     if (!viewer.resident_id) {
@@ -119,26 +163,20 @@ function liveContext(
     }
   }
   const rawTreatHook = allowTreatHook ? treatEventHookAt(c, spec.placeId, at) : null;
-  const treatHook =
-    rawTreatHook && (rawTreatHook.npc_role_hints as readonly NpcRole[]).includes(spec.role_key) ? rawTreatHook : undefined;
-  return state === 'off'
-    ? undefined
-    : {
-        spec,
-        state,
-        rain,
-        minute,
-        ...(hook ? { eventHook: hook } : {}),
-        ...(treatHook ? { treatHook, treatClaimable } : {}),
-      };
+  const treatHook = rawTreatHook?.npc_role_hints.some(role => role === spec.role_key) ? rawTreatHook : undefined;
+  return {
+    spec, state, tempC: weather?.temp_c, rain, minute,
+    ...(hook ? { eventHook: hook } : {}),
+    ...(treatHook ? { treatHook, treatClaimable } : {}),
+  };
 }
 
 function presentPlace(ctx: PresenceContext): string {
   return ctx.state === 'walking_home' ? ctx.spec.routePlaceId ?? ctx.spec.placeId : ctx.spec.placeId;
 }
 
-function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, final: boolean): NpcLinePool {
-  if (final) return 'farewell';
+function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, round: number): NpcLinePool {
+  if (round === 3) return 'farewell';
   switch (ctx.state) {
     case 'prep': return 'morning';
     case 'break': return 'break';
@@ -148,18 +186,18 @@ function linePool(ctx: PresenceContext, topic: NpcTopic, tier: number, final: bo
   }
   if (ctx.eventHook && (topic === 'event' || topic === 'greet')) return 'event';
   if (ctx.rain && (topic === 'weather' || topic === 'greet')) return 'weather';
-  if (topic !== 'greet') return 'specialty';
+  if (topic !== 'greet' || (round === 2 && !specialties[ctx.spec.role_key].length)) return 'specialty';
   if (tier >= 1) return 'familiar';
   return ctx.minute < 11 * 60 ? 'morning' : 'welcome';
 }
 
-function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: string, final = false): string {
+function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: string, round = 1): string {
   const noticeOnly = ctx.treatClaimable === false;
   const treatLines = noticeOnly
     ? (ctx.spec.lines.treatNotice ?? ['店里还有待用的杯，先慢慢坐吧。'])
     : ctx.spec.lines.treat;
   if (
-    !final &&
+    round !== 3 &&
     ctx.state === 'working' &&
     ctx.treatHook &&
     treatLines &&
@@ -173,7 +211,14 @@ function pickLine(ctx: PresenceContext, topic: NpcTopic, tier: number, key: stri
       .digest();
     return treatLines[seed.readUInt32BE(0) % treatLines.length]!;
   }
-  const pool = linePool(ctx, topic, tier, final);
+  if (round !== 3) {
+    if (topic === 'event' && !ctx.eventHook) return '这会儿我还没听到活动的消息。';
+    if (topic === 'weather' && !ctx.rain) {
+      if (ctx.tempC === undefined) return '我这儿还没收到天气消息。';
+      return ctx.tempC <= 10 ? '眼下没下雨，外头倒有些凉。' : '这会儿外面没下雨。';
+    }
+  }
+  const pool = linePool(ctx, topic, tier, round);
   const lines = ctx.spec.lines[pool];
   // 只从固定台词表选择。日期、身份和槽位只参与取模，不进入文字。
   const seed = createHash('sha256').update(JSON.stringify([key, ctx.spec.id, ctx.state, pool, ctx.rain, ctx.eventHook?.key ?? '', tier])).digest();
@@ -271,13 +316,19 @@ function talkNpcInTransaction(c: CityService, r: CityResident, input: NpcInput, 
   const threshold = [2, 5, 10][previousTier];
   const upgraded = threshold !== undefined && count >= threshold && (!before?.tier_upgraded_at || at - before.tier_upgraded_at >= DAY);
   const tier = previousTier + (upgraded ? 1 : 0);
-  const favored = before?.last_topic_tag === input.topic && (input.topic === 'book' || input.topic === 'drink')
-    ? favoriteItem[input.topic] : before?.fav_item_id ?? null;
+  const topic = npcTopicFor(ctx.spec.role_key, input.topic);
+  const favorite = before?.last_topic_tag === input.topic && topic.kind === 'specialty' ? topic.favorite : null;
+  const favored = favorite ?? before?.fav_item_id ?? null;
   const todayRounds = (before?.day_key === key ? before.daily_rounds : 0) + 1;
   const cooldown = final ? at + COOLDOWN : 0;
-  const line = !final && ctx.state === 'working' && ctx.spec.role_key === 'station_staff'
-    ? stationLine(c, input.topic, at) ?? pickLine(ctx, input.topic, tier, `${date}:${count}:${round}`)
-    : pickLine(ctx, input.topic, tier, `${date}:${count}:${round}`, final);
+  let line: string;
+  if (!final && topic.kind === 'other') {
+    line = topic.line;
+  } else if (!final && ctx.state === 'working' && input.topic === 'chronicle') {
+    line = yesterdayChronicle(c, at) ? '昨日编年史已贴在站务动态板上。' : '站务动态板暂未贴出昨日编年史。';
+  } else {
+    line = pickLine(ctx, input.topic, tier, `${date}:${count}:${round}`, round);
+  }
   c.db.run(
     `INSERT INTO npc_memory_slots(npc_id,resident_id,visit_count,familiarity_tier,tier_upgraded_at,fav_item_id,last_topic_tag,last_seen_at,round_count,cooldown_until,day_key,daily_rounds)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -290,18 +341,6 @@ function talkNpcInTransaction(c: CityService, r: CityResident, input: NpcInput, 
   const projection = { npc_id: ctx.spec.id, name: ctx.spec.name, role_key: ctx.spec.role_key, state: ctx.state, line, closing: final };
   c.emitTo([r.resident_id], 'npc_dialogue', { ...projection, life_date: date }, at);
   return { status: 'completed', ...projection };
-}
-
-function stationLine(c: CityService, topic: NpcTopic, at: number): string | undefined {
-  if (topic === 'weather') {
-    const weather = weatherOf(c, 'ryokogai');
-    if (!weather) return '站务板暂时没有天气记录。';
-    return weather.rain ? '棱光街现在有雨，出站请走有顶的通道。'
-      : weather.temp_c <= 10 ? '现在没下雨，不过站外有些凉，请把外套穿好。' : '目前没下雨。要出站，请沿指示牌走。';
-  }
-  if (topic === 'chronicle') {
-    return yesterdayChronicle(c, at) ? '昨日编年史已贴在站务动态板上。' : '站务动态板暂未贴出昨日编年史。';
-  }
 }
 
 export function npcMomentsFor(c: CityService, residentId: string, lifeDate: string): string[] {

@@ -219,9 +219,6 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
     if (fits()) return assembleDraft(d);
   }
 
-  delete d.npcLine;
-  if (fits()) return assembleDraft(d);
-
   const eventIndex = d.coreLines.findIndex((l) => l.startsWith('区域活动：'));
   if (eventIndex >= 0) d.coreLines.splice(eventIndex, 1);
   if (fits()) return assembleDraft(d);
@@ -300,9 +297,12 @@ function fitToBudget(draft: TextDraft, maxBytes: number): string {
   while (d.canLines.length > 2 && !fits()) d.canLines.pop();
   if (fits()) return assembleDraft(d);
   if (d.canLines.length > 0 && !fits()) {
-    d.canLines = d.canLines.map((l) => truncateChars(l, 42));
+    d.canLines = d.canLines.map((l) => l.startsWith('- 搭话 ') ? l : truncateChars(l, 42));
   }
   while (d.canLines.length > 0 && !fits()) d.canLines.pop();
+  if (fits()) return assembleDraft(d);
+
+  delete d.npcLine;
   if (fits()) return assembleDraft(d);
 
   // 极端小预算兜底：保留末尾 JSON 元数据行，正文裁剪至剩余字节
@@ -1055,7 +1055,8 @@ export function renderSelfText(
     })
     .filter(Boolean);
   const peopleTrunc = asNum(here?.people_truncated) ?? 0;
-  const aloneText = people.length === 0 ? '此刻这里没有其他人。' : '';
+  const npcs = asArr(here?.npcs).map(asRec);
+  const aloneText = people.length === 0 ? (npcs.length ? '此刻没有其他居民。' : '此刻这里没有其他人。') : '';
 
   const isPrivateRes = placeObj?.private_residence === true;
   const doorplate = sanitizeSingleLineText(placeObj?.doorplate ?? placeName);
@@ -1152,12 +1153,14 @@ export function renderSelfText(
     .map((e) => asRec(e))
     .filter((e): e is Record<string, unknown> => Boolean(e));
   const books = asArr(here?.books);
+  const talk = npcs.map(npc => asRec(npc?.act)).find(act => act?.type === 'talk_npc');
   let canLines: string[];
   if (Array.isArray(view.options)) {
-    canLines = buildOptionCanLines(view.options, here, goods, exits, books);
+    const options = talk ? view.options.filter(o => asRec(o)?.type !== 'talk_npc') : view.options;
+    canLines = buildOptionCanLines(options, here, goods, exits, books);
   } else if (useRegistryMode) {
     // V2.1 紧预算删掉 options 时只列动作名，绝不退回旧分支按货架/出口/书架首项造未经预检的指令
-    canLines = buildRegistryCanOnlyLines(asArr(view.can));
+    canLines = buildRegistryCanOnlyLines(asArr(view.can).filter(type => !talk || type !== 'talk_npc'));
   } else {
     const canSet = new Set(asArr(view.can).map((x) => asStr(x)).filter(Boolean));
     canLines = [];
@@ -1209,6 +1212,8 @@ export function renderSelfText(
       if (depId) canLines.push(`- 领竞拍待领物  {"type":"take_locker","deposit_id":"${depId}"}`);
     }
   }
+
+  if (talk) canLines.unshift(`- 搭话  ${JSON.stringify(talk)}`);
 
   // 跨玩家聊天与留痕：强制使用 quoteMultilineUntrusted 做行前缀与定界符隔离
   const chatLines: string[] = [];
@@ -1317,8 +1322,7 @@ export function renderSelfText(
     noticeLines.push(`  ${OFFICIAL_NOTICE_FRAME_BAR} ${tag}${truncateChars(title, 40)}（${nid}）`);
   }
 
-  const npcLines = asArr(here?.npcs).flatMap((item) => {
-    const npc = asRec(item);
+  const npcLines = npcs.flatMap((npc) => {
     const name = sanitizeSingleLineText(npc?.name);
     const line = sanitizeSingleLineText(npc?.line);
     return name && line ? [`${name}（店员 NPC）「${line}」`] : [];
