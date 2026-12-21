@@ -13,6 +13,7 @@
  *    c.rng 抽小产出走 addPlain、同处同做重叠双方加句并记「遇到过」、本人视图持久提示，室友写入 bridge_outbox。
  */
 import { advanceOnboarding } from './onboarding.js';
+import { invalidateHome } from './home-watch.js';
 import { chronicleFact } from './chronicle.js';
 import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -847,6 +848,7 @@ export function executePersistentDo(
 
   // 排入优先级 1 的 activity_finish 定时作业
   c.schedule('activity_finish', `act:${activityId}`, endsAt, { activityId });
+  if (p.homeSpec) invalidateHome(c, who.resident_id);
 
   c.emitTo(
     [who.resident_id],
@@ -904,6 +906,7 @@ export function interruptRunningActivity(
     act.activity_id,
   );
   c.cancelJob(`act:${act.activity_id}`);
+  if (place(act.place_id)?.homeSpec) invalidateHome(c, residentId);
   resetBuffCompletion(c, residentId);
   c.emitTo(
     [residentId],
@@ -965,6 +968,7 @@ export function settleActivityFinish(c: CityService, activityId: string): void {
 
   const who = c.resident(row.resident_id);
   const p = place(row.place_id);
+  if (p?.homeSpec) invalidateHome(c, row.resident_id);
   const isJob = row.kind === 'job';
   const isCraft = row.kind === 'craft';
   const jobDef = isJob ? (findJobDef(row.def_id) ?? findCalendarJobDef(row.def_id)) : undefined;

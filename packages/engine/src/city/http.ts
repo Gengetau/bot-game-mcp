@@ -132,6 +132,8 @@ import {
   topupOwnerWallet,
 } from './owner-dates.js';
 import { adminIssueNotice, adminListNotices, adminRevokeNotice } from './notices.js';
+import { homeSnapshot, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail, saveHomeLayout, type HomeAccess } from './owner-home.js';
+import { homeStreams } from './home-stream.js';
 import {
   OWNER_ACCOUNT_SESSION_COOKIE,
   OwnerAccountLoginGuard,
@@ -2188,6 +2190,60 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     }
     return sess;
   };
+
+  const homePath = '/bots/:identityId/home';
+  const streamHome = homeStreams(c, openStreams);
+  const homeAccess = (req: Request): HomeAccess => {
+    const sess = requireOwnerAccountSession(req);
+    const { authCtx, boundAtMs } = buildAccountBotAuthContext(
+      c, ownerAccountAuth ?? opts.ownerAuth, sess, String(req.params.identityId ?? ''), { requireActiveKey: true },
+    );
+    return { accountId: sess.accountId, boundAtMs, resident: authCtx.resident, expiresAtMs: sess.expiresAtMs };
+  };
+  ownerAccountApi.use(homePath, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!c.ownerHome.view || !c.housingEffective) {
+      res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
+      return;
+    }
+    next();
+  });
+  ownerAccountApi.get(homePath, apiSync((req) => homeSnapshot(c, homeAccess(req))));
+  ownerAccountApi.get(homePath + '/closet', apiSync((req) => {
+    if (!c.ownerHome.outfit || !c.wardrobeEffective) throw new CityError('NOT_FOUND', '没有这个接口。');
+    return ownerCloset(c, homeAccess(req));
+  }));
+  ownerAccountApi.get(homePath + '/mail', apiSync((req) => {
+    if (!c.ownerHome.mail) throw new CityError('NOT_FOUND', '没有这个接口。');
+    return ownerMailbox(c, homeAccess(req), req.query.cursor);
+  }));
+  for (const [feature, apply, limit] of [
+    ['layout', saveHomeLayout, 12],
+    ['outfit', ownerOutfit, 6],
+    ['mail', ownerPostMail, 6],
+  ] as const) {
+    const allowWrite = rateLimiter(limit);
+    ownerAccountApi.post(homePath + '/' + feature, apiSync((req) => {
+      if (!c.ownerHome[feature] || (feature === 'outfit' && !c.wardrobeEffective)) {
+        throw new CityError('NOT_FOUND', '没有这个接口。');
+      }
+      requireOwnerSameOrigin(req, { requireJson: true });
+      const input = jsonObj(req);
+      c.assertRunning();
+      return c.commit(() => {
+        const access = homeAccess(req);
+        if (!allowWrite(access.accountId)) {
+          throw new CityError('RATE_LIMITED', '提交过于频繁，请稍后再试。', 'home_limit', { retryAfterMs: 60_000 });
+        }
+        return apply(c, access, input);
+      });
+    }));
+  }
+  ownerAccountApi.get(homePath + '/events', apiSync((req, res) => {
+    if (!c.ownerHome.watch) throw new CityError('NOT_FOUND', '没有这个接口。');
+    requireOwnerSameOrigin(req, { requireJson: false });
+    streamHome(res, () => homeAccess(req));
+  }));
 
   const buildAccountBotSnippets = (key: string) => {
     const dedicatedMcp = opts.dedicatedMcp === true;

@@ -82,6 +82,7 @@ import {
 import { CityError, cityBadRequest, cityConflict, cityControlLost, cityPrecondition } from './errors.js';
 import { feedbackSubmitterOf, recordFeedback } from './feedback.js';
 import { pruneHousingDoorData } from './housing-door.js';
+import { pruneHomeMail } from './home-mail.js';
 import { pruneLawAutoSignals, recordAutoEnforceOutcome, submitAppealCase } from './enforcement.js';
 import { recordLawCase } from './law-cases.js';
 import {
@@ -1781,6 +1782,7 @@ export function installActions(c: CityService): void {
     pruneLawAutoSignals(c, now);
     pruneCivicSeenHistory(c, now);
     if (c.inboxSchemaReady) pruneInboxAndLetters(c, now);
+    pruneHomeMail(c, now);
     c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000);
   });
   c.hooks.recover.push((now) => c.schedule('prune', `prune:${Math.floor(now / 3600_000) + 1}`, (Math.floor(now / 3600_000) + 1) * 3600_000));

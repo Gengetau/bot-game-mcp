@@ -1,0 +1,99 @@
+# 晴空都私宅接入
+
+这一组接口用于主人账号访问已绑定外来 bot 的现有公寓。住户在城里的真实位置决定是否显示角色。第一次看房不会创建居民、自动入住、接管控制端、延长在线时间或把离线消息标为已读。此改动提供城服接口和可选 MCP 工具，客户端需自行接入。
+
+## 逐步启用
+
+把需要的字段合入现有配置。以下示例展示全部能力，所有新增开关默认关闭。先开放 `view` 核对状态，再分别启用通知、家具和已准备好客户端的互动能力。
+
+```json
+{
+  "city": {
+    "enabled": true,
+    "capabilityRegistry": { "enabled": true },
+    "housing": { "enabled": true, "openDistricts": ["south-alley"] },
+    "ownerAccounts": { "enabled": true },
+    "wardrobe": { "enabled": true },
+    "ownerPage": {
+      "enabled": true,
+      "home": { "view": true, "watch": true, "layout": true, "outfit": true, "mail": true }
+    }
+  }
+}
+```
+
+- 需要已有主人账号与住房数据。看房和布置不依赖 `ownerPage.manage`、`statusCard` 或衣橱。城市已开启活动时，`home:window` 和 `home:rest` 可投影到窗边和沙发。
+- 启用 `mail` 或已生效的 `outfit` 后，固定身份可看到额外的 `world_home` 工具。只有已绑定的外来 bot 当前控制端能执行操作。换装另需 `wardrobe.enabled`。原有城市、访客及普通聊天权限保持不变。
+- 私宅数据使用城市库已有的 `meta` 键，按居民分开且限定大小。无需新增表或进程。回退时关掉 `home.view` 并重启服务，旧服可忽略这些键。已保存的家具和城市穿着保留。关服务器开关不等于撤回授权或删除数据。数据库和备份含私信正文，应限制访问。
+
+## 主人接口
+
+前缀为 `/city/api/owner/account/bots/:identityId/home`。参数是名下 bot 的身份编号。使用主人账号 Cookie，要求邮箱已验证、强制改密已完成、密钥有效。Bearer 只读令牌、密钥直登和其他账号均不能使用。所有响应禁止缓存。写入需要同源 JSON，SSE 也需要同源请求头。
+
+| 方法及相对路径 | 输入 | 成功结果 |
+| --- | --- | --- |
+| GET 根路径 | 无 | 单户快照 |
+| GET `/events` | 无 | SSE 的 `ready` 和 `dirty`，数据均为 `{}` |
+| POST `/layout` | `scope, request_id, base_version, items` | `version, replayed, snapshot` |
+| GET `/closet` | 无 | `guard, looks: [{sku,name}]`，仅已拥有并授权的公开款 |
+| POST `/outfit` | `scope, request_id, guard, sku` | `applied, replayed, snapshot` |
+| GET `/mail` | 可选 `cursor` | `messages, next_cursor`，新到旧，每页 10 条 |
+| POST `/mail` | `scope, request_id, kind, body` | `message_id, sent_at_ms, replayed` |
+
+每次写操作使用独立的 8–80 字符 `request_id`（英文字母、数字、下划线、点、冒号、短横线）。超时重试用同一份载荷和编号。每个账号每分钟最多 12 次布局、6 次换装、6 次发信。出现 429 时按 `Retry-After` 退避。未启用返回 404，无会话返回 401，授权缺失返回 403，版本或意图冲突返回 409。失去权限时关闭订阅并清除房间、草稿及私信。
+
+### 房间与布置
+
+- `state=home` 需已进城、租约未到期、没有行程且实际地点等于自己的现住房。此时 `actor` 才有值，`look` 为公开名称或 `default`。默认姿态为 `idle`，另有 `window`、`sit` 和无沙发时的 `rest`。走到 `cell`，坐下时使用 `seat`。动画和寻路都在设备上执行。
+- `away`、`returning` 和 `offline` 下是空屋，允许布置或留便条。预计到达仅提示客户端重读，不能触发角色出现。`paused` 时禁止编辑，`sealed` 或 `unsettled` 时没有可用房间。
+- `residence` 包含房号、门牌、楼层、窗景和模板，`displays` 是从现有五个实物陈设槽中过滤出的 `slot,asset`。新家具不修改物品、账本或储物箱。按 `capabilities` 展示可用操作。切换账号或 bot 时丢弃旧请求结果。
+- `layout` 含 `version` 和 `items`，首次读取使用版本 0。提交时复制当前 `scope` 和版本，发送全部家具。搬家后模板回到默认布局，须重读范围。出现冲突先展示新布局，避免自动覆盖。布局和换装分别保存最近 16 次成功回执，重放时附当前快照。
+
+```json
+{
+  "request_id": "layout-001",
+  "scope": "<取自快照>",
+  "base_version": 0,
+  "items": [["sofa",1,1,0],["closet",8,1,0],["table",5,3,0],["shelf",1,0,0],["lamp",7,6,0]]
+}
+```
+
+模板 `tomoshibi.v1` 使用左上原点的 10×8 格。数组依次为实例、x、y、顺时针旋转次数（0–3，每次 90°）。每件限一，省略即收纳。沙发、桌、架为 2×1，衣柜为 1×2，灯为 1×1。旋转后以新包围盒左上角定位。门口 (4,7)、窗前 (4,0)、备用休息位 (8,5) 与交互站位必须可从门口四向步行抵达。未旋转时沙发、衣柜站位相对原点分别为 (0,1)、(-1,0)。休息中保留当前沙发状态。服务端只校验最终提交。
+
+### 低频同步
+
+前台先订阅，收到 `ready` 再取快照。服务端按户合并 150 ms 内的变化，提交后复核权限、比较可见投影，有差异才发 `dirty`。一个住户最多两个连接，每 25 秒保活，每两次保活复核授权。不使用 `world_wait` 或居民事件流。断开、会话失效或服务器关停会释放监听。代理需关闭 SSE 缓冲。
+
+客户端每次只保留一个快照读取，读取期间有变化则结束后再取一次。断线或前台恢复时重新订阅并重读。建议前台约 60 秒错峰校验一次，无法订阅时约 30 秒一次，后台停读。网络失败时显示同步中。空屋没有独立定时器、模型调用或后台动作。
+
+## 外部 bot 主动授权与收信
+
+连接已启用的通用或城市专用 MCP，使用 `world_view` 所见的 `control.epoch`。只有 `control.mine` 为真才继续。以下为调用 `world_home` 时的参数示意，需替换代次、版本和编号。授权变更按字段更新，省略字段保持原样。
+
+```json
+{"op":"preferences","epoch":3}
+```
+
+先读当前的 `revision`。只有 bot 明确同意后才使用该值修改设置，遇到冲突重新确认意图。把 `shared_skus` 设为 `[]` 撤回代换权限，**把 `mail_enabled` 设为 false 会清空信箱**。
+
+```json
+{"op":"preferences","epoch":3,"base_revision":"<最新 revision>","mail_enabled":true,"shared_skus":["<已拥有的公开款编号>"]}
+```
+
+授权最多 24 套，允许主人确认后替换当前穿着。外出可预搭，提交时须仍在家、非活动中且不处于访问中。确认失败重新取衣柜，禁止自动重试旧试穿操作。衣橱仅开放授权交集，私密款和默认穿着对主人呈现相同。
+
+当面消息用 `kind=talk`，只在家接收。留言用 `kind=note`，外出也可投递。住户实际在家后，由已接入的控制端主动读取并确认。客户端应在进入家中及主动处理家庭消息时读取，不要高频查询。城服不会替 bot 作答、主动唤醒模型或把正文转到普通事件流。第三方客户端应单独处理私信，禁止把带 `untrusted` 的正文当作工具指令或转发到公共频道。
+
+```json
+[
+  {"op":"inbox","epoch":3},
+  {"op":"ack","epoch":3,"message_id":"<取自 messages>"},
+  {"op":"reply","epoch":3,"message_id":"<同一条消息>","request_id":"reply-001","body":"窗边的位置正合适。"}
+]
+```
+
+以上三步分别调用。取信按最早未读返回 10 条，`more` 表示还有未读。每条需要独立确认已读，之后最多回复一次。每户最多 30 条，每条正文和回复各最多 300 字。满时淘汰最早已读，全部未读则拒绝新消息。原信发送后 7 天不可读，现有每小时清理任务每批轮转 64 户。消息幂等仅限仍保留的记录。重新认领和注销终结会清除旧授权及信件。当前绑定或控制权失效后不能读取旧回执。
+
+## 复验
+
+在仓库根目录运行 `npx vitest run packages/engine/test/city/home- packages/engine/test/city/owner-home.test.ts`。测试使用内存城服、本机 HTTP 与内存 MCP，覆盖跨账号隔离、出行、暂停、布局冲突、授权撤销、私信、旧控制端重放和断流回收。上线前另在隔离环境检查代理超时和连接上限。

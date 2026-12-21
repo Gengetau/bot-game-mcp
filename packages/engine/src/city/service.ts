@@ -57,6 +57,14 @@ export interface CityHousingConfig {
   houseDoor?: { enabled?: boolean };
 }
 
+interface OwnerHomeOptions {
+  view?: boolean | undefined;
+  layout?: boolean | undefined;
+  watch?: boolean | undefined;
+  outfit?: boolean | undefined;
+  mail?: boolean | undefined;
+}
+
 export interface CityOptions {
   /** 数据库文件；':memory:' 只用于测试 */
   dbPath: string;
@@ -94,6 +102,7 @@ export interface CityOptions {
     enabled?: boolean;
     statusCard?: boolean;
     manage?: boolean;
+    home?: OwnerHomeOptions | undefined;
     scenesDir?: string | null | undefined;
     scenesBaseUrl?: string | null | undefined;
   };
@@ -322,6 +331,7 @@ export class CityService {
   readonly ownerPageEnabled: boolean;
   readonly ownerPageStatusCardEnabled: boolean;
   readonly ownerPageManageEnabled: boolean;
+  readonly ownerHome: Readonly<OwnerHomeOptions>;
   readonly ownerPageScenesDir: string | null;
   readonly ownerPageScenesBaseUrl: string | null;
   readonly ownerPageSchemaReady: boolean;
@@ -635,6 +645,7 @@ export class CityService {
     this.ownerPageEnabled = Boolean(opts.ownerPage?.enabled ?? this.params.ownerPageEnabled);
     this.ownerPageStatusCardEnabled = Boolean(opts.ownerPage?.statusCard ?? this.params.ownerPageStatusCardEnabled);
     this.ownerPageManageEnabled = Boolean(opts.ownerPage?.manage ?? this.params.ownerPageManageEnabled);
+    this.ownerHome = opts.ownerPage?.home ?? {};
     this.ownerPageScenesDir =
       typeof opts.ownerPage?.scenesDir === 'string' && opts.ownerPage.scenesDir.trim()
         ? opts.ownerPage.scenesDir.trim()
