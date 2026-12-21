@@ -7,6 +7,18 @@
   --gap: clamp(1rem, 1.6vw, 1.5rem);
 }
 
+/* 登录后身份栏可能换行。主人页让标题栏按实际高度占位，跳转时随正文滚走。 */
+body.daylight > .site-header {
+  position: static;
+  height: auto;
+}
+.session-actions, .session-actions .badge, .meta-grid > * {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .main-shell {
   width: var(--wide);
   margin: 0 auto;
@@ -131,7 +143,7 @@ body:has(#login-section:not([hidden])) {
 }
 .grid-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dashboard + .dashboard { margin-top: var(--gap); }
-.dashboard, .card { scroll-margin-top: 1rem; }
+.main-shell, .main-shell [id], .card { scroll-margin-top: 1rem; }
 .card {
   min-width: 0;
   padding: clamp(1.125rem, 2.2vw, 2rem);
