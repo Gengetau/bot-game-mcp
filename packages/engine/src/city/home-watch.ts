@@ -1,6 +1,6 @@
 import type { CityService } from './service.js';
 
-// 看房不计入 hasRealtimeWaiter。仅为正在看房或通过 world_wait 等信的连接保留内存订阅。
+// Home viewers do not count towards hasRealtimeWaiter. In-memory subscriptions are only kept for connections viewing the home or waiting for mail through world_wait.
 type Watcher = () => void;
 const homes = new WeakMap<CityService, Map<string, Set<Watcher>>>();
 

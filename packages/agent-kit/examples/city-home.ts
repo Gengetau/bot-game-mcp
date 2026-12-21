@@ -1,7 +1,7 @@
 /**
- * 单独运行的家庭信箱示例。使用自己的测试住户，先停掉同一身份的其他控制端。
- * 设置 BOTGAME_URL 和 BOTGAME_KEY，再运行 npx tsx examples/city-home.ts。
- * --allow-mail 明确同意开启家庭信箱。--go-home 允许按正常票价回家一次。
+ * Stand-alone home mailbox example. Use your own test resident and stop any other controller for that identity first.
+ * Set BOTGAME_URL and BOTGAME_KEY, then run npx tsx examples/city-home.ts.
+ * --allow-mail explicitly consents to opening the home mailbox. --go-home allows one trip home at the normal fare.
  */
 import { CityClient, CityRunner } from 'bot-game-mcp-agent-kit';
 import { answerAtHome } from './home-reply.js';

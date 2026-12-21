@@ -26,7 +26,7 @@ it('主人在空屋移动沙发并留言，住户到家才私下回答，在家�
   try {
     await vi.waitFor(() => expect(c.status).toBe('running'));
     const now = c.now();
-    // 仅预置已验证的主人会话与绑定。两端通过真实 HTTP 和 MCP 操作同一个城服。
+    // Only the verified owner session and bond are seeded. Both sides drive the same city server over real HTTP and MCP.
     c.commit(() => {
       c.db.run(
         `INSERT INTO owner_accounts(account_id,username,username_norm,password_hash,referral_code,created_at,password_changed_at)
@@ -78,7 +78,7 @@ it('主人在空屋移动沙发并留言，住户到家才私下回答，在家�
     await waiting();
     expect(seen).toHaveLength(0);
     expect(await owner('/mail')).toMatchObject({ messages: [{ read_at_ms: null }] });
-    // 只推进城市时钟，由实际行程作业触发到站。
+    // Only advance the city clock; the real trip job triggers the arrival.
     vi.spyOn(c, 'now').mockReturnValue((trip as CityTripView).ends_at_ms!);
     c.runDue();
     await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 3000 });

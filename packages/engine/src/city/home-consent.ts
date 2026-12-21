@@ -57,7 +57,10 @@ function currentBond(c: CityService, r: CityResident) {
   return owner && homeBond(c, r.resident_id, owner.account_id, owner.bound_at);
 }
 
-/** 仅供主动选择的固定身份等待。undefined 时无需监听，未授权的客户端也不能通过等待耗时察觉来信。 */
+/**
+ * Only for fixed identities that opted in. undefined means no watch is needed, so an unauthorised client cannot
+ * tell from how long the wait takes whether mail arrived.
+ */
 export function homeMailPending(c: CityService, r: CityResident, clientId: string, epoch: number): boolean | undefined {
   if (!c.ownerHome.mail || !homeToolEnabled(c) || r.origin !== 'external' || !homeController(c, r, clientId, epoch) ||
       r.trip_id || !r.place_id || !homePlace(r.place_id) || residentActionRestriction(c, r)) return;

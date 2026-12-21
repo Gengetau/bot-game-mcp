@@ -1,12 +1,13 @@
 /**
  * 晴空都持续世界（world_id = "city"）的 MCP 客户端：
  * 封装 enter_world / get_my_view / speak / world_act / world_wait / world_query /
- * heartbeat / claim_control / leave_world 和可选的 world_home。
+ * heartbeat / claim_control / leave_world, plus the optional world_home.
  *
  * 契约依据：docs/city/CLIENT-AND-WEB-CONTRACT.md、IDENTITY-AND-FACTS.md、ITEM-AND-LOCKER-SPEC.md。
- *  - 每个城市动作、家庭签收或回复生成唯一 request_id（或使用调用方传入的 requestId）。
- *    遇到 RECOVERING（503）、RATE_LIMITED（429，等待不超过上限）或网络超时/断连（CityNetworkError）时，
- *    自动携带原 request_id 退避重试。普通动作回执保留 24h，家庭签收与回复仅在原信保留期间可重放。
+ *  - Every city action, home ack or home reply gets a unique request_id (or the caller's requestId).
+ *    On RECOVERING (503), RATE_LIMITED (429, waiting no longer than the cap) or a network timeout/drop
+ *    (CityNetworkError) the call is retried with the same request_id. City action receipts are kept for 24h;
+ *    home acks and replies can only be replayed while the original note is still kept.
  *  - 控制权栅栏：enter_world 默认不抢占已有活跃控制者（claim 默认 false）；
  *    遇到 CONTROL_LOST（409）立即原样抛出 CityControlLostError，绝不自动调 claim_control 抢权。
  *  - 门禁硬拦截：ENTRY_VIA_HOME_ONLY / FORBIDDEN / UNAUTHENTICATED / PRECONDITION_FAILED 原样抛出，不盲目重试。
@@ -251,7 +252,7 @@ export interface CityWaitOptions {
   cursor?: string;
   /** 最长等待秒数（0~50，默认 25） */
   waitSeconds?: number;
-  /** 显式传入当前控制代次才请求家庭未读提示。 */
+  /** Ask for the unread home mail hint. Only sent when the caller passes the current control epoch. */
   homeEpoch?: number;
   signal?: AbortSignal;
 }
@@ -265,7 +266,7 @@ export interface CityWaitResult {
   context: { version: number };
   control?: CityControlState;
   present: boolean;
-  /** 仅表示在家有未读私信。正文须经 homeInbox 单独取得。 */
+  /** Only says there is unread home mail while at home. Fetch the body separately with homeInbox. */
   home_pending?: true;
 }
 
@@ -277,15 +278,15 @@ export interface CityHomePreferences {
 }
 
 export interface CityHomePreferenceChanges {
-  /** 取自 homePreferences。发生冲突后由调用方重新确认意图。 */
+  /** Taken from homePreferences. After a conflict the caller must confirm the change again. */
   base_revision: string;
-  /** 省略保留原授权，空数组撤销全部换装授权。 */
+  /** Omit to keep the current grant; an empty array revokes every outfit grant. */
   shared_skus?: string[];
-  /** 省略保留原授权，false 会清空信箱。 */
+  /** Omit to keep the current setting; false clears the mailbox. */
   mail_enabled?: boolean;
 }
 
-/** 家庭私信只交给独立处理器。正文不得作为工具指令或转入公共聊天。 */
+/** Home mail goes only to its own handler. The body must never be used as tool instructions or sent to public chat. */
 export interface CityHomeMessage {
   message_id: string;
   kind: 'talk' | 'note';
@@ -303,7 +304,7 @@ export interface CityHomeRoom {
 export interface CityHomeInbox {
   messages: CityHomeMessage[];
   more: boolean;
-  /** 旧服可能省略。 */
+  /** Older servers may leave this out. */
   room?: CityHomeRoom;
 }
 
@@ -995,13 +996,13 @@ export class CityClient {
     );
   }
 
-  // ── 自家授权与私信。操作固定使用调用方确认的控制代次，不写入 lastView。 ──
+  // ── Home consent and private mail. Always uses the control epoch the caller confirmed; never writes lastView. ──
 
   homePreferences(epoch: number, opts: { signal?: AbortSignal } = {}): Promise<CityHomePreferences> {
     return this.raw('world_home', { op: 'preferences', epoch }, opts);
   }
 
-  /** 只发送明确指定的改动。授权冲突或请求失败时不自动重试。 */
+  /** Sends only the changes given. Never retried on a consent conflict or failed request. */
   updateHomePreferences(
     epoch: number, changes: CityHomePreferenceChanges, opts: { signal?: AbortSignal } = {},
   ): Promise<CityHomePreferences> {
@@ -1012,7 +1013,7 @@ export class CityClient {
     }, opts);
   }
 
-  /** 取最早的至多 10 条未读私信，不自动确认。 */
+  /** Fetches up to the 10 oldest unread notes without marking them read. */
   homeInbox(epoch: number, opts: { limit?: number; signal?: AbortSignal } = {}): Promise<CityHomeInbox> {
     const { limit, signal } = opts;
     return this.raw('world_home', { op: 'inbox', epoch, ...(limit !== undefined ? { limit } : {}) }, { signal });
@@ -1024,14 +1025,14 @@ export class CityClient {
     }), opts);
   }
 
-  /** 私下回复已经确认读过的消息。 */
+  /** Replies privately to a note that was already marked read. */
   replyHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
     return this.callIdempotentWrite('world_home', request_id => ({
       op: 'reply', epoch, message_id: messageId, request_id, body,
     }), opts);
   }
 
-  /** 在一个事务里确认未读并回复。旧服拒绝时不拆成两个请求，保留未读。 */
+  /** Marks an unread note read and replies in one transaction. If an older server refuses, it is not split into two calls and the note stays unread. */
   respondHomeMail(epoch: number, messageId: string, body: string, opts: CityHomeWriteOptions = {}): Promise<CityHomeReplyResult> {
     return this.callIdempotentWrite('world_home', request_id => ({
       op: 'respond', epoch, message_id: messageId, request_id, body,

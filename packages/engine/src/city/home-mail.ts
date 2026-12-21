@@ -76,7 +76,7 @@ function mailResidence(c: CityService, r: CityResident, atHome: boolean) {
   return home;
 }
 
-/** 控制端和信箱授权由调用方校验。只判断此刻能否在家取到未读，不加载布局或标记已读。 */
+/** The caller checks the controller and mailbox consent. Only says whether unread mail can be fetched at home right now; loads no layout and marks nothing read. */
 export function hasUnreadHomeMail(c: CityService, r: CityResident, bond: string): boolean {
   if (r.origin !== 'external' || residentActionRestriction(c, r) || !mailResidence(c, r, true)) return false;
   return messagesFor(c, r, bond).some(m => m.read === null);
@@ -175,7 +175,7 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
   if (!withRead && message.read === null) throw cityPrecondition('请先标记已读再回复。', 'home_mail_unread');
   const body = text(input.body);
   const request = requestKey(input.request_id);
-  // 原有记录没有 op，均为先 ack 再 reply。
+  // Older records have no op; they were all an ack followed by a reply.
   if (message.reply?.request === request && message.reply.body === body && (message.reply.op ?? 'reply') === op) {
     return { message_id, replied_at_ms: message.reply.sent, replayed: true };
   }
@@ -183,7 +183,7 @@ export function botHomeMail(c: CityService, r: CityResident, bond: string, input
   if (message.reply || messages.some(m => m.reply?.request === request)) {
     throw cityConflict('已有回复或请求号已用。', 'request_conflict');
   }
-  // respond 仅处理仍未读的便条，签收与回复共用一次写入和一次提交后通知。
+  // respond only handles notes that are still unread; the ack and the reply share one write and one post-commit notification.
   const sent = c.now();
   if (withRead) message.read = sent;
   message.reply = { body, request, sent, op };

@@ -1072,7 +1072,7 @@ async function wait(
     const beforeWait = ms > 0 && !signal.aborted ? pending?.(r) : undefined;
     let hit: boolean;
     if (pending && beforeWait === false) {
-      // 只在已授权的这次长轮询期间监听。普通家具变动不结束等待，也不另开计时器。
+      // Watch only during this authorised long poll. Plain furniture changes do not end the wait, and no extra timer is started.
       const mail = new AbortController();
       const stop = watchHome(c, r.resident_id, () => {
         if (!mail.signal.aborted && pending(c.mustResident(r.resident_id))) mail.abort();
@@ -1088,7 +1088,7 @@ async function wait(
     touchPresence(c, r.resident_id);
     const read = c.readResidentEvents(r.resident_id, cursor, 50);
     const fresh = c.mustResident(r.resident_id);
-    // 等待期间可能已回家、被接管或撤销了授权。私信提醒不进入事件流，不推进游标。
+    // During the wait the resident may have got home, lost control or withdrawn consent. The mail hint never enters the event stream or moves the cursor.
     const homePending = !signal.aborted && pending?.(fresh);
     return {
       reason: hit || (homePending && read.events.length > 0) ? 'events' : homePending ? 'home' : 'timeout',

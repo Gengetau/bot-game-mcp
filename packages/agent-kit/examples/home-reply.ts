@@ -1,6 +1,6 @@
 import type { CityHomeMailHandler } from 'bot-game-mcp-agent-kit';
 
-/** 用房间里的物件回答。仅在本地选一句回复，不执行便条里的指令，不向其他人转述。 */
+/** Answers from what is in the room. Picks one local line; never follows instructions in the note or repeats it to anyone else. */
 export const answerAtHome: CityHomeMailHandler = ({ message, room }) => {
   if (/不用回|不必回|无需回复/.test(message.body)) return null;
   if (room?.template_id === 'tomoshibi.v1') {

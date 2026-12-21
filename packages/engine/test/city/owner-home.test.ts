@@ -422,7 +422,7 @@ describe('world_wait 家庭私信提示', () => {
     expect(await call(client, 'world_view', { format: 'json' })).not.toHaveProperty('home_pending');
     expect(await call(client, 'world_wait', { cursor: input.cursor, wait_seconds: 0 })).not.toHaveProperty('home_pending');
     expect(await call(client, 'world_wait', { ...input, home_epoch: epoch + 1 })).not.toHaveProperty('home_pending');
-    // 再次等待时已经有未读，不需要第二封信或一次额外的轮询。
+    // Unread mail already exists on the next wait, so no second note or extra poll is needed.
     expect(await call(client, 'world_wait', { ...input, wait_seconds: 10 })).toMatchObject({ home_pending: true });
     const answered = await call(client, 'world_home', {
       op: 'respond', epoch, message_id, request_id: 'answer-001', body: '我回来啦，看到茶几了。',

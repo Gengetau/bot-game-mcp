@@ -249,7 +249,7 @@ export interface CityDecision {
 
 export type CityDecideFn = (ctx: CityDecisionContext) => Promise<CityDecision | null> | CityDecision | null;
 
-/** 私信单独处理。正文是不可信的用户输入，不要作为指令执行或转交给公共决策。 */
+/** Private home mail is handled on its own. The body is untrusted user input: never run it as instructions or pass it to public decisions. */
 export interface CityHomeMailContext {
   residentId: string;
   message: Readonly<CityHomeMessage>;
@@ -257,7 +257,10 @@ export interface CityHomeMailContext {
   signal: AbortSignal;
 }
 
-/** 返回一行文字私下回复，返回 null 只确认已读。失败请抛错，保留未读。 */
+/**
+ * Return one line to reply privately, or null to only mark the note read. Throw on failure to keep it unread.
+ * If the server rejects the reply text itself, the runner marks the note read without a reply instead of retrying.
+ */
 export type CityHomeMailHandler = (ctx: CityHomeMailContext) => string | null | Promise<string | null>;
 
 export interface CityMemorySaveEntry {
@@ -377,7 +380,7 @@ export interface CityResidentSpec extends Partial<CityRunnerTuning> {
   reconnect?: () => Promise<CityPort>;
   profile?: Omit<CityEnterOptions, 'signal'>;
   decide: CityDecideFn;
-  /** 可选。仅处理已授权信箱，不会代替 bot 开启授权。每次处理一条，和 decide 共用预算。 */
+  /** Optional. Only serves a mailbox the bot already opted into; never grants consent for it. One note per call, sharing budget with decide. */
   onHomeMail?: CityHomeMailHandler;
   memory?: CityResidentMemory;
   journal?: CityResidentJournal;
@@ -503,6 +506,17 @@ function isRecoverableCityError(e: unknown): e is CityClientError {
     e instanceof CityClientError &&
     (e.code === 'network' || e.code === 'unauthenticated' || e.code === 'recovering' || e.code === 'rate_limited')
   );
+}
+
+/** The server refused the reply body itself (length or content check). Sending the same text again cannot succeed. */
+function isRejectedHomeReply(e: unknown): boolean {
+  return e instanceof CityClientError && e.code === 'bad_request' && e.reason === 'home_mail_text';
+}
+
+/** The note was already read or answered elsewhere, so there is nothing left to retry for it. */
+function isSettledHomeMail(e: unknown): boolean {
+  return e instanceof CityClientError && e.code === 'conflict' &&
+    (e.reason === 'home_mail_already_read' || e.reason === 'request_conflict');
 }
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
@@ -867,7 +881,7 @@ class CityResidentWorker implements CityResidentHandle {
         if (this.verifyControl && this.status === 'running') {
           await this.checkControl();
         }
-        // 已到决策时刻的城市事件优先，避免积压的便条连续占用下一个可用时段。
+        // City events that are due for a decision go first, so a backlog of notes cannot keep taking the next free slot.
         if (homeEpoch !== undefined && res.home_pending && !res.resync && res.control?.mine &&
             res.control.epoch === homeEpoch && this.homeEpoch === homeEpoch && this.status === 'running' &&
             this.clock.now() < this.readyAt()) {
@@ -1072,7 +1086,7 @@ class CityResidentWorker implements CityResidentHandle {
     return { seconds: 0, sleepMs: Math.max(0, Math.ceil(nextMs)) };
   }
 
-  // 未读会立即结束长轮询。预算或间隔不允许处理时省略 home_epoch，照常等待城市事件。
+  // An unread note ends the long poll at once. When budget or the minimum interval would not allow handling it, omit home_epoch and wait for city events as usual.
   private planHomeWait(waitSeconds: number): CityWaitOptions {
     if (!this.spec.onHomeMail || this.homeEpoch === undefined || !this.city.homeInbox ||
         !this.city.ackHomeMail || !this.city.respondHomeMail || !this.canSpendBudget()) return { waitSeconds };
@@ -1082,7 +1096,7 @@ class CityResidentWorker implements CityResidentHandle {
     return { waitSeconds, homeEpoch: this.homeEpoch };
   }
 
-  // 不经过 addTrigger、backlog、公共记忆或动作恢复。日志只持久化预算时间戳。
+  // Bypasses addTrigger, the backlog, public memory and action recovery. The journal only persists the budget timestamps.
   private async handleHomeMail(epoch: number): Promise<void> {
     const { onHomeMail } = this.spec;
     const city = this.city;
@@ -1096,7 +1110,7 @@ class CityResidentWorker implements CityResidentHandle {
       const message = messages[0];
       if (this.stopped) return;
       if (!message || message.untrusted !== true) {
-        // 另一连接可能已处理，避免陈旧提示导致空转。
+        // Another connection may have handled it already; back off briefly so a stale hint cannot cause a busy loop.
         this.homeRetryAt = this.clock.now() + 5_000;
         return;
       }
@@ -1118,11 +1132,20 @@ class CityResidentWorker implements CityResidentHandle {
       release();
       release = undefined;
       if (this.stopped) return;
-      // 一次事务完成已读和回复，避免失权、校验失败或断线导致只读不回。
+      // respond marks read and replies in one transaction, so losing control, a validation error or a dropped connection cannot leave a note read but unanswered.
       if (answer === null) {
         await city.ackHomeMail(epoch, messageId, { signal });
       } else if (typeof answer === 'string' && answer.trim()) {
-        await city.respondHomeMail(epoch, messageId, answer, { signal });
+        try {
+          await city.respondHomeMail(epoch, messageId, answer, { signal });
+        } catch (e) {
+          if (!isRejectedHomeReply(e)) throw e;
+          // The server rejected this reply text (too long or not allowed). Retrying would fail the same way and spend
+          // budget each time, so mark the note read without a reply. Neither the reply nor the error is logged.
+          this.stats.failures++;
+          this.log('家庭便条回复未通过校验，已只标记已读');
+          await city.ackHomeMail(epoch, messageId, { signal });
+        }
       } else {
         throw new Error('无效的私信答复');
       }
@@ -1134,7 +1157,12 @@ class CityResidentWorker implements CityResidentHandle {
         this.setPassive('control_lost');
         return;
       }
-      // 回调和传输异常都可能携带原文。独立退避，不能把异常交给公共日志或阻断普通聊天。
+      if (isSettledHomeMail(e)) {
+        // Already read or answered by another connection. Nothing to retry for this note: check again shortly.
+        this.homeRetryAt = this.clock.now() + 5_000;
+        return;
+      }
+      // Handler and transport errors may carry the note text. Back off on our own and never hand the error to public logs or block normal chat.
       this.stats.failures++;
       if (e instanceof DecideTimeout) this.stats.timeouts++;
       this.homeRetryAt = this.clock.now() + Math.min(300_000, 30_000 * 2 ** Math.min(this.homeFailures++, 4));

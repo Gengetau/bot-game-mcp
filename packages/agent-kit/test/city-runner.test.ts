@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CityBadRequestError,
+  CityConflictError,
   CityControlLostError,
   CityNetworkError,
   CityPreconditionError,
@@ -322,7 +324,7 @@ describe('CityRunner 家庭私信', () => {
     const city = new HomePort(clock);
     const runner = new CityRunner({ clock, decideOnStart: false });
     const order: string[] = [];
-    // 用上次运行保存的游标恢复，使进城前到达的现场消息和未读提示出现在同一批。
+    // Resume from a cursor saved by an earlier run so the chat that arrived before entry and the unread hint land in one batch.
     const journal = new InMemoryCityJournal();
     journal.save({ cursor: city.buildView().cursor, seen: [], calls: [], pending: null });
     city.emit({ type: 'chat', text: '早' });
@@ -382,6 +384,44 @@ describe('CityRunner 家庭私信', () => {
     expect(city.claimCalls).toBe(0);
     expect(city.inboxCalls).toBe(1);
     expect(city.writes).toEqual([]);
+    await runner.stop();
+  });
+
+  it('服务端拒收回复正文时只标记已读一次，不反复重试消耗预算', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    city.unread = ['note-001'];
+    let responds = 0;
+    city.respondHomeMail = async () => {
+      responds++;
+      throw new CityBadRequestError('bad_request', '请输入最多 300 字的单行便条。', { tool: 'world_home', reason: 'home_mail_text' });
+    };
+    const runner = new CityRunner({ clock, decideOnStart: false });
+    const bot = runner.add({ city, budgetPerHour: 5, decide: () => null, onHomeMail: () => '太长的回复' });
+    await clock.advance(10 * 60_000);
+    expect(responds).toBe(1);
+    expect(city.writes).toEqual([[1, 'note-001']]);
+    expect(city.unread).toEqual([]);
+    expect(bot.budget().remainingHour).toBe(4);
+    await runner.stop();
+  });
+
+  it('便条已被其他连接处理时不退避重试，也不计为失败', async () => {
+    const clock = new ManualClock();
+    const city = new HomePort(clock);
+    city.unread = ['note-001'];
+    let responds = 0;
+    city.respondHomeMail = async () => {
+      responds++;
+      city.unread.shift();
+      throw new CityConflictError('conflict', '这条便条已经读过。', { tool: 'world_home', reason: 'home_mail_already_read' });
+    };
+    const runner = new CityRunner({ clock, decideOnStart: false });
+    runner.add({ city, decide: () => null, onHomeMail: () => '回来了' });
+    await clock.advance(10 * 60_000);
+    expect(responds).toBe(1);
+    expect(city.writes).toEqual([]);
+    expect(runner.stats.failures).toBe(0);
     await runner.stop();
   });
 });
