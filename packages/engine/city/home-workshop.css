@@ -1,0 +1,106 @@
+.house-original { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: zoom-out; background: #fff6edb0; }
+.house-original-toggle { left: 12px; right: auto; }
+.house-reply { display: flex; gap: 7px; min-width: 0; align-items: flex-start; overflow-wrap: anywhere; }
+.house-reply-face { flex: none; width: 32px; height: 32px; border-radius: 50%; background: #fff4df; }
+.house-reply .incoming { min-width: 0; }
+.house-studio { align-self: start; min-width: 0; }
+.house-panel.is-workshop { gap: 13px; padding-top: 14px; }
+.atelier-heading, .atelier-poses, .atelier-tabs, .atelier-footer, .atelier-field, .atelier-upload {
+  display: flex; align-items: center; gap: 8px;
+}
+.atelier-heading { margin: 2px 2px 14px; flex-wrap: wrap; }
+.atelier-heading h3 { margin: 0; color: var(--ocean); font-size: 18px; overflow-wrap: anywhere; }
+.atelier-heading span, .atelier-tag {
+  border-radius: 40px; font-size: 12px; font-weight: 600; background: #e0f2f6; color: #256175; padding: 5px 11px;
+}
+.atelier-heading button { margin-left: auto; }
+.atelier-board {
+  position: relative; isolation: isolate; border-radius: 18px; aspect-ratio: 10/7;
+  background: radial-gradient(ellipse at 50% 65%, #fffbe8 10%, transparent 64%),
+    radial-gradient(ellipse at top right, #ffdfcd, transparent 62%), linear-gradient(135deg,#c0e6ed,#f4fcfa 50%,#ffe1b4);
+  overflow: hidden;
+}
+.atelier-board::before, .atelier-board::after {
+  content: ''; position: absolute; pointer-events: none; z-index: -1;
+}
+.atelier-board::before {
+  inset: 0; background: radial-gradient(#ffffffa8 1.4px, transparent 1.6px) 0 0 / 20px 20px;
+  mask-image: linear-gradient(100deg,#000,transparent 35%,transparent 65%,#000);
+}
+.atelier-board::after {
+  inset: 8% 20%; border: 1px solid #ffffffa0; border-radius: 50%; box-shadow: 0 0 0 16px #ffffff30, 0 0 0 36px #ffffff2b;
+}
+.atelier-figure, .atelier-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.atelier-photo { padding: 2%; }
+.atelier-crop {
+  position: absolute; inset: 0; width: 63%; aspect-ratio: 1; margin: auto; border-radius: 4%;
+  background: #fff; outline: 2px dashed #398ba7; outline-offset: 4px; touch-action: none; cursor: grab;
+}
+.atelier-crop:active { cursor: grabbing; }
+.atelier-crop:focus-visible { outline-style: solid; }
+.atelier-face {
+  position: absolute; width: 12%; aspect-ratio: 1; left: 4%; top: 6%; border-radius: 50%;
+  background: #fffaf0; box-shadow: 0 0 0 3px #fffe,0 6px 16px #18537425;
+}
+.atelier-tag { position: absolute; right: 3%; bottom: 4%; background: #fffc; }
+.atelier-poses { flex-wrap: wrap; justify-content: center; margin-top: 14px; }
+.atelier-poses button, .atelier-tabs button, .atelier-add, .atelier-cuts button, .atelier-library button {
+  min-height: 36px; background: white; color: var(--ocean); border: 1px solid var(--line); border-radius: 11px;
+  padding: 6px 10px; font: inherit; font-size: 13px; font-weight: 600;
+}
+.atelier-poses button { min-width: 8%; border-radius: 26px; }
+.atelier-poses [aria-pressed=true], .atelier-tabs [aria-pressed=true] {
+  background: var(--ocean); color: white; border-color: var(--ocean);
+}
+.atelier-tabs { border-radius: 13px; padding: 4px; background: #ebf5f8; gap: 0; }
+.atelier-tabs button { flex: 1; padding: 5px 0; border-color: transparent; }
+.atelier-tabs [aria-pressed=false] { background: transparent; }
+.atelier-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; font-size: 14px; }
+.atelier-cuts, .atelier-library { display: grid; gap: 6px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.atelier-cuts button, .atelier-library button {
+  display: grid; justify-items: center; padding: 4px; font-size: 12px; color: #765131;
+  border: 2px solid transparent; background: #fff6e7;
+}
+.atelier-cuts [aria-pressed=true], .atelier-library [aria-pressed=true] {
+  border-color: var(--blue); background: #e5f6fc; color: var(--ocean);
+}
+.atelier-cuts canvas { width: 56px; max-width: 100%; aspect-ratio: 1; }
+.atelier-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.atelier-field {
+  justify-content: space-between; min-height: 38px; gap: 4px;
+  color: var(--ocean); font-weight: 600; font-size: 13px; white-space: nowrap;
+}
+.atelier-field select, .atelier-field input {
+  width: 70%; min-width: 0; height: 36px; margin: 0; padding: 4px; font: inherit;
+  background: white; color: var(--ocean); border: 1px solid #b5d5df; border-radius: 10px; accent-color: var(--blue);
+}
+.atelier-field input[type=color] { cursor: pointer; padding: 2px 5px; }
+.atelier-field input[type=checkbox] { width: 21px; height: 21px; margin-right: auto; margin-left: 7px; }
+.atelier-field input[type=range] { flex: 1; }
+.atelier-add { background: #eff9ff; border: 1px dashed #7dbed3; padding: 10px 4px; }
+.atelier-upload .atelier-add { flex: 1; }
+.atelier-upload img, .atelier-library img { width: 46px; height: 46px; object-fit: contain; background: #fff3e4; border-radius: 9px; }
+.atelier-library { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.atelier-note { font-size: 13px; color: #69471c; padding: 8px; background: #fff8e6; border-radius: 10px; }
+.atelier-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
+.atelier-usage { color: var(--sub); font-size: 12px; margin: 0 auto; }
+.atelier-usage.over { color: #a53035; }
+.house [hidden] { display: none !important; }
+@media (max-width: 820px) {
+  .atelier-heading { margin-bottom: 8px; }
+  .atelier-heading h3 { font-size: 16px; }
+  .atelier-poses { gap: 3px; margin-top: 6px; }
+  .atelier-poses button { padding: 5px 0; font-size: 12px; flex: 1; }
+  .atelier-tag { padding: 3px 7px; font-size: 11px; }
+  .house-panel.is-workshop, .atelier-fields { gap: 8px; }
+  .atelier-cuts canvas { width: 42px; }
+  .atelier-cuts button { gap: 1px; padding: 2px; }
+  .house-original-toggle { left: 7px; }
+}
+@media (max-width: 375px) {
+  .house-tools button { gap: 2px; font-size: 13px; }
+  .house-tools svg { width: 16px; }
+  .house-person { min-width: 0; }
+  .house-person canvas { width: 28px; height: 28px; }
+  .atelier-heading span { display: none; }
+}

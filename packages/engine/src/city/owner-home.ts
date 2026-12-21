@@ -10,7 +10,8 @@ import { homeMoment } from './home-moment.js';
 import { invalidateHome } from './home-watch.js';
 import { homeBond } from './home-bond.js';
 import { homeConsent } from './home-consent.js';
-import { applyHomeLook, homeCloset } from './home-closet.js';
+import { appearanceSummary, readAppearance, saveAppearance } from './home-appearance.js';
+import { applyHomeLook, homeCloset, publicLooks } from './home-closet.js';
 import { homeMailVersion, readHomeMail, sendHomeMail } from './home-mail.js';
 import { residenceOf } from './housing.js';
 import { isResidentDeleted } from './owner-manage.js';
@@ -116,6 +117,18 @@ function sofaOccupied(c: CityService, ctx: Room, group: Group) {
   });
 }
 
+function appearanceLooks(c: CityService, r: CityResident, bond: string) {
+  if (!c.ownerHome.outfit || !c.wardrobeEffective) return [];
+  return publicLooks(c, r, homeConsent(c, r.resident_id, bond).shared).map(look => look.name);
+}
+
+function residentAppearance(c: CityService, r: CityResident, bond: string, look?: string) {
+  const summary = appearanceSummary(c, r.resident_id, bond);
+  const slots = new Set(summary.slots.map(slot => slot.startsWith('outfit:') ? 'outfit' : slot));
+  const variant = look && summary.slots.includes('outfit:' + look) && appearanceLooks(c, r, bond).includes(look);
+  return { ...summary, slots: [...slots], ...(variant ? { variant: true } : {}) };
+}
+
 // The HTTP adapter verifies each active key. Identities in a submitted roster are never used to fetch residents.
 export function homeRooms(c: CityService, access: HomeAccess, peers: Map<string, HomeAccess>, update?: Record<string, unknown>) {
   const group = household(c, access.accountId);
@@ -125,9 +138,12 @@ export function homeRooms(c: CityService, access: HomeAccess, peers: Map<string,
     if (peer.accountId !== access.accountId) throw new CityError('FORBIDDEN', '请重新登录。');
     const ctx = peer.resident?.resident_id === current.r?.resident_id ? current : room(c, peer, group);
     if (ctx.r && ctx.state !== 'paused') eligible.set(identity_id, member(c, ctx.home, ctx.bond));
+    const visible = actor(c, ctx);
     return {
       identity_id, name: peer.resident?.name ?? identity_id, state: ctx.state, eligible: eligible.has(identity_id),
-      joined: !!ctx.r && !!ctx.common, actor: actor(c, ctx),
+      joined: !!ctx.r && !!ctx.common, actor: visible,
+      ...(c.ownerHome.appearance && ctx.r && ctx.state !== 'paused' && !update
+        ? { appearance: residentAppearance(c, ctx.r, ctx.bond, visible?.look) } : {}),
     };
   });
   if (update) {
@@ -158,6 +174,26 @@ function authorizedRoom(c: CityService, access: HomeAccess, feature: 'outfit' | 
     throw new CityError('FORBIDDEN', '住户尚未开放这项互动。', 'home_consent_required');
   }
   return { ...ctx, consent };
+}
+
+function appearanceRoom(c: CityService, access: HomeAccess) {
+  if (!c.ownerHome.appearance) throw new CityError('NOT_FOUND', '没有这个接口。');
+  const ctx = room(c, access);
+  if (!ctx.r) throw cityPrecondition('当前没有可用住处。', 'home_inactive');
+  const restriction = residentActionRestriction(c, ctx.r);
+  if (restriction) throw restriction;
+  const { r, bond } = ctx;
+  return { id: r.resident_id, bond, looks: appearanceLooks(c, r, bond) };
+}
+
+export function ownerAppearance(c: CityService, access: HomeAccess) {
+  const { id, bond, looks } = appearanceRoom(c, access);
+  return { ...readAppearance(c, id, bond), looks };
+}
+
+export function ownerSaveAppearance(c: CityService, access: HomeAccess, input: Record<string, unknown>) {
+  const { id, bond, looks } = appearanceRoom(c, access);
+  return saveAppearance(c, id, bond, input, looks);
 }
 
 export function ownerCloset(c: CityService, access: HomeAccess) {

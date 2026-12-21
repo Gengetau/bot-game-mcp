@@ -19,7 +19,7 @@ function receiptsOf(c: CityService, r: CityResident): Receipt[] {
 }
 
 // 只查明确授权的编号，保留授权顺序。旧授权中的已失效款、私密款一律不投影。
-function publicLooks(c: CityService, r: CityResident, shared: readonly string[]) {
+export function publicLooks(c: CityService, r: CityResident, shared: readonly string[]) {
   if (r.origin !== 'external' || !wardrobeAvailable(c, r) || !shared.length || shared.length > LIMIT) return [];
   const rows = c.db.all<{ outfit_sku: string }>(
     'SELECT outfit_sku FROM resident_wardrobe WHERE resident_id = ? AND outfit_sku IN (SELECT value FROM json_each(?))',

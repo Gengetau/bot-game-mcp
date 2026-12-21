@@ -5,6 +5,8 @@ import { drawCostume } from './home-costume.js';
  * The room, wardrobe and portraits share a single 128-unit figure, anchored at the feet.
  * @typedef {import('./home-scene.js').Brush} Brush
  * @typedef {typeof colors[number]} Palette
+ * @typedef {{hair:string, eyes:string, cut:number, ears:boolean,
+ *   ornament:'auto'|'none'|'bow'|'flower'|'pins'|'stars', skin:number}} Appearance
  */
 const ink = '#403347';
 const ivory = '#fff8dd';
@@ -64,6 +66,61 @@ const colors = [
     gem: '#ffdf73',
   },
 ];
+
+const skinTones = [
+  {
+    face: ['#f5a086', '#ffdbba', '#ffeed4', '#ffe1c5'], ear: '#ffbd9e', inner: '#e98a7c',
+    hand: '#ffe1c3', crease: '#d18e79', smile: '#913f50',
+  },
+  {
+    face: ['#eeb7ae', '#ffe7df', '#fff7ef', '#ffe9da'], ear: '#ffd2be', inner: '#e89c98',
+    hand: '#fff0e5', crease: '#d89d97', smile: '#913f50',
+  },
+  {
+    face: ['#e88476', '#ffb59d', '#ffddc5', '#ffb99d'], ear: '#f2a083', inner: '#d96763',
+    hand: '#ffcab2', crease: '#c27365', smile: '#883346',
+  },
+  {
+    face: ['#a85d49', '#cf875e', '#eab17f', '#ca855e'], ear: '#c57e57', inner: '#a05243',
+    hand: '#d59869', crease: '#965142', smile: '#672d3b',
+  },
+  {
+    face: ['#582e39', '#804836', '#a96f51', '#804739'], ear: '#794536', inner: '#562837',
+    hand: '#895543', crease: '#522935', smile: '#421d2f',
+  },
+];
+
+/** @param {number} seed @returns {Appearance} */
+export function residentDefaults(seed) {
+  const { mid, iris } = colors[seed % colors.length];
+  const cut = (seed + (seed >>> 8)) % fringes.length;
+  return { hair: mid, eyes: iris, cut, ears: false, ornament: 'auto', skin: 0 };
+}
+
+/** @param {string} from @param {string} to @param {number} weight */
+function mix(from, to, weight) {
+  return '#' + [1, 3, 5].map(i => {
+    const a = parseInt(from.slice(i, i + 2), 16);
+    const b = parseInt(to.slice(i, i + 2), 16);
+    return Math.round(a + (b - a) * weight).toString(16).padStart(2, '0');
+  }).join('');
+}
+
+/** Keep the original hand-painted ramps when editing only one feature.
+ * @param {Appearance} style @returns {Palette} */
+function palette(style) {
+  const hair = style.hair.toLowerCase();
+  const eyes = style.eyes.toLowerCase();
+  const base = colors.find(p => p.mid === hair) ?? {
+    mid: hair,
+    edge: mix(hair, '#170f2c', 0.72),
+    shade: mix(hair, '#312340', 0.43),
+    light: mix(hair, '#fff3e3', 0.37),
+    shine: mix(hair, '#fffbee', 0.79),
+  };
+  const gem = colors.find(p => p.iris === eyes)?.gem ?? mix(eyes, '#fffdd0', 0.61);
+  return { ...base, iris: eyes, gem };
+}
 
 /** @param {Brush} b @param {number} x @param {number} y @param {number} scale */
 function star(b, x, y, scale) {
@@ -173,13 +230,14 @@ function eye(b, p, pose, side) {
   c.restore();
 }
 
-/** @param {Brush} b @param {Palette} p @param {string} pose @param {number} cut */
-function face(b, p, pose, cut) {
+/** @param {Brush} b @param {Palette} p @param {string} pose @param {number} cut
+ * @param {typeof skinTones[number]} tone */
+function face(b, p, pose, cut, tone) {
   const { c, shape, oval, shade, glow } = b;
-  const skin = shade(-91, -48, '#f5a086', '#ffdbba', '#ffeed4', '#ffe1c5');
+  const skin = shade(-91, -48, ...tone.face);
   for (const s of [-1, 1]) {
-    oval(s * 29, -67, 5.6, 6.7, '#ffbd9e', '#813f48', 1.45);
-    oval(s * 30, -67, 2.2, 3.1, '#e98a7c');
+    oval(s * 29, -67, 5.6, 6.7, tone.ear, '#813f48', 1.45);
+    oval(s * 30, -67, 2.2, 3.1, tone.inner);
   }
   shape('M-30-84 Q-34-52-4-49 Q0-48.3 4-49 Q33-52 30-84 C26-113-26-113-30-84Z', skin, '#763947', 1.85);
   c.save();
@@ -206,7 +264,7 @@ function face(b, p, pose, cut) {
     oval(0, -55.8, 1.8, 0.85, '#ffb19b');
   } else {
     const smile = cut === 0 || cut === 2 ? 'M-4-59 Q-2-56 0-59 Q2-56 4-59' : 'M-3.4-59 Q0-56.2 3.4-59';
-    shape(pose === 'read' || cut === 1 ? 'M-2.5-59 Q0-57.5 3-59.5' : smile, null, '#913f50', 1.6);
+    shape(pose === 'read' || cut === 1 ? 'M-2.5-59 Q0-57.5 3-59.5' : smile, null, tone.smile, 1.6);
   }
   c.restore();
 }
@@ -288,10 +346,32 @@ function crown(b, p, cut) {
   if (cut !== 1) oval(-4, -122, 2.5, 0.9, p.shine);
 }
 
-/** @param {Brush} b @param {number} cut */
-function ornament(b, cut) {
+/** @param {Brush} b @param {Palette} p */
+function catEars({ c, shape, shade }, p) {
+  for (const side of [-1, 1]) {
+    c.save();
+    c.scale(side, 1);
+    shape(
+      'M9-112 Q17-124 31-131 Q35-133 36-129 Q42-111 36-94 L16-100Z',
+      shade(-132, -95, p.light, p.mid, p.shade), p.edge, 2.1,
+    );
+    shape(
+      'M16-111 Q23-120 32-125 Q36-113 33-101Z',
+      shade(-125, -102, '#af5462', '#ff9d97', '#ffe2c4'), p.edge, 1.35,
+    );
+    shape('M19-111 L21-117 26-111 27-118 30-110 34-113 32-102Z', ivory, '#ce7a70', 0.9);
+    shape('M16-118 Q24-127 33-130 L29-126 30-128Z M36-119 Q39-109 35-104Z', p.shine);
+    c.restore();
+  }
+}
+
+const autoOrnaments = ['flower', 'pins', 'bow', 'bow', 'bow', 'stars'];
+
+/** @param {Brush} b @param {Appearance} style */
+function ornament(b, { cut, ornament: accessory }) {
   const { c, oval, local, shape, shade } = b;
-  if (cut === 0) {
+  const choice = accessory === 'auto' ? autoOrnaments[cut] : accessory;
+  if (choice === 'flower') {
     local(-28, -92, 1, () => {
       for (let i = 0; i < 5; i++) {
         c.rotate(Math.PI * 0.4);
@@ -299,20 +379,20 @@ function ornament(b, cut) {
       }
       oval(0, 0, 3.6, 3.6, '#ffb63e', '#a04a44', 1.2);
     });
-  } else if (cut === 1) {
+  } else if (choice === 'pins') {
     shape('M21-91 L30-85 M24-96 L33-90', null, ink, 3.3);
     shape('M21-91 L30-85 M24-96 L33-90', null, '#f5c25c', 1.9);
     star(b, 32, -90, 0.57);
-  } else if (cut === 5) {
+  } else if (choice === 'stars') {
     for (const s of [-1, 1]) {
       shape(`M${s * 37}-87 v13`, null, '#e69945', 1.65);
       oval(s * 37, -74, 3.5, 3.6, '#fff1a0', '#923e43', 1.3);
       oval(s * 36.2, -75, 1.3, 1.3, 'white');
       star(b, s * 35, -86, 0.72);
     }
-  } else {
+  } else if (choice === 'bow') {
     const ruby = cut === 2,
-      gold = cut === 3;
+      gold = !ruby && cut !== 4;
     for (const s of ruby ? [-1, 1] : [gold ? 1 : -1]) {
       local(s * 30, ruby ? -86 : -92, ruby ? 0.8 : 1, () => {
         c.rotate(-s * 0.34);
@@ -328,22 +408,23 @@ function ornament(b, cut) {
   }
 }
 
-/** @param {Brush} b @param {number} seed @param {string} look @param {string} pose */
-export function drawResident(b, seed, look, pose) {
+/** @param {Brush} b @param {Appearance} style @param {string} look @param {string} pose */
+export function drawResident(b, style, look, pose) {
   const { c, local, oval } = b;
-  // Preserve the original palette. Pick a silhouette independently so equal hair colors can still look different.
-  const p = colors[seed % colors.length];
-  const cut = (seed + (seed >>> 8)) % fringes.length;
+  const { cut } = style;
+  const p = palette(style);
+  const tone = skinTones[style.skin];
   if (pose === 'sit' || pose === 'rest') c.translate(0, 6);
   backHair(b, p, cut);
-  drawCostume(b, look, pose);
+  drawCostume(b, look, pose, tone);
   local(0, -57, 1, () => {
     if (pose === 'window') c.rotate(-0.105);
     if (pose === 'rest' || pose === 'tea') c.rotate(0.085);
     c.translate(0, 57);
+    if (style.ears) catEars(b, p);
     oval(0, -82, 35.5, 33, p.shade, p.edge);
-    face(b, p, pose, cut);
+    face(b, p, pose, cut, tone);
     crown(b, p, cut);
-    ornament(b, cut);
+    ornament(b, style);
   });
 }

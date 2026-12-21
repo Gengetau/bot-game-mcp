@@ -4,7 +4,6 @@
 const INK = '#403347';
 const MILK = '#fff6df';
 const GOLD = '#ffd269';
-const SKIN = '#ffe1c3';
 const SHADE = '#47264a40';
 
 // The public label is the only input. Preserve the colours on either side of 配 separately.
@@ -38,8 +37,8 @@ function star(b, x, y, size) {
   });
 }
 
-/** @param {Brush} b @param {string} look @param {string} pose */
-export function drawCostume(b, look, pose) {
+/** @param {Brush} b @param {string} look @param {string} pose @param {{hand:string,crease:string}} skin */
+export function drawCostume(b, look, pose, skin) {
   const { c, shape, oval, shade, local } = b;
   const [top, other = ''] = look.split('配');
   const sailor = look === 'default';
@@ -103,7 +102,7 @@ export function drawCostume(b, look, pose) {
       shape('M14-50 Q23-51 26-42 Q30-36 28-30 L20-27 13-40Z', sleeves, INK);
       shape('M17-45 L22-36 27-37 23-34 20-31Z', SHADE);
       if (side < 0) shape('M21-46 Q24-43 25-39', null, '#fff9db95', 2.5);
-      shape('M21-30 Q18-25 21-22 Q26-19 28-24 L27-31Z', SKIN, INK, 1.6);
+      shape('M21-30 Q18-25 21-22 Q26-19 28-24 L27-31Z', skin.hand, INK, 1.6);
       shape('M18-32 L28-35 30-29 20-26Z', sailor || lace ? MILK : outer[1], INK, 1.6);
       shape('M20-29 L28-32', null, sailor ? '#26829b' : outer[0], 1.2);
     }
@@ -222,8 +221,8 @@ export function drawCostume(b, look, pose) {
   }
   pair(() => {
     local(reading ? 21 : 13, -30, 1, () => {
-      shape('M2-5 Q-4-8-5-4 Q-6-2-4 1 Q-4 6 1 6 Q7 5 5-1Z', SKIN, INK, 1.6);
-      shape('M-4-1 Q-2-2-1-3', null, '#d18e79', 1.2);
+      shape('M2-5 Q-4-8-5-4 Q-6-2-4 1 Q-4 6 1 6 Q7 5 5-1Z', skin.hand, INK, 1.6);
+      shape('M-4-1 Q-2-2-1-3', null, skin.crease, 1.2);
     });
   });
 }

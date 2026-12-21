@@ -7,18 +7,20 @@ import { createEditor } from './home-editor.js';
  * @typedef {'living'|'bedroom'|'study'} RoomId
  * @typedef {{id:RoomId, items:Item[], scope:string, version:number, locked:boolean}} Room
  * @typedef {{pose:string, look:string, cell?:number[], seat?:number[], room_id?:RoomId, until_ms?:number}} Actor
- * @typedef {{identity_id:string, name:string, state:string, actor:Actor|null, joined:boolean, eligible:boolean}} Resident
+ * @typedef {import('./home-workshop.js').Profile} Profile
+ * @typedef {{revision:string, style:Profile['style'], slots:string[], variant?:boolean}} Summary
+ * @typedef {{identity_id:string, name:string, state:string, actor:Actor|null, joined:boolean, eligible:boolean, appearance?:Summary}} Resident
  * @typedef {{server_time_ms:number, scope:string, state:string, actor:Actor|null, residents:Resident[], rooms:Room[], household_revision:string,
  *   residence:{doorplate:string,window_view:string,floor:number}|null,
  *   capabilities:{layout:boolean,watch:boolean,outfit:boolean,mail:boolean}, mail_version?:string,closet_version?:number}} Snapshot
  * @typedef {{body:string, kind:string, sent_at_ms:number, read_at_ms:number|null,
  *   activity?:string, invite_until_ms?:number, reply:{body:string,activity_accepted?:boolean}|null}} Letter
  * @typedef {{name:string,sku:string}} Look
- * @typedef {'chat'|'layout'|'closet'|'group'} Mode
+ * @typedef {'chat'|'layout'|'closet'|'group'|'appearance'} Mode
  */
 
 const roomNames = { living: '客厅', bedroom: '卧室', study: '书房' };
-const tabs = /** @type {const} */ ({ chat: '相伴', layout: '布置', closet: '衣柜', group: '合居' });
+const tabs = /** @type {const} */ ({ chat: '相伴', layout: '布置', closet: '衣柜', appearance: '形象', group: '合居' });
 /** @type {Record<string,string>} */
 const statuses = {
   home: '在家',
@@ -48,6 +50,7 @@ const activities = [
 ];
 /** @type {Record<string,string>} */
 const icons = {
+  appearance: 'M12 3a9 9 0 1 0 0 18c4 0-2-6 4-6h2a3 3 0 0 0 3-3 9 9 0 0 0-9-9M7 12h1m1-4h1m4 0h1m1 3h1',
   zoom: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6M7 10h6M10 7v6',
   home: 'M3 10 12 3l9 7v10H3zM9 20v-7h6v7',
   chat: 'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5',
@@ -128,7 +131,18 @@ export function openHome(first, onClose, fmtTime) {
   const fitting = el('span', 'house-try-label', '试穿预览');
   const zoom = button('', togglePortrait, 'house-portrait-toggle');
   detail.addEventListener('click', togglePortrait);
-  frame.append(canvas, detail, fitting, zoom);
+  const original = el('img', 'house-original');
+  const portraitButton = button(
+    '立绘',
+    () => {
+      showOriginal = !showOriginal;
+      closeUp = true;
+      paint();
+    },
+    'house-portrait-toggle house-original-toggle',
+  );
+  original.onclick = togglePortrait;
+  frame.append(canvas, detail, original, fitting, zoom, portraitButton);
   const caption = el('div', 'house-caption');
   const people = el('div', 'house-people');
   const side = el('section', 'house-side');
@@ -137,7 +151,9 @@ export function openHome(first, onClose, fmtTime) {
   const panel = el('div', 'house-panel');
   stage.append(nav, frame, caption);
   side.append(people, tools, panel);
-  content.append(stage, side);
+  const studio = el('section', 'house-studio');
+  studio.hidden = true;
+  content.append(stage, studio, side);
   dialog.append(head, notice, content);
   document.body.append(dialog);
   dialog.showModal();
@@ -167,6 +183,11 @@ export function openHome(first, onClose, fmtTime) {
   /** @type {Look|null} */
   let preview = null;
   let closeUp = false;
+  let showOriginal = false;
+  /** @type {ReturnType<typeof import('./home-workshop.js').createWorkshop>|null} */
+  let workshop = null;
+  /** @type {Map<string,{revision:string, ready:boolean, pictures:Record<string,HTMLImageElement>}>} */
+  const gallery = new Map();
   /** @type {Map<string,string>} */
   const requestIds = new Map();
   const self = () => view?.residents.find((r) => r.identity_id === id);
@@ -182,12 +203,20 @@ export function openHome(first, onClose, fmtTime) {
     clearTimeout(poll);
     clearTimeout(expire);
   }
-  function reset() {
+  /** @param {'leave'|'switch'|'keep-workshop'} [reason] */
+  function reset(reason = 'leave') {
     disconnect();
     lifetime.abort();
     lifetime = new AbortController();
     editor?.destroy();
     editor = null;
+    if (reason !== 'keep-workshop') {
+      endWorkshop();
+      panel.replaceChildren();
+    }
+    for (const [key, entry] of gallery) if (reason === 'leave' || !entry.ready) gallery.delete(key);
+    original.removeAttribute('src');
+    showOriginal = false;
     view = null;
     renderId++;
     content.inert = false;
@@ -200,7 +229,7 @@ export function openHome(first, onClose, fmtTime) {
     closeUp = false;
     detail.width = detail.width;
     detail.removeAttribute('aria-label');
-    for (const node of [name, address, people, nav, houses, caption, tools, panel]) node.replaceChildren();
+    for (const node of [name, address, people, nav, houses, caption, tools]) node.replaceChildren();
     content.hidden = true;
   }
   function destroy() {
@@ -214,7 +243,10 @@ export function openHome(first, onClose, fmtTime) {
     onClose();
   }
   function canDiscard() {
-    return !busy && (!(editor?.dirty() || draft.trim()) || window.confirm('放弃尚未保存的布置或未发送的便条？'));
+    return (
+      !busy &&
+      (!(editor?.dirty() || workshop?.dirty() || draft.trim()) || window.confirm('放弃未保存的修改或未发送的便条？'))
+    );
   }
   function leave() {
     if (canDiscard()) destroy();
@@ -232,27 +264,30 @@ export function openHome(first, onClose, fmtTime) {
     } else void sync();
   }
 
-  /** @param {string} path @param {object} [data] */
-  async function api(path, data) {
+  /** @param {string} path @param {object} [data] @param {string} [identity] */
+  async function api(path, data, identity = id) {
     const { signal } = lifetime;
-    const token = path + JSON.stringify(data);
+    // The workshop assigns a new nonce on each edit. Never keep artwork in retry keys.
+    const token = data && 'request_id' in data ? '' : path + JSON.stringify(data);
     const request_id =
-      requestIds.get(token) ?? (data ? crypto.getRandomValues(new Uint32Array(4)).join('-') : undefined);
+      requestIds.get(token) ?? (data && token ? crypto.getRandomValues(new Uint32Array(4)).join('-') : undefined);
     if (request_id) {
       requestIds.set(token, request_id);
       if (requestIds.size > 16) requestIds.delete(requestIds.keys().next().value ?? '');
     }
     let result;
     try {
-      result = await fetch('/city/api/owner/account/bots/' + encodeURIComponent(id) + '/home' + path, {
+      result = await fetch('/city/api/owner/account/bots/' + encodeURIComponent(identity) + '/home' + path, {
         credentials: 'same-origin',
         cache: 'no-store',
         signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
         ...(data
           ? {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ ...data, request_id }),
+              headers: {
+                'content-type': path === '/appearance' ? 'application/vnd.seikuu.appearance+json' : 'application/json',
+              },
+              body: JSON.stringify({ request_id, ...data }),
             }
           : {}),
       });
@@ -261,6 +296,10 @@ export function openHome(first, onClose, fmtTime) {
     }
     const body = await result.json().catch(() => null);
     signal.throwIfAborted();
+    if (identity !== id && (result.status === 404 || body?.reason === 'bot_key_inactive')) {
+      gallery.delete(identity);
+      throw new Error('合居名单已变化，请刷新房间。');
+    }
     if (
       result.status === 401 ||
       result.status === 404 ||
@@ -337,9 +376,12 @@ export function openHome(first, onClose, fmtTime) {
         disconnect();
       }
       if (old?.scope && next.scope !== old.scope) {
-        reset();
+        // A roommate can move out while this resident's private artwork is being edited.
+        const resident = next.residents.find((r) => r.identity_id === id);
+        const keepDraft = workshop && resident?.appearance?.revision === workshop.revision;
+        reset(keepDraft ? 'keep-workshop' : 'leave');
         room = 'living';
-        mode = 'chat';
+        if (!keepDraft) mode = 'chat';
         say('住处或合居名单已更新。');
       }
       if (!view) {
@@ -375,6 +417,11 @@ export function openHome(first, onClose, fmtTime) {
         say('房间刚有变化，已停止编辑并载入最新布置。');
       }
       if (!next.capabilities.mail) draft = '';
+      if (mode === 'appearance' && !self()?.appearance) {
+        mode = 'chat';
+        changed = true;
+      }
+      if (workshop && workshop.revision !== self()?.appearance?.revision) workshop.conflict();
       if (next.state !== 'home') kind = 'note';
       if (
         changed ||
@@ -382,7 +429,7 @@ export function openHome(first, onClose, fmtTime) {
         (mode === 'closet' && (next.closet_version !== old?.closet_version || next.actor?.look !== old?.actor?.look)) ||
         (mode === 'group' && next.household_revision !== old?.household_revision)
       ) {
-        if (!editor) showPanel();
+        if (!editor && (!workshop || mode !== 'appearance')) showPanel();
       }
       paint();
       monitor();
@@ -433,23 +480,88 @@ export function openHome(first, onClose, fmtTime) {
     }
   }
 
+  // Only housemates on this screen need images. A room update normally changes no picture bytes.
+  /** @param {Resident[]} visible */
+  function loadPictures(visible) {
+    for (const [key, entry] of gallery) {
+      if (!visible.some((r) => r.identity_id === key && r.appearance?.revision === entry.revision)) gallery.delete(key);
+    }
+    for (const { identity_id: key, appearance } of visible) {
+      if (!appearance?.slots.length || gallery.has(key)) continue;
+      const entry = {
+        revision: appearance.revision,
+        ready: false,
+        pictures: /** @type {Record<string,HTMLImageElement>} */ ({}),
+      };
+      gallery.set(key, entry);
+      void api('/appearance', undefined, key)
+        .then(async (/** @type {Profile} */ profile) => {
+          if (gallery.get(key) !== entry) return;
+          if (profile.revision !== entry.revision) {
+            gallery.delete(key);
+            void sync();
+            return;
+          }
+          await Promise.all(
+            Object.entries(profile.images).map(async ([slot, src]) => {
+              const img = new Image();
+              img.src = src;
+              try {
+                await img.decode();
+                entry.pictures[slot] = img;
+              } catch {
+                /* A missing image falls back to the editable character. */
+              }
+            }),
+          );
+          entry.ready = true;
+          if (gallery.get(key) === entry) paint();
+        })
+        .catch(() => {
+          if (gallery.get(key) === entry) {
+            gallery.delete(key);
+            say('图片暂时未能载入，已使用小人形象。');
+          }
+        });
+    }
+  }
+
+  /** @param {Resident} bot @param {string} look @param {string} [pose] */
+  function artFor(bot, look, pose = 'idle', fitting = false) {
+    const entry = gallery.get(bot.identity_id);
+    const pictures = entry && entry.revision === bot.appearance?.revision ? entry.pictures : undefined;
+    const variant = bot.appearance?.variant || fitting;
+    const slot = look === 'default' ? pose : pose === 'idle' && variant ? 'outfit:' + look : '';
+    return { style: bot.appearance?.style ?? null, avatar: pictures?.avatar, sprite: pictures?.[slot] };
+  }
+
   /** @param {Item[]} items @param {string|null} [selected] @param {boolean} [valid] */
   function draw(items, selected = null, valid = true) {
     if (!view?.residence) return;
     const actors = view.residents.flatMap((r) => {
       if (!r.actor || (r.actor.room_id || 'living') !== room) return [];
       if (r.identity_id !== id && !(room === 'living' && self()?.joined && r.joined)) return [];
+      const look = r.identity_id === id && preview ? preview.name : r.actor.look;
       return [
         {
           ...r.actor,
           id: r.identity_id,
           name: r.name,
-          look: r.identity_id === id && preview ? preview.name : r.actor.look,
+          look,
+          art: artFor(r, look, r.actor.pose, r.identity_id === id && !!preview),
         },
       ];
     });
     const windowView = room === 'living' && self()?.joined ? '南棱光公园与合居花园' : view.residence.window_view;
-    drawRoom(canvas, { room, items, actors: closeUp ? [] : actors, selected, valid, editing: mode === 'layout', windowView });
+    drawRoom(canvas, {
+      room,
+      items,
+      actors: closeUp ? [] : actors,
+      selected,
+      valid,
+      editing: mode === 'layout',
+      windowView,
+    });
     canvas.setAttribute(
       'aria-label',
       roomNames[room] + ' · ' + (actors.map((a) => a.name).join('、') || '现在没有人在这里'),
@@ -460,7 +572,7 @@ export function openHome(first, onClose, fmtTime) {
   function selectResident(next) {
     if (id === next || !canDiscard()) return;
     dialog.scrollTop = 0;
-    reset();
+    reset('switch');
     id = next;
     mode = 'chat';
     say('正在开门…');
@@ -477,6 +589,8 @@ export function openHome(first, onClose, fmtTime) {
   }
   /** @param {Mode} next */
   function selectTab(next) {
+    if (mode === 'appearance' && (next === mode || (workshop?.dirty() && !window.confirm('放弃未保存的形象修改？'))))
+      return;
     if (busy || (editor?.dirty() && !window.confirm('放弃还没保存的家具调整？'))) return;
     mode = next;
     closeUp = false;
@@ -495,15 +609,24 @@ export function openHome(first, onClose, fmtTime) {
    * @param {Resident} bot */
   function paintPortrait(bot) {
     const here = bot.actor && (bot.actor.room_id || 'living') === room;
+    const portrait = gallery.get(id)?.pictures.portrait;
+    portraitButton.hidden = !portrait || !here || mode !== 'chat';
+    if (portraitButton.hidden || !closeUp) showOriginal = false;
+    portraitButton.textContent = showOriginal ? '小人' : '立绘';
+    original.hidden = !showOriginal;
+    if (showOriginal && portrait) {
+      original.alt = bot.name + '的立绘';
+      original.src = portrait.src;
+    } else original.removeAttribute('src');
     zoom.hidden = !preview && !(here && mode === 'chat');
     if (zoom.hidden) closeUp = false;
     zoom.replaceChildren(icon(closeUp ? 'close' : 'zoom'), closeUp ? '全景' : '近看');
     zoom.setAttribute('aria-pressed', String(closeUp));
     fitting.hidden = !preview || !closeUp;
-    detail.hidden = !closeUp;
+    detail.hidden = !closeUp || showOriginal;
     frame.classList.toggle('is-close', closeUp);
     canvas.setAttribute('aria-hidden', String(closeUp));
-    if (!closeUp) {
+    if (detail.hidden) {
       detail.removeAttribute('aria-label');
       detail.getContext('2d')?.clearRect(0, 0, detail.width, detail.height);
       return;
@@ -511,7 +634,8 @@ export function openHome(first, onClose, fmtTime) {
     detail.className = preview ? 'house-fitting' : 'house-portrait';
     const pose = preview ? 'idle' : bot.actor?.pose || 'idle';
     detail.setAttribute('aria-label', bot.name + ' · ' + (preview?.name || poses[pose] || '近照'));
-    drawPortrait(detail, id, preview?.name || bot.actor?.look || 'default', pose);
+    const look = preview?.name || bot.actor?.look || 'default';
+    drawPortrait(detail, id, look, pose, artFor(bot, look, pose, !!preview));
   }
 
   function paint() {
@@ -538,6 +662,7 @@ export function openHome(first, onClose, fmtTime) {
     }
     const shared = view.residents.filter((p) => p.joined);
     const housemates = bot.joined ? shared : [bot];
+    loadPictures(housemates);
     houses.replaceChildren();
     if (shared.length) {
       const target = bot.joined ? id : shared[0].identity_id;
@@ -555,7 +680,8 @@ export function openHome(first, onClose, fmtTime) {
       const choice = button('', () => selectResident(peer.identity_id), 'house-person');
       choice.setAttribute('aria-pressed', String(peer.identity_id === id));
       const face = el('canvas');
-      drawAvatar(face, peer.identity_id, peer.actor?.look || 'default');
+      const look = peer.actor?.look || 'default';
+      drawAvatar(face, peer.identity_id, look, artFor(peer, look));
       const info = el('span');
       info.append(el('strong', '', peer.name), el('small', peer.actor ? 'present' : '', locationOf(peer)));
       choice.append(face, info);
@@ -563,9 +689,19 @@ export function openHome(first, onClose, fmtTime) {
     }
     tools.replaceChildren();
     for (const key of /** @type {Mode[]} */ (Object.keys(tabs))) {
+      if (key === 'appearance' && !bot.appearance) continue;
       const tab = button(tabs[key], () => selectTab(key), '', key);
       tab.setAttribute('aria-pressed', String(key === mode));
       tools.append(tab);
+    }
+    if (mode === 'appearance') return;
+    for (const avatar of panel.querySelectorAll('canvas.house-reply-face')) {
+      const look = bot.actor?.look || 'default';
+      drawAvatar(/** @type {HTMLCanvasElement} */ (avatar), id, look, artFor(bot, look));
+    }
+    for (const tile of panel.querySelectorAll('canvas[data-look]')) {
+      const look = tile.getAttribute('data-look') || 'default';
+      drawLook(/** @type {HTMLCanvasElement} */ (tile), id, look, artFor(bot, look, 'idle', true));
     }
     caption.replaceChildren();
     const position = bot.actor?.room_id || 'living';
@@ -604,17 +740,59 @@ export function openHome(first, onClose, fmtTime) {
     panel.append(el('p', 'house-hint', text));
   }
 
+  function endWorkshop() {
+    workshop?.destroy();
+    workshop = null;
+    studio.replaceChildren();
+    studio.hidden = true;
+    stage.hidden = false;
+    panel.classList.remove('is-workshop');
+  }
+
   function showPanel() {
     const data = current(),
       bot = self();
     if (!view || !data || !bot) return;
     const n = ++renderId;
     const { scope, capabilities } = view;
+    endWorkshop();
     panel.replaceChildren();
     preview = null;
     editor?.destroy();
     editor = null;
-    if (mode === 'layout') {
+    if (mode === 'appearance') {
+      panel.classList.add('is-workshop');
+      stage.hidden = true;
+      studio.hidden = false;
+      hint('正在打开形象工坊…');
+      void Promise.all([import('./home-workshop.js'), api('/appearance')])
+        .then(([module, profile]) => {
+          if (n !== renderId) return;
+          panel.replaceChildren();
+          workshop = module.createWorkshop({
+            studio,
+            panel,
+            id,
+            name: bot.name,
+            profile,
+            look: bot.actor?.look || 'default',
+            cancel: () => selectTab('chat'),
+            reload: showPanel,
+            save: (data) =>
+              void write('/appearance', data, () => {
+                mode = 'chat';
+                showPanel();
+                paint();
+                say(bot.name + '的形象已保存。');
+              }),
+          });
+          if (profile.revision !== self()?.appearance?.revision) void sync();
+        })
+        .catch(() => {
+          if (n !== renderId) return;
+          panel.replaceChildren(button('重新打开形象工坊', showPanel, 'house-link'));
+        });
+    } else if (mode === 'layout') {
       if (!capabilities.layout) {
         hint('现在还不能调整家具。');
         return;
@@ -733,7 +911,8 @@ export function openHome(first, onClose, fmtTime) {
               if (frame.getBoundingClientRect().bottom < 120) frame.scrollIntoView({ block: 'center' });
             });
             const image = el('canvas');
-            drawLook(image, id, look.name);
+            image.dataset.look = look.name;
+            drawLook(image, id, look.name, artFor(bot, look.name, 'idle', true));
             tile.prepend(image);
             rack.append(tile);
           }
@@ -759,9 +938,7 @@ export function openHome(first, onClose, fmtTime) {
             label,
             () => {
               if (n !== renderId) return;
-              void write('/mail', { scope, kind: 'talk', activity, body }, () =>
-                say('已向' + bot.name + '发出邀请。'),
-              );
+              void write('/mail', { scope, kind: 'talk', activity, body }, () => say('已向' + bot.name + '发出邀请。'));
             },
             '',
             activity,
@@ -804,7 +981,16 @@ export function openHome(first, onClose, fmtTime) {
             );
             msg.append(el('p', 'outgoing', m.body));
             if (m.reply) {
-              msg.append(el('p', 'incoming', m.reply.body));
+              const resident = self();
+              const body = el('p', 'incoming', m.reply.body);
+              if (resident?.appearance) {
+                const reply = el('div', 'house-reply');
+                const face = el('canvas', 'house-reply-face');
+                const look = resident.actor?.look || 'default';
+                drawAvatar(face, id, look, artFor(resident, look));
+                reply.append(face, body);
+                msg.append(reply);
+              } else msg.append(body);
               if (m.reply.activity_accepted !== undefined)
                 msg.append(el('small', '', m.reply.activity_accepted ? '住户接受了邀请' : '邀请已失效'));
             }

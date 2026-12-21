@@ -420,6 +420,7 @@ export const configSchema = z.object({
             layout: z.boolean().optional(),
             watch: z.boolean().optional(),
             outfit: z.boolean().optional(),
+            appearance: z.boolean().optional(),
             mail: z.boolean().optional(),
           }).strict().optional(),
           /** 可选：公开场景静帧目录（含 manifest.json 与公开地点 .webp），仅服务公开地点，绝不挂载私有静帧卷 */

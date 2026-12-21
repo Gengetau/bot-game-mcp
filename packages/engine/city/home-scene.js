@@ -1,12 +1,14 @@
 // @ts-check
-import { drawResident } from './home-resident.js';
+import { drawResident, residentDefaults } from './home-resident.js';
 
 /**
  * Orthographic cutaway. Only the floor recedes in perspective. The grid used for
  * drawing and picking is always the server's 10 x 8, even on a high-DPI screen.
  * @typedef {[number,number]} Point
  * @typedef {[string,number,number,number]} Item
- * @typedef {{id:string,name:string,look:string,pose:string,cell?:readonly number[],seat?:readonly number[]}} Actor
+ * @typedef {import('./home-resident.js').Appearance} Appearance
+ * @typedef {{style:Appearance|null,avatar?:HTMLImageElement,sprite?:HTMLImageElement}} AppearanceArt
+ * @typedef {{id:string,name:string,look:string,pose:string,cell?:readonly number[],seat?:readonly number[],art?:AppearanceArt}} Actor
  * @typedef {{room:string,items:ReadonlyArray<Readonly<Item>>,actors:readonly Actor[],editing:boolean,selected:string|null,valid:boolean,windowView:string}} Room
  * @typedef {{id:string,x:number,y:number,w:number,h:number,actor:boolean}} Pick
  * @typedef {string|CanvasGradient} Paint
@@ -528,9 +530,23 @@ function drawFurniture(b, item) {
   }
 }
 
-/** @param {Brush} b @param {string} id @param {string} look @param {string} pose */
-function resident(b, id, look, pose) {
-  drawResident(b, variation(id), look, pose);
+/** @param {string} id @returns {Appearance} */
+export function defaultAppearance(id) {
+  return residentDefaults(variation(id));
+}
+
+/** @param {Brush} b @param {string} id @param {string} look @param {string} pose @param {AppearanceArt} [art] */
+function resident(b, id, look, pose, art) {
+  const sprite = art?.sprite;
+  if (sprite?.complete && sprite.naturalWidth && sprite.naturalHeight) {
+    const scale = Math.min(94 / sprite.naturalWidth, 126 / sprite.naturalHeight);
+    const w = sprite.naturalWidth * scale, h = sprite.naturalHeight * scale;
+    // Keep a landscape sleeping pose above the blanket, otherwise align the feet.
+    const top = pose === 'sleep' ? -Math.max(h, 112) : -h;
+    b.c.drawImage(sprite, -w / 2, top, w, h);
+    return;
+  }
+  drawResident(b, art?.style ?? defaultAppearance(id), look, pose);
 }
 
 /** @param {HTMLCanvasElement} canvas @param {number} w @param {number} h */
@@ -548,22 +564,31 @@ function start(canvas, w, h) {
   return brush(c);
 }
 
-/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look */
-export function drawLook(canvas, id, look) {
+/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {AppearanceArt} [art] */
+export function drawLook(canvas, id, look, art) {
   const b = start(canvas, 150, 150);
   if (!b) return;
   b.oval(75, 136, 37, 8, '#31516535');
-  b.local(75, 136, 1, () => resident(b, id, look, 'idle'));
+  b.local(75, 136, 1, () => resident(b, id, look, 'idle', art));
 }
 
-/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look */
-export function drawAvatar(canvas, id, look) {
+/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {AppearanceArt} [art] */
+export function drawAvatar(canvas, id, look, art) {
   const b = start(canvas, 68, 68);
-  b?.local(34, 92, 0.71, () => resident(b, id, look, 'idle'));
+  if (!b) return;
+  const avatar = art?.avatar;
+  if (avatar?.complete && avatar.naturalWidth && avatar.naturalHeight) {
+    const size = Math.min(avatar.naturalWidth, avatar.naturalHeight);
+    const x = (avatar.naturalWidth - size) / 2, y = (avatar.naturalHeight - size) / 2;
+    b.c.drawImage(avatar, x, y, size, size, 0, 0, 68, 68);
+    return;
+  }
+  const style = art?.style ?? defaultAppearance(id);
+  b.local(34, style.ears ? 88 : 92, style.ears ? 0.64 : 0.71, () => drawResident(b, style, look, 'idle'));
 }
 
-/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {string} pose */
-export function drawPortrait(canvas, id, look, pose) {
+/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {string} pose @param {AppearanceArt} [art] */
+export function drawPortrait(canvas, id, look, pose, art) {
   const b = start(canvas, WIDTH, HEIGHT);
   if (!b) return;
   const { rect, oval, local, shape, shade } = b;
@@ -586,7 +611,7 @@ export function drawPortrait(canvas, id, look, pose) {
       rect(-54, -27, 108, 22, '#7bcac0', 9, '#316479');
       for (const x of [-63, 42]) rect(x, -44, 21, 40, fabric, 9, '#316479');
     }
-    local(0, seated ? -8 : 0, 1, () => resident(b, id, look, pose));
+    local(0, seated ? -8 : 0, 1, () => resident(b, id, look, pose, art));
     if (asleep) {
       rect(-62, -44, 124, 46, shade(-44, 2, '#ffe1b5', '#ffa98e', '#e87978'), 12, '#99495d');
       for (let x = -48; x <= 48; x += 24) {
@@ -695,7 +720,7 @@ export function drawRoom(canvas, { room, items, actors, editing, selected, valid
           c.translate(0, -81);
           c.rotate(-0.19);
           c.translate(0, 81);
-          resident(b, actor.id, actor.look, actor.pose);
+          resident(b, actor.id, actor.look, actor.pose, actor.art);
         });
         rect(-52, -50, 104, 53, b.shade(-50,3,'#ffccae','#e0807c'), 11);
         for (let i = 0; i < 4; ++i) rect(-39 + i * 25, -43, 8, 43, '#ffdcad88', 2);
@@ -704,7 +729,7 @@ export function drawRoom(canvas, { room, items, actors, editing, selected, valid
       });
     } else {
       oval(x, foot, 34, 9, '#5d3c4947');
-      local(x, foot, seated ? 0.89 : 1.13, () => resident(b, actor.id, actor.look, actor.pose));
+      local(x, foot, seated ? 0.89 : 1.13, () => resident(b, actor.id, actor.look, actor.pose, actor.art));
     }
     c.globalAlpha = 1;
     const name = Array.from(actor.name);
@@ -713,7 +738,7 @@ export function drawRoom(canvas, { room, items, actors, editing, selected, valid
     const h = labelSize + 11;
     const w = Math.min(seated && slots.length > 1 ? 84 : 130, c.measureText(text).width + 26);
     const xx = Math.max(w / 2 + 4, Math.min(WIDTH - w / 2 - 4, x));
-    const spriteHeight = seated && actor.pose !== 'sleep' ? 118 : 148;
+    const spriteHeight = (seated && actor.pose !== 'sleep' ? 118 : 148) + (actor.art?.style?.ears ? 10 : 0);
     const yy = foot - spriteHeight - h;
     if (!editing) {
       rect(xx - w / 2, yy, w, h, '#17465dea', h / 2, '#fff7df', 1.8);
