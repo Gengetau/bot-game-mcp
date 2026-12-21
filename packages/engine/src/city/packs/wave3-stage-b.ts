@@ -1,13 +1,13 @@
-/** Wave 3 Stage B：沿用 Stage A 的站厅、街区与线路，只添站前支路和两处观光点的活动。 */
+/** Wave 3 Stage B：沿用 Stage A 的站厅、街区与线路，只添站前支路和三处观光点的活动。 */
 import type { CapabilityKind, Place } from '../catalog.js';
 import { PACK_BASE_ACTIONS } from './types.js';
 
 export const WAVE3_STAGE_B_ALLOWED_CAPABILITIES: ReadonlyMap<string, readonly CapabilityKind[]> = new Map([
-  ['shinonome:crystal-exchange', ['workplace', 'commission_board']],
+  ['shinonome:crystal-exchange', ['workplace', 'commission_board', 'activities']],
   ['shinonome:sky-conbini', ['shop']],
   ['sumizomecho:grand-theater', ['activities']],
   ['sumizomecho:dye-workshop', ['shop', 'workbench', 'consignment', 'trace_spot']],
-  ['sumizomecho:bokkodo', ['shop', 'book_corner']],
+  ['sumizomecho:bokkodo', ['shop', 'book_corner', 'activities']],
   ['sumizomecho:kohakutei', ['shop', 'activities', 'book_corner']],
 ]);
 
@@ -15,6 +15,7 @@ export const WAVE3_STAGE_B_ALLOWED_CAPABILITIES: ReadonlyMap<string, readonly Ca
 export const WAVE3_STAGE_B_LANDMARK_ACTIVITIES: ReadonlyMap<string, readonly string[]> = new Map([
   ['shinonome:twin-towers-observatory', ['observatory:skyline']],
   ['shinonome:mirror-plaza', ['mirror-plaza:clouds']],
+  ['sumizomecho:canal-pier', ['canal-pier:boats']],
 ]);
 
 const shinonome = {
@@ -40,6 +41,7 @@ export const WAVE3_STAGE_B_PLACES: readonly Place[] = [
     capabilities: [
       { kind: 'workplace', jobs: ['shinonome:exchange-desk'] },
       { kind: 'commission_board' },
+      { kind: 'activities', ids: ['exchange:samples'] },
     ],
     actions: [...PACK_BASE_ACTIONS],
     blurb: '玻璃连桥穿过交易所中庭。来往商户在长桌前交接样品，接待台旁的软木板上钉着今日收购单。',
@@ -115,7 +117,11 @@ export const WAVE3_STAGE_B_PLACES: readonly Place[] = [
       { sku: 'paperback', type: 'paperback', name: '旧版文库本', priceYen: 800 },
       { sku: 'letter_paper', type: 'letter_paper', name: '水纹信纸', priceYen: 180 },
     ],
-    capabilities: [{ kind: 'shop' }, { kind: 'book_corner', mode: 'shelf' }],
+    capabilities: [
+      { kind: 'shop' },
+      { kind: 'book_corner', mode: 'shelf' },
+      { kind: 'activities', ids: ['bokkodo:old-books'] },
+    ],
     actions: [...PACK_BASE_ACTIONS, 'buy', 'drift_book', 'take_book'],
     blurb: '运河北岸书肆街的老铺，柜台上压着几册待装订的旧书。楼梯下的二手架收书也卖书，扉页上常留着前人的笔迹。',
   },

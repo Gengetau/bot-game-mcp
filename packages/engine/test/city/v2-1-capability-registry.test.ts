@@ -411,7 +411,7 @@ describe('晴空都 V2.1：地点能力声明（AD-1）', () => {
       expect(placeHasAnyCapability(place(id), ['shop', 'vending'])).toBe(true);
     }
     for (const id of ['hiyorizaka:park', 'hiyorizaka:shrine', 'hiyorizaka:library']) {
-      expect(place(id)!.capabilities).toEqual([]);
+      expect(place(id)!.capabilities.map((cap) => cap.kind)).toEqual(['activities']);
     }
     expect(findCapability(place('hiyorizaka:fukogawa-riverbank'), 'trace_spot')?.label).toBe('河堤木牌');
   });
