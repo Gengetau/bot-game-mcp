@@ -1,4 +1,6 @@
 // @ts-check
+import { drawResident } from './home-resident.js';
+
 /**
  * Orthographic cutaway. Only the floor recedes in perspective. The grid used for
  * drawing and picking is always the server's 10 x 8, even on a high-DPI screen.
@@ -14,7 +16,6 @@ const WIDTH = 1000;
 const HEIGHT = 700;
 const TILE = 52;
 const TOP = 265;
-const INK = '#353448';
 const MILK = '#fff8df';
 const BRASS = '#f7bb51';
 /** @type {WeakMap<HTMLCanvasElement, Pick[]>} */
@@ -527,109 +528,9 @@ function drawFurniture(b, item) {
   }
 }
 
-/** @param {string} look */
-function clothes(look) {
-  const alt = ['#2c92a4', '#ed9769', '#b274a1', '#9282d1', '#cc626e', '#439e83'];
-  const color = look === 'default' ? '#287e99'
-    : /象牙|米色|奶油|白/.test(look) ? '#fff0d2' : /蓝|青/.test(look) ? '#447fbb'
-    : /粉|桃/.test(look) ? '#f4a6ab' : /红/.test(look) ? '#cb505f'
-    : /黄|橙|金/.test(look) ? '#efad3e' : /绿/.test(look) ? '#65b48a'
-    : /紫/.test(look) ? '#ae91d1' : /灰|黑/.test(look) ? '#434a63'
-    : /棕|咖|驼/.test(look) ? '#b47b57' : alt[variation(look) % alt.length];
-  return { color, pants: /裤/.test(look), bow: /蝴蝶结|领结|裙/.test(look), pattern: /花|格纹|波点/.test(look) };
-}
-
-/** Draw one original miniature resident, also used for the wardrobe preview.
- * @param {Brush} b @param {string} id @param {string} look @param {string} pose */
+/** @param {Brush} b @param {string} id @param {string} look @param {string} pose */
 function resident(b, id, look, pose) {
-  const { c, rect, shape, oval, shade, line } = b;
-  const seed = variation(id);
-  const sit = pose === 'sit' || pose === 'rest';
-  const book = pose === 'read' || pose === 'reading';
-  const skin = '#ffe1c0';
-  const [hair, shine, eye] = [
-    ['#584344', '#bf8962', '#69a88e'], ['#384264', '#619bc2', '#61b2d9'],
-    ['#af5959', '#fcb187', '#74b993'], ['#776088', '#cfa2cc', '#f4ac58'],
-    ['#ad713d', '#ffdf85', '#82cdd2'], ['#31737a', '#88cfb6', '#feb866'],
-  ][seed % 6];
-  const fabric = clothes(look);
-  const silky = shade(-114, -35, shine, hair, hair, shine);
-  const accent = fabric.color === '#fff0d2' ? '#e58455' : MILK;
-  if (sit) c.translate(0, 6);
-  const long = seed % 3 !== 0;
-  if (long) shape('M-30-78 Q-36-44-42-31 Q0-16 41-33 Q34-46 32-79Z', silky, INK);
-  for (const side of [-1, 1]) {
-    c.save();
-    c.scale(side, 1);
-    if (seed % 3 === 2) {
-      oval(33, -74, 13, 19, silky, INK);
-      rect(29, -89, 7, 16, accent, 3, INK);
-    }
-    if (sit) {
-      oval(9, -17, 7, 14, '#fff1da', INK);
-      oval(10, -13, 8, 7, '#986654', INK);
-      oval(10, -13, 5, 4, '#603e3d');
-    } else {
-      rect(3, -24, 11, 22, fabric.pants ? '#475f81' : '#fff8dc', 4, INK);
-      rect(2, -9, 16, 9, '#804f43', 4, INK);
-      rect(6, -7, 7, 2, '#ffc079', 1);
-    }
-    shape('M14-52 Q29-49 29-28 L19-27 L10-40', fabric.color, INK);
-    oval(24, -27, 5, 5, skin, INK, 1.6);
-    c.restore();
-  }
-  shape(fabric.pants ? 'M-15-53 H15 L18-27 Q0-23-18-27Z' : 'M-15-53 H15 L22-21 Q0-15-22-21Z', fabric.color, INK);
-  if (fabric.pattern) {
-    for (let i = 0; i < 8; i++) oval(i % 4 * 8 - 12, -38 + Math.floor(i / 4) * 8, 1.75, 1.75, accent);
-  }
-  shape('M-14-53 H14 L0-39Z', accent, INK, 1.5);
-  shape('M-20-25 Q0-20 20-25', null, '#62445e65', 3);
-  if (fabric.bow) shape('M-9-47 L0-43 L9-47 V-36 L0-40 L-9-36 Z', '#e86d60', INK, 1.5);
-  else oval(0, -36, 3, 3, BRASS, INK, 1);
-  if (book) {
-    shape('M-22-42 L0-36 L22-42 V-21 L0-16 L-22-21Z', '#a34e46', INK);
-    line(BRASS, [[-19,-39],[0,-34],[18,-39]], 2);
-    line('#eed589', [[0,-35],[0,-17]], 2);
-    for (const x of [-22, 22]) oval(x, -29, 5, 6, skin, INK);
-  } else if (pose === 'tea') {
-    oval(11, -32, 5, 6, null, INK, 3);
-    rect(-12, -44, 24, 20, '#fff2c7', 7, INK, 1.5);
-    oval(0, -42, 11, 3.5, '#ab6041', INK, 1.2);
-    oval(1, -34, 3.2, 3.2, '#e78a48');
-    for (const x of [-13, 13]) oval(x, -30, 5, 6, skin, INK);
-    shape('M-7-47 Q-13-51-7-56 M0-47 Q-4-52 1-54', null, '#fff4dbeb', 1.5);
-  }
-  c.save();
-  if (pose === 'window') c.rotate(-0.09);
-  if (pose === 'rest') c.rotate(0.08);
-  oval(0, -82, 36, 34, silky, INK, 2.5);
-  oval(0, -76, 31, 27, shade(-88, -46, '#ffc397', '#ffe7c8', '#ffdbbb'), INK);
-  for (const x of [-14, 14]) {
-    oval(x * 1.42, -64, 7, 3.7, '#fc938e9e');
-    if (pose === 'rest' || pose === 'sleep') {
-      shape(`M${x - 6}-70 q6 6 12 0`, null, INK, 2.75);
-    } else {
-      const y = book ? -69 : pose === 'window' ? -77 : -72;
-      oval(x, y, 6.5, 9, INK);
-      oval(x, y + 3, 5, 5.5, eye);
-      oval(x, y + 1, 3.5, 5, INK);
-      oval(x - 2, y - 4, 2.6, 2.6, '#fff');
-      oval(x + 2, y + 5, 1.4, 1.4, '#fff');
-      shape(`M${x - 7} ${y - 5} q6-7 14-1`, null, INK, 2.5);
-    }
-  }
-  shape('M-4-60 Q0-55 4-60', null, '#813e43', 2);
-  shape('M-33-57 Q-46-94-24-111 Q-6-125 15-115 Q45-105 33-58 Q28-68 23-91 Q22-83 25-81 Q11-82 6-95 Q6-82-8-81 Q-6-84-7-91 Q-17-79-27-80 Q-27-63-33-57Z', silky, INK, 2.3);
-  shape('M-27-97 Q-11-113 16-106 L13-101 L5-103 L2-99 L-9-102 L-12-98 L-18-99Z', '#ffffff62');
-  shape('M-6-116 Q-9-126 5-124 Q14-124 10-120', null, hair, 3);
-  if (seed % 2) {
-    shape('M19-97 L31-94 L39-102 L41-86 L33-89 L24-82Z', '#ffaf53', INK, 1.5);
-    oval(31, -92, 3, 3, '#ffeb8d');
-  } else {
-    line('#ffe675', [[22,-97],[30,-90]], 3);
-    line('#ffe675', [[25,-102],[33,-95]], 3);
-  }
-  c.restore();
+  drawResident(b, variation(id), look, pose);
 }
 
 /** @param {HTMLCanvasElement} canvas @param {number} w @param {number} h */
@@ -653,6 +554,47 @@ export function drawLook(canvas, id, look) {
   if (!b) return;
   b.oval(75, 136, 37, 8, '#31516535');
   b.local(75, 136, 1, () => resident(b, id, look, 'idle'));
+}
+
+/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look */
+export function drawAvatar(canvas, id, look) {
+  const b = start(canvas, 68, 68);
+  b?.local(34, 92, 0.71, () => resident(b, id, look, 'idle'));
+}
+
+/** @param {HTMLCanvasElement} canvas @param {string} id @param {string} look @param {string} pose */
+export function drawPortrait(canvas, id, look, pose) {
+  const b = start(canvas, WIDTH, HEIGHT);
+  if (!b) return;
+  const { rect, oval, local, shape, shade } = b;
+  const seated = pose === 'sit' || pose === 'rest';
+  const asleep = pose === 'sleep';
+  oval(500, 628, seated || asleep ? 262 : 156, 24, '#70414729');
+  if (!seated && !asleep) oval(500, 626, 103, 13, '#542e4238');
+  local(500, 624, 4.45, () => {
+    if (asleep) {
+      rect(-62, -129, 124, 126, '#ce8175', 18, '#954952');
+      rect(-59, -126, 118, 124, '#ffd1b2', 16, MILK);
+      rect(-51, -118, 102, 74, shade(-118, -46, MILK, '#ffefd9', '#e9af98'), 15, '#ca8169');
+    } else if (pose === 'rest') {
+      oval(0, -16, 58, 20, shade(-33, 4, '#ffeab3', '#d88752'), '#a35c49', 1.75);
+      oval(0, -20, 56, 12, '#ffce8b', MILK, 1.2);
+    } else if (seated) {
+      const fabric = shade(-79, 0, '#bdf2dc', '#60bcb6', '#35979e');
+      rect(-56, -78, 112, 76, fabric, 18, '#316479');
+      rect(-53, -74, 106, 62, null, 16, '#f7fec097', 1);
+      rect(-54, -27, 108, 22, '#7bcac0', 9, '#316479');
+      for (const x of [-63, 42]) rect(x, -44, 21, 40, fabric, 9, '#316479');
+    }
+    local(0, seated ? -8 : 0, 1, () => resident(b, id, look, pose));
+    if (asleep) {
+      rect(-62, -44, 124, 46, shade(-44, 2, '#ffe1b5', '#ffa98e', '#e87978'), 12, '#99495d');
+      for (let x = -48; x <= 48; x += 24) {
+        local(x, -18, 1, () => shape('M0-7 Q0 0 6 0 Q0 0 0 7 Q0 0-6 0 Q0 0 0-7', MILK));
+      }
+      rect(-63, -46, 126, 11, MILK, 5, '#b76164', 1.5);
+    }
+  });
 }
 
 /** Prefer real activity targets. Reserve the rest of the standing room locally,
@@ -779,6 +721,7 @@ export function drawRoom(canvas, { room, items, actors, editing, selected, valid
       c.fillText(text, xx, yy + h / 2 + 1, w - 17);
       targets.push({ id: actor.id, x: xx - w / 2, y: yy, w, h, actor: true });
     }
-    targets.push({ id: actor.id, x: x - 42, y: foot - spriteHeight, w: 84, h: spriteHeight + 3, actor: true });
+    const half = seated ? 42 : 51;
+    targets.push({ id: actor.id, x: x - half, y: foot - spriteHeight, w: half * 2, h: spriteHeight + 3, actor: true });
   }
 }

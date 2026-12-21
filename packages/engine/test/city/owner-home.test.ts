@@ -448,7 +448,9 @@ describe('主人账号多房间与合居', () => {
       const page = await fetch(origin + '/city/owner');
       expect(page.headers.get('content-security-policy')).toContain("script-src 'self'");
       expect(await page.text()).toContain('/city/owner/home.css');
-      for (const file of ['home.js', 'home-editor.js', 'home-scene.js', 'home.css', 'home-editor.css']) {
+      for (const file of [
+        'home.js', 'home-editor.js', 'home-scene.js', 'home-resident.js', 'home-costume.js', 'home.css', 'home-editor.css',
+      ]) {
         const asset = await fetch(origin + '/city/owner/' + file);
         expect(asset.status).toBe(200);
         expect(asset.headers.get('content-type')).toContain(file.endsWith('js') ? 'javascript' : 'text/css');

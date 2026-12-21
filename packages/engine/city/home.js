@@ -1,5 +1,5 @@
 // @ts-check
-import { drawRoom, drawLook, hitActor, hitItem } from './home-scene.js';
+import { drawRoom, drawLook, drawAvatar, drawPortrait, hitActor, hitItem } from './home-scene.js';
 import { createEditor } from './home-editor.js';
 
 /**
@@ -48,6 +48,7 @@ const activities = [
 ];
 /** @type {Record<string,string>} */
 const icons = {
+  zoom: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6M7 10h6M10 7v6',
   home: 'M3 10 12 3l9 7v10H3zM9 20v-7h6v7',
   chat: 'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5',
   layout: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -122,13 +123,19 @@ export function openHome(first, onClose, fmtTime) {
     selectResident(next);
   });
   const canvas = el('canvas', 'house-scene');
+  const frame = el('div', 'house-frame');
+  const detail = el('canvas', 'house-portrait');
+  const fitting = el('span', 'house-try-label', '试穿预览');
+  const zoom = button('', togglePortrait, 'house-portrait-toggle');
+  detail.addEventListener('click', togglePortrait);
+  frame.append(canvas, detail, fitting, zoom);
   const caption = el('div', 'house-caption');
   const people = el('div', 'house-people');
   const side = el('section', 'house-side');
   const tools = el('nav', 'house-tools');
   tools.setAttribute('aria-label', '家庭互动');
   const panel = el('div', 'house-panel');
-  stage.append(nav, canvas, caption);
+  stage.append(nav, frame, caption);
   side.append(people, tools, panel);
   content.append(stage, side);
   dialog.append(head, notice, content);
@@ -159,6 +166,7 @@ export function openHome(first, onClose, fmtTime) {
     kind = 'talk';
   /** @type {Look|null} */
   let preview = null;
+  let closeUp = false;
   /** @type {Map<string,string>} */
   const requestIds = new Map();
   const self = () => view?.residents.find((r) => r.identity_id === id);
@@ -189,6 +197,9 @@ export function openHome(first, onClose, fmtTime) {
     kind = 'talk';
     stale = busy = again = reading = false;
     canvas.width = canvas.width;
+    closeUp = false;
+    detail.width = detail.width;
+    detail.removeAttribute('aria-label');
     for (const node of [name, address, people, nav, houses, caption, tools, panel]) node.replaceChildren();
     content.hidden = true;
   }
@@ -438,7 +449,7 @@ export function openHome(first, onClose, fmtTime) {
       ];
     });
     const windowView = room === 'living' && self()?.joined ? '南棱光公园与合居花园' : view.residence.window_view;
-    drawRoom(canvas, { room, items, actors, selected, valid, editing: mode === 'layout', windowView });
+    drawRoom(canvas, { room, items, actors: closeUp ? [] : actors, selected, valid, editing: mode === 'layout', windowView });
     canvas.setAttribute(
       'aria-label',
       roomNames[room] + ' · ' + (actors.map((a) => a.name).join('、') || '现在没有人在这里'),
@@ -459,6 +470,7 @@ export function openHome(first, onClose, fmtTime) {
   function selectRoom(next) {
     if (next === room || busy || (editor?.dirty() && !window.confirm('放弃还没保存的家具调整？'))) return;
     room = next;
+    closeUp = false;
     say('');
     if (editor || mode === 'closet') showPanel();
     paint();
@@ -467,9 +479,39 @@ export function openHome(first, onClose, fmtTime) {
   function selectTab(next) {
     if (busy || (editor?.dirty() && !window.confirm('放弃还没保存的家具调整？'))) return;
     mode = next;
+    closeUp = false;
     say('');
     showPanel();
     paint();
+  }
+
+  function togglePortrait() {
+    if (busy || zoom.hidden) return;
+    closeUp = !closeUp;
+    paint();
+  }
+
+  /** A fitting is a local preview. It never places an absent resident in the room.
+   * @param {Resident} bot */
+  function paintPortrait(bot) {
+    const here = bot.actor && (bot.actor.room_id || 'living') === room;
+    zoom.hidden = !preview && !(here && mode === 'chat');
+    if (zoom.hidden) closeUp = false;
+    zoom.replaceChildren(icon(closeUp ? 'close' : 'zoom'), closeUp ? '全景' : '近看');
+    zoom.setAttribute('aria-pressed', String(closeUp));
+    fitting.hidden = !preview || !closeUp;
+    detail.hidden = !closeUp;
+    frame.classList.toggle('is-close', closeUp);
+    canvas.setAttribute('aria-hidden', String(closeUp));
+    if (!closeUp) {
+      detail.removeAttribute('aria-label');
+      detail.getContext('2d')?.clearRect(0, 0, detail.width, detail.height);
+      return;
+    }
+    detail.className = preview ? 'house-fitting' : 'house-portrait';
+    const pose = preview ? 'idle' : bot.actor?.pose || 'idle';
+    detail.setAttribute('aria-label', bot.name + ' · ' + (preview?.name || poses[pose] || '近照'));
+    drawPortrait(detail, id, preview?.name || bot.actor?.look || 'default', pose);
   }
 
   function paint() {
@@ -513,7 +555,7 @@ export function openHome(first, onClose, fmtTime) {
       const choice = button('', () => selectResident(peer.identity_id), 'house-person');
       choice.setAttribute('aria-pressed', String(peer.identity_id === id));
       const face = el('canvas');
-      drawLook(face, peer.identity_id, peer.actor?.look || 'default');
+      drawAvatar(face, peer.identity_id, peer.actor?.look || 'default');
       const info = el('span');
       info.append(el('strong', '', peer.name), el('small', peer.actor ? 'present' : '', locationOf(peer)));
       choice.append(face, info);
@@ -537,6 +579,7 @@ export function openHome(first, onClose, fmtTime) {
     if (bot.actor && position !== room)
       caption.append(button('去' + roomNames[position] + '找住户', () => selectRoom(position), 'house-link'));
     else caption.append(el('span', '', common ? '共用布置 · 私信独立' : view.residence.window_view));
+    paintPortrait(bot);
     if (editor) editor.refresh();
     else draw(data.items);
   }
@@ -545,8 +588,10 @@ export function openHome(first, onClose, fmtTime) {
     if (editor || busy) return;
     const person = hitActor(canvas, e.clientX, e.clientY);
     if (person) {
-      if (person === id) selectTab('chat');
-      else selectResident(person);
+      if (person === id) {
+        if (mode !== 'chat') selectTab('chat');
+        togglePortrait();
+      } else selectResident(person);
       return;
     }
     const piece = hitItem(canvas, e.clientX, e.clientY);
@@ -681,9 +726,11 @@ export function openHome(first, onClose, fmtTime) {
           for (const look of /** @type {Look[]} */ (looks)) {
             const tile = button(look.name, () => {
               preview = look;
+              closeUp = true;
               for (const b of rack.children) b.setAttribute('aria-pressed', String(b === tile));
               apply.disabled = !bot.actor;
               paint();
+              if (frame.getBoundingClientRect().bottom < 120) frame.scrollIntoView({ block: 'center' });
             });
             const image = el('canvas');
             drawLook(image, id, look.name);
@@ -713,7 +760,7 @@ export function openHome(first, onClose, fmtTime) {
             () => {
               if (n !== renderId) return;
               void write('/mail', { scope, kind: 'talk', activity, body }, () =>
-                say('已邀请' + bot.name + '，等住户回应。'),
+                say('已向' + bot.name + '发出邀请。'),
               );
             },
             '',

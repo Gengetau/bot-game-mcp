@@ -61,7 +61,22 @@ body:has(.house[open]) { overflow: hidden; }
   font-size: 12px; border-radius: 50%; background: var(--gold); color: var(--ocean);
 }
 .house-rooms [aria-pressed=true] { background: var(--ocean); border-color: var(--ocean); color: white; }
-.house-scene { display: block; width: 100%; height: auto; aspect-ratio: 10/7; border-radius: 17px; cursor: pointer; }
+.house-frame { position: relative; border-radius: 17px; overflow: hidden; }
+.house-scene { display: block; width: 100%; height: auto; aspect-ratio: 10/7; cursor: pointer; }
+.house-frame.is-close .house-scene { filter: blur(7px); transform: scale(1.05); }
+.house-portrait, .house-fitting {
+  position: absolute; inset: 0; width: 100%; height: 100%; cursor: zoom-out;
+  background: radial-gradient(ellipse farthest-side, #fffbe0af, #ffefda5e 80%, #f8c68a27);
+}
+.house-fitting { background: radial-gradient(ellipse at 50% 54%, #fffefa, #fff4d9 60%, #ffe5bf); }
+.house-portrait-toggle:not([hidden]), .house-try-label:not([hidden]) {
+  position: absolute; top: 12px; border-radius: 22px; color: var(--ocean);
+  display: inline-flex; align-items: center; gap: 4px; font-weight: 650; font-size: 13px;
+  background: #fffffff0; padding: 8px 12px; box-shadow: 0 2px 8px #49342c24;
+}
+.house-portrait-toggle { right: 12px; }
+.house-portrait-toggle:focus-visible { outline: 3px solid var(--blue); }
+.house-try-label { left: 12px; }
 .house-caption { margin-top: 14px; justify-content: space-between; flex-wrap: wrap; font-size: 14px; }
 .house-caption span { color: var(--sub); font-size: 13px; }
 .house-side { border: 1px solid var(--line); background: white; border-radius: 18px; display: flex; flex-direction: column; }
@@ -125,6 +140,11 @@ body:has(.house[open]) { overflow: hidden; }
   .house-head > svg { width: 38px; height: 38px; padding: 8px; }
   .house-rooms { gap: 6px; margin-bottom: 9px; }
   .house-rooms .house-switch { max-width: 100%; width: 100%; order: -1; min-height: 36px; }
+  .house-portrait-toggle:not([hidden]), .house-try-label:not([hidden]) {
+    top: 7px; font-size: 12px; padding: 5px 8px;
+  }
+  .house-portrait-toggle { right: 7px; }
+  .house-try-label { left: 7px; }
   .house-rooms button { flex: 1; padding: 6px; font-size: 14px; min-height: 36px; }
   .house-caption { gap: 4px; font-size: 13px; margin-top: 7px; }
   .house-caption span { font-size: 12px; }
