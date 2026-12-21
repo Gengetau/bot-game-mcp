@@ -8,6 +8,9 @@
  *  - 本人视图 upcoming 严格上限 2 条，字段紧凑以守护 4.5KB 预算；
  *  - 桥接 pulse 返回今天与明天两日日历（字段名对齐 docs/city/bridge-v1.schema.json）。
  */
+import { calendarText } from './i18n/calendar.js';
+import { placeNames } from './i18n/places.js';
+import { word, type Lang } from './i18n/words.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localClock, localToUtc, nextDate } from '../core/time.js';
 import type { ActivityDef } from './activity-catalog.js';
@@ -338,25 +341,27 @@ export function calendarConsignmentBonusAt(
 
 // ───────────────────────── 视图投影（全部只读） ─────────────────────────
 
-function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number): CalendarPublicItem {
+function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number, lang: Lang = 'zh'): CalendarPublicItem {
   const p: Place | undefined = place(spec.placeId);
+  const end = localClock(c.params.timezone, spec.endsAt);
+  const text = calendarText(lang, spec, end);
   return {
     instance_id: spec.instanceId,
     def_id: spec.defId,
     business_date: spec.businessDate,
-    title: spec.title,
-    summary: spec.summary,
+    title: text.title,
+    summary: text.summary,
     place_id: spec.placeId,
-    place_name: p?.name ?? spec.placeId,
+    place_name: word(lang, placeNames, spec.placeId, p?.name ?? spec.placeId),
     area: p?.area ?? '',
     starts_at_ms: spec.startsAt,
     ends_at_ms: spec.endsAt,
     starts_at: c.isoTime(spec.startsAt),
     ends_at: c.isoTime(spec.endsAt),
     start_clock: localClock(c.params.timezone, spec.startsAt),
-    end_clock: localClock(c.params.timezone, spec.endsAt),
+    end_clock: end,
     active: spec.startsAt <= now && now < spec.endsAt,
-    ...(spec.effects.note ? { note: spec.effects.note } : {}),
+    ...(spec.effects.note ? { note: text.note } : {}),
   };
 }
 
@@ -378,7 +383,7 @@ function toPulseItem(spec: ExpandedCalendarSpec, now: number): CityPulseCalendar
 }
 
 /** 公开视图与 /city 首页「本周」日历（从今天起连续 7 天，只读）。 */
-export function calendarWeekView(c: CityService, now: number = c.now(), days = 7, viewer?: CalendarViewer): CalendarPublicItem[] {
+export function calendarWeekView(c: CityService, now: number = c.now(), days = 7, viewer?: CalendarViewer, lang: Lang = 'zh'): CalendarPublicItem[] {
   if (!c.calendarEffective) return [];
   const count = Math.max(1, Math.min(14, Math.floor(days)));
   const startDay = c.today(now);
@@ -386,7 +391,7 @@ export function calendarWeekView(c: CityService, now: number = c.now(), days = 7
   for (let i = 0; i < count; i++) {
     const day = i === 0 ? startDay : nextDate(startDay, i);
     for (const spec of readCalendarDaySpecs(c, day, viewer)) {
-      items.push(toPublicItem(c, spec, now));
+      items.push(toPublicItem(c, spec, now, lang));
     }
   }
   return items;
