@@ -32,6 +32,12 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { cityName } from './i18n/catalog.js';
+import { enforcementText } from './i18n/enforcement.js';
+import { publicError } from './i18n/errors.js';
+import { areaNames, areaBlurbs, placeNames, placeBlurbs } from './i18n/places.js';
+import { stationNames, lineNames } from './i18n/transit.js';
+import { language, word, type Lang } from './i18n/words.js';
 import { adminListCivicProposals, adminPendingCivicProposals, adminVetoCivicProposal } from './civic.js';
 import { moderateContent, moderateResident } from './moderation.js';
 import {
@@ -563,16 +569,25 @@ function rateLimiter(limit: number, windowMs = 60_000) {
   };
 }
 
+// 只在官网读取的 GET 路由中生效。查询串已是缓存键的一部分，不读取 Cookie 或 Accept-Language。
+function publicLang(res: Response): Lang {
+  return res.locals.publicLang ?? 'zh';
+}
+
+function withLang(lang: Lang, data: object) {
+  return lang === 'zh' ? data : { ...data, lang };
+}
+
 function sendError(res: Response, e: unknown, log: (msg: string) => void): void {
   if (e instanceof CityError) {
     if (e.code === 'RATE_LIMITED' && typeof e.data?.retryAfterMs === 'number') res.setHeader('Retry-After', String(Math.ceil(e.data.retryAfterMs / 1000)));
-    res.status(CITY_HTTP_STATUS[e.code]).json(e.toJSON());
+    res.status(CITY_HTTP_STATUS[e.code]).json(publicError(publicLang(res), e.toJSON()));
     return;
   }
   const rawMsg = e instanceof Error ? (e.stack ?? e.message) : String(e);
   const safeMsg = rawMsg.replace(/(?:QR-|QK-|bgk_|bgot_)[A-Za-z0-9_-]+/gi, '[REDACTED]');
   log(`[city] 接口出错：${safeMsg}`);
-  res.status(500).json({ error: 'INTERNAL', message: '服务器内部错误。用同一个请求号稍后重试。' });
+  res.status(500).json(publicError(publicLang(res), { error: 'INTERNAL', message: '服务器内部错误。用同一个请求号稍后重试。' }));
 }
 
 const esc = (s: unknown): string =>
@@ -696,7 +711,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   const guard = (req: Request, res: Response, next: NextFunction): void => {
     if (!allow(clientIp(req))) {
       res.setHeader('Retry-After', '10');
-      res.status(429).json({ error: 'RATE_LIMITED', message: '请求太密了。', retryAfterMs: 10_000 });
+      res.status(429).json(publicError(publicLang(res), { error: 'RATE_LIMITED', message: '请求太密了。', retryAfterMs: 10_000 }));
       return;
     }
     next();
@@ -1036,6 +1051,10 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
 
   // ───────────────────────── 公开与居民 REST / SSE（/city/api/*） ─────────────────────────
   const api = express.Router();
+  api.get(['/public', '/portal', '/chronicle', '/route', '/config', '/enforcements', '/ready'], (req, res, next) => {
+    res.locals.publicLang = language(req.query.lang);
+    next();
+  });
   api.use(guard);
   api.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1067,7 +1086,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       );
   };
 
-  api.get('/public', apiSync(() => publicCityView(c)));
+  const publicRead = (fn: (req: Request, lang: Lang) => object) => apiSync((req, res) => {
+    const lang = publicLang(res);
+    return withLang(lang, fn(req, lang));
+  });
+  api.get('/public', publicRead((_req, lang) => publicCityView(c, undefined, lang)));
   if (publicMediaStore) {
     // 公开媒体索引：启动时扫描缓存，请求期零读盘；支持 ?kind=/?area=/?place=/?season= 筛选
     api.get('/media', (req, res) => {
@@ -1109,17 +1132,20 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   }
   if (publicPortalEnabled) {
     // 门户聚合接口：按世界时钟 c.now() 做 30 秒服务端缓存防刷（生产即 Date.now()，测试随假时钟推进），并覆盖默认 no-store 响应头
-    let portalCache: { cachedAt: number; payload: string } | null = null;
+    const snapshots = new Map<Lang, { cachedAt: number; payload: string }>();
     api.get('/portal', (_req, res) => {
       try {
         const now = c.now();
+        const lang = publicLang(res);
+        let portalCache = snapshots.get(lang);
         if (!portalCache || now < portalCache.cachedAt || now - portalCache.cachedAt >= PORTAL_CACHE_TTL_MS) {
           portalCache = {
             cachedAt: now,
-            payload: JSON.stringify(
-              portalStatusView(c, publicMediaStore ? { mediaCounts: publicMediaStore.getCounts() } : undefined),
-            ),
+            payload: JSON.stringify(withLang(lang, portalStatusView(c, {
+              lang, mediaCounts: publicMediaStore?.getCounts(),
+            }))),
           };
+          snapshots.set(lang, portalCache);
         }
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=30');
@@ -1133,11 +1159,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   // 部署脚本以这里的 200 + running 为城市就绪的唯一判据。只回状态字，不带任何城市数据。
   api.get('/ready', (_req, res) => {
     const status = c.status;
-    res.status(status === 'running' ? 200 : 503).json({ status });
+    res.status(status === 'running' ? 200 : 503).json(withLang(publicLang(res), { status }));
   });
   api.get(
     '/config',
-    apiSync(() => {
+    publicRead((_req, lang) => {
       const scope = c.catalogScope();
       const areaList = visibleAreas(scope);
       const stationList = visibleStations(scope);
@@ -1146,7 +1172,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       return {
         world: {
           id: c.worldId,
-          name: c.worldName,
+          name: cityName(lang, c.worldName),
           timezone: c.params.timezone === 'Asia/Tokyo' ? 'JST' : c.params.timezone,
           utc_offset: c.utcOffset(),
         },
@@ -1161,16 +1187,16 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           const a = p ? area(p.area) : undefined;
           return {
             place_id: pid,
-            name: p?.name ?? pid,
+            name: word(lang, placeNames, pid, p?.name ?? pid),
             area: p?.area ?? '',
-            area_name: a?.name ?? '',
-            blurb: p?.blurb ?? '',
+            area_name: word(lang, areaNames, a?.id, a?.name ?? ''),
+            blurb: word(lang, placeBlurbs, pid, p?.blurb ?? ''),
           };
         }),
         areas: areaList.map((a) => ({
           id: a.id,
-          name: a.name,
-          blurb: a.blurb,
+          name: word(lang, areaNames, a.id, a.name),
+          blurb: word(lang, areaBlurbs, a.id, a.blurb),
           openness: effectiveAreaOpenness(a, scope),
           ...(a.masterplanWardId ? { ward_id: a.masterplanWardId } : {}),
           ...(a.hubStationId ? { hub_station_id: a.hubStationId } : {}),
@@ -1182,7 +1208,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           return {
             id: s.id,
             place_id: s.placeId,
-            name: s.name,
+            name: word(lang, stationNames, s.id, s.name),
             area: s.area,
             openness: effectiveStationOpenness(s, scope),
             ...(s.code ? { code: s.code } : {}),
@@ -1193,7 +1219,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         lines: TRANSIT_LINES.filter((l) => c.expansionCatalogedWardsEnabled || activeLineIds.has(l.id)).map((l) => ({
           id: l.id,
           code: l.code,
-          name: l.name,
+          name: word(lang, lineNames, l.id, l.name),
           mode: l.mode,
           color: l.color,
           is_loop: deriveLoopOperationalState(l.id, scope),
@@ -1211,11 +1237,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   );
   api.get(
     '/route',
-    apiSync((req) => {
+    publicRead((req, lang) => {
       const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
       const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
       if (!from || !to) throw cityBadRequest('需要提供 from 和 to 地点编号。', 'bad_route_params');
-      return routePreview(c, from, to);
+      return routePreview(c, from, to, undefined, lang);
     }),
   );
 
@@ -2698,7 +2724,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   );
 
   if (c.chronicleEffective) {
-    api.get('/chronicle', apiSync((req) => chronicleView(c, req.query.kind, req.query.date)));
+    api.get('/chronicle', publicRead((req, lang) => chronicleView(c, req.query.kind, req.query.date, lang)));
     // 接同一内容下架 URL；具体类型路由放在通用 :kind 路由之前。
     api.post('/admin/content/chronicle_note/:id/hide', apiSync((req) => {
       requireAdminKey(req);
@@ -2709,21 +2735,21 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   // 律法 A2：近 7 天公开脱敏执法公示（不含违规原文与居民编号）
   api.get(
     '/enforcements',
-    apiSync((req) => {
+    publicRead((req, lang) => {
       if (!c.enforcementSchemaReady || (!c.lawEffective && !c.autoEnforceEffective)) {
         throw new CityError('NOT_FOUND', '没有这个接口。');
       }
       const q = req.query as Record<string, unknown>;
       const limit = Number(q.limit ?? 20);
       const now = c.now();
-      const items = recentEnforcementSummaries(c, { ...(Number.isFinite(limit) ? { limit } : {}) }, now);
+      const items = recentEnforcementSummaries(c, { lang, ...(Number.isFinite(limit) ? { limit } : {}) }, now);
       return {
         world_id: c.worldId,
         at_ms: now,
         window_days: PUBLIC_ENFORCEMENT_WINDOW_DAYS,
         count: items.length,
         items,
-        text: formatEnforcementSummariesText(items),
+        text: lang === 'zh' ? formatEnforcementSummariesText(items) : enforcementText(lang, items, PUBLIC_ENFORCEMENT_WINDOW_DAYS),
       };
     }),
   );
@@ -2993,11 +3019,14 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   );
 
   api.use((_req, res) => {
-    res.status(404).json({ error: 'NOT_FOUND', message: '没有这个接口。' });
+    res.status(404).json(publicError(publicLang(res), { error: 'NOT_FOUND', message: '没有这个接口。' }));
   });
   api.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     void _next;
-    res.status(400).json({ error: 'BAD_REQUEST', message: err instanceof Error && /too large/i.test(err.message) ? '请求体太大。' : '请求体不是合法的 JSON。' });
+    const large = err instanceof Error && /too large/i.test(err.message);
+    res.status(400).json(publicError(publicLang(res), {
+      error: 'BAD_REQUEST', message: large ? '请求体太大。' : '请求体不是合法的 JSON。',
+    }, large ? 'too_large' : 'bad_json'));
   });
   app.use('/city/api', api);
 

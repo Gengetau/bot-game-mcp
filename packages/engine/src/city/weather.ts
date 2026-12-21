@@ -12,6 +12,9 @@
  *  - rain_started：从不下雨转成下雨。露天地点里的人收到提示，雨天不开放的地点（浮光川河岸）不能再进。
  *  - riverbank_evening：日和坂傍晚放晴时浮光川河岸的一个公开小事件。
  */
+import { areaNames } from './i18n/places.js';
+import { ARCADE_SHOWER, condition } from './i18n/weather.js';
+import { word, type Lang } from './i18n/words.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, localToUtc } from '../core/time.js';
@@ -110,19 +113,19 @@ export interface WeatherSnapshot {
 const RAIN_CODES = new Set([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99]);
 export const isRainCode = (code: number, precipMm: number): boolean => RAIN_CODES.has(code) || (precipMm >= 0.1 && !(code >= 71 && code <= 77) && code !== 85 && code !== 86);
 
-export function weatherText(code: number): string {
-  if (code === 0) return '晴';
-  if (code === 1) return '大致晴朗';
-  if (code === 2) return '多云间晴';
-  if (code === 3) return '阴';
-  if (code === 45 || code === 48) return '有雾';
-  if (code >= 51 && code <= 57) return '毛毛雨';
-  if (code >= 61 && code <= 67) return code >= 65 ? '大雨' : '下雨';
-  if (code >= 71 && code <= 77) return '下雪';
-  if (code >= 80 && code <= 82) return '阵雨';
-  if (code === 85 || code === 86) return '阵雪';
-  if (code >= 95) return '雷雨';
-  return '多云';
+export function weatherText(code: number, lang: Lang = 'zh'): string {
+  if (code === 0) return condition(lang, 'clear');
+  if (code === 1) return condition(lang, 'fair');
+  if (code === 2) return condition(lang, 'partlyCloudy');
+  if (code === 3) return condition(lang, 'overcast');
+  if (code === 45 || code === 48) return condition(lang, 'fog');
+  if (code >= 51 && code <= 57) return condition(lang, 'drizzle');
+  if (code >= 61 && code <= 67) return code >= 65 ? condition(lang, 'heavyRain') : condition(lang, 'rain');
+  if (code >= 71 && code <= 77) return condition(lang, 'snow');
+  if (code >= 80 && code <= 82) return condition(lang, 'showers');
+  if (code === 85 || code === 86) return condition(lang, 'snowShowers');
+  if (code >= 95) return condition(lang, 'thunder');
+  return condition(lang, 'cloudy');
 }
 
 export const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -536,6 +539,7 @@ function computeTomorrowDaytime(
   areaId: AreaId,
   now: number,
   ov: OverrideRow | null,
+  lang: Lang,
 ): TomorrowDaytimeForecast {
   const todayDate = localParts(timezone, now).date;
   const tomorrowDate = shiftLocalDate(todayDate, 1);
@@ -561,15 +565,15 @@ function computeTomorrowDaytime(
     else if (code === 71 || code === 85) snowHours++;
     else if (code >= 3) overcastHours++;
   }
-  let summary_text = '晴朗舒适';
-  if (rainHours >= 5) summary_text = '多阴雨';
-  else if (rainHours > 0) summary_text = '局地短阵雨';
-  else if (snowHours > 0) summary_text = '冬日有雪';
-  else if (overcastHours >= 5) summary_text = '多云微凉';
+  let summary_text = condition(lang, 'pleasant');
+  if (rainHours >= 5) summary_text = condition(lang, 'rainy');
+  else if (rainHours > 0) summary_text = condition(lang, 'scattered');
+  else if (snowHours > 0) summary_text = condition(lang, 'wintry');
+  else if (overcastHours >= 5) summary_text = condition(lang, 'cool');
   return { date: tomorrowDate, summary_text, rain_hours: rainHours, min_temp_c: minTemp, max_temp_c: maxTemp };
 }
 
-function buildQingkongSnapshotData(c: CityService, areaId: AreaId, at: number, ov: OverrideRow | null): WeatherSnapshot {
+function buildQingkongSnapshotData(c: CityService, areaId: AreaId, at: number, ov: OverrideRow | null, lang: Lang = 'zh'): WeatherSnapshot {
   const seed = readWeatherSeed(c, false);
   const tz = c.params.timezone;
   const baseHour = floorHour(at);
@@ -629,7 +633,7 @@ function buildQingkongSnapshotData(c: CityService, areaId: AreaId, at: number, o
     : null;
 
   const clear_window_at_ms = computeClearWindowMs(seed, tz, areaId, at, rain, activeOv);
-  const tomorrow_daytime = computeTomorrowDaytime(seed, tz, areaId, at, ov && Number(ov.expires_at_ms) > at ? ov : null);
+  const tomorrow_daytime = computeTomorrowDaytime(seed, tz, areaId, at, ov && Number(ov.expires_at_ms) > at ? ov : null, lang);
 
   return {
     area: areaId,
@@ -666,7 +670,7 @@ function rowToSnapshot(row: Row): WeatherSnapshot {
   };
 }
 
-export function weatherOf(c: CityService, a: string): WeatherSnapshot | undefined {
+export function weatherOf(c: CityService, a: string, lang: Lang = 'zh'): WeatherSnapshot | undefined {
   const area = areaOf(a);
   const row = c.db.get<Row>('SELECT * FROM weather_snapshots WHERE area = ?', a);
   if (!isQingkongMode(c)) {
@@ -694,11 +698,11 @@ export function weatherOf(c: CityService, a: string): WeatherSnapshot | undefine
   const now = c.now();
   const { view, hasExpiredRow } = activeOverrideFor(c, area.id, now);
   if (!row || String(row.source) !== 'qingkong' || hasExpiredRow || floorHour(now) > floorHour(Number(row.observed_at_ms))) {
-    return buildQingkongSnapshotData(c, area.id, now, hasExpiredRow ? null : c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', area.id) ?? null);
+    return buildQingkongSnapshotData(c, area.id, now, hasExpiredRow ? null : c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', area.id) ?? null, lang);
   }
   const ovRow = c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ? AND expires_at_ms > ?', area.id, now) ?? null;
   const snap = rowToSnapshot(row);
-  const built = buildQingkongSnapshotData(c, area.id, Number(row.observed_at_ms), ovRow);
+  const built = buildQingkongSnapshotData(c, area.id, Number(row.observed_at_ms), ovRow, lang);
   return {
     ...snap,
     override: view,
@@ -806,7 +810,7 @@ function emitWeatherEvents(c: CityService, a: Area, prev: Row | undefined, next:
 
   // ① 转雨：之前有快照而且不在下雨，现在下雨了
   if (next.rain && prev && Number(prev.rain) === 0 && String(prev.status) !== 'fallback') {
-    const shelterHint = a.id === 'ryokogai' && next.code === 80 ? '棱光街一带正落阵雨，沿街骑楼和书屋屋檐下可以避雨。' : `${a.name}一带开始下雨。露天的地方会淋到；浮光川河岸这样雨天不开放的地点暂时不能再进。`;
+    const shelterHint = a.id === 'ryokogai' && next.code === 80 ? ARCADE_SHOWER : `${a.name}一带开始下雨。露天的地方会淋到；浮光川河岸这样雨天不开放的地点暂时不能再进。`;
     const ev = addEvent(c, 'rain_started', a.id, null, `${a.name}下雨了`, shelterHint, at, at + 60 * 60_000);
     if (ev) {
       events.push(ev);
@@ -1011,14 +1015,14 @@ export function installWeather(c: CityService): void {
 }
 
 /** 给视图用的一小段：这一片的天气 + 来源和时间。 */
-export function weatherBrief(c: CityService, a: string): Record<string, unknown> | null {
-  const s = weatherOf(c, a);
+export function weatherBrief(c: CityService, a: string, lang: Lang = 'zh'): Record<string, unknown> | null {
+  const s = weatherOf(c, a, lang);
   if (!s) return null;
   const soon = s.hourly.filter((h) => h.at_ms > c.now() && h.at_ms <= c.now() + 3 * 3600_000 && isRainCode(h.code, h.precip_mm));
   return {
     area: s.area,
-    area_name: areaOf(s.area)?.name ?? s.area,
-    text: s.text,
+    area_name: word(lang, areaNames, s.area, areaOf(s.area)?.name ?? s.area),
+    text: lang === 'zh' ? s.text : weatherText(s.code, lang),
     temp_c: s.temp_c,
     rain: s.rain,
     ...(soon.length > 0 && !s.rain ? { rain_expected_at_ms: soon[0]!.at_ms } : {}),

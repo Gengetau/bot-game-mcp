@@ -8,6 +8,7 @@
  *  3. 不写死任何主机名；公网 MCP 地址严格从配置推导，且若配置指向内网/Tailscale 地址则对外屏蔽回退占位符；
  *  4. 样式内联、无外部资源；仅含一段带 per-request CSP nonce 的小脚本每 60 秒刷新「城市现在怎么样」，禁用脚本也完整可读。
  */
+import type { Lang } from './i18n/words.js';
 import { chronicleView } from './chronicle.js';
 import { effectiveDocParams } from './action-docs.js';
 import {
@@ -116,6 +117,7 @@ export interface PortalStatusSnapshot {
 }
 
 export interface PortalStatusOptions {
+  lang?: Lang;
   /** 可选：来自 PublicMediaStore 的轻量媒体计数 */
   mediaCounts?: PublicMediaCounts | undefined;
 }
@@ -253,7 +255,7 @@ function projectWeather(raw: Record<string, unknown> | null): PortalWeatherSumma
 
 /** 聚合门户 c 块与 GET /city/api/portal 所需的纯公开统计快照（零私有表查询，仅在 hot_places[].names 输出公开地点在场居民显示名）。 */
 export function portalStatusView(c: CityService, opts?: PortalStatusOptions): PortalStatusSnapshot {
-  const pub = publicCityView(c) as {
+  const pub = publicCityView(c, undefined, opts?.lang) as {
     at_ms: number;
     local_time: string;
     timezone: string;
@@ -302,8 +304,10 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
       });
     }
   }
+  // 三语按同一份原目录名打破平局，避免改变热门地点的顺序与入选范围。
+  const sortName = (p: PortalHotPlace) => place(p.id)?.name ?? p.name;
   hotCandidates.sort(
-    (a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id.localeCompare(b.id),
+    (a, b) => b.count - a.count || sortName(a).localeCompare(sortName(b), 'zh-Hans-CN') || a.id.localeCompare(b.id),
   );
 
   const residentialDistricts: PortalResidentialDistrict[] = Array.isArray(pub.residential_districts)
