@@ -1,5 +1,6 @@
 /** 家庭授权与私信只认固定外来身份及主人账号的当前绑定。 */
 import { homePlace } from './catalog.js';
+import { clearAppearance } from './home-appearance.js';
 import { generationKey, homeBond } from './home-bond.js';
 import { CityError, cityBadRequest } from './errors.js';
 import { validateSharedLooks } from './home-closet.js';
@@ -20,6 +21,7 @@ const key = (id: string) => 'owner-home:consent:v1:' + id;
 
 /** 重新认领时旧账号的搭配授权、信件及表单全部失效，布置仍跟随住户。 */
 export function resetHomeBinding(c: CityService, residentId: string) {
+  clearAppearance(c, residentId);
   clearHomeMail(c, residentId);
   clearHomeMoment(c, residentId);
   c.db.run('DELETE FROM meta WHERE key IN (?, ?)', key(residentId), 'owner-home:outfit:v1:' + residentId);

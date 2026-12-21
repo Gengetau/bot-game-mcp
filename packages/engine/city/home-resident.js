@@ -5,6 +5,8 @@ import { drawCostume } from './home-costume.js';
  * The room, wardrobe and portraits share a single 128-unit figure, anchored at the feet.
  * @typedef {import('./home-scene.js').Brush} Brush
  * @typedef {typeof colors[number]} Palette
+ * @typedef {{hair:string, eyes:string, cut:number, ears:boolean,
+ *   ornament:'auto'|'none'|'bow'|'flower'|'pins'|'stars'|'lace', skin:number}} Appearance
  */
 const ink = '#403347';
 const ivory = '#fff8dd';
@@ -65,6 +67,98 @@ const colors = [
   },
 ];
 
+/** @type {Readonly<Appearance>} */
+export const tideStyle = Object.freeze({
+  hair: '#434f87',
+  eyes: '#4f86ca',
+  cut: 4,
+  skin: 1,
+  ears: false,
+  ornament: 'lace',
+});
+
+const skinTones = [
+  {
+    face: ['#f5a086', '#ffdbba', '#ffeed4', '#ffe1c5'],
+    ear: '#ffbd9e',
+    inner: '#e98a7c',
+    hand: '#ffe1c3',
+    crease: '#d18e79',
+    smile: '#913f50',
+  },
+  {
+    face: ['#eeb7ae', '#ffe7df', '#fff7ef', '#ffe9da'],
+    ear: '#ffd2be',
+    inner: '#e89c98',
+    hand: '#fff0e5',
+    crease: '#d89d97',
+    smile: '#913f50',
+  },
+  {
+    face: ['#e88476', '#ffb59d', '#ffddc5', '#ffb99d'],
+    ear: '#f2a083',
+    inner: '#d96763',
+    hand: '#ffcab2',
+    crease: '#c27365',
+    smile: '#883346',
+  },
+  {
+    face: ['#a85d49', '#cf875e', '#eab17f', '#ca855e'],
+    ear: '#c57e57',
+    inner: '#a05243',
+    hand: '#d59869',
+    crease: '#965142',
+    smile: '#672d3b',
+  },
+  {
+    face: ['#582e39', '#804836', '#a96f51', '#804739'],
+    ear: '#794536',
+    inner: '#562837',
+    hand: '#895543',
+    crease: '#522935',
+    smile: '#421d2f',
+  },
+];
+
+/** @param {number} seed @returns {Appearance} */
+export function residentDefaults(seed) {
+  const { mid, iris } = colors[seed % colors.length];
+  const cut = (seed + (seed >>> 8)) % fringes.length;
+  return { hair: mid, eyes: iris, cut, ears: false, ornament: 'auto', skin: 0 };
+}
+
+/** @param {string} from @param {string} to @param {number} weight */
+function mix(from, to, weight) {
+  return (
+    '#' +
+    [1, 3, 5]
+      .map((i) => {
+        const a = parseInt(from.slice(i, i + 2), 16);
+        const b = parseInt(to.slice(i, i + 2), 16);
+        return Math.round(a + (b - a) * weight)
+          .toString(16)
+          .padStart(2, '0');
+      })
+      .join('')
+  );
+}
+
+/** Keep the original hand-painted ramps when editing only one feature.
+ * @param {Appearance} style @returns {Palette} */
+function palette(style) {
+  const hair = style.hair.toLowerCase();
+  const eyes = style.eyes.toLowerCase();
+  const base = colors.find((p) => p.mid === hair) ?? {
+    mid: hair,
+    edge: mix(hair, '#170f2c', 0.72),
+    shade: mix(hair, '#312340', 0.43),
+    light: mix(hair, '#d8e9ff', 0.36),
+    shine: mix(hair, '#f6f5ff', 0.78),
+  };
+  const gem = colors.find((p) => p.iris === eyes)?.gem ?? mix(eyes, '#b5faff', 0.67);
+  return { ...base, iris: eyes, gem };
+}
+
 /** @param {Brush} b @param {number} x @param {number} y @param {number} scale */
 function star(b, x, y, scale) {
   b.local(x, y, scale, () => {
@@ -81,46 +175,87 @@ function star(b, x, y, scale) {
 /** @param {Brush} b @param {Palette} p @param {number} cut */
 function backHair(b, p, cut) {
   const { c, shape, shade, oval } = b;
-  const under = shade(-88, -15, p.mid, p.shade, p.edge, p.mid);
+  const shadow = shade(-96, -18, p.mid, p.shade, p.edge, p.shade, p.mid);
+  const tip = mix(p.mid, '#86c9ef', 0.53);
   if (cut === 0) {
-    // A high, loosely twisted bun with an ivory scrunchie.
-    oval(-21, -108, 17, 16, shade(-124, -93, p.light, p.mid, p.shade), p.edge);
-    shape('M-37-110 Q-33-124-16-123 Q-30-120-33-110 M-32-106 Q-28-122-11-120 Q-23-117-26-110', p.shine + 'ae');
-    shape('M-33-98 Q-42-101-35-105 Q-37-112-30-110 Q-28-116-22-113 L-16-98Z', ivory, p.edge, 1.5);
+    oval(-17, -111, 15.5, 13.5, shade(-125, -98, p.light, p.mid, p.shade), p.edge, 1.4);
+    shape('M-29-106 C-34-113-26-124-12-122 Q-26-118-29-106 M-20-102 Q-23-117-5-117 Q-17-113-20-102', p.shade + '8f');
+    shape('M-28-114 Q-25-121-17-122 M-18-116 Q-13-120-8-119', null, p.shine + '88', 0.7);
+    shape('M-31-100 Q-36-103-32-106 Q-32-111-28-109 Q-27-114-22-111 L-12-101Z', ivory, p.edge, 1);
   }
-  if (cut === 4 || cut === 0) {
+  if (cut === 4) {
+    // One continuous mass behind the shoulders. The outer waves turn back under it.
     shape(
-      'M-32-88 C-42-67-27-43-43-28 Q-38-28-35-31 Q-36-20-24-17 L-27-23 Q-13-15 11-21 Q35-13 41-31 Q33-27 33-43 Q43-76 29-96Z',
-      under,
+      'M-31-89 Q-37-66-30-54 Q-28-37-38-26 Q-23-16-11-24 Q3-18 18-23 Q30-17 36-28 Q28-46 34-67 L26-93Z',
+      shadow,
       p.edge,
-      2.1,
-    );
-    shape(
-      'M-34-62 Q-30-34-38-28 Q-27-33-28-52 M29-56 Q24-27 37-27 Q30-33 34-52 M-34-32 Q-34-23-26-20 Q-29-24-28-30',
-      p.light + '93',
+      1.05,
     );
   } else if (cut !== 1) {
-    shape('M-33-87 Q-33-55-39-48 Q-33-47-29-52 L-30-46 Q-12-38 10-43 Q31-42 36-51 Q32-54 33-83Z', under, p.edge);
+    const neck =
+      cut === 3
+        ? 'Q36-48 37-51 Q35-47 31-47 L34-45 Q25-40 13-46 Q-4-43-18-45 Q-31-41-36-49 Q-30-49-33-55'
+        : 'Q33-48 37-45 Q30-45 28-49 Q10-40-22-46 Q-34-43-37-48 Q-33-48-34-53';
+    shape('M-34-53 Q-42-101 0-103 Q35-99 34-60 ' + neck + 'Z', shadow, p.edge, 1.25);
   }
   for (const side of [-1, 1]) {
     c.save();
     c.scale(side, 1);
-    if (cut === 2) {
-      // Loose curls, with a narrow counter-curve opening out of each bunch.
+    if (cut === 4) {
+      // Different bends on the lit and shaded sides keep the long hair from mirroring exactly.
+      if (side === 1) c.translate(0.8, 1.4);
+      const locks = shade(-81, -18, p.shade, p.mid, p.shade, p.mid, tip);
+      const waves =
+        side === 1
+          ? 'C40-68 34-59 39-53 C50-40 38-35 45-29 Q47-28 48-32 Q49-24 42-26 C45-20 39-18 36-19 Q30-14 23-20 Q34-17 28-30'
+          : 'C36-65 33-61 39-53 C46-45 40-41 44-34 Q47-31 48-36 Q50-28 42-29 C49-19 35-18 34-20 Q28-15 22-20 Q32-19 27-29';
+      shape('M26-92 L34-76 ' + waves + ' C21-40 33-40 27-56 Q22-66 26-92Z', locks, p.edge, 1.32);
       shape(
-        'M23-95 C48-99 48-77 43-65 C35-45 53-43 44-33 Q43-41 38-39 Q45-24 32-21 Q37-26 32-33 Q21-39 25-65Z',
-        shade(-95, -22, p.light, p.mid, p.shade, p.mid, p.light),
-        p.edge,
+        'M33-65 C31-50 46-48 41-35 Q43-44 36-48 Q26-56 33-65 M30-48 C39-38 28-38 37-26 Q31-27 29-33 Q29-37 30-39 Q33-43 30-48',
+        p.edge + '78',
       );
-      shape('M33-91 C52-86 32-67 42-51 Q37-67 44-78 Q46-94 33-91 M34-42 Q42-35 36-27 Q38-35 31-37', p.shine + 'bd');
-      shape('M30-68 Q32-52 38-48 Q29-48 31-32 Q22-47 28-63', p.edge + 'b8');
+      shape(
+        'M27-59 C24-46 38-45 32-35 Q36-42 40-34 Q43-28 39-25 Q42-29 39-30 Q38-22 31-21 C36-29 28-26 28-36 Q30-40 27-46 Q22-52 27-59Z',
+        shade(-58, -21, p.shade, p.mid, p.mid, tip),
+        p.edge + '9c',
+        0.72,
+      );
+      shape(
+        'M35-57 C34-47 45-44 42-35 Q43-42 39-44 M31-45 C38-38 29-35 35-29 Q33-33 36-36 Q37-41 31-45 M33-23 Q41-25 38-34 Q39-27 33-23',
+        p.light + '97',
+      );
+      shape('M40-42 Q42-40 41-37 M32-36 L32-34 M36-25 Q37-26 37-27 M37-22 Q40-22 41-24', null, p.shine + '77', 0.7);
+      shape(
+        side === 1 ? 'M37-61 C37-51 48-48 45-39 M42-37 Q47-26 43-24' : 'M36-59 Q49-48 43-39 M39-54 C46-45 43-39 47-38',
+        null,
+        p.edge + 'd9',
+        0.65,
+      );
+    }
+    if (cut === 2) {
+      shape(
+        'M25-90 Q41-94 45-82 C52-68 39-57 44-50 Q48-49 48-54 C51-44 45-41 41-44 Q40-39 46-38 Q42-36 40-37 Q44-28 35-25 Q36-30 32-30 Q24-33 27-46 C19-52 32-63 29-70Z',
+        shade(-90, -25, p.mid, p.shade, p.mid, p.shade, p.mid, p.light),
+        p.edge,
+        1.3,
+      );
+      shape(
+        'M33-87 Q54-82 38-59 Q46-83 33-87 M36-67 C35-55 47-54 36-40 Q39-51 35-51 Q30-61 36-67 M35-53 C39-42 29-37 37-31 Q25-34 35-53',
+        p.shade + 'cf',
+      );
+      shape(
+        'M35-88 Q47-85 45-72 Q42-82 35-82 M37-59 C35-53 45-44 45-48 Q42-47 37-59 M33-41 Q29-34 36-31 Q33-35 33-41',
+        p.light + '90',
+      );
+      shape('M41-81 Q44-78 43-75 M39-80 L40-78 M39-55 L40-52 M31-39 Q30-36 31-35', null, p.shine + '85', 0.8);
     }
     if (cut === 5) {
-      oval(32, -99, 13, 15, shade(-114, -84, p.light, p.mid, p.shade), p.edge, 2.2);
-      shape('M31-111 Q46-110 41-94 Q41-106 31-111 M35-90 Q45-101 33-108 Q39-99 35-90', p.shine + 'af');
-      shape('M24-96 Q31-88 40-87 L39-82 L25-84Z', '#e66653', p.edge, 1.6);
-      shape('M30-87 C45-77 30-51 43-38 Q38-38 36-41 Q35-30 43-24 Q21-22 24-59Z', under, p.edge, 1.9);
-      shape('M34-68 Q30-39 38-29 Q26-32 29-66', p.light + 'a0');
+      oval(31, -99, 13.2, 14, shade(-112, -86, p.light, p.mid, p.shade), p.edge, 1.4);
+      shape('M27-111 Q45-110 42-95 Q41-105 27-111 M35-90 Q43-98 35-106 Q39-99 35-90', p.shine + '60');
+      shape('M32-111 Q39-108 40-106 M37-108 L39-106', null, p.shine + '94', 0.9);
+      shape('M25-96 Q31-88 41-88 L40-84 25-86Z', '#8497c1', p.edge, 0.9);
+      shape('M31-86 C45-74 32-52 42-44 Q38-43 36-46 Q39-37 32-34 Q17-42 27-69Z', shadow, p.edge, 1.25);
+      shape('M33-70 Q29-47 37-42 Q30-43 30-61 M34-68 Q38-47 39-47 Q35-54 37-71', p.light + '8c');
     }
     c.restore();
   }
@@ -131,190 +266,274 @@ function eye(b, p, pose, side) {
   const { c, oval, shape, shade } = b;
   const reading = pose === 'read';
   const relaxed = pose === 'sleep' || pose === 'rest';
+  const lash = mix(p.edge, '#211936', 0.68);
   c.save();
-  c.translate(side * 13.35, -71);
-  c.scale(side, 1);
-  shape(reading ? 'M-7-12 Q0-16 7-12' : 'M-6-12 Q1-16.8 8-11.7', null, p.edge + 'b8', 1.15);
+  c.translate(side * 11.85, -67.35);
+  c.scale(side * 0.93, 0.9);
+  shape(reading ? 'M-5-10.5 Q0-12.1 5-10.6' : 'M-4.9-10.9 Q0-13.4 5.6-11', null, p.edge + 'a6', 0.72);
   if (relaxed || pose === 'tea') {
-    shape(
-      relaxed ? 'M-8 0 Q0 6 9-1 L11-3 Q10 2 7 3 Q0 8-8 0' : 'M-8 1 Q0-9 9 .4 L10-2 Q11 3 8 3 Q1-3-8 1',
-      ink,
-      ink,
-      0.85,
-    );
-    shape(relaxed ? 'M7 2 l4 1 M4 3 l2 2' : 'M8 2 l3-1', null, ink, 1.35);
+    const closed = relaxed ? 'M-6 0 C-2 3 3 3 7-0.6 Q5 4 1 3.6 Q-3 3.5-6 0Z' : 'M-6 1 C-3-5 5-5 7 1 Q2-3-6 1Z';
+    shape(closed, lash, lash, 0.53);
+    shape(relaxed ? 'M5 1.6 Q7 2 8 0 M4 2.6 L6 3.3' : 'M5-1 Q7 0 8-2', null, lash, 0.95);
     c.restore();
     return;
   }
+
+  // The upper lash shades the iris. Highlights stay on the window side of both eyes.
   const lid = reading
-    ? 'M-8.5-3 Q-1-9 8.5-3 Q10 8 0 10 Q-9 9-8.5-3Z'
-    : 'M-8.8-2 Q-6-11 2-9 Q11-8 9 2 Q8 10 0 10 Q-10 10-8.8-2Z';
-  shape(lid, shade(-9, 7, '#baa4be', '#fff8fd', '#fffdf2'));
+    ? 'M-6.5-1.5 Q-1-5 6.4-2.4 Q8 6 0 6 Q-6.5 6-6.5-1.5Z'
+    : 'M-6.9-2.8 C-6.3-5.8 3-6.4 6.7-4.35 Q7.9 5.8 0 6 Q-6.5 6-6.9-2.8Z';
+  shape(lid, shade(-6, 4, '#a295b1', '#f9f3fa', '#fffdfb'));
   c.save();
   c.clip(new Path2D(lid));
-  c.translate(pose === 'window' ? -2.2 * side : -0.55, reading ? 1.8 : pose === 'window' ? -1.75 : 0);
+  c.translate(pose === 'window' ? -1.65 * side : -0.36, reading ? 1.35 : pose === 'window' ? -1 : -0.35);
   c.scale(side, 1);
-  oval(0, 0, 6.95, 9.45, shade(-8, 9, ink, '#43304f', p.iris, p.gem), ink, 1.2);
-  oval(0, -1.6, 4.15, 6.3, '#342641');
-  shape('M-5 3 Q-1 8 5.5 2 Q3 10-2 8 Q-5 7-5 3', p.gem);
-  oval(-3.25, pose === 'window' ? -2.45 : -3.36, 2.49, 2.56, '#fffef9');
-  oval(3.6, -1.7, 1.05, 1.05, '#fffefa');
-  shape('M2 2 L2.9 4.4 5 5.1 2.8 5.8 2 8 1.25 5.8 -.7 5 1.1 4.3Z', '#ffffff');
+  const rim = mix(p.iris, '#201838', 0.59);
+  oval(0, 0, 5.36, 6.4, shade(-5, 5.8, '#221b3f', rim, p.iris, p.gem), rim, 0.62);
+  oval(0, -0.8, 2.58, 3.9, shade(-5, 3, '#1f1936', rim, mix(p.iris, '#211e49', 0.38)));
+  shape(
+    'M-4.9 0.6 Q-3.8 3.2-1.9 3.4 L-2 2.6 Q0 4 2.2 2.5 L2.1 3.2 Q4 2.7 4.8 0 Q4.6 5.7 0 5.7 Q-4.7 5.4-4.9 .6',
+    p.gem + 'ad',
+  );
+  shape('M-3.9 2.6 L-3.3 3.5 M-2.1 4 L-1.6 4.6 M2.2 3.7 L2.7 3.2 M3.2 2.8 L3.7 1.9', null, '#fffde8b0', 0.42);
+  oval(0, 4.6, 1.6, 0.5, '#fcfff7c3');
+  oval(-3.12, -1.7, 1.14, 1.39, '#fffefb');
+  oval(-1.47, -0.19, 0.36, 0.43, '#fffbeeff');
+  oval(3.4, 1.5, 0.68, 0.76, '#fffefa');
+  oval(1.6, -3, 1.05, 0.5, '#eedbff85');
   c.restore();
   shape(
     reading
-      ? 'M-9-1 C-6-7 2-8 7-5 Q9-4 11-6 Q11-3 8-2 Q2-8-9-1Z'
-      : 'M-9-1 Q-8-10 0-10 Q6-10 8-7 L11-8.5 L10-6 L12-6 Q12-3 9-3 L9 0 C8-10-5-11-9-1Z',
-    ink,
-    ink,
-    1,
+      ? 'M-7-1 C-4-5.7 3-5 6-4 Q8-3.8 9-5 L8-3 Q8-2 6.8-1 L6 0 Q5-2.8 2-2.8 Q-4-3.3-7-1Z'
+      : 'M-7.4-1.5 C-6.8-6.6 1-7.2 6-5.9 Q7.8-5.5 8.7-7 L8.15-5.15 Q9-5.25 9.6-6 Q9.2-3.8 7.35-3.5 L6.9-.8 Q6.2-4.9 1-4.7 Q-5.7-5-7.4-1.5Z',
+    lash,
+    lash,
+    0.6,
   );
-  shape('M4 9 Q7 8 8 5', null, '#80464c', 1);
+  shape('M4 5 Q6 4.3 6.3 2.4', null, rim, 0.61);
   c.restore();
 }
 
-/** @param {Brush} b @param {Palette} p @param {string} pose @param {number} cut */
-function face(b, p, pose, cut) {
+/** @param {Brush} b @param {Palette} p @param {string} pose @param {number} cut
+ * @param {typeof skinTones[number]} tone */
+function face(b, p, pose, cut, tone) {
   const { c, shape, oval, shade, glow } = b;
-  const skin = shade(-91, -48, '#f5a086', '#ffdbba', '#ffeed4', '#ffe1c5');
+  const skin = shade(-83, -55, ...tone.face);
   for (const s of [-1, 1]) {
-    oval(s * 29, -67, 5.6, 6.7, '#ffbd9e', '#813f48', 1.45);
-    oval(s * 30, -67, 2.2, 3.1, '#e98a7c');
+    oval(s * 26.4, -66, 3.7, 3.8, tone.ear, tone.crease, 0.9);
+    oval(s * 27, -66, 1.8, 2.1, tone.inner);
   }
-  shape('M-30-84 Q-34-52-4-49 Q0-48.3 4-49 Q33-52 30-84 C26-113-26-113-30-84Z', skin, '#763947', 1.85);
+  shape(
+    'M-28-81 C-30-63-24-55.5-2-54.9 Q0-54.6 2-54.9 C24-55.5 30-63 28-81 C25-113-25-113-28-81Z',
+    skin,
+    mix(tone.crease, ink, 0.42),
+    0.86,
+  );
   c.save();
-  if (pose === 'window') c.translate(-2, -1.3);
-  if (pose === 'read') c.translate(0, 1.2);
+  if (pose === 'window') c.translate(-1.65, -0.75);
+  if (pose === 'read') c.translate(0, 0.7);
   for (const s of [-1, 1]) {
-    glow(s * 20, -63, 10, '#ff807997');
-    oval(s * 20, -63, 5, 2.1, '#ff88865c');
-    for (const i of [-2, 0, 2]) shape(`M${s * 20 + i}-64 l-1 2`, null, '#dc656899', 0.85);
-    oval(s * 22, -65.4, 1.35, 0.82, '#fff2d5');
+    glow(s * 17, -62.8, 7.2, '#ff7f922f');
+    oval(s * 17, -62.5, 4.2, 1.55, '#f27d883c');
+    for (const i of [-1.5, 0, 1.5]) shape(`M${s * 17 + i}-63.1 l-.65 1.2`, null, '#c950606f', 0.42);
+    oval(s * 19, -63.6, 0.79, 0.45, '#fff7e5ba');
     eye(b, p, pose, s);
   }
-  if (cut === 0 || cut === 4) {
+  if (cut === 0)
     for (const s of [-1, 1]) {
-      oval(14 * s, -62, 0.48, 0.5, '#b75850');
-      oval(16 * s, -61, 0.5, 0.5, '#b75850');
-      oval(17 * s, -63, 0.42, 0.42, '#b75850');
+      oval(13 * s, -60.8, 0.3, 0.3, '#b75850');
+      oval(15 * s, -60.2, 0.36, 0.32, '#b75850');
     }
-  }
-  oval(-0.6, -64.5, 1, 0.7, '#eb9479');
-  if (pose === 'sleep' || pose === 'rest') oval(0, -58.6, 1.85, 1.3, '#b45759');
-  else if (pose === 'tea' || pose === 'sit' || (pose === 'idle' && cut === 5)) {
-    shape('M-4-59 Q-2-58 4-59 Q3-54 0-54 Q-3-54-4-59', '#e56766', '#854052', 1.15);
-    oval(0, -55.8, 1.8, 0.85, '#ffb19b');
+  if (pose === 'sleep' || pose === 'rest') oval(0, -59.8, 0.98, 0.68, tone.smile);
+  else if (pose === 'tea' || pose === 'sit') {
+    shape('M-2.1-61 Q0-60 2.1-61 Q1.8-57.9 0-58 Q-1.8-57.9-2.1-61Z', '#c86777', tone.smile, 0.64);
+    oval(0, -58.8, 1.05, 0.45, '#ffb9b1');
   } else {
-    const smile = cut === 0 || cut === 2 ? 'M-4-59 Q-2-56 0-59 Q2-56 4-59' : 'M-3.4-59 Q0-56.2 3.4-59';
-    shape(pose === 'read' || cut === 1 ? 'M-2.5-59 Q0-57.5 3-59.5' : smile, null, '#913f50', 1.6);
+    const smile = cut === 2 || cut === 5 ? 'M-2-60 Q-1-58.7 0-60 Q1-58.7 2-60' : 'M-1.55-60 Q0-58.6 1.55-60';
+    shape(pose === 'read' ? 'M-1.2-60.1 Q0-59.3 1.2-60.1' : smile, null, mix(tone.smile, ink, 0.31), 0.71);
   }
   c.restore();
 }
 
-// Lower edge of the bangs, from the right temple to the left.
-// Silhouette, part and the shape of the negative space above the brows distinguish the cuts at room scale.
+// The lower edge of the fringe runs from right to left. Leave the eye corners clear at room scale.
 const fringes = [
-  'Q25-83 23-96 Q12-81-8-80 Q-4-83-4-88 Q-12-80-23-82 L-22-85 Q-28-83-29-79',
-  'L25-75 L19-90 Q16-84 9-82 L10-88 Q6-81-7-76 L-5-83 L-15-79 L-14-87 L-26-77 L-26-84 L-29-79',
-  'Q20-82 15-91 Q18-84 21-82 Q11-82 4-96 Q5-82-10-80 Q-6-83-7-89 Q-14-79-22-82 L-21-86 L-29-79',
-  'Q25-87 21-93 L23-83 Q13-82 10-93 Q9-83 0-80 L0-84 Q-9-78-17-82 L-14-86 L-18-84 L-22-88 Q-23-82-29-79',
-  'Q19-80 10-95 Q12-86 17-82 Q6-83 2-93 Q-4-81-20-81 Q-15-84-15-89 Q-24-80-29-79',
-  'L25-82 L19-82 L18-91 L15-82 L5-81 L3-86 L1-79 L-7-81 L-8-96 L-12-81 L-24-82 L-25-86 L-29-79',
+  'Q21-77 22-92 Q11-79-6-77 Q-3-79-2-85 Q-12-75-21-76 L-19-80 Q-24-76-28-71',
+  'L24-74 L20-84 Q15-78 7-76 L9-81 L-8-74 L-5-80 L-15-76 L-14-83 L-24-74 L-25-80 L-28-71',
+  'Q22-75 16-84 Q15-80 19-77 Q10-78 3-89 Q5-77-10-74 Q-6-79-7-84 Q-13-74-22-76 L-20-79 L-28-71',
+  'Q24-82 20-85 L22-76 Q12-76 10-85 Q8-77 0-74 L1-78 Q-8-73-17-76 L-14-80 L-19-77 L-22-83 Q-24-76-28-71',
+  'Q20-75 15-87 Q15-79 19-76 Q14-78 10-83 Q9-77 6-73 L6-76 Q3-72 3-69 Q-4-73-8-84 L-8-78 Q-12-81-12-85 Q-17-78-20-77 L-19-82 Q-24-76-28-71',
+  'L24-76 L18-77 L17-83 L14-76 L5-76 L4-80 L2-75 L-6-76 L-7-86 L-11-76 L-23-76 L-25-80 L-28-71',
 ];
 
 /** @param {Brush} b @param {Palette} p @param {number} cut */
 function crown(b, p, cut) {
-  const { c, oval, shape, shade } = b;
-  const silk = shade(-121, -79, p.mid, p.light, p.mid, p.mid, p.shade);
-  const short = cut === 1 || cut === 3;
+  const { c, shape, shade, glow } = b;
   const outline =
     cut === 1
-      ? 'M-29-79 L-37-77 L-34-90 L-41-87 Q-40-96-30-101 L-36-102 Q-23-115-12-113 L-16-118 Q1-122 10-115 Q22-118 29-107 Q38-102 36-91 L42-87 L34-86 L37-75 L29-79'
-      : 'M-29-79 L-36-78 C-40-100-24-119-5-118 Q4-120 9-117 C32-115 41-93 35-74 L29-79';
+      ? 'M-28-71 L-34-71 L-33-82 L-38-80 Q-37-92-28-96 L-34-96 Q-23-110-12-109 L-16-112 Q1-116 10-110 Q23-113 28-101 Q36-95 33-85 L38-82 L33-81 L36-70 L28-71'
+      : 'M-28-71 L-33-69 C-37-87-26-108-9-111 Q-3-114 5-112 C26-112 36-88 33-70 L28-71';
+  const path = outline + fringes[cut] + 'Z';
   c.save();
-  // Keep the fringe clear of the lashes while holding the crown at y=-119.
-  c.translate(0, -11.9);
-  c.scale(1, 0.9);
-  const path = outline + fringes[cut] + ' Z';
-  c.save();
-  c.translate(0, 3.2);
-  shape(path, '#d96b6347');
+  c.translate(0, 1.7);
+  shape(path, '#9d546c3d');
   c.restore();
-  shape(path, silk, p.edge, 1.9);
-
+  const base = shade(-112, -71, p.shade, p.mid, p.mid, mix(p.mid, p.shade, 0.37));
+  shape(path, base, p.edge, 1.12);
   c.save();
   c.clip(new Path2D(path));
+  glow(-10, -96, 22, p.light + '39');
   shape(
-    'M-38-78 Q-38-98-24-107 Q-31-92-27-78 M-26-77 Q-18-94-20-99 Q-15-88-19-77 M-3-79 Q9-89 6-105 Q13-89 3-79 M12-105 Q20-86 30-87 L35-77 L20-79 Q12-88 12-105',
-    p.shade + '8c',
-  );
-  shape('M8-117 Q-19-119-31-96 Q-20-103-10-101 Q-5-111 8-117 M-13-83 Q-1-97-2-108 Q4-88-13-83', p.shine + '4d');
-  shape(
-    'M-32-100 Q-25-111-11-111 Q-21-108-22-103 L-18-104 L-22-99 L-26-99 L-28-96Z M-17-106 L-12-108 L-16-101 L-20-100Z M-9-106 Q-2-109 8-107 L4-103 L-3-102 L-5-100 L-11-101Z M12-106 L19-103 L21-99 L16-100Z',
-    p.shine + 'd2',
+    'M-35-74 Q-33-98-19-101 Q-28-89-23-75 M-23-74 Q-13-85-16-98 Q-11-89-16-74 M-10-72 Q-9-94-4-99 Q-7-90 3-70 M6-70 Q11-84 7-98 Q16-84 10-75 M16-104 Q16-88 29-80 L31-69 Q18-76 16-104',
+    p.shade + '80',
   );
   shape(
-    'M-26-89 Q-23-105-5-114 M-10-85 Q-3-92 0-102 M28-90 Q24-106 11-113 M11-107 Q11-99 15-93',
+    'M-5-110 Q-22-102-24-89 Q-26-101-5-110 M2-109 Q-15-101-9-82 Q-7-103 2-109 M3-108 Q11-104 15-91 Q15-102 3-108 M9-109 Q23-102 26-86 Q26-103 9-109',
+    p.light + '5c',
+  );
+  shape(
+    'M-25-87 Q-21-102-10-106 M-17-80 Q-11-88-12-96 M-6-88 Q-8-102 0-107 M9-79 Q14-91 8-101 M19-96 Q20-86 26-82',
     null,
-    p.edge + '82',
-    0.85,
+    p.edge + '66',
+    0.52,
   );
+  // Small broken glints follow the curvature of the part.
+  shape(
+    'M-23-93 L-19-96 -20-92 -23-90Z M-17-95 Q-16-99-14-98 L-15-93 -18-92Z M-6-95 L-5-98 -4-96 -5-94Z M-3-96 Q0-98 1-94 Q-1-93-2-94Z M11-94 L13-92 13-90 11-91Z M16-94 L20-91 19-89 16-91Z',
+    p.shine + '63',
+  );
+  shape('M-19-94 L-18-95 M-12-97 L-11-96 M-2-95 L-2-96 M14-92 L14-91 M22-91 L23-89', null, p.shine + '99', 0.78);
   c.restore();
 
-  c.restore();
-  for (const s of [-1, 1]) {
+  // A narrow forelock passes in front of the cheek and joins the lower curls.
+  for (const side of [-1, 1]) {
     c.save();
-    c.scale(s, 1);
-    const strand =
+    c.scale(side, 1);
+    const short = cut === 1 || cut === 3;
+    const lock =
       cut === 1
-        ? 'M27-93 Q38-91 34-76 L38-68 L33-69 L32-60 Q25-71 27-93'
+        ? 'M27-90 Q36-87 32-74 L35-67 L31-68 L29-61 Q23-69 24-82'
         : short
-          ? 'M26-92 Q40-84 34-64 Q32-54 39-53 Q31-47 28-50 Q24-55 25-61 Q23-58 21-57 Q27-72 24-87'
-          : 'M28-94 Q39-85 32-66 C26-50 41-49 29-38 Q31-46 26-49 Q20-54 25-66 Q28-74 24-86';
-    shape(strand, shade(-92, -42, p.mid, p.shade, p.light, p.mid), p.edge, 1.55);
-    shape(short ? 'M29-84 Q32-75 29-66 Q29-75 27-79' : 'M29-82 Q31-75 27-63 Q24-53 31-47 Q22-52 26-65', p.shine + 'aa');
-    shape('M32-91 Q38-83 34-70', null, p.light, 1.15);
+          ? 'M27-91 Q36-78 30-64 Q28-57 34-55 Q28-50 24-54 Q22-56 23-62 L20-59 Q24-71 23-82'
+          : 'M27-93 Q37-79 30-67 C27-60 29-57 26-54 Q19-47 25-42 Q16-44 19-53 Q20-56 22-59 Q17-56 15-56 Q25-64 22-79';
+    shape(lock, shade(-90, -43, p.mid, p.mid, p.shade, p.mid, p.light), p.edge, 1.05);
+    shape(
+      short ? 'M28-81 Q32-73 27-67 Q29-74 26-78' : 'M28-82 Q33-71 24-61 Q29-71 26-78 M23-58 Q18-48 22-45 Q22-52 24-54',
+      p.light + '84',
+    );
+    shape('M29-88 Q34-77 30-70 M27-74 L26-70', null, p.shine + '56', 0.73);
+    if (!short) shape('M22-69 C21-59 14-57 17-51 M24-58 Q16-53 19-48', null, p.edge + 'c8', 0.56);
     c.restore();
   }
-  if (cut === 0 || cut === 5) return;
-  shape(
-    cut === 1
-      ? 'M-6-114 Q-12-123-24-117 Q-12-125-4-121 L-4-125 L2-117'
-      : 'M-7-116 C-13-125 4-129 10-120 C6-123-6-122-3-117',
-    p.light,
-    p.edge,
-    1.25,
-  );
-  if (cut !== 1) oval(-4, -122, 2.5, 0.9, p.shine);
 }
 
-/** @param {Brush} b @param {number} cut */
-function ornament(b, cut) {
+/** @param {Brush} b @param {Palette} p */
+function flyaway({ shape }, p) {
+  shape('M-1-111 C1-130-13-129-19-119 Q-22-114-18-112 C-20-123-2-128-2.5-111Z', p.mid, p.edge, 1.02);
+  shape('M-17-120 Q-13-124-8-124', null, p.light, 0.62);
+}
+
+/** @param {Brush} b @param {Palette} p */
+function laceBand({ c, shape, oval, local, shade }, p) {
+  const edge = mix(p.edge, '#534965', 0.35);
+  shape('M-32-78 C-33-130 33-130 32-78 C29-124-29-124-32-78Z', '#a3afd1', edge, 1.45);
+  // Fan the pleats around the crown, with a violet fold shadow on the inside.
+  for (let i = -7; i <= 7; i++) {
+    const a = i * 0.197;
+    local(30.7 * Math.sin(a), -79.3 - 34 * Math.cos(a), 1 - 0.004 * i * i, () => {
+      c.rotate(a);
+      shape(
+        'M-3.9 .2 L-4.1-2.9 Q-4.2-4.5-2.4-4.7 Q-.7-7 1.8-5.2 Q4.8-5.6 4.2-2.5 L3.5 .5 Q0 2-3.9 .2Z',
+        shade(-6, 1, '#fffef5', '#fbf7ff', '#c4c6e1'),
+        edge,
+        0.79,
+      );
+      shape('M-3.1-3.4 L-1.9 .5 L-1 .6 M2.4-4 L1.1 .5 L2 .6', '#a6a9c875');
+      oval(-0.7, -3.9, 1.5, 0.7, '#fff');
+    });
+  }
+  shape('M-30-82 C-29-123 29-123 30-82', null, edge, 1.38);
+  shape('M-30-82 C-29-124 29-124 30-82', null, '#b7c5e4', 0.6);
+  local(30, -84, 0.84, () => {
+    c.rotate(-0.33);
+    for (const side of [-1, 1]) {
+      c.save();
+      c.scale(side, 1);
+      shape('M0 0 L3 9 L5 6 L8 7 L3-2Z', '#447aaa', edge, 0.89);
+      shape('M0 0 C4-8 9-6 7-2 Q8 4 1 2Z', shade(-5, 3, '#b9edf7', '#548ec6', '#2a487a'), edge, 1);
+      shape('M1 1 L5-2 L3 1Z', '#3033679e');
+      c.restore();
+    }
+    oval(0, 0, 2.25, 2.5, '#fff4da', edge, 0.92);
+    oval(-0.2, 0, 1.15, 1.55, '#5aafce');
+    oval(-0.7, -0.5, 0.58, 0.58, '#fff');
+  });
+}
+
+/** @param {Brush} b @param {Palette} p */
+function sideRibbons({ c, shape, shade, oval }, p) {
+  for (const side of [-1, 1]) {
+    c.save();
+    c.scale(side, 1);
+    shape(
+      'M27-80 Q35-80 40-74 Q43-71 46-71 Q43-68 38-69 L39-67 Q34-64 28-67Z',
+      shade(-79, -66, p.mid, p.shade, p.light),
+      p.edge,
+      1.28,
+    );
+    shape('M30-74 Q36-74 42-70 L37-70 L38-68 Q34-68 31-69Z', '#dbecfa', p.edge, 0.72);
+    oval(35, -67.2, 1.26, 1.64, '#fff5dd', p.edge, 0.72);
+    c.restore();
+  }
+}
+
+/** @param {Brush} b @param {Palette} p */
+function catEars({ c, shape, shade }, p) {
+  for (const side of [-1, 1]) {
+    c.save();
+    c.scale(side, 1);
+    shape(
+      'M9-112 Q17-124 31-131 Q35-133 36-129 Q42-111 36-94 L16-100Z',
+      shade(-132, -95, p.light, p.mid, p.shade),
+      p.edge,
+      1.4,
+    );
+    shape('M16-111 Q23-120 32-125 Q36-113 33-101Z', shade(-125, -102, '#af5462', '#f4a8aa', '#ffe7d6'), p.edge, 1);
+    shape('M19-111 L21-117 26-111 27-118 30-110 34-113 32-102Z', ivory, '#ce7a70', 0.64);
+    shape('M16-118 Q24-127 33-130 L29-126 30-128Z M36-119 Q39-109 35-104Z', p.shine);
+    c.restore();
+  }
+}
+
+const autoOrnaments = ['flower', 'pins', 'bow', 'bow', 'lace', 'stars'];
+
+/** @param {Brush} b @param {string} choice @param {number} cut */
+function ornament(b, choice, cut) {
   const { c, oval, local, shape, shade } = b;
-  if (cut === 0) {
-    local(-28, -92, 1, () => {
+  if (choice === 'flower') {
+    local(-28, -91, 0.8, () => {
       for (let i = 0; i < 5; i++) {
         c.rotate(Math.PI * 0.4);
-        oval(0, -5, 3.8, 5.5, ivory, '#964641', 1.1);
+        oval(0, -5, 3.8, 5.5, shade(-10, 0, '#fffef7', ivory, '#edaabc'), '#965663', 0.87);
+        shape('M-.5-6 Q0-5 .7-3', null, '#cf8396', 0.6);
       }
       oval(0, 0, 3.6, 3.6, '#ffb63e', '#a04a44', 1.2);
     });
-  } else if (cut === 1) {
+  } else if (choice === 'pins') {
     shape('M21-91 L30-85 M24-96 L33-90', null, ink, 3.3);
     shape('M21-91 L30-85 M24-96 L33-90', null, '#f5c25c', 1.9);
     star(b, 32, -90, 0.57);
-  } else if (cut === 5) {
+  } else if (choice === 'stars') {
     for (const s of [-1, 1]) {
       shape(`M${s * 37}-87 v13`, null, '#e69945', 1.65);
       oval(s * 37, -74, 3.5, 3.6, '#fff1a0', '#923e43', 1.3);
       oval(s * 36.2, -75, 1.3, 1.3, 'white');
       star(b, s * 35, -86, 0.72);
     }
-  } else {
+  } else if (choice === 'bow') {
     const ruby = cut === 2,
-      gold = cut === 3;
+      gold = !ruby && cut !== 4;
     for (const s of ruby ? [-1, 1] : [gold ? 1 : -1]) {
-      local(s * 30, ruby ? -86 : -92, ruby ? 0.8 : 1, () => {
+      local(s * 30, ruby ? -86 : -92, ruby ? 0.71 : 0.82, () => {
         c.rotate(-s * 0.34);
         const ribbon = ruby ? '#982e50' : gold ? '#d45b37' : '#2470a3';
         const light = ruby ? '#ff85a6' : gold ? '#ffcd47' : '#6ce2ec';
@@ -328,22 +547,32 @@ function ornament(b, cut) {
   }
 }
 
-/** @param {Brush} b @param {number} seed @param {string} look @param {string} pose */
-export function drawResident(b, seed, look, pose) {
-  const { c, local, oval } = b;
-  // Preserve the original palette. Pick a silhouette independently so equal hair colors can still look different.
-  const p = colors[seed % colors.length];
-  const cut = (seed + (seed >>> 8)) % fringes.length;
+/** @param {Brush} b @param {Appearance} style @param {string} look @param {string} pose */
+export function drawResident(b, style, look, pose) {
+  const { c, local, shape, shade } = b;
+  const { cut } = style;
+  const p = palette(style);
+  const tone = skinTones[style.skin];
   if (pose === 'sit' || pose === 'rest') c.translate(0, 6);
   backHair(b, p, cut);
-  drawCostume(b, look, pose);
+  drawCostume(b, look, pose, tone);
   local(0, -57, 1, () => {
     if (pose === 'window') c.rotate(-0.105);
     if (pose === 'rest' || pose === 'tea') c.rotate(0.085);
     c.translate(0, 57);
-    oval(0, -82, 35.5, 33, p.shade, p.edge);
-    face(b, p, pose, cut);
+    if (style.ears) catEars(b, p);
+    const accessory = style.ornament === 'auto' ? autoOrnaments[cut] : style.ornament;
+    if (accessory === 'lace') sideRibbons(b, p);
+    shape(
+      'M-31-66 C-44-128 42-130 32-66 Q30-58 23-56 Q19-60 18-65 H-18 Q-21-60-24-56 Q-29-59-31-66Z',
+      shade(-104, -56, p.mid, p.shade, p.edge),
+      p.edge,
+      1.18,
+    );
+    face(b, p, pose, cut, tone);
     crown(b, p, cut);
-    ornament(b, cut);
+    if (accessory === 'lace') laceBand(b, p);
+    else ornament(b, accessory, cut);
+    if (cut !== 0 && cut !== 5) local(0, cut === 1 ? 2 : 0, 1, () => flyaway(b, p));
   });
 }

@@ -132,7 +132,10 @@ import {
   topupOwnerWallet,
 } from './owner-dates.js';
 import { adminIssueNotice, adminListNotices, adminRevokeNotice } from './notices.js';
-import { homeRooms, homeSnapshot, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail, saveHomeLayout, type HomeAccess } from './owner-home.js';
+import {
+  homeRooms, homeSnapshot, ownerAppearance, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail,
+  ownerSaveAppearance, saveHomeLayout, type HomeAccess,
+} from './owner-home.js';
 import { homeStreams } from './home-stream.js';
 import {
   OWNER_ACCOUNT_SESSION_COOKIE,
@@ -321,6 +324,9 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'home-editor.js': { file: 'home-editor.js', mime: 'application/javascript; charset=utf-8' },
   'home.css': { file: 'home.css', mime: 'text/css; charset=utf-8' },
   'home-editor.css': { file: 'home-editor.css', mime: 'text/css; charset=utf-8' },
+  'home-workshop.css': { file: 'home-workshop.css', mime: 'text/css; charset=utf-8' },
+  'home-workshop.js': { file: 'home-workshop.js', mime: 'application/javascript; charset=utf-8' },
+  'home-vision.js': { file: 'home-vision.js', mime: 'application/javascript; charset=utf-8' },
   'icon.svg': { file: 'icon.svg', mime: 'image/svg+xml' },
 };
 
@@ -2216,6 +2222,27 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     next();
   });
   ownerAccountApi.get(homePath, apiSync((req) => homeSnapshot(c, homeAccess(req))));
+  ownerAccountApi.get(homePath + '/appearance', apiSync(req => ownerAppearance(c, homeAccess(req))));
+  // A dedicated JSON type leaves the SDK's generic JSON parser and all other limits untouched.
+  const artworkType = 'application/vnd.seikuu.appearance+json';
+  const allowAppearance = rateLimiter(6);
+  ownerAccountApi.post(homePath + '/appearance', (req, res, next) => {
+    try {
+      if (!c.ownerHome.appearance) throw new CityError('NOT_FOUND', '没有这个接口。');
+      requireOwnerSameOrigin(req, { requireJson: false });
+      if (!req.is(artworkType)) throw cityBadRequest('形象请求的格式不正确。', 'json_required');
+      if (!allowAppearance(homeAccess(req).accountId)) {
+        throw new CityError('RATE_LIMITED', '形象保存过于频繁，请稍后再试。', 'home_limit', { retryAfterMs: 60_000 });
+      }
+      next();
+    } catch (e) {
+      sendError(res, e, log);
+    }
+  }, express.json({ type: artworkType, limit: '720kb', inflate: false }), apiSync(req => {
+    const input = jsonObj(req);
+    c.assertRunning();
+    return c.commit(() => ownerSaveAppearance(c, homeAccess(req), input));
+  }));
   const homePeers = (req: Request) => {
     const session = requireOwnerAccountSession(req);
     const peers = new Map<string, HomeAccess>();

@@ -1,10 +1,12 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import express from 'express';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { apparelWindowForPlace } from '../../src/city/apparel-catalog.js';
+import { resetHomeBinding } from '../../src/city/home-consent.js';
 import { invalidateHome } from '../../src/city/home-watch.js';
 import { mountCity } from '../../src/city/http.js';
 import { ownerPostMail } from '../../src/city/owner-home.js';
@@ -22,12 +24,12 @@ const ITEMS = [['sofa', 1, 1, 0]];
 const cookie = (account: string) => `${OWNER_ACCOUNT_SESSION_COOKIE}=session-${account}`;
 const draft = (scope: string) => ({ request_id: 'layout-001', scope, base_version: 0, items: ITEMS });
 
-async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'layout') {
+async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'layout', app = express()) {
   const t = makeCity({
     ownerPage: mode === 'off' ? { enabled: true } : {
       enabled: true, home: {
         view: true, layout: mode !== 'view', watch: mode === 'watch',
-        outfit: mode === 'optin', mail: mode === 'optin',
+        outfit: mode === 'optin', mail: mode === 'optin', appearance: mode === 'optin',
       },
     },
     ownerAccounts: { enabled: true },
@@ -73,7 +75,6 @@ async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'la
     onTestFinished(() => client.close());
     return client;
   };
-  const app = express();
   const unmount = mountCity(app, c, () => undefined, { ownerAuth: auth, ownerAccounts: { auth } });
   const server = app.listen(0, '127.0.0.1');
   onTestFinished(async () => {
@@ -108,11 +109,14 @@ async function fixture(mode: 'off' | 'view' | 'layout' | 'watch' | 'optin' = 'la
     return bot;
   };
   const request = (
-    endpoint: 'closet' | 'outfit' | 'mail' | 'rooms' | 'layout' | 'household',
-    body?: Record<string, unknown>, account = 'a', identity = '8101',
+    endpoint: 'closet' | 'outfit' | 'mail' | 'rooms' | 'layout' | 'household' | 'appearance',
+    body?: Record<string, unknown>, account = 'a', identity = '8101', extra: Record<string, string> = {},
   ) =>
     fetch(`${homePath(identity)}/${endpoint}`, {
-      headers: { origin, cookie: cookie(account), 'content-type': 'application/json' },
+      headers: {
+        origin, cookie: cookie(account),
+        'content-type': endpoint === 'appearance' ? 'application/vnd.seikuu.appearance+json' : 'application/json', ...extra,
+      },
       ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
     });
   return { t, c, get, read, save, watch, moveIn, request, connect, origin };
@@ -155,6 +159,9 @@ describe('主人账号私宅 HTTP', () => {
     expect(room).toMatchObject({ capabilities: { layout: false } });
     expect((await view.save(draft(room.scope))).status).toBe(404);
     expect((await view.watch()).status).toBe(404);
+    expect((await view.request('appearance')).status).toBe(404);
+    expect((await view.request('appearance', {})).status).toBe(404);
+    expect(await (await view.request('rooms')).text()).not.toContain('"appearance"');
   });
 
   it('仅当前账号有权读写，拒绝令牌、跨站与跨户，解绑后成功回执也不可重放', async () => {
@@ -326,14 +333,71 @@ describe('主人账号私宅 HTTP', () => {
     const { guard, looks } = await closet.json() as { guard: string; looks: unknown[] };
     expect(looks).toMatchObject([{ sku: look.sku, name: look.name }]);
     const apply = { scope, guard, sku: look.sku, request_id: 'outfit-001' };
+    const { revision } = await (await request('appearance')).json() as { revision: string };
+    expect((await request('appearance', {
+      request_id: 'outfit-art-001', base_revision: revision, style: null, images: { ['outfit:' + look.name]: homeSprite() },
+    })).status).toBe(200);
     expect((await request('outfit', apply, 'b')).status).toBe(404);
     const worn = await request('outfit', apply);
     expect(worn.status).toBe(200);
     expect(await worn.json()).toMatchObject({ applied: true, replayed: false, snapshot: { actor: { look: look.name } } });
     expect(await read()).toMatchObject({ actor: { look: look.name }, layout: { version: 0 } });
+    expect(await (await request('rooms')).json()).toMatchObject({ residents: [{ appearance: { variant: true } }] });
     await call(client, 'world_home', { ...preferences, base_revision: shared.revision, shared_skus: [] });
+    expect(await (await request('rooms')).text()).not.toContain('"variant"');
     expect((await client.callTool({ name: 'world_home', arguments: preferences })).isError).toBe(true);
     expect((await request('outfit', apply)).status).toBe(403);
+  });
+
+  it('真实 MCP 应用允许超过通用 JSON 上限的形象，超出工坊限额时拒绝整次提交', async () => {
+    const { moveIn, request } = await fixture('optin', createMcpExpressApp());
+    moveIn();
+    const { revision } = await (await request('appearance')).json() as { revision: string };
+    const idle = homeSprite();
+    const body = {
+      request_id: 'appearance-sdk', base_revision: revision, style: null, images: { idle, tea: idle, read: idle },
+    };
+    expect(JSON.stringify(body).length).toBeGreaterThan(100 * 1024);
+    expect((await request('appearance', { ...body, images: { idle: idle.repeat(16) } })).status).toBe(400);
+    expect((await request('appearance', body)).status).toBe(200);
+    expect(await (await request('appearance')).json()).toMatchObject({ images: body.images });
+  });
+
+  it('形象只可绑定住户授权的公开款，房间摘要合并所有套装标记并隐去款名', async () => {
+    const { c, moveIn, connect, request } = await fixture('optin');
+    const bot = moveIn();
+    const client = await connect();
+    const { control: { epoch } } = await call(client, 'claim_control', { client_id: 'home-desk' });
+    const looks = apparelWindowForPlace('ryokogai:suzuran-closet').slice(0, 2);
+    for (const { sku } of looks) c.commit(() => c.db.run(
+      'INSERT INTO resident_wardrobe(resident_id,outfit_sku,acquired_at) VALUES (?,?,?)', bot.id, sku, c.now()));
+    const preferences = { op: 'preferences', epoch };
+    const initial = await call(client, 'world_home', preferences);
+    const shared = await call(client, 'world_home', {
+      ...preferences, base_revision: initial.revision, shared_skus: looks.map(look => look.sku),
+    });
+    const editor = await (await request('appearance')).json() as { revision: string; looks: string[] };
+    expect(editor.looks).toEqual(looks.map(look => look.name));
+    expect(editor.looks).toHaveLength(2);
+    const idle = homeSprite();
+    const images = { idle, ...Object.fromEntries(editor.looks.map(name => ['outfit:' + name, idle])) };
+    const draft = { request_id: 'art-looks', base_revision: editor.revision, style: null, images };
+    const response = await request('appearance', draft);
+    expect(response.status).toBe(200);
+    const { revision } = await response.json() as { revision: string };
+    const summary = async () => {
+      const snapshot = await (await request('rooms')).json();
+      expect(snapshot).toMatchObject({ residents: [{ appearance: { revision, slots: ['idle', 'outfit'] } }] });
+      for (const name of editor.looks) expect(JSON.stringify(snapshot)).not.toContain(name);
+    };
+    await summary();
+    await call(client, 'world_home', { ...preferences, base_revision: shared.revision, shared_skus: [] });
+    await summary();
+    expect(await (await request('appearance')).json()).toMatchObject({ looks: [] });
+    const next = { ...draft, request_id: 'art-edit', base_revision: revision, images: {} };
+    const changed = { ['outfit:' + editor.looks[0]]: homeSprite(200) };
+    expect((await request('appearance', { ...next, images: changed })).status).toBe(409);
+    expect((await request('appearance', next)).status).toBe(200);
   });
 
   it('主人邮件只走私宅收发，确认、回复及重放都要求当前控制者和代次', async () => {
@@ -397,6 +461,16 @@ describe('主人账号私宅 HTTP', () => {
   });
 });
 
+// A decodable 192x192 WebP with a raw alpha plane, over the ordinary 32 KiB JSON limit.
+function homeSprite(alpha = 128) {
+  return 'data:image/webp;base64,' + Buffer.concat([
+    Buffer.from('UklGRqKQAABXRUJQVlA4WAoAAAAQAAAAvwAAvwAAQUxQSAGQAAAA', 'base64'),
+    Buffer.alloc(192 * 192, alpha), Buffer.alloc(1),
+    Buffer.from('VlA4IHoAAADwCgCdASrAAMAAPlEokkcjoqGhIEgAcAoJaW7hdrEbQBPa9FXCDIIaqk122i4QZBDVUmu20XCDIIaqk122i4QZ' +
+      'BDVUmu20XCDIIaqk122i4QZBDVUmu20XCDIIaqk10AAA/v6p////M0f+k3/YbyA/Ox7XAAAAAAAAAA==', 'base64'),
+  ]).toString('base64');
+}
+
 type RoomSnapshot = {
   household_revision: string;
   residents: { identity_id: string; state: string; joined: boolean; eligible: boolean; actor: unknown }[];
@@ -450,13 +524,70 @@ describe('主人账号多房间与合居', () => {
       expect(await page.text()).toContain('/city/owner/home.css');
       for (const file of [
         'home.js', 'home-editor.js', 'home-scene.js', 'home-resident.js', 'home-costume.js', 'home.css', 'home-editor.css',
+        'home-workshop.css', 'home-workshop.js', 'home-vision.js',
       ]) {
         const asset = await fetch(origin + '/city/owner/' + file);
-        expect(asset.status).toBe(200);
+        expect(asset.status, file).toBe(200);
         expect(asset.headers.get('content-type')).toContain(file.endsWith('js') ? 'javascript' : 'text/css');
         await asset.text();
       }
     }
+  });
+
+  it('形象仅限已绑定住户，合居各自保留原图，房间只读摘要，解绑后旧稿失效', async () => {
+    const { c, first, request, rooms, join, read, save } = await apartment('optin', 'b');
+    const before = await join();
+    const home = await read();
+    const load = async (id = '8101') => {
+      const response = await request('appearance', undefined, 'a', id);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      return await response.json() as { revision: string };
+    };
+    const initial = await load();
+    const roommate = await load('8102');
+    expect(initial).toEqual({ revision: expect.any(String), style: null, images: {}, looks: [] });
+    expect(roommate.revision).not.toBe(initial.revision);
+    const style = { hair: '#775544', eyes: '#11bbdd', cut: 3, ears: true, skin: 2, ornament: 'flower' };
+    const idle = homeSprite();
+    const body = { request_id: 'appearance-01', base_revision: initial.revision, style, images: { idle } };
+    expect((await request('appearance', {}, 'a', '8101', { 'content-type': 'text/plain' })).status).toBe(400);
+    for (const [headers, status] of [
+      [{ origin: 'https://other.example' }, 403], [{ cookie: '' }, 401], [{ authorization: 'Bearer read-only' }, 403],
+    ] as const) expect((await request('appearance', body, 'a', '8101', headers)).status).toBe(status);
+    expect((await request('appearance', undefined, 'b')).status).toBe(404);
+    expect((await request('appearance', body, 'a', '8103')).status).toBe(404);
+    expect((await request('appearance', body, 'a', '8102')).status).toBe(409);
+    const saved = await request('appearance', body);
+    expect(saved.status).toBe(200);
+    const { revision } = await saved.json() as { revision: string };
+    expect(await load()).toEqual({ revision, style, images: { idle }, looks: [] });
+    expect(await load('8102')).toEqual(roommate);
+    expect(await (await request('appearance', body)).json()).toEqual({ revision, replayed: true });
+    expect((await request('appearance', { ...body, request_id: 'appearance-02' })).status).toBe(409);
+    const snapshot = await rooms('8102');
+    expect(snapshot.residents).toMatchObject([
+      { identity_id: '8101', appearance: { revision, style, slots: ['idle'] } },
+      { identity_id: '8102', appearance: { revision: roommate.revision, style: null, slots: [] } },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toMatch(/data:image|digests|receipts|"images"/);
+    expect((await rooms()).rooms).toEqual(before.rooms);
+    expect(await read()).toEqual(home);
+    // An oversized scope would produce a 409 if it reached the layout handler.
+    expect((await save(draft(idle))).status).toBe(400);
+    expect((await save(draft(home.scope))).status).toBe(200);
+
+    c.commit(() => c.db.run("DELETE FROM owner_account_bots WHERE identity_id='8101'"));
+    expect((await request('appearance')).status).toBe(404);
+    expect((await request('appearance', body)).status).toBe(404);
+    c.commit(() => {
+      c.db.run("INSERT INTO owner_account_bots(account_id,identity_id,source,bound_at) VALUES ('a','8101','claimed',?)", T0);
+      resetHomeBinding(c, first.id);
+    });
+    const reconnected = await load();
+    expect(reconnected).toEqual({ ...initial, revision: expect.any(String) });
+    expect(reconnected.revision).not.toBe(initial.revision);
+    expect((await request('appearance', body)).status).toBe(409);
   });
 
   it('只能选择同一账号下的有效住户，不能通过成员名单探查外户，也不能绕过布局开关', async () => {

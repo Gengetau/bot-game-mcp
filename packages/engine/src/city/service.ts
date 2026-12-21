@@ -62,6 +62,7 @@ interface OwnerHomeOptions {
   layout?: boolean | undefined;
   watch?: boolean | undefined;
   outfit?: boolean | undefined;
+  appearance?: boolean | undefined;
   mail?: boolean | undefined;
 }
 
