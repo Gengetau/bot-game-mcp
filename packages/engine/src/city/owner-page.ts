@@ -50,7 +50,6 @@ import {
   heldItems,
   lockerItems,
   purseOf,
-  wallet,
 } from './ledger.js';
 import {
   INTIMATE_LEDGER_NEUTRAL_LABEL,
@@ -69,7 +68,7 @@ import { isHouseIdentity, type CityPrincipal } from './residents.js';
 import { OWNER_PROVIDER, type CityResident, type CityService } from './service.js';
 import { stampBookView } from './stamps.js';
 import { sanitizeSingleLineText } from './text-view.js';
-import { runningTrip, spendable, tripView } from './trips.js';
+import { runningTrip, residentWalletView, tripView } from './trips.js';
 import { chatHistory, formatHeldItemSummary, formatLockerItemSummary } from './views.js';
 import { weatherBrief } from './weather.js';
 
@@ -766,8 +765,6 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
   }
   const loc = buildLocationSnapshot(c, r, now);
   const runningAct = projectRunningActivityForSelf(c, r.resident_id);
-  const w = wallet(c, r.resident_id);
-  const can = spendable(c, r);
   const outfit = wearingName(c, r);
   return {
     at_ms: now,
@@ -787,11 +784,7 @@ export function ownerNowView(c: CityService, authCtx: OwnerAuthContext): Record<
     },
     location: loc,
     activity: runningAct,
-    wallet: {
-      yen: w.balance,
-      held_yen: w.held,
-      spendable_yen: can.yen,
-    },
+    wallet: residentWalletView(c, r),
     notify_cursor: latestOwnerNotifyCursor(c, r.resident_id),
     ...(c.ownerPageManageEffective
       ? { manage_enabled: true, management: projectOwnerManagementState(c, r, now) }
@@ -1997,8 +1990,6 @@ export function ownerStatusCardView(c: CityService, r: CityResident): Record<str
     until_ms: b.until_ms,
   }));
 
-  const w = wallet(c, r.resident_id);
-  const can = spendable(c, r);
 
   return {
     at_ms: now,
@@ -2023,11 +2014,7 @@ export function ownerStatusCardView(c: CityService, r: CityResident): Record<str
     weather: projectStatusCardWeather(c, weatherArea),
     activity: runningAct,
     buffs,
-    wallet: {
-      yen: w.balance,
-      held_yen: w.held,
-      spendable_yen: can.yen,
-    },
+    wallet: residentWalletView(c, r),
     today_highlights: collectTodayPublicHighlights(c, r, now),
     residence: buildOwnerReadOnlyResidence(c, r),
   };

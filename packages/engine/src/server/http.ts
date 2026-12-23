@@ -505,6 +505,10 @@ export async function startHttpServer(rt: Runtime, log: (msg: string) => void = 
 
   const server = await new Promise<HttpServer>((resolve, reject) => {
     const srv = app.listen(config.port, config.host, () => resolve(srv));
+    // The front proxy reuses idle connections for 120 s. Let it close first,
+    // even when a busy event loop delays the next request.
+    srv.keepAliveTimeout = 185_000;
+    srv.headersTimeout = 190_000;
     srv.on('error', reject);
   });
   // 封禁须主动关闭空闲的 SSE 和长轮询，不等客户端再次发包。

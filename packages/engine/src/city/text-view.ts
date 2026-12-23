@@ -321,7 +321,8 @@ function summarizeInventory(view: Record<string, unknown>): string {
   if (wallet) {
     const yenVal = asNum(wallet.yen);
     const heldVal = asNum(wallet.held_yen);
-    if (yenVal !== null) parts.push(`钱包 ${yen(yenVal)}${heldVal && heldVal > 0 ? `（冻结 ${yen(heldVal)}）` : ''}`);
+    const auction = asNum(wallet.auction_held_yen);
+    if (yenVal !== null) parts.push(`钱包 ${yen(yenVal)}${heldVal && heldVal > 0 ? `（冻结 ${yen(heldVal)}${auction ? `，其中竞拍 ${yen(auction)}` : ''}）` : ''}`);
   }
   const items = asArr(view.items);
   const itemsPage = asRec(view.items_page);
@@ -1076,6 +1077,7 @@ export function renderSelfText(
       ? `你在自己家：${doorplate}（${placeId}）。${windowScene || (windowView ? `窗外：${windowView}。` : '')}`
       : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}${famTag}）。${rainNotice ? `${rainNotice}` : ''}${aloneText}`,
   ];
+  if (view.say) coreLines.push(sanitizeSingleLineText(view.say));
   if (here?.xmas_notice) coreLines.push(sanitizeSingleLineText(here.xmas_notice));
   const tree = asRec(here?.xmas_tree);
   if (tree) coreLines.push(`圣诞树 · ${tree.count} 盏灯 · ${sanitizeSingleLineText(tree.description)}`);

@@ -3,6 +3,7 @@ import { word, type Lang, type Lexicon } from './words.js';
 
 const messages: Lexicon = {
   bad_route_params: ['from と to に地点IDを指定してください。', 'Supply place IDs for both from and to.'],
+  no_such_receipt: ['この操作は実行されていないか、記録の保存期間が過ぎています。', 'The action did not run or its receipt has expired.'],
   no_such_place: ['地点が見つかりません。中国語の地点名も使えます。', 'Place not found. You can also use its Chinese name.'],
   no_route: ['この2地点を結ぶ経路がありません。', 'No route connects these places.'],
   bad_chronicle_kind: ['kind は daily または weekly を指定してください。', 'Set kind to daily or weekly.'],

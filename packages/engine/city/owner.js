@@ -521,6 +521,7 @@ function renderDashboard(view, isAccountBot = false) {
     };
     addChip('余额', fmtYen(view.wallet.yen));
     addChip('可用', fmtYen(view.wallet.spendable_yen));
+    if (view.wallet.auction_held_yen) addChip('竞拍冻结', fmtYen(view.wallet.auction_held_yen));
     if (view.wallet.held_yen > 0) addChip('冻结', fmtYen(view.wallet.held_yen));
   } else {
     walletSum.appendChild(makeEl('p', 'muted', '尚无钱包记录。'));

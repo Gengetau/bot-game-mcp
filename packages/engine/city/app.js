@@ -2867,7 +2867,8 @@ function renderLifePanel() {
   };
   addStat('可支配空币', fmtYen(v.wallet?.spendable_yen ?? 0));
   addStat('账面总余额', fmtYen(v.wallet?.yen ?? 0));
-  addStat('待确认冻结额', fmtYen(v.wallet?.held_yen ?? 0));
+  addStat('冻结总额', fmtYen(v.wallet?.held_yen ?? 0));
+  if (v.wallet?.auction_held_yen) addStat('其中竞拍冻结', fmtYen(v.wallet.auction_held_yen));
 
   const pendingBox = mustEl('pending-orders-box');
   pendingBox.replaceChildren();

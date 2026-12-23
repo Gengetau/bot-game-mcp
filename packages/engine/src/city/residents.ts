@@ -29,6 +29,7 @@ import { recordResidentDepart, recordResidentEnter } from './inbox.js';
 import { ensurePurse } from './ledger.js';
 import { grantOnEntry } from './onboarding.js';
 import { canViewOwnerInRoom } from './owner-dates.js';
+import { closedPlaceExit } from './closing.js';
 import { disabledFallbackStation } from './trips.js';
 import { OWNER_PROVIDER, wave3StageAOpenFor, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { hasForbiddenPlayerText, hasOfficialNoticeForgery } from './text-guard.js';
@@ -416,7 +417,7 @@ export function enterCity(
   c: CityService,
   principal: CityPrincipal,
   input: EnterInput = {},
-): { resident: CityResident; created: boolean; granted_yen: number; control: { epoch: number; mine: boolean } } {
+): { resident: CityResident; say?: string; created: boolean; granted_yen: number; control: { epoch: number; mine: boolean } } {
   if (principal.provider === OWNER_PROVIDER) {
     throw new CityError('FORBIDDEN', '主人桥接身份不能从公开入口进城。', 'owner_principal_restricted');
   }
@@ -514,6 +515,12 @@ export function enterCity(
         placeId = disabledFallbackStation(c, savedPlace, r);
       }
     }
+    const saved = !wasPresent && placeId && !r.trip_id ? place(placeId) : undefined;
+    const exit = saved && closedPlaceExit(c, r, saved, now);
+    if (exit) {
+      c.emitTo([r.resident_id], 'you_arrived', { ...exit, diverted_from: placeId, reason: 'place_closed' }, now);
+      placeId = exit.place;
+    }
     if (!placeId && !r.trip_id) {
       const raw = input.entry === undefined || input.entry === null ? c.params.entryPlace : String(input.entry);
       const entry = uniquePublicPlace(raw, c.publicPlaceFilter(r))?.place.id;
@@ -570,6 +577,7 @@ export function enterCity(
       checkAppointmentsFulfillmentAtPlace(c, placeId, now);
     }
     return {
+      ...(exit ? { say: exit.say } : {}),
       resident: fresh,
       created,
       granted_yen: granted,

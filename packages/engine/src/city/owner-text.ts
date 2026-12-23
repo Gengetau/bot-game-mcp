@@ -165,10 +165,10 @@ export const inboxText: Table = {
   door_note: { zh: '门前便签' },
   door_knock: { zh: '敲门' },
   activity_result: { zh: '活动结果' },
-  system_notice: { zh: '系统提醒' },
+  system_notice: { zh: '系统提醒', ja: 'システムからのお知らせ', en: 'System notice' },
   consignment_sold: { zh: '寄售成交' },
   appointment: { zh: '邀约' },
-  auction_won: { zh: '竞拍成交' },
+  auction_won: { zh: '竞拍成交', ja: '落札のお知らせ', en: 'Auction won' },
 };
 
 export const otherText: Table = {

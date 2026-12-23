@@ -1582,6 +1582,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       });
       return {
         ok: true,
+        ...(out.say ? { say: out.say } : {}),
         created: out.created,
         resident_id: out.resident.resident_id,
         ...(out.granted_yen ? { granted_yen: out.granted_yen } : {}),

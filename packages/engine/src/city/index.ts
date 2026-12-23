@@ -28,6 +28,7 @@ import { recordCatalogActivation } from './stamps.js';
 import { installTakeout } from './takeout.js';
 import { installTraces } from './traces.js';
 import { installTrade } from './trade.js';
+import { installClosing } from './closing.js';
 import { installTrips } from './trips.js';
 import { installVenueGames } from './venue-games.js';
 import { installVisits } from './visits.js';
@@ -76,6 +77,7 @@ export function createCity(opts: CityOptions): CityService {
     installConsignment(c);
     installTrade(c);
     installCalendar(c);
+    installClosing(c);
     installAppointments(c);
   } catch (e) {
     c.close();

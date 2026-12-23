@@ -945,6 +945,20 @@ export function withdrawAuctionBids(c: CityService, residentId: string, reason: 
   }
 }
 
+// The auction status guard and the refund share one transaction with the notice.
+// Never include the winner's identity in a bidder's private inbox.
+function notifyRefund(c: CityService, auction: AuctionRow, bid: BidRow, at: number, price?: number) {
+  if (!c.inboxEffective || c.mustResident(bid.resident_id).origin === 'house') return;
+  const venue = place(auction.place_id)?.name ?? auction.place_id;
+  const result = price === undefined ? '流拍了' : `以 ${formatKongbi(price)} 成交，你未中标`;
+  const text = `${venue}的「${auction.item_name}」${result}。你出价 ${formatKongbi(bid.bid_yen)}，冻结的 ${formatKongbi(bid.held_yen)} 已退回钱包。`;
+  addInboxItem(c, {
+    residentId: bid.resident_id, kind: 'system_notice', placeId: auction.place_id,
+    refKind: 'auction', refId: auction.auction_id, summary: text, bodyText: text,
+    untrusted: false, createdAt: at,
+  });
+}
+
 export function settleVenueAuction(c: CityService, auctionId: string, at: number): AuctionRow {
   return c.commit(() => {
     const auction = c.db.get<AuctionRow & Row>('SELECT * FROM venue_auctions WHERE auction_id = ?', auctionId);
@@ -970,6 +984,7 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
           );
         }
         c.db.run("UPDATE venue_auction_bids SET status = 'refunded', held_yen = 0, updated_at = ? WHERE auction_id = ? AND resident_id = ?", at, auctionId, b.resident_id);
+        notifyRefund(c, auction, b, at);
       }
       c.db.run("UPDATE venue_auctions SET status = 'unsold', settled_at = ? WHERE auction_id = ?", at, auctionId);
       const unsoldTargets = [...new Set([...activeBids.map((b) => b.resident_id), ...c.presentAt(auction.place_id).map((x) => x.resident_id)])];
@@ -1046,6 +1061,7 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         );
       }
       c.db.run("UPDATE venue_auction_bids SET status = 'lost', held_yen = 0, updated_at = ? WHERE auction_id = ? AND resident_id = ?", at, auctionId, b.resident_id);
+      notifyRefund(c, auction, b, at, price);
     }
 
     c.db.run(
@@ -1057,6 +1073,7 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
       auctionId,
     );
     if (winnerResident.origin !== 'house') {
+      const refundText = refundWinner > 0 ? `二价成交，差额 ${formatKongbi(refundWinner)} 已退回钱包。` : '';
       const venueName = place(auction.place_id)?.name ?? auction.place_id;
       let destText: string;
       if (delivery.destination === 'home_box') {
@@ -1071,10 +1088,10 @@ export function settleVenueAuction(c: CityService, auctionId: string, at: number
         residentId: winnerResident.resident_id,
         kind: 'auction_won',
         placeId: auction.place_id,
-        summary: `在${venueName}以 ${formatKongbi(price)} 拍得「${auction.item_name}」，${destText}。`,
+        summary: `在${venueName}以 ${formatKongbi(price)} 拍得「${auction.item_name}」，${destText}。${refundText}`,
         refKind: 'auction',
         refId: auctionId,
-        bodyText: `你在${venueName}的旧物密封竞拍中以 ${formatKongbi(price)} 拍得「${auction.item_name}」（${auction.item_id}），${destText}。`,
+        bodyText: `你在${venueName}的旧物密封竞拍中以 ${formatKongbi(price)} 拍得「${auction.item_name}」（${auction.item_id}），${destText}。${refundText}`,
         untrusted: false,
         createdAt: at,
       });

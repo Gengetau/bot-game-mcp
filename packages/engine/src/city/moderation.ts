@@ -384,8 +384,9 @@ function isCompactTitle(title: unknown): title is string {
 }
 
 // 匿名门牌只在落库回执内保留归属；缩略书名也在落库时绑定原文，以区分前 17 字相同的版本。
-export function receiptContentRefs(c: CityService, result: Fields) {
-  const refs: Fields = {};
+export function receiptContentRefs(c: CityService, result: Fields, actionType?: string) {
+  // Stored metadata is stripped by projectReceiptContent, including on older engines.
+  const refs: Fields = actionType ? { action_type: actionType } : {};
   const titles: Record<string, string> = {};
   function rememberTitle(id: unknown, displayed: unknown) {
     if (typeof id !== 'string' || !isCompactTitle(displayed)) return;

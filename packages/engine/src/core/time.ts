@@ -19,6 +19,7 @@ function fmt(tz: string): Intl.DateTimeFormat {
       second: '2-digit',
       weekday: 'short',
     });
+    if (fmtCache.size >= 128) fmtCache.delete(fmtCache.keys().next().value!);
     fmtCache.set(tz, f);
   }
   return f;
@@ -34,17 +35,38 @@ export interface LocalParts {
   weekday: number;
 }
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-export function localParts(tz: string, at: number): LocalParts {
+// Zone rules can change inside a quarter-hour (notably historical local mean
+// time). Verify both ends on a miss and bypass the fast path in a transition slot.
+const SLOT = 900_000;
+const offsets = new Map<string, number | null>();
+function offsetAt(tz: string, at: number): number {
   const parts: Record<string, string> = {};
-  for (const p of fmt(tz).formatToParts(new Date(at))) parts[p.type] = p.value;
+  for (const p of fmt(tz).formatToParts(at)) parts[p.type] = p.value;
+  const local = new Date(0);
+  local.setUTCFullYear(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
+  local.setUTCHours(Number(parts.hour), Number(parts.minute), Number(parts.second));
+  return local.getTime() - Math.floor(at / 1000) * 1000;
+}
+
+const two = (n: number) => String(n).padStart(2, '0');
+export function localParts(tz: string, at: number): LocalParts {
+  at = Math.trunc(at);
+  const start = Math.floor(at / SLOT) * SLOT;
+  const key = tz + ':' + start;
+  let offset = offsets.get(key);
+  if (offset === undefined) {
+    const first = offsetAt(tz, start);
+    offset = first === offsetAt(tz, start + SLOT - 1) ? first : null;
+    if (offsets.size >= 4096) offsets.delete(offsets.keys().next().value!);
+    offsets.set(key, offset);
+  }
+  const d = new Date(at + (offset ?? offsetAt(tz, at)));
   return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    hour: Number(parts.hour),
-    minute: Number(parts.minute),
-    second: Number(parts.second),
-    weekday: WEEKDAYS.indexOf(parts.weekday ?? 'Sun'),
+    date: `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`,
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds(),
+    weekday: d.getUTCDay(),
   };
 }
 

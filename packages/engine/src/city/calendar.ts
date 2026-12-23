@@ -1,3 +1,4 @@
+import { viewValue } from './view-cache.js';
 /**
  * 晴空都 V2.6（§4.7）：城市日历引擎层（calendar_instances / calendar_tick / 公开本周 / 本人 upcoming / 桥接 pulse / 生效效果）。
  *
@@ -202,6 +203,10 @@ export function readCalendarDaySpecs(
   c: CityService, businessDate: string, viewer?: CalendarViewer,
 ): ExpandedCalendarSpec[] {
   if (!c.calendarEffective) return [];
+  return viewValue(c, `day:${viewer?.origin}:${businessDate}`, () => daySpecs(c, businessDate, viewer));
+}
+
+function daySpecs(c: CityService, businessDate: string, viewer?: CalendarViewer) {
   const rows = c.db
     .all<Row>(
       'SELECT * FROM calendar_instances WHERE business_date = ? ORDER BY starts_at ASC, ends_at ASC, instance_id ASC',
@@ -226,6 +231,10 @@ export function readCalendarDaySpecs(
 /** 查询某一时刻正在生效中的日历实例（startsAt <= at < endsAt，只读）。 */
 export function activeCalendarInstancesAt(c: CityService, at: number = c.now(), viewer?: CalendarViewer): ExpandedCalendarSpec[] {
   if (!c.calendarEffective) return [];
+  return viewValue(c, `active:${viewer?.origin}:${at}`, () => activeInstances(c, at, viewer));
+}
+
+function activeInstances(c: CityService, at: number, viewer?: CalendarViewer) {
   const today = auctionBusinessDate(c.params.timezone, at);
   const yesterday = nextDate(today, -1);
   // 兼顾跨午夜活动：检查昨天和今天的展开实例
