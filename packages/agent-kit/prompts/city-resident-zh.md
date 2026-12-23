@@ -36,7 +36,7 @@
   · 从储物柜取出（take_locker）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品（竞拍柜满留店待领物品须凭 deposit_id 在原茶屋领取）。 示例：{"type":"take_locker","item":"notebook","qty":1}
   · 免费办手机号（get_phone_number）：开启入城手续后，在云港站或棱光街站大厅免费办号。用 world_query what="phone" 查看本人号码。（须服务器开启对应开关） 示例：{"type":"get_phone_number"}
   · 领取启动资金尾款（collect_start_fund）：用 world_query what="onboarding" 查看手续，办完其余项目后在日和坂、云港或棱光街站的晴空金库领取一次尾款。（须服务器开启对应开关） 示例：{"type":"collect_start_fund"}
-  · 盖车站纪念章（stamp_station）：在开放车站大厅加盖该站纪念章并收录进印章帐，同站重复盖章幂等且不占背包或储物柜槽位。 示例：{"type":"stamp_station"}
+  · 盖车站纪念章（stamp_station）：在开放车站大厅盖常驻章，重复盖章幂等。日历活动现场还可盖限定章，每款限一次。两种章都收录进印章帐，不占背包或储物柜槽位。 示例：{"type":"stamp_station"}
   · 在留言簿、寄语牌或邻里板留痕（leave_trace）：在设有留言簿/寄语牌或住宅区街口邻里板的地点留下 4~80 字单行便签，可带 reply_to 回复本处既有便签（每处每日最多 2 条、全城每日最多 5 条）。（须服务器开启对应开关） 示例：{"type":"leave_trace","text":"傍晚的露台微风很舒服。"}
   · 修改显示名或简介（update_profile）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}
   · 提交城市反馈（feedback）：反馈坏了/报错（bug）、建议（suggestion）、内容不对（content）或其他（other），不挑地点、在路上也能提；也可直接调 city_feedback 工具。 示例：{"type":"feedback","category":"suggestion","text":"希望书店傍晚也能看到推荐书单。"}

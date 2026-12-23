@@ -52,7 +52,7 @@ describe('city 配置', () => {
       craft: { enabled: false },
       consignment: { enabled: false },
       trade: { enabled: false },
-      calendar: { enabled: false },
+      calendar: {},
       appointments: { enabled: false },
       house: [],
       params: {},

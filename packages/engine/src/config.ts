@@ -515,12 +515,8 @@ export const configSchema = z.object({
           multimodal: z.boolean().default(false),
         })
         .default({ multimodal: false }),
-      /** V2.6 城市日历开关：默认关；须达到 schema v34 才生效，关着时公开/本人/pulse 视图与店铺均零变化 */
-      calendar: z
-        .object({
-          enabled: z.boolean().default(false),
-        })
-        .default({ enabled: false }),
+      // Unset opts in to dated events only. An explicit false also disables those.
+      calendar: z.object({ enabled: z.boolean().optional() }).default({}),
       /** V2.6 结构化跨时间邀约开关：默认关；须达到 schema v34 才生效，关着时邀约动作与视图字段均不出现 */
       appointments: z
         .object({
@@ -614,7 +610,7 @@ export const configSchema = z.object({
       trade: { enabled: false },
       expansion: { catalogedWards: false, wave3StageA: false, wave3StageARoommates: false, wave3StageB: false, wave3StageBRoommates: false },
       transit: { multimodal: false },
-      calendar: { enabled: false },
+      calendar: {},
       appointments: { enabled: false },
       house: [],
     }),

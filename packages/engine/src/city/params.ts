@@ -260,7 +260,7 @@ export const cityParamsSchema = z.object({
   expansionWave3StageBRoommates: z.boolean().default(false),
   /** Wave 2（AD-6）多式联运寻路开关（供测试/参数覆盖；生产配置以 city.transit.multimodal 为准，默认关） */
   transitMultimodal: z.boolean().default(false),
-  /** V2.6 城市日历开关（供测试/参数覆盖；生产配置以 city.calendar.enabled 为准，须达到 schema v34 才生效，默认关） */
+  /** Explicit overrides also apply to one-off events. See CityService.datedEventsOnly. */
   calendarEnabled: z.boolean().default(false),
   /** V2.6 跨时间邀约开关（供测试/参数覆盖；生产配置以 city.appointments.enabled 为准，须达到 schema v34 才生效，默认关） */
   appointmentsEnabled: z.boolean().default(false),

@@ -622,9 +622,42 @@ export interface ItemType {
   type: string;
   name: string;
   kind: ItemKind;
+  description?: string;
+  /** Send this collectible home as an explicitly named gift in the visit settlement. */
+  homeGift?: boolean;
+  drinkEffect?: 'drink_tea' | 'drink_coffee';
   /** 是否可带回家或存入储物柜；未设默认 true，现点杯装热饮为 false */
   carry_home?: boolean;
 }
+
+// Keep item identity and valuation available after the stalls close. Only the calendar lists them for sale.
+const CHRISTMAS_ITEMS: readonly (ItemType & { priceYen: number })[] = [
+  { type: 'xmas_grape', name: '香料热葡萄汁（无酒精）', kind: 'drink', drinkEffect: 'drink_tea', carry_home: false, priceYen: 360,
+    description: '橙片在深紫色的果汁里打着转，杯沿浮起一缕肉桂香。' },
+  { type: 'xmas_cocoa', name: '棉花糖热可可', kind: 'drink', drinkEffect: 'drink_tea', carry_home: false, priceYen: 440,
+    description: '两朵棉花糖挨在一起，慢慢融成可可上的一片雪。' },
+  { type: 'xmas_latte', name: '姜饼拿铁', kind: 'drink', drinkEffect: 'drink_coffee', carry_home: false, priceYen: 520,
+    description: '奶泡上筛了一颗姜糖星，喝到杯底还有一点微辣。' },
+  { type: 'xmas_star', name: '黄铜星星挂饰', kind: 'thing', homeGift: true, priceYen: 600,
+    description: '红绒绳拴着一颗薄薄的星，转个身就把灯光投上墙。' },
+  { type: 'xmas_finch', name: '白山雀刺绣胸针', kind: 'thing', homeGift: true, priceYen: 820,
+    description: '白绒线绣的小鸟缩着脖子，正好栖在大衣领口。' },
+  { type: 'xmas_deer', name: '木雕小鹿', kind: 'thing', homeGift: true, priceYen: 1050,
+    description: '小鹿回头望着身后，背上的木纹恰好绕成白斑。' },
+  { type: 'xmas_candle', name: '雪松香薰蜡烛', kind: 'thing', homeGift: true, priceYen: 1280,
+    description: '旋开磨砂小罐，仿佛刚推开雪后林间小屋的门。' },
+  { type: 'xmas_bauble', name: '吹制玻璃彩球', kind: 'thing', homeGift: true, priceYen: 1560,
+    description: '海蓝玻璃里卷着一道银线，留住了吹玻璃师傅的一口气。' },
+  { type: 'xmas_mittens', name: '冬莓羊毛连指手套', kind: 'thing', homeGift: true, priceYen: 1900,
+    description: '两只手套一合拢，掌心的红莓便连成一整枝。' },
+  { type: 'xmas_globe', name: '日和坂飘雪水晶球', kind: 'thing', homeGift: true, priceYen: 2350,
+    description: '轻轻一晃，雪就落满了小小的日和坂站台。' },
+  { type: 'xmas_music_box', name: '末班电车八音盒', kind: 'thing', homeGift: true, priceYen: 2800,
+    description: '转动发条，一节亮着灯的小电车随清脆的琴音绕过杉树。' },
+];
+
+export const CHRISTMAS_GOODS: readonly Good[] = CHRISTMAS_ITEMS.map(({ type, name, priceYen }) =>
+  ({ sku: type, type, name, priceYen }));
 
 const BASE_ITEM_TYPES: readonly ItemType[] = [
   { type: 'cookie', name: '曲奇', kind: 'food' },
@@ -770,6 +803,7 @@ export const isStageBCraftItem = (type: string): boolean => STAGE_B_CRAFT_TYPES.
 
 export const ITEM_TYPES: readonly ItemType[] = [
   ...BASE_ITEM_TYPES,
+  ...CHRISTMAS_ITEMS,
   ...STAGE_B_CRAFT_ITEMS,
   ...MOUNTED_CONTENT_PACKS.flatMap((p) => p.itemTypes ?? []),
 ];
@@ -4350,6 +4384,7 @@ const ITEM_ORIGINAL_PRICE_BY_TYPE: ReadonlyMap<string, number> = (() => {
     if (base > prev) prices.set(g.type, base);
   };
   for (const g of CONBINI_GOODS) record(g);
+  for (const g of CHRISTMAS_GOODS) record(g);
   for (const g of ALL_VENDING_GOODS) record(g);
   for (const p of PLACES) {
     for (const g of p.goods) record(g);

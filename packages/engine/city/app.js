@@ -1170,7 +1170,7 @@ async function refreshMe() {
     if (v.me) {
       state.sessionResident = { id: String(v.me.id), name: String(v.me.name), in_city: Boolean(v.me.in_city) };
     }
-    if (!state.stampBook || (v.stamp_book && state.stampBook.collected !== v.stamp_book.collected)) {
+    if (!state.stampBook || (v.stamp_book && (state.stampBook.collected !== v.stamp_book.collected || state.stampBook.total !== v.stamp_book.total))) {
       void loadStampBook();
     }
     renderApp();
@@ -2032,13 +2032,13 @@ function renderCommuterDeck() {
   etaEl.textContent = sb ? `站章 ${sb.collected}/${sb.total}` : '';
   lineLabelEl.textContent = `${stMeta.lineSummary} · ${p.open ? `开放中（${fmtCityHours(p.hours || '全天', v.at_ms)}）` : `休息中（${fmtCityHours(p.hours || '', v.at_ms)}）`}`;
 
-  const canStamp = canList.includes('stamp_station');
+  const canStamp = canList.includes('stamp_station') && !(sb?.limited_title && sb.here_stamped);
   if (canStamp) {
     const stamped = Boolean(sb?.here_stamped);
     stampPill.hidden = false;
     stampPill.textContent = stamped ? '本站已盖章 ✓' : '站章台开放';
     lcdStampBtn.hidden = false;
-    lcdStampBtn.textContent = stamped ? '重盖留念' : '盖本站纪念章';
+    lcdStampBtn.textContent = sb?.limited_title ? '盖限定站章' : stamped ? '重盖留念' : '盖本站纪念章';
     lcdStampBtn.disabled = !writable;
   } else {
     stampPill.hidden = true;
@@ -2076,10 +2076,10 @@ function renderRailTopologyInto(svgEl, allowRoutePreview = false) {
 
   const stampedStationIds = new Set(
     (state.stampBook?.stamps || [])
-      .filter((s) => Boolean(s.collected))
+      .filter((s) => Boolean(s.collected) && !s.limited)
       .map((s) => String(s.station_id)),
   );
-  if (v?.stamp_book?.here_stamped && currentArea) {
+  if (v?.stamp_book?.here_stamped && !v.stamp_book.limited_title && currentArea) {
     stampedStationIds.add(stationMetaFor(currentArea).id);
   }
 
@@ -2254,6 +2254,7 @@ function renderTravelTopology() {
  * @returns {SVGSVGElement}
  */
 function buildStampEmblemSvg(emblem, areaId, collected) {
+  if (emblem === 'star-tree') areaId = 'christmas';
   const inkClass = collected ? `stamp-seal-svg stamp-ink-${areaId}` : 'stamp-seal-svg stamp-ink-empty';
   const svg = /** @type {SVGSVGElement} */ (
     makeSvg('svg', { viewBox: '0 0 48 48', class: inkClass, 'aria-hidden': 'true' })
@@ -2274,7 +2275,19 @@ function buildStampEmblemSvg(emblem, areaId, collected) {
     return svg;
   }
   svg.appendChild(makeSvg('circle', { cx: 24, cy: 24, r: 17.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1 }));
-  if (emblem === 'books' || emblem === 'book-nib') {
+  if (emblem === 'star-tree') {
+    svg.appendChild(makeSvg('path', {
+      d: 'M24 9l1.4 3 3.3.4-2.4 2.3.6 3.3-2.9-1.6-2.9 1.6.6-3.3-2.4-2.3 3.3-.4Z',
+      fill: 'currentColor',
+    }));
+    svg.appendChild(makeSvg('path', {
+      d: 'M24 18l-5 6h3l-6 7h16l-6-7h3Z M24 31v5 M12 26l4-5 3 4 M13 26v5h3 M30 35h-12',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linejoin': 'round',
+    }));
+    for (const [cx, cy] of [[16, 17], [32, 17], [34, 23], [36, 28]]) {
+      svg.appendChild(makeSvg('circle', { cx, cy, r: 1.2, fill: 'currentColor' }));
+    }
+  } else if (emblem === 'books' || emblem === 'book-nib') {
     // 墨染町：摊开的书页与钢笔尖
     svg.appendChild(makeSvg('path', { d: 'M13 30 L24 27 L35 30 L35 18 L24 15 L13 18 Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
     svg.appendChild(makeSvg('line', { x1: 24, y1: 15, x2: 24, y2: 33, stroke: 'currentColor', 'stroke-width': 2 }));
@@ -2345,6 +2358,7 @@ function renderStampBook() {
           area: st.area,
           title: st.stampTitle,
           motif: `${st.name}纪念站章`,
+          limited: false,
           emblem: st.stampEmblem,
           collected: false,
           stamped_at_ms: null,
@@ -2361,7 +2375,7 @@ function renderStampBook() {
         className: 'muted small-note',
         text: collected
           ? `已盖章 · ${fmtCityClock(s.stamped_at_ms)} · ${s.motif || ''}`
-          : `${s.station_name}大厅可盖章`,
+          : s.limited ? '活动期间在站前广场盖章' : `${s.station_name}大厅可盖章`,
       }),
     );
     li.appendChild(meta);
@@ -2455,17 +2469,18 @@ function renderScenePanel() {
   }
 
   const canList = Array.isArray(v.can) ? v.can : [];
-  if (canList.includes('stamp_station')) {
+  if (canList.includes('stamp_station') || v.stamp_book?.limited_title) {
     const stMeta = stationMetaFor(p.area || p.id);
     const hereStamped = Boolean(v.stamp_book?.here_stamped);
     const totalStamps = v.stamp_book?.total ?? getOpenMainStations().length;
     stampBar.hidden = false;
-    stampTitle.textContent = stMeta.stampTitle;
-    stampDesc.textContent = hereStamped
+    const limited = v.stamp_book?.limited_title;
+    stampTitle.textContent = limited || stMeta.stampTitle;
+    stampDesc.textContent = limited ? (hereStamped ? '已收录进个人印章帐。' : '市集开放期间可免费加盖一次。') : hereStamped
       ? `已收录进个人车站印章帐（进度 ${v.stamp_book?.collected ?? 1}/${totalStamps}，重复加盖幂等且不占背包）`
       : `站在${stMeta.name}大厅可免费加盖本站纪念章（进度 ${v.stamp_book?.collected ?? 0}/${totalStamps}）`;
-    sceneStampBtn.textContent = hereStamped ? '再次加盖留念' : '盖下本站纪念章';
-    sceneStampBtn.disabled = !writable;
+    sceneStampBtn.textContent = limited ? (hereStamped ? '已盖章' : '盖限定站章') : hereStamped ? '再次加盖留念' : '盖下本站纪念章';
+    sceneStampBtn.disabled = !writable || !canList.includes('stamp_station') || Boolean(limited && hereStamped);
   } else {
     stampBar.hidden = true;
   }

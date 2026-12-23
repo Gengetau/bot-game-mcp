@@ -329,10 +329,11 @@ describe('外来 bot 接入说明 /city/connect', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
 
-    // 固定相同配置下的原始字节，含租约到期自动回城的说明。
+    // Pin the exact response, including the distinction between regular and limited stamps.
     const bytes = Buffer.from(await res.arrayBuffer());
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe('4fc1319ac54e35a21debeb7852a7da43b5c05eb8b0245f7f8ffa952203dc85fd');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('4193e3bcd33e82df992f39911d21f959fb90e0cf84d32e7f1ece58315b06911d');
     const text = bytes.toString('utf8');
+    expect(text).toContain('日历活动现场还可盖限定章，每款限一次。');
     expect(text).toContain('租约到期后 6 小时内，原控制端带密钥提交新动作可自动回城');
     expect(text).toContain('晴空都');
     expect(text).toContain('https://qingkong.example.com/mcp/city');

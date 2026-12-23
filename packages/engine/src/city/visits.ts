@@ -24,6 +24,7 @@ import {
   isCarryHome,
   isTransitLegMode,
   itemName,
+  itemType,
   place,
   planRoute,
   transitEdgeBetween,
@@ -1035,6 +1036,8 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
     // 借来的东西不是她的，不能变成家里的东西（v4 起雨伞能回家，借来的伞仍然留在城里）
     if (it.origin_ref === null && it.borrowed_from !== null) resolvedKernel = null;
     // 带出来的物品原样回家；城里得到的要映射表里有（且具名服饰具备可信 asset_id）才能回家，否则留在城市储物柜
+    // Plain gifts may be split or merged on transfer. Restore the trusted display name from the type.
+    const giftTitle = resolvedKernel?.kind === 'gift' && itemType(it.type)?.homeGift ? itemName(it.type) : undefined;
     const fate = it.origin_ref !== null || resolvedKernel ? 'back' : 'locker';
     items.push({
       engine_item_id: it.item_id,
@@ -1043,6 +1046,7 @@ export function settle(c: CityService, visit: VisitRow, at: number, opts?: { ext
       qty: it.quantity,
       fate,
       ...(resolvedKernel && it.origin_ref === null ? { kernel: resolvedKernel } : {}),
+      ...(giftTitle ? { meta: { title: giftTitle } } : {}),
       ...(meta ? { instance: true, meta } : {}),
     });
   }

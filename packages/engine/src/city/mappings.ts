@@ -9,6 +9,7 @@ import {
   ALL_STATIONS,
   ALL_TRANSIT_EDGES,
   effectiveAreaOpenness,
+  itemType,
   effectiveEdgeOpenness,
   effectiveStationOpenness,
   reservationPlaces,
@@ -295,6 +296,8 @@ export function engineTypeOf(kernel: { kind?: unknown; item?: unknown }): string
 
 /** 引擎物品类型 → 内核资源种类；表里没有返回 null（回不了家，留在寄存包裹）。 */
 export function kernelItemOf(engineType: string): { kind: string; item: string } | null {
+  // One-way collectibles use the bridge's explicit kernel field, never the outbound carry map.
+  if (itemType(engineType)?.homeGift) return { kind: 'gift', item: engineType };
   const m = MAPPINGS.items.find((i) => i.engine_type === engineType);
   return m ? { ...m.kernel } : null;
 }
@@ -310,7 +313,8 @@ export function ingredientIdOf(engineType: string): string | null {
 
 /** 一次进食 / 饮用对应的内核效果名；表里没有返回 null（照样写 body_effect，由内核决定忽略）。 */
 export function kernelEffectOf(kind: 'ate' | 'drank', engineType: string): string | null {
-  return MAPPINGS.effects.find((e) => e.engine_kind === kind && e.engine_type === engineType)?.kernel_effect ?? null;
+  const mapped = MAPPINGS.effects.find((e) => e.engine_kind === kind && e.engine_type === engineType);
+  return mapped?.kernel_effect ?? (kind === 'drank' ? itemType(engineType)?.drinkEffect : null) ?? null;
 }
 
 export function walkEffect(): { minutes: number; kernel_effect: string } | null {

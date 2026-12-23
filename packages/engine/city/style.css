@@ -1163,6 +1163,10 @@ textarea:user-invalid {
   flex-shrink: 0;
 }
 /* 站章印泥色表（合同 C-04 §4.3，纯 CSS class 符合 CSP style-src 'self'） */
+.stamp-ink-christmas {
+  --stamp-ink: #a92e42;
+  color: #a92e42;
+}
 .stamp-ink-hiyorizaka {
   --stamp-ink: #b91c1c;
   color: #b91c1c;

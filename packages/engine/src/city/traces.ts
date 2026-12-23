@@ -12,7 +12,7 @@ import { basename, dirname, join } from 'node:path';
 import type { Row } from '../core/sqlite.js';
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { WAVE3_STAGE_A_AREA_IDS, WAVE3_STAGE_B_PLACE_IDS, area as areaOf, findCapability, place, placesWithCapability, publicPlace, type PublicPlaceFilterOpts } from './catalog.js';
-import { calendarPulseView, type CityPulseCalendar } from './calendar.js';
+import { calendarPulseView, isDatedEvent, type CityPulseCalendar } from './calendar.js';
 import { CityError, cityBadRequest, cityConflict, cityPrecondition, type CityErrorCode } from './errors.js';
 import type { CityResident, CityService } from './service.js';
 import { INJECTION_RE, OFFICIAL_NOTICE_FORGERY_RE } from './text-guard.js';
@@ -709,14 +709,17 @@ export function cityPulseView(c: CityService): CityPulseResponse {
   while (Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
     if (out.recent_traces.length > 0) out.recent_traces.pop();
     else if (out.recent_external_names.length > 0) out.recent_external_names.pop();
-    else if (out.calendar && out.calendar.tomorrow.length > 0) {
-      // 仍按原顺序从末尾裁剪，优先保留次日的 Stage B 场次，避免晚场总被截掉。
-      const items = out.calendar.tomorrow;
+    else if (out.calendar && (out.calendar.tomorrow.length || out.calendar.today.length)) {
+      // Preserve one-off announcements across the 04:00 boundary, then prefer Stage B as before.
+      const { today, tomorrow } = out.calendar;
+      const expendable = (item: { def_id: string }) => !isDatedEvent(item.def_id);
+      const items = tomorrow.some(expendable) ? tomorrow : today.some(expendable) ? today : tomorrow.length ? tomorrow : today;
       let i = items.length - 1;
-      while (i > 0 && WAVE3_STAGE_B_PLACE_IDS.has(items[i]!.place_id)) i--;
-      items.splice(i, 1);
-    } else if (out.calendar && out.calendar.today.length > 0) out.calendar.today.pop();
-    else if (out.highlights.length > 0) out.highlights.pop();
+      while (i > 0 && (!expendable(items[i]!) || WAVE3_STAGE_B_PLACE_IDS.has(items[i]!.place_id))) i--;
+      if (!expendable(items[i]!)) i = items.findIndex(expendable);
+      if (i < 0) items.pop();
+      else items.splice(i, 1);
+    } else if (out.highlights.length > 0) out.highlights.pop();
     else {
       out.weather_summary = excerptOf(out.weather_summary, 40);
       break;

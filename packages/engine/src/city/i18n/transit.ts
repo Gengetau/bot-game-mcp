@@ -35,7 +35,12 @@ export const lineNames: Lexicon = {
   'S1_shinonome_shuttle': ["東雲緊急シャトル", "Shinonome Emergency Shuttle"],
 };
 
+export const stampMotifs: Lexicon = {
+  'stamp:xmas-2026': ['雪の舞う駅前に、星を頂く杉の木と小さな屋台。', 'Snow falls on a star-topped cedar and a stall outside the station.'],
+};
+
 export const stampTitles: Lexicon = {
+  'stamp:xmas-2026': ['日和坂クリスマスマーケット・星あかりのツリー', 'Hiyorizaka Christmas Market · Starlit Tree'],
   'stamp:hiyorizaka': ["日和坂駅 · 浮光川鉄橋と夕焼け", "Hiyorizaka Station · Fukogawa bridge at sunset"],
   'stamp:ryokogai': ["稜光街駅 · 木彫りのフクロウと読書灯", "Ryokogai Station · Wooden owl and reading lamp"],
   'stamp:kumominato': ["雲港駅 · 南口の跨線テラスと時計塔", "Kumominato Station · South terrace and clock tower"],

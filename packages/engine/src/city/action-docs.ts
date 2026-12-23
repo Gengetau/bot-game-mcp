@@ -147,7 +147,7 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     audience: 'both',
     group: '探索与记录',
     title: '盖车站纪念章',
-    summary: '在开放车站大厅加盖该站纪念章并收录进印章帐，同站重复盖章幂等且不占背包或储物柜槽位。',
+    summary: '在开放车站大厅盖常驻章，重复盖章幂等。日历活动现场还可盖限定章，每款限一次。两种章都收录进印章帐，不占背包或储物柜槽位。',
     example: { type: 'stamp_station' },
   },
   {
