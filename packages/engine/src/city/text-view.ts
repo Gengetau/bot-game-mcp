@@ -1095,7 +1095,7 @@ export function renderSelfText(
   if (inv) coreLines.push(inv);
   const treatsAvail = asNum(here?.treats_available);
   if (!isPrivateRes && treatsAvail !== null) {
-    coreLines.push(`待用饮品：${Math.max(0, Math.floor(treatsAvail))} 杯`);
+    coreLines.push(`待用饮品：${Math.max(0, Math.floor(treatsAvail))} 杯（现在可领的杯数）`);
   }
   coreLines.push(...buildLoanLines(view));
   coreLines.push(...buildResidenceLines(view, isPrivateRes));

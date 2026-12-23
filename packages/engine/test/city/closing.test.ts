@@ -1,10 +1,13 @@
 import { human, ticketCity } from './ticket-city.js';
 import { loadConfig } from '../../src/config.js';
-import { applyWeather } from '../../src/city/weather.js';
+import { applyWeather, eventsToday, isRaining } from '../../src/city/weather.js';
+import { readFileSync } from 'node:fs';
+import Ajv2020Module from 'ajv/dist/2020.js';
+import { eventText } from '../../src/city/i18n/weather.js';
 import { NORTH_BOATHOUSE } from '../../src/city/catalog.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ALL_PLACES, HOME_PLACES, HOUSE_ENTRANCE, place, station } from '../../src/city/catalog.js';
-import { sweepClosedPlaces } from '../../src/city/closing.js';
+import { closingMessage, sweepClosedPlaces } from '../../src/city/closing.js';
 import { enterCity, findPrincipal } from '../../src/city/residents.js';
 import { evaluateReconcile } from '../../src/city/reconcile.js';
 import { renderSelfText } from '../../src/city/text-view.js';
@@ -14,8 +17,9 @@ const close = T0 + 11 * HOUR;
 const stop = 'ryokogai:station';
 const tables = 'ryokogai:boardgame-chaya';
 let t: CityTest;
-function city(at = close, enabled = true) {
-  return t = ticketCity({ at, clearClosedPlaces: enabled, params: { presenceLeaseMs: HOUR },
+function city(at = close, enabled = true, computed = false) {
+  return t = ticketCity({ at, clearClosedPlaces: enabled, fetchWeather: computed ? undefined : null,
+    params: { presenceLeaseMs: HOUR, weatherSource: computed ? 'qingkong' : 'legacy_open_meteo', weatherSeed: 'river0' },
     calendar: { enabled: true }, capabilityRegistry: { enabled: true }, activities: { enabled: true },
     ownerDates: { enabled: true, menu: { enabled: true }, atTable: { enabled: true } },
     housing: { enabled: true, houseDoor: { enabled: true } },
@@ -30,8 +34,8 @@ function atPlace(name: string, id = KISSA) {
   return b;
 }
 
-it('every timed place has an always-open public station', () => {
-  for (const p of ALL_PLACES.filter(p => p.hours || p.hourWindows?.length || p.closedWeekdays?.length)) {
+it('every place that can close has an always-open public station', () => {
+  for (const p of ALL_PLACES.filter(p => p.rain === 'closed' || p.hours || p.hourWindows?.length || p.closedWeekdays?.length)) {
     const s = place(station(p.station)!.placeId)!;
     expect(s.type, p.id).toBe('station');
     expect(s.hidden || s.hours || s.hourWindows?.length || s.closedWeekdays?.length || s.rain === 'closed', p.id).toBeFalsy();
@@ -171,12 +175,17 @@ it('defaults on and honors an isolated environment override', () => {
   expect(loadConfig(undefined, { BOTGAME_CITY_CLEAR_CLOSED_PLACES: '0' }).city.clearClosedPlaces).toBe(false);
 });
 
-it('leaves rain closures, owner principals and live regional events alone', () => {
+it('clears observed rain without forecasting it and respects owner principals and live regional events', () => {
   const { c, clock } = city(T0);
   const rain = atPlace('雨客', NORTH_BOATHOUSE);
-  applyWeather(c, [{ area: 'hiyorizaka', observed_at_ms: T0, code: 63, temp_c: 15, precip_mm: 4, hourly: [] }], T0);
+  const wet = { at_ms: T0 + MIN, code: 63, temp_c: 15, precip_mm: 4 };
+  c.commit(() => applyWeather(c, [{ area: 'hiyorizaka', observed_at_ms: T0, code: 0, temp_c: 15, precip_mm: 0, hourly: [wet] }], T0));
+  sweepClosedPlaces(c, T0);
+  expect(rain.events().some(e => e.type === 'place_closing_soon')).toBe(false);
+  c.commit(() => applyWeather(c, [{ area: 'hiyorizaka', observed_at_ms: T0, ...wet, hourly: [] }], T0));
   c.tick();
-  expect(c.mustResident(rain.id).place_id).toBe(NORTH_BOATHOUSE);
+  expect(c.mustResident(rain.id).place_id).toBe('hiyorizaka:station');
+  expect(rain.events().at(-1)?.data.say).toContain('下雨了');
   const owner = atPlace('桥接'), guest = atPlace('参加者');
   c.commit(() => {
     c.db.run("UPDATE principals SET provider='owner-bridge' WHERE principal_id=?", owner.principalId);
@@ -205,4 +214,122 @@ it('warns human visitors and throttles the tick hook to one sweep per 30 seconds
   clock.t += 30_000;
   c.tick();
   expect(c.mustResident(b.id).place_id).toBe(stop);
+});
+
+// Seed river0 has a dry afternoon followed by rain from 16:00 to 18:00 JST.
+const onset = T0 + 6 * HOUR;
+const bank = 'hiyorizaka:fukogawa-riverbank';
+const localStop = 'hiyorizaka:station';
+
+function override(start: number, end: number, rain: boolean) {
+  t.c.commit(() => t.c.db.run(`INSERT INTO weather_overrides
+    (area,preset,code,precip_mm,rain,actor_tag,starts_at_ms,created_at_ms,expires_at_ms)
+    VALUES ('hiyorizaka',?,?,?,?,'test',?,?,?)`, rain ? 'rain' : 'clear', rain ? 61 : 0, rain ? 2 : 0,
+    Number(rain), start, t.clock.t, end));
+}
+
+it('warns at most ten minutes ahead across recovery, waits for activities and redirects re-entry', () => {
+  const { c, clock } = city(onset - 11 * MIN, true, true);
+  const idle = atPlace('河边', bank), busy = atPlace('看河', bank), away = atPlace('离线', bank);
+  const plaza = atPlace('广场', 'hiyorizaka:ekimae-plaza');
+  const visitor = human(t, '过客');
+  c.commit(() => {
+    c.db.run('UPDATE residents SET place_id=? WHERE resident_id=?', bank, visitor.id);
+    c.db.run('UPDATE residents SET in_city=0,present_until=? WHERE resident_id=?', clock.t - 1, away.id);
+  });
+  const commit = vi.spyOn(c, 'commit');
+  sweepClosedPlaces(c, clock.t);
+  expect(commit).not.toHaveBeenCalled();
+  clock.t += MIN;
+  c.tick();
+  c.startSync();
+  for (const bot of [idle, busy, visitor]) {
+    expect(bot.events().filter(e => e.type === 'place_closing_soon')).toMatchObject([
+      { data: { closes_at_ms: onset, say: '快下雨了，浮光川河岸 16:00 起暂时关闭，请准备离开。' } },
+    ]);
+  }
+  busy.act({ type: 'do', activity: 'fukogawa:watch-river' });
+  clock.t = onset;
+  c.tick();
+  const say = '下雨了，浮光川河岸暂时关闭，你来到了日和坂站。';
+  expect(idle.events().find(e => e.type === 'you_arrived' && e.data.diverted_from === bank)?.data)
+    .toEqual({ place: localStop, diverted_from: bank, reason: 'place_closed', say });
+  expect(c.mustResident(visitor.id).place_id).toBe(localStop);
+  expect(c.mustResident(busy.id).place_id).toBe(bank);
+  expect(c.mustResident(away.id).place_id).toBe(bank);
+  expect(enterCity(c, findPrincipal(c, { id: '903' })!)).toMatchObject({ say, resident: { place_id: localStop } });
+  expect(c.mustResident(plaza.id).place_id).toBe('hiyorizaka:ekimae-plaza');
+  expect(plaza.events().some(e => e.type === 'place_closing_soon')).toBe(false);
+  const event = eventsToday(c).find(e => e.kind === 'rain_started' && e.area === 'hiyorizaka')!;
+  expect(event.body).toContain('引导到车站');
+  for (const lang of ['ja', 'en'] as const) {
+    expect(eventText(lang, event, false).body).toContain(lang === 'ja' ? '駅' : 'station');
+    expect(closingMessage(place(bank)!, true, '', place(localStop), lang)).toContain(lang === 'ja' ? '日和坂駅' : 'Hiyorizaka Station');
+  }
+  t.run(6 * MIN);
+  c.tick();
+  expect(busy.events().some(e => e.type === 'activity_finish')).toBe(true);
+  expect(c.mustResident(busy.id).place_id).toBe(localStop);
+  expect(evaluateReconcile(c).ok).toBe(true);
+});
+
+it('diverts a house visit without a warning or a new bridge reason', () => {
+  const { c } = city(onset - 30 * MIN, true, true);
+  const k = t.kernel('nia');
+  k.depart({ to: bank, yen: 20000 });
+  t.run(20 * MIN);
+  c.tick();
+  t.run(10 * MIN);
+  c.tick();
+  expect(c.db.scalar("SELECT count(*) FROM resident_events WHERE type='place_closing_soon'")).toBe(0);
+  const records = t.outbox(k.visitId);
+  expect(records.map(e => e.payload)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ place: localStop, diverted_from: bank, reason: 'place_closed' }),
+    expect.objectContaining({ reason: 'diverted', why: 'place_closed' }),
+  ]));
+  const schema = JSON.parse(readFileSync(new URL('../../../../docs/city/bridge-v1.schema.json', import.meta.url), 'utf8'));
+  const Ajv = (Ajv2020Module as any).default ?? Ajv2020Module;
+  const validate = new Ajv({ strict: false }).addSchema(schema).getSchema(schema.$id + '#/$defs/OutboxRecord');
+  for (const record of records) expect(validate(record), JSON.stringify(validate.errors)).toBe(true);
+  expect(evaluateReconcile(c).ok).toBe(true);
+});
+
+it.each(['start', 'expiry', 'cancel'] as const)('uses the exact override boundary (%s)', mode => {
+  const { c, clock } = city(onset - 5 * MIN, true, true);
+  const a = atPlace('过路', bank);
+  const at = mode === 'start' ? onset - MIN + 123 : onset + MIN + 456;
+  if (mode === 'start') override(at, onset + HOUR, true);
+  else if (mode === 'expiry') override(clock.t - HOUR, at, false);
+  else override(onset, onset + HOUR, false);
+  sweepClosedPlaces(c, clock.t);
+  const warnings = a.events().filter(e => e.type === 'place_closing_soon');
+  expect(warnings.map(e => e.data.closes_at_ms)).toEqual(mode === 'cancel' ? [] : [at]);
+  clock.t = at - 1;
+  expect(isRaining(c, 'hiyorizaka')).toBe(false);
+  clock.t = at;
+  expect(isRaining(c, 'hiyorizaka')).toBe(mode !== 'cancel');
+  sweepClosedPlaces(c, clock.t);
+  expect(c.mustResident(a.id).place_id).toBe(mode === 'cancel' ? bank : localStop);
+});
+
+it.each([0, 1])('prioritizes boathouse hours if rain starts %i minutes later', delay => {
+  const end = T0 + 9 * HOUR;
+  const { c, clock } = city(end - 5 * MIN, true, true);
+  const b = atPlace('划船', NORTH_BOATHOUSE);
+  override(end + delay * MIN, end + HOUR, true);
+  sweepClosedPlaces(c, clock.t);
+  expect(b.events().at(-1)?.data).toMatchObject({ closes_at_ms: end, say: expect.stringContaining('打烊') });
+  clock.t = end + delay * MIN;
+  sweepClosedPlaces(c, clock.t);
+  expect(b.events().at(-1)?.data.say).toContain('19:00 打烊');
+});
+
+it('does not warn or clear the riverbank with the switch off', () => {
+  const { c, clock } = city(onset - MIN, false, true);
+  const a = atPlace('散步', bank);
+  c.tick();
+  clock.t = onset;
+  c.tick();
+  expect(c.mustResident(a.id).place_id).toBe(bank);
+  expect(a.events().some(e => e.type === 'place_closing_soon')).toBe(false);
 });

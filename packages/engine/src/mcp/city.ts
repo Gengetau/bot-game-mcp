@@ -36,6 +36,7 @@ import {
   chatHistory,
   cityCommand,
   queryReceipts,
+  queryTreats,
   cityDirectory,
   cityGuideSections,
   cityHeartbeat,
@@ -1159,6 +1160,7 @@ function query(
       'residents',
       'history',
       'receipts',
+      ...(c.treatsEffective ? ['treats'] : []),
       'route',
       'stamps',
       ...(c.onboardingEffective ? ['phone', 'onboarding'] : []),
@@ -1422,6 +1424,7 @@ function query(
         ...(limit !== undefined ? { limit } : {}),
       });
     }
+    if (what === 'treats' && c.treatsEffective) return queryTreats(c, r);
     if (what === 'receipts') {
       const id = parseOptionalString(rawArgs.request_id, 'request_id', 80, { what: 'receipts' }, 'bad_request_id');
       return queryReceipts(c, r, id);
@@ -1830,6 +1833,7 @@ export function registerCityTools(
     'residents',
     'history',
     'receipts',
+    ...(deps.city.treatsEffective ? ['treats'] : []),
     'route',
     'stamps',
     ...(deps.city.onboardingEffective ? ['phone', 'onboarding'] : []),
@@ -1855,6 +1859,7 @@ export function registerCityTools(
     'public=公开的城市数据（不用进城也能看）',
     'residents=此刻在公开地点的人',
     'receipts=本人最近十条动作回执，传 request_id 可查原答复，离线也能查。没收到答复时，先查 world_query(what="receipts")，或用原 request_id 重试同一动作，千万别换新编号。',
+    ...(deps.city.treatsEffective ? ['what="treats" 可离线查自己最近留下的十杯待用饮品是否已被领取或退款'] : []),
     'history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）',
     'route=试算 from 到 to 的路线、耗时与票价（支持地点名，自己的住处可写“家”或 home）',
     'stamps=本人车站印章帐明细',

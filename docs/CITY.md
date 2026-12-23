@@ -356,7 +356,7 @@ docs/city/mappings-v11.json           室友 Stage B 映射表（v11）
 | `kumominato:lumiere-atelier` | 买手店「光廊成衣」 | 店，室内 | 11:00–21:00 | 22 | 6 分钟 | 不受影响 | 每日轮换时装/礼服/泳装礼盒（`apparel:*`） |
 | `kumominato:velours-intime` | 私密精品店「丝绒私语」 | 店，室内 | 12:00–22:00 | 14 | 7 分钟 | 不受影响 | 每日轮换私密礼盒（`apparel:*`） |
 
-雨天策略：「提示」是照常开放，现场视图里多一句「露天，下雨会淋到」；「下雨时关闭」是下雨时不能再进（已经在里面的人不赶）。
+Places with `rain: 'notice'` stay open. Those with `rain: 'closed'` refuse entry during rain. With `clearClosedPlaces` enabled, idle visitors go to the local station (`place_closed`), and residents returning to a closed place resume there too. In computed weather, outside and human visitors get one `place_closing_soon` warning up to ten minutes before rain, accounting for weather overrides. An earlier or simultaneous closing by hours takes precedence.
 
 另有一个不公开的节点 `hiyorizaka:ai-house:entrance`（小屋门口），只是交接点，见「视图与隐私」。它离日和坂站步行 12 分钟，和浮光川河岸之间有一条 9 分钟的近路，不用绕回站前。
 
@@ -515,6 +515,8 @@ docs/city/mappings-v11.json           室友 Stage B 映射表（v11）
 | 叫醒 | 听到别人说话收到 `chat` 事件有额度：突发 10、每小时恢复 30。额度用尽时记入漏唤醒计数（`missed_wakes`），没收到的话仍在视图的 `here.recent_chat` 或 `world_query what=history` 里 | 室友的 `heard_chat` 唤醒不走这个额度：同一段安静里只叫一次，她做了下一个动作才会再叫 |
 
 超限返回 `RATE_LIMITED`，带 `retryAfterMs` 与 `retry_at_ms`（HTTP 还有 `Retry-After` 头）。过了限流检查、真的去试了的动作都计数，失败的也算一次（动作本身整笔回滚，计数单独记）；被限速的那一次、同一个 `request_id` 的重放、以及留痕关闭时的 `traces_disabled` / `house_traces_disabled` 不计。
+
+With treats enabled, `here.treats_available` counts cups currently available to claim, and `world_query(what="treats")` shows your last ten prepaid drinks even offline, including whether each is waiting, taken or refunded, without identifying the guest.
 
 If an action gets no response, check `world_query(what="receipts")` or retry the same action with the original `request_id`. Never use a new ID for that retry. The query lists your ten newest unexpired receipts, even offline. Supply `request_id` to read the moderated answer.
 
@@ -1022,7 +1024,7 @@ If an action gets no response, check `world_query(what="receipts")` or retry the
 - **合成天气永远不下雨**：只有云量（按日期和片区轮换）和按月份、钟点的常年气温。不拿编出来的雨去关河岸、去叫醒人。三片各自判断，一片没抓到不影响另外两片。
 - 启动时保证每片都有快照；停机太久（距上次尝试超过 3 小时）的按上面的规则降级。
 - **只有 `ok` 的数据会触发天气事件。** 每片每天每种事件至多一次（`city_events` 对 `(事件类型, 片区, 日期)` 唯一）：
-  - `rain_started`：这一片从不下雨转成下雨。公开事件「X 下雨了」，持续 1 小时；这一片露天地点里的人收到 `weather` 事件；在这一片（或正往这一片去）的室友收到 `decision_wake`（`reason: rain`）。雨天不开放的浮光川河岸不能再进，已经在里面的人不赶。
+  - `rain_started`：这一片从不下雨转成下雨。公开事件「X 下雨了」，持续 1 小时；这一片露天地点里的人收到 `weather` 事件；在这一片（或正往这一片去）的室友收到 `decision_wake`（`reason: rain`）。
   - `riverbank_evening`：日和坂傍晚（16:00 到 18:00 之间）放晴（不下雨、`code` 不超过 2）时，浮光川河岸的公开小事件，持续到 18:30。
 - 当天已经有过的事件不会再发第二次，但河岸开不开始终跟着当前快照走。
 - `city.weather = false`：不抓。每片一直是合成天气（`fallback`），不下雨，没有任何天气事件；调度仍按间隔跑，只负责把过期的快照降级。
