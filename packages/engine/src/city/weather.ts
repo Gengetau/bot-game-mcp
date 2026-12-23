@@ -14,7 +14,7 @@ import { viewValue, viewNow } from './view-cache.js';
  *  - riverbank_evening：日和坂傍晚放晴时浮光川河岸的一个公开小事件。
  */
 import { areaNames } from './i18n/places.js';
-import { ARCADE_SHOWER, condition } from './i18n/weather.js';
+import { ARCADE_SHOWER, RAIN_EXIT, condition } from './i18n/weather.js';
 import { word, type Lang } from './i18n/words.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -715,7 +715,9 @@ function readWeather(c: CityService, a: string, lang: Lang, now: number): Weathe
   }
   if (!area) return undefined;
   const { view, hasExpiredRow } = activeOverrideFor(c, area.id, now);
-  if (!row || String(row.source) !== 'qingkong' || hasExpiredRow || floorHour(now) > floorHour(Number(row.observed_at_ms))) {
+  // A scheduled override can start after this hour's snapshot, before the next refresh.
+  if (!row || String(row.source) !== 'qingkong' || hasExpiredRow || (view && view.starts_at_ms > Number(row.observed_at_ms))
+    || floorHour(now) > floorHour(Number(row.observed_at_ms))) {
     return buildQingkongSnapshotData(c, area.id, now, hasExpiredRow ? null : c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', area.id) ?? null, lang);
   }
   const ovRow = c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ? AND expires_at_ms > ?', area.id, now) ?? null;
@@ -746,6 +748,19 @@ export function allWeather(
 /** 这一片此刻是不是在下雨（按快照）。合成天气永远不下雨。 */
 export function isRaining(c: CityService, a: string): boolean {
   return weatherOf(c, a)?.rain === true;
+}
+
+// Forecast buckets include even a partial override. Check the exact boundaries
+// instead so a closing notice agrees with isRaining at the announced instant.
+export function rainStartBefore(c: CityService, area: AreaId, now: number, limit: number): number | undefined {
+  if (!isQingkongMode(c)) return;
+  const ov = c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', area);
+  const seed = readWeatherSeed(c, false);
+  const wet = (at: number) => ov && ov.starts_at_ms <= at && at < ov.expires_at_ms
+    ? ov.rain === 1 : evalNaturalAt(seed, c.params.timezone, area, at).rain;
+  const times = ov ? [ov.starts_at_ms, ov.expires_at_ms] : [];
+  for (let t = floorHour(now) + HOUR_MS; t <= limit; t += HOUR_MS) times.push(t);
+  return times.sort((a, b) => a - b).find(t => t > now && t <= limit && wet(t) && !wet(t - 1));
 }
 
 /** 已停雨多久；有真实切换记录时优先用它，自研天象才回推过去的自然时段。 */
@@ -828,7 +843,8 @@ function emitWeatherEvents(c: CityService, a: Area, prev: Row | undefined, next:
 
   // ① 转雨：之前有快照而且不在下雨，现在下雨了
   if (next.rain && prev && Number(prev.rain) === 0 && String(prev.status) !== 'fallback') {
-    const shelterHint = a.id === 'ryokogai' && next.code === 80 ? ARCADE_SHOWER : `${a.name}一带开始下雨。露天的地方会淋到；浮光川河岸这样雨天不开放的地点暂时不能再进。`;
+    const shelterHint = a.id === 'ryokogai' && next.code === 80 ? ARCADE_SHOWER
+      : `${a.name}一带开始下雨。露天的地方会淋到；浮光川河岸这样雨天不开放的地点暂时不能再进。${c.clearClosedPlaces ? RAIN_EXIT : ''}`;
     const ev = addEvent(c, 'rain_started', a.id, null, `${a.name}下雨了`, shelterHint, at, at + 60 * 60_000);
     if (ev) {
       events.push(ev);

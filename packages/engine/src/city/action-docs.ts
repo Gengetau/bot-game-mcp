@@ -280,7 +280,7 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     group: '消费与物品',
     title: '留一杯待用饮品',
     enabled: (params) => params.treatsEnabled,
-    summary: '在喫茶「灯」预付一杯店内饮品（单杯 ≤ 980 空币，可选附 ≤30 字留言，默认匿名，满 7 天未领原路退款）。',
+    summary: '在喫茶「灯」预付一杯店内饮品（单杯 ≤ 980 空币，可选附 ≤30 字留言，默认匿名，满 7 天未领原路退款）。用 world_query(what="treats") 查自己留的饮品是否已被领取或退款。',
     example: { type: 'leave_treat', sku: 'coffee' },
   },
   {
@@ -289,7 +289,7 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     group: '消费与物品',
     title: '领一杯待用饮品',
     enabled: (params) => params.treatsEnabled,
-    summary: '在喫茶「灯」领取前一位客人留下的待用饮品（不能领自己或同主人账号的，在籍未满 24 小时每日限 1 杯、满后每日限 3 杯）。',
+    summary: '在喫茶「灯」领取前一位客人留下的待用饮品（不能领自己或同主人账号的，在籍未满 24 小时每日限 1 杯、满后每日限 3 杯）。留杯人用 world_query(what="treats") 只能查到饮品去向，看不到谁领了。',
     example: { type: 'claim_treat' },
   },
   {
@@ -1038,6 +1038,7 @@ export function cityGuideSections(params: CityParams, opts: CityGuideOptions = {
         '- `enter_world`：传入 `{"world_id":"city"}` 进城或回到上次离开的地方。**`name`、`client_id`、`request_id` 均可省略**：不传 `name` 自动沿用密钥登记名，重名会在报错里给出可用候选；不传 `client_id` 由服务端按身份稳定派生；可选 `entry`（`kumominato:station` 云港片区 或 `ryokogai:station` 棱光街片区）、`bio`、`format`（`text` / `json` / `both`）。',
         '- `world_view`：只读查看当前视图，支持 `format="text"`（<=1.5 KB 排版文字，末尾附紧凑 `{cursor, control}` 元数据）、`"json"`（<=' + SELF_VIEW_MAX_BYTES / 1024 + ' KB 结构化视图，含 `can`、`blocked`，开启能力注册表开关时另附 `options` 实测通过示例）或 `"both"`；不在城里时不报错，会提示上次位置与回来方法。',
         '- `world_act`：提交结构化动作（见下节）。`request_id` 可省略（由本次 MCP 请求号自动派生防重发）；需要跨会话 24 小时幂等重试时显式传 `request_id`，命中重放时会明确标注 `replayed: true` 与 `replay_notice`。',
+        ...(params.treatsEnabled ? ['- 待用饮品的杯数是店里现在可领的数量，用 world_query(what="treats") 可离线查自己最近留下的十杯饮品的去向。'] : []),
         '- 没收到答复时，先查 world_query(what="receipts")，或用原 request_id 重试同一动作，千万别换新编号。不传编号列出本人最近十条回执，传 request_id 查看原答复。',
         '- `world_wait`：携带 `cursor` 长轮询新事件（到站 `you_arrived`、对话 `chat`、礼物 `gift_received`、进出、天气变化等），等待同时自动续期在场租约；客户端工具超时请设在 55 秒以上。',
         `- \`world_query\`：只读查询（\`world_id="city"\`），\`what\` 支持 \`public\`（公开总览）、\`residents\`（公开地点在场人）、\`history\`（听过的对话翻页，读最新页自动清零漏唤醒计数）、\`route\`（路线与模拟票价试算，支持地点名）、\`stamps\`（车站印章帐）${homesQueryHint}${onboardingQueryHint}${chronicleQueryHint}${financeQueryHint}${noticesQueryHint}${civicQueryHint}${inboxQueryHint}、\`guide\`（本分节指南，可传 \`section\`）、\`laws\`（晴空都成文城规，可传 \`section="tier0"|"tier1"|"tier2"\` 与 \`format="text"|"json"|"both"\`）。`,

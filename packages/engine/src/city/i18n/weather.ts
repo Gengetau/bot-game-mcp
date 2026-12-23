@@ -52,6 +52,7 @@ export const eventBodies: Lexicon = {
 
 // 老快照中同一事件编号的特殊阵雨只有正文可区分。与写入端共用该变体，译文仍按事件编号选取。
 export const ARCADE_SHOWER = '棱光街一带正落阵雨，沿街骑楼和书屋屋檐下可以避雨。';
+export const RAIN_EXIT = '里面的访客会被引导到车站。';
 export function eventText(lang: Lang, e: CityEvent, degraded: boolean) {
   if (lang === 'zh') return e;
   const ja = lang === 'ja';
@@ -64,7 +65,10 @@ export function eventText(lang: Lang, e: CityEvent, degraded: boolean) {
         : 'Showers in Ryokogai. Take shelter under the arcades or the bookshop awnings.'
       : ja ? `${area}で雨が降り始めました。屋外では雨に濡れます。浮光川の河岸など、雨天時に閉まる場所にはしばらく入れません。`
         : `It has started raining in ${area}. Expect to get wet outdoors. Sites that close in the rain, including the Fukogawa Riverbank, are temporarily off limits.`;
-    return { ...e, title, body };
+    const exit = e.body.endsWith(RAIN_EXIT)
+      ? ja ? '中にいる方は駅までご案内します。' : ' Visitors inside will be guided to the station.'
+      : '';
+    return { ...e, title, body: body + exit };
   }
   const body = word(lang, eventBodies, e.kind, '');
   const suffix = degraded ? (ja ? ' 天候の変化により内容を一部短縮します。' : ' A shorter program will run due to the change in weather.') : '';

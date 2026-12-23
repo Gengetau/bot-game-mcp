@@ -11,6 +11,7 @@ import { businessDate, localToUtc, nextDate } from '../core/time.js';
 import { findGoodAtPlace, goodsForPlace, itemName, itemType, place, type Good } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import { CityError, cityPrecondition } from './errors.js';
+import { addInboxItem } from './inbox.js';
 import { SHOPS, TREATS, accountBalance, addPlain, ledger, purseOf, wallet } from './ledger.js';
 import type { CityResident, CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
@@ -430,6 +431,49 @@ export function performLeaveTreat(
   };
 }
 
+type TreatStatus = 'waiting' | 'taken' | 'refunded';
+
+function treatMessage(shop: string, name: string, price: number, status: TreatStatus, expired = false) {
+  const cup = `你在${shop}留下的${name}`;
+  if (status === 'taken') return `${cup}，已被一位客人领走。`;
+  if (status === 'refunded') return `${cup}满 7 天无人领取，已原路退回 ${formatKongbi(price)}。`;
+  return expired ? `${cup}已到期，正在办理退款。` : `${cup}还在等客人领取。`;
+}
+
+// Signing a treat identifies the giver to the guest only. Keep the guest and
+// all player-supplied text out of both the notification and the history.
+function notifyGiver(c: CityService, row: SuspendedTreatRow, name: string, status: 'taken' | 'refunded', at: number) {
+  const house = c.mustResident(row.giver_id).origin === 'house';
+  if (house && status === 'taken') return;
+  const say = treatMessage(place(row.place_id)?.name ?? row.place_id, name, row.price_yen, status);
+  const data = { treat_id: row.treat_id, place_id: row.place_id, sku: row.item_sku, name, say };
+  if (status === 'taken') c.emitTo([row.giver_id], 'treat_taken', { ...data, claimed_at_ms: at }, at);
+  else c.emitTo([row.giver_id], 'treat_refunded', { ...data, price_yen: row.price_yen }, at);
+  if (!house) addInboxItem(c, {
+    residentId: row.giver_id, kind: 'system_notice', refKind: 'treat', refId: row.treat_id,
+    placeId: row.place_id, summary: say, bodyText: say, createdAt: at,
+  });
+}
+
+export function queryTreats(c: CityService, giver: CityResident) {
+  const now = c.now();
+  const rows = c.db.all<Omit<SuspendedTreatRow, 'claimed_by' | 'note' | 'signed' | 'giver_id'> & Row>(
+    `SELECT treat_id, place_id, item_sku, price_yen, created_at, expires_at, claimed_at, refunded_at
+     FROM suspended_treats WHERE giver_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10`, giver.resident_id);
+  return { treats: rows.map(row => {
+    const shop = place(row.place_id)?.name ?? row.place_id;
+    const { name } = resolveTreatGoodType(c, row.item_sku, row.created_at);
+    const status: TreatStatus = row.claimed_at !== null ? 'taken' : row.refunded_at !== null ? 'refunded' : 'waiting';
+    return {
+      treat_id: row.treat_id, place_id: row.place_id, place: shop, sku: row.item_sku, name,
+      price_yen: row.price_yen, status, left_at_ms: row.created_at, expires_at_ms: row.expires_at,
+      ...(row.claimed_at !== null ? { taken_at_ms: row.claimed_at } : {}),
+      ...(row.refunded_at !== null ? { refunded_at_ms: row.refunded_at } : {}),
+      say: treatMessage(shop, name, row.price_yen, status, row.expires_at <= now),
+    };
+  }) };
+}
+
 /** 在当前城市事务内执行：领一杯待用饮品。 */
 export function performClaimTreat(
   c: CityService,
@@ -472,6 +516,7 @@ export function performClaimTreat(
 
   // 以 received + counterparty 记入 item_events，供 transfer-guard 计入当日外来接收额度；item_events 不对外暴露留杯人
   const itemId = addPlain(c, who.resident_id, resolved.type, 1, visitId, 'received', String(treat.giver_id));
+  notifyGiver(c, treat, resolved.name, 'taken', at);
 
   const signed = Number(treat.signed) === 1;
   const giverName = signed ? (c.resident(String(treat.giver_id))?.name ?? null) : null;
@@ -547,19 +592,7 @@ function refundExpiredTreat(c: CityService, treatId: string, now: number): boole
     refundedAt,
     row.treat_id,
   );
-  c.emitTo(
-    [String(row.giver_id)],
-    'treat_refunded',
-    {
-      treat_id: row.treat_id,
-      place_id: row.place_id,
-      sku: row.item_sku,
-      name: resolved.name,
-      price_yen: priceYen,
-      say: `你在喫茶「灯」留下的${resolved.name}满 7 天无人领取，已原路退回 ${formatKongbi(priceYen)}。`,
-    },
-    refundedAt,
-  );
+  notifyGiver(c, row, resolved.name, 'refunded', refundedAt);
   return true;
 }
 
