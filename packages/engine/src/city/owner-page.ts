@@ -565,7 +565,7 @@ export function recordExternalActionOutcome(
   if (isIntimateActionPayload(c, action, r.place_id)) return;
   const { type, summary } = summarizeExternalAction(action);
   // NPC 的回复和被拒的输入都不收录到主人动作回顾，避免绕过私有事件边界。
-  if (type === 'talk_npc') return;
+  if (type === 'talk_npc' || type === 'xmas_post') return;
   // 衣橱动作和回执仅供居民本人，主人页只接收当前公开款式。
   if (type === 'unpack_bundle' || type === 'wear_outfit') return;
   if (outcome.ok) {

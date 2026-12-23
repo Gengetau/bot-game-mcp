@@ -158,6 +158,7 @@ import {
   type InboxSelfView,
   type WhileAwaySummary,
 } from './inbox.js';
+import { offerPost, squarePost, postTree } from './xmas-post-state.js';
 import { SELF_VIEW_MAX_BYTES } from './view-budget.js';
 
 const QINGKONG_WEATHER_SOURCE_REF: SourceReference = {
@@ -521,6 +522,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
     local_time: c.clock(now),
     local_time_at: c.isoTime(now),
     timezone: displayTimezone,
+    ...postTree(c, now, lang),
     city_catalog_version: CITY_CATALOG_VERSION,
     city_text_version: CITY_TEXT_VERSION,
     areas: areaList.map((a) => {
@@ -1160,6 +1162,7 @@ export function sceneView(
       ...(p.houseDoor && c.houseDoorEffective ? { house_door: true } : {}),
     },
     ...(street && !allPeers.length ? { alone: '眼下没有可以搭话的其他住户。' } : {}),
+    ...squarePost(c, placeId, at),
     ...(ambiance ? { ambiance } : {}),
     ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
@@ -1600,6 +1603,8 @@ export function selfView(
         actions.push('talk_npc');
       }
     }
+    if (inCity && visit?.state !== 'returning' && !canLegacyStop && offerPost(c, r, now) &&
+        !residentActionRestriction(c, r, { type: 'xmas_post' })) actions.push('xmas_post');
     if (c.microEffective && inCity && hasPendingMicro(c, r.resident_id) && !residentActionRestriction(c, r, { type: 'micro_choose' })) {
       actions.push('micro_choose');
     }
@@ -1876,6 +1881,7 @@ export function selfView(
       ...(visit ? { visit: visitBrief(c, visit, r) } : {}),
       ...venueSelf,
       can: actions,
+      ...(actions.includes('xmas_post') ? { xmas_post: '平安夜的最后一班邮差 · op=look' } : {}),
       ...(shownOptions !== undefined ? { options: shownOptions } : {}),
       ...(shownBlocked.length > 0 ? { blocked: shownBlocked } : {}),
       // V2.0（5.4）：外来居民视图精简掉占位字段 action_window/context/mappings_version；室友桥接与人类网页保留兼容

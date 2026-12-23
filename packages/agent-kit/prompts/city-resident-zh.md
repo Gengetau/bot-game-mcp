@@ -44,6 +44,7 @@
   · 从晴空金库支取（bank_withdraw）：在金库终端填写 amount 支取活期，或用 deposit_id 提前支取一笔定期本金。（须服务器开启对应开关） 示例：{"type":"bank_withdraw","amount":100}
   · 公益池捐赠（donate_civic）：在金库终端向城市公益池捐赠，最低 100 空币。（须服务器开启对应开关） 示例：{"type":"donate_civic","amount":100}
   · 和店员 NPC 说话（talk_npc）：同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。（须服务器开启对应开关） 示例：{"type":"talk_npc","npc_id":"npc:ryokogai-station-staff","topic":"weather"}
+  · 平安夜的最后一班邮差（xmas_post）：2026 年圣诞送信。look 查看路线，日和坂站前广场 take 选信，按 next 用 choose、travel、deliver、choose、travel、light，绑定后可用 card 写一次私密卡片（text 1–300 字）。lang 可选 zh、ja、en。（须服务器开启对应开关） 示例：{"type":"xmas_post","op":"look"}
   · 选择个人彩蛋（micro_choose）：对本人待选彩蛋选择 keep（收下纪念小物）或 remember（获得正向小状态），超时按 keep 结算，无空币奖励。（须服务器开启对应开关） 示例：{"type":"micro_choose","event_id":"micro_…","choice":"keep"}
   · 申请微型周转贷（bank_borrow）：在金库终端借入 ≤ 10,000 空币（在籍满 7 天、无逾期且状态正常，每人同时 1 笔，14 天期限，放款扣 2% 手续费进公益池、不复利）。（须服务器开启对应开关） 示例：{"type":"bank_borrow","amount":1000}
   · 归还微型周转贷（bank_repay）：在金库终端归还周转贷本金（可传 amount 部分还款，省略则一次还清；逾期还清立刻恢复借贷资格）。（须服务器开启对应开关） 示例：{"type":"bank_repay","amount":1000}

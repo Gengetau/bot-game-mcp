@@ -12,6 +12,7 @@ import {
   publicPlaces,
   visibleAreas,
 } from './catalog.js';
+import { postTime } from './xmas-post-state.js';
 import { formatKongbi } from './currency.js';
 import { LAWS } from './laws.js';
 import { transferRulesText, type CityParams } from './params.js';
@@ -201,6 +202,12 @@ export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
     enabled: (params) => params.npcEnabled,
     summary: '同场时可选 greet、weather、book、drink、table、event、station、chronicle；只回你，不收自由文本，连续三轮后休息。',
     example: { type: 'talk_npc', npc_id: 'npc:ryokogai-station-staff', topic: 'weather' },
+  },
+  {
+    type: 'xmas_post', audience: 'both', group: '持久活动', title: '平安夜的最后一班邮差',
+    enabled: p => p.xmasPostEnabled,
+    summary: '2026 年圣诞送信。look 查看路线，日和坂站前广场 take 选信，按 next 用 choose、travel、deliver、choose、travel、light，绑定后可用 card 写一次私密卡片（text 1–300 字）。lang 可选 zh、ja、en。',
+    example: { type: 'xmas_post', op: 'look' },
   },
   {
     type: 'micro_choose',
@@ -752,6 +759,7 @@ export function actionDocOf(type: string): CityActionDoc | undefined {
 
 /** 将 CityService 运行时双控开关合并进 CityParams，供动态工具描述、指南与接入页使用。 */
 export function effectiveDocParams(c: {
+  now?: () => number;
   params: CityParams;
   capabilityRegistryEnabled: boolean;
   housingEnabled: boolean;
@@ -798,6 +806,7 @@ export function effectiveDocParams(c: {
 }): CityParams {
   return {
     ...c.params,
+    xmasPostEnabled: c.params.xmasPostEnabled && !!c.now && postTime(c.now()),
     capabilityRegistryEnabled: c.capabilityRegistryEnabled,
     housingEnabled: c.housingEnabled,
     activitiesEnabled: c.activitiesEffective ?? c.activitiesEnabled ?? c.params.activitiesEnabled,

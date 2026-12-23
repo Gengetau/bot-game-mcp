@@ -139,6 +139,7 @@ import {
   homeRooms, homeSnapshot, ownerAppearance, ownerCloset, ownerMailbox, ownerOutfit, ownerPostMail,
   ownerSaveAppearance, saveHomeLayout, type HomeAccess,
 } from './owner-home.js';
+import { ownerPost } from './xmas-post.js';
 import { homeStreams } from './home-stream.js';
 import {
   OWNER_ACCOUNT_SESSION_COOKIE,
@@ -322,6 +323,8 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'owner.html': { file: 'owner.html', mime: 'text/html; charset=utf-8' },
   'owner.js': { file: 'owner.js', mime: 'application/javascript; charset=utf-8' },
   'owner.css': { file: 'owner.css', mime: 'text/css; charset=utf-8' },
+  'xmas-post.js': { file: 'xmas-post.js', mime: 'application/javascript; charset=utf-8' },
+  'xmas-post.css': { file: 'xmas-post.css', mime: 'text/css; charset=utf-8' },
   'home.js': { file: 'home.js', mime: 'application/javascript; charset=utf-8' },
   'home-scene.js': { file: 'home-scene.js', mime: 'application/javascript; charset=utf-8' },
   'home-resident.js': { file: 'home-resident.js', mime: 'application/javascript; charset=utf-8' },
@@ -1033,7 +1036,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         ? c.ownerAccountsEffective
           ? { file: 'owner-accounts.html', mime: 'text/html; charset=utf-8' }
           : undefined
-        : OWNER_ASSETS[rawAsset];
+        : !c.params.xmasPostEnabled && rawAsset.startsWith('xmas-post.') ? undefined : OWNER_ASSETS[rawAsset];
     if (!spec) {
       res.status(404).type('text/plain').send('Not Found');
       return;
@@ -2256,6 +2259,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     );
     return { accountId: sess.accountId, boundAtMs, resident: authCtx.resident, expiresAtMs: sess.expiresAtMs };
   };
+  ownerAccountApi.get('/bots/:identityId/xmas-post', apiSync((req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!c.params.xmasPostEnabled) return res.status(404).json({ error: 'NOT_FOUND' });
+    return ownerPost(c, homeAccess(req), language(req.query.lang));
+  }));
   ownerAccountApi.use(homePath, (_req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
     if (!c.ownerHome.view || !c.housingEffective) {

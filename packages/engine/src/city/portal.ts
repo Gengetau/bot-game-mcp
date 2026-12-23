@@ -97,6 +97,7 @@ export interface PortalEventSummary {
 }
 
 export interface PortalStatusSnapshot {
+  xmas_tree?: { count: number; stage: number; description: string; colors: Record<string, number> };
   at_ms: number;
   date: string;
   local_time: string;
@@ -261,6 +262,7 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     at_ms: number;
     local_time: string;
     timezone: string;
+    xmas_tree?: PortalStatusSnapshot['xmas_tree'];
     areas: RawPublicArea[];
     residential_districts?: RawPublicDistrict[];
     in_transit: number;
@@ -363,6 +365,7 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
       external,
       in_transit: Number(pub.in_transit ?? 0),
     },
+    ...(pub.xmas_tree ? { xmas_tree: pub.xmas_tree } : {}),
     hot_places: hotCandidates.slice(0, 5),
     residential_districts: residentialDistricts,
     events_today: eventsToday,

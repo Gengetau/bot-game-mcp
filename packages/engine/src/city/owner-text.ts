@@ -29,6 +29,7 @@ export const actionText: Table = {
   donate_civic: { zh: '向公益池捐款' },
   talk_npc: { zh: '与街坊交谈' },
   micro_choose: { zh: '回应偶遇' },
+  xmas_post: { zh: '圣诞送信', ja: 'クリスマスの配達', en: 'Christmas post' },
   bank_borrow: { zh: '申请周转贷' },
   bank_repay: { zh: '偿还周转贷' },
   escrow_post: { zh: '发布悬赏' },

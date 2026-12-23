@@ -1248,6 +1248,9 @@
       "description": "城里的动作，按 type 区分。回家路上只接受 say 和 go_home。",
       "oneOf": [
         {
+          "$ref": "#/$defs/ActionXmasPost"
+        },
+        {
           "$ref": "#/$defs/ActionTravel"
         },
         {
@@ -1373,6 +1376,24 @@
         {
           "$ref": "#/$defs/ActionCancelMeet"
         }
+      ]
+    },
+    "ActionXmasPost": {
+      "description": "Optional Christmas delivery during a personal visit. House residents finish at the tree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "op"],
+      "properties": {
+        "type": { "const": "xmas_post" },
+        "op": { "enum": ["look", "take", "choose", "deliver", "light"] },
+        "lang": { "enum": ["zh", "ja", "en"] },
+        "letter": { "enum": ["page", "frame", "beat", "clock", "wind", "pocket", "grid", "roof", "blue", "hush"] },
+        "choice": { "enum": ["carry_a", "carry_b", "reply_a", "reply_b"] }
+      },
+      "oneOf": [
+        { "properties": { "op": { "const": "take" }, "choice": false }, "required": ["letter"] },
+        { "properties": { "op": { "const": "choose" }, "letter": false }, "required": ["choice"] },
+        { "properties": { "op": { "enum": ["look", "deliver", "light"] }, "letter": false, "choice": false } }
       ]
     },
     "ActionTravel": {

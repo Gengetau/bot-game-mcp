@@ -293,6 +293,8 @@ export const configSchema = z.object({
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
       venue: z.object({ automaton: z.boolean().default(false) }).default({ automaton: false }),
       buffs: z.boolean().default(false),
+      /** One Christmas delivery per resident, independent of the market and micro-events. */
+      xmasPost: z.boolean().default(true),
       /** L1 个人微事件与纪念小物开关（默认关，零发钞；上线时在配置里开启） */
       microEvents: z.boolean().default(false),
       regionEvents: z.object({ enabled: z.boolean().default(false), maxConcurrent: z.number().int().min(1).max(10).default(2) }).default({ enabled: false, maxConcurrent: 2 }),
@@ -549,6 +551,7 @@ export const configSchema = z.object({
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
       venue: { automaton: false },
       buffs: false,
+      xmasPost: true,
       microEvents: false,
       regionEvents: { enabled: false, maxConcurrent: 2 },
       capabilityRegistry: { enabled: false },
@@ -716,6 +719,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_FINANCE !== undefined ||
     env.BOTGAME_CITY_FINANCE_HOUSE !== undefined ||
     env.BOTGAME_CITY_TREATS !== undefined ||
+    env.BOTGAME_CITY_XMAS_POST !== undefined ||
     env.BOTGAME_CITY_MICRO_EVENTS !== undefined ||
     env.BOTGAME_CITY_ONBOARDING !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
@@ -925,6 +929,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_CHRONICLE !== undefined) {
       raw.city.chronicle = { enabled: env.BOTGAME_CITY_CHRONICLE === '1' || env.BOTGAME_CITY_CHRONICLE === 'true' };
     }
+    if (env.BOTGAME_CITY_XMAS_POST !== undefined) raw.city.xmasPost = /^(1|true)$/.test(env.BOTGAME_CITY_XMAS_POST);
     if (env.BOTGAME_CITY_MICRO_EVENTS !== undefined) {
       raw.city.microEvents = env.BOTGAME_CITY_MICRO_EVENTS === '1' || env.BOTGAME_CITY_MICRO_EVENTS === 'true';
     }
