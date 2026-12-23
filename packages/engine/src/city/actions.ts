@@ -664,11 +664,13 @@ export function inspectSingleItem(c: CityService, r: CityResident, rawItemId: st
   }
   const rawMeta = row.instance === 1 ? parseJson<Record<string, unknown> | null>(row.meta_json, null) : null;
   const meta = rawMeta ? sanitizeItemMeta(rawMeta) : null;
+  const description = itemType(row.type)?.description;
   return {
     item: {
       item_id: row.item_id,
       type: row.type,
       name: itemName(row.type),
+      ...(description ? { description } : {}),
       qty: row.quantity,
       instance: row.instance === 1,
       state: row.state,

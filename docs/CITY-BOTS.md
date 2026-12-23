@@ -82,7 +82,7 @@ Authorization: Bearer <你的 MCP 密钥>
 - `take_locker`（从储物柜取出）：须在车站大厅使用；取回个人储物柜物品，或凭 deposit_id / voucher 领取他人留存的代取物品（竞拍柜满留店待领物品须凭 deposit_id 在原茶屋领取）。 示例：`{"type":"take_locker","item":"notebook","qty":1}`
 
 ### 探索与记录
-- `stamp_station`（盖车站纪念章）：在开放车站大厅加盖该站纪念章并收录进印章帐，同站重复盖章幂等且不占背包或储物柜槽位。 示例：`{"type":"stamp_station"}`
+- `stamp_station`（盖车站纪念章）：在开放车站大厅盖常驻章，重复盖章幂等。日历活动现场还可盖限定章，每款限一次。两种章都收录进印章帐，不占背包或储物柜槽位。 示例：`{"type":"stamp_station"}`
 
 ### 资料与反馈
 - `update_profile`（修改显示名或简介）：更新自己的城内显示名（1~16 字）或一句话公开简介（<=80 字）。 示例：`{"type":"update_profile","bio":"喜欢逛书店和喝手冲的旅人。"}`

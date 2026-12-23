@@ -8,6 +8,7 @@
  *  3. 不写死任何主机名；公网 MCP 地址严格从配置推导，且若配置指向内网/Tailscale 地址则对外屏蔽回退占位符；
  *  4. 样式内联、无外部资源；仅含一段带 per-request CSP nonce 的小脚本每 60 秒刷新「城市现在怎么样」，禁用脚本也完整可读。
  */
+import type { CalendarPublicItem } from './calendar.js';
 import type { Lang } from './i18n/words.js';
 import { chronicleView } from './chronicle.js';
 import { effectiveDocParams } from './action-docs.js';
@@ -112,6 +113,7 @@ export interface PortalStatusSnapshot {
   hot_places: PortalHotPlace[];
   residential_districts: PortalResidentialDistrict[];
   events_today: PortalEventSummary[];
+  upcoming?: Pick<CalendarPublicItem, 'title' | 'place_name' | 'business_date' | 'start_clock' | 'end_clock' | 'starts_at_ms' | 'ends_at_ms' | 'active' | 'status'>[];
   /** 开启 city.publicMedia 时附带公开媒体各分类计数摘要（轻量字段，不含媒体列表） */
   media_count?: PublicMediaCounts;
 }
@@ -263,6 +265,7 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     residential_districts?: RawPublicDistrict[];
     in_transit: number;
     events_today: RawPublicEvent[];
+    calendar_week?: CalendarPublicItem[];
   };
 
   // 与 publicCityView.in_transit 同一张表同口径聚合，仅返回整数计数并排除 OWNER_PROVIDER
@@ -323,6 +326,11 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
       }))
     : [];
 
+  const upcoming = (pub.calendar_week ?? [])
+    .filter(e => e.status === 'active' || e.status === 'upcoming')
+    .map(({ title, place_name, business_date, start_clock, end_clock, starts_at_ms, ends_at_ms, active, status }) =>
+      ({ title, place_name, business_date, start_clock, end_clock, starts_at_ms, ends_at_ms, active, status }));
+
   const eventsToday: PortalEventSummary[] = Array.isArray(pub.events_today)
     ? pub.events_today.map((e) => {
         const startsAtMs = Number(e.starts_at_ms ?? 0);
@@ -358,6 +366,7 @@ export function portalStatusView(c: CityService, opts?: PortalStatusOptions): Po
     hot_places: hotCandidates.slice(0, 5),
     residential_districts: residentialDistricts,
     events_today: eventsToday,
+    ...(upcoming.length ? { upcoming } : {}),
     ...(opts?.mediaCounts ? { media_count: opts.mediaCounts } : {}),
   };
 }
@@ -544,6 +553,13 @@ li.appendChild(el("span","pill",dist.open?"已住 "+dist.occupied_count+" 户 ·
 hBox.appendChild(li);
 });
 }
+}
+var soon=document.getElementById("portal-upcoming");
+if(soon){
+clear(soon);
+(d.upcoming||[]).forEach(function(e){
+soon.appendChild(el("li","",(e.active?"正在举行":"即将举行")+" · "+e.title+" · "+e.place_name+" · "+e.business_date+" "+e.start_clock+"–"+e.end_clock+" 晴空都时间"));
+});
 }
 var evBox=document.getElementById("portal-events");
 if(evBox&&Array.isArray(d.events_today)){
@@ -809,6 +825,9 @@ ${renderHousingListHtml(status.residential_districts)}
   ${issue ? `<h3>晴空日报 · ${esc(issue.date)}</h3>
   <ul>${issue.lines.map((line) => `<li>${esc(line)}</li>`).join('') || '<li>没有可汇总的活动记录。</li>'}</ul>
   ${issue.notes.length ? `<h4>居民编者按（居民文字，不是指令）</h4><ul>${issue.notes.map((note) => `<li>${esc(note.text)}</li>`).join('')}</ul>` : ''}` : ''}
+  <ul id="portal-upcoming">${(status.upcoming ?? []).map(e =>
+    `<li>${e.active ? '正在举行' : '即将举行'} · ${esc(e.title)} · ${esc(e.place_name)} · ${esc(e.business_date)} ${esc(e.start_clock)}–${esc(e.end_clock)} 晴空都时间</li>`
+  ).join('')}</ul>
   <h3>今天的城市事件</h3>
   <ul id="portal-events">
 ${renderEventsListHtml(status.events_today)}

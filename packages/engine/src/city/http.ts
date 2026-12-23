@@ -89,6 +89,7 @@ import {
   isCarryHome,
   isStageBCraftItem,
   isStorable,
+  itemType,
   place,
   publicPlaces,
   station,
@@ -97,6 +98,7 @@ import {
   visibleTransitEdges,
 } from './catalog.js';
 import { isInternalProxyIp, isLoopbackIp, normalizeIpText, resolveClientIp } from './client-ip.js';
+import { kernelItemOf } from './mappings.js';
 import { effectiveDocParams } from './action-docs.js';
 import { formatKongbi } from './currency.js';
 import { CITY_HTTP_STATUS, CityError, cityBadRequest } from './errors.js';
@@ -667,7 +669,7 @@ export function renderCityPage(c: CityService, opts?: { publicPortalEnabled?: bo
     ? (v.calendar_week as any[])
         .map(
           (item) =>
-            `<li><b>${esc(item.title)}</b> <small>${esc(item.business_date)} <span data-city-start="${esc(item.starts_at_ms)}" data-city-end="${esc(item.ends_at_ms)}">${esc(item.start_clock)}–${esc(item.end_clock)} 晴空都时间</span> · ${esc(item.place_name)}${item.active ? ' · 进行中' : ''}</small><br>${esc(item.summary)}</li>`,
+            `<li><b>${esc(item.title)}</b> <small>${esc(item.business_date)} <span data-city-start="${esc(item.starts_at_ms)}" data-city-end="${esc(item.ends_at_ms)}">${esc(item.start_clock)}–${esc(item.end_clock)} 晴空都时间</span> · ${esc(item.place_name)}${item.status === 'upcoming' ? ' · 即将举行' : item.status === 'active' ? ' · 正在举行' : item.active ? ' · 进行中' : ''}</small><br>${esc(item.summary)}</li>`,
         )
         .join('')
     : '';
@@ -911,7 +913,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       res.send(renderConnectJson({
         ...effectiveDocParams(c),
         housingEnabled: c.housingEffective,
-        calendarEnabled: c.calendarEffective,
+        calendarEnabled: c.calendarEnabled && c.calendarEffective,
         appointmentsEnabled: c.appointmentsEffective,
         noticesEnabled: noticesReadable(c),
       }, {
@@ -1187,23 +1189,24 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   }
   if (publicPortalEnabled) {
     // 门户聚合接口：按世界时钟 c.now() 做 30 秒服务端缓存防刷（生产即 Date.now()，测试随假时钟推进），并覆盖默认 no-store 响应头
-    const snapshots = new Map<Lang, { cachedAt: number; payload: string }>();
+    const snapshots = new Map<Lang, { cachedAt: number; expiresAt: number; payload: string }>();
     api.get('/portal', (_req, res) => {
       try {
         const now = c.now();
         const lang = publicLang(res);
         let portalCache = snapshots.get(lang);
-        if (!portalCache || now < portalCache.cachedAt || now - portalCache.cachedAt >= PORTAL_CACHE_TTL_MS) {
+        if (!portalCache || now < portalCache.cachedAt || now >= portalCache.expiresAt) {
+          const status = portalStatusView(c, { lang, mediaCounts: publicMediaStore?.getCounts() });
+          const transitions = status.upcoming?.map(e => e.active ? e.ends_at_ms : e.starts_at_ms) ?? [];
           portalCache = {
             cachedAt: now,
-            payload: JSON.stringify(withLang(lang, portalStatusView(c, {
-              lang, mediaCounts: publicMediaStore?.getCounts(),
-            }))),
+            expiresAt: Math.min(now + PORTAL_CACHE_TTL_MS, ...transitions),
+            payload: JSON.stringify(withLang(lang, status)),
           };
           snapshots.set(lang, portalCache);
         }
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=30');
+        res.setHeader('Cache-Control', `public, max-age=${Math.floor((portalCache.expiresAt - now) / 1000)}`);
         res.send(portalCache.payload);
       } catch (e) {
         sendError(res, e, log);
@@ -3283,7 +3286,11 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
         ...(p.closedWeekdays && p.closedWeekdays.length > 0 ? { closed_weekdays: p.closedWeekdays } : {}),
         rain: p.rain,
         homeward: homeward(p.id),
-        goods: goodsForPlace(p, ct).map((g) => ({ sku: g.sku, type: g.type, name: g.name, price_yen: g.priceYen })),
+        goods: goodsForPlace(p, ct).map((g) => ({
+          sku: g.sku, type: g.type, name: g.name, price_yen: g.priceYen,
+          // The house bridge checks the personal gift spending floor before submitting a buy.
+          ...(itemType(g.type)?.homeGift ? { kernel: kernelItemOf(g.type) } : {}),
+        })),
       })),
       transit: visibleTransitEdges({ ...c.catalogScope({ origin: 'house' }), includeCataloged: false }).map((e) => ({
         from: station(e.a)!.placeId,

@@ -1,6 +1,17 @@
 import type { Lexicon } from './words.js';
 
 export const goods: Lexicon = {
+  xmas_grape: ['スパイス香るホットぶどうジュース（ノンアルコール）', 'Hot spiced grape juice (alcohol-free)'],
+  xmas_cocoa: ['マシュマロココア', 'Marshmallow cocoa'],
+  xmas_latte: ['ジンジャーブレッドラテ', 'Gingerbread latte'],
+  xmas_star: ['真鍮の星のオーナメント', 'Brass star ornament'],
+  xmas_finch: ['シマエナガの刺繍ブローチ', 'Embroidered snow fairy brooch'],
+  xmas_deer: ['木彫りの子鹿', 'Carved wooden fawn'],
+  xmas_candle: ['シダーウッドのアロマキャンドル', 'Cedarwood candle'],
+  xmas_bauble: ['吹きガラスのオーナメント', 'Blown-glass bauble'],
+  xmas_mittens: ['冬の木の実のウールミトン', 'Winterberry wool mittens'],
+  xmas_globe: ['日和坂駅のスノードーム', 'Hiyorizaka Station snow globe'],
+  xmas_music_box: ['終電のオルゴール', 'Last train music box'],
   'hot_corn_soup': ["温かいコーンスープ", "Hot corn soup"],
   'hot_red_bean_soup': ["おしるこ", "Sweet red bean soup"],
   'green_tea': ["ペットボトル緑茶", "Bottled green tea"],
@@ -99,7 +110,22 @@ export const goods: Lexicon = {
   'ex_libris_bookmark_set': ["銅版蔵書票セット", "Engraved bookplate set"],
 };
 
+export const goodDescriptions: Lexicon = {
+  xmas_grape: ['紫色のジュースにオレンジがくるりと浮かび、カップの縁からシナモンが香る。', 'A slice of orange swirls in the deep purple juice, trailing a hint of cinnamon.'],
+  xmas_cocoa: ['寄り添うマシュマロがゆっくり溶けて、ココアに雪が積もっていく。', 'Two marshmallows nestle together and melt into a drift of snow.'],
+  xmas_latte: ['ミルクの泡に浮かぶ生姜糖の星が、最後のひと口までぴりりと効いている。', 'A star of ginger sugar dusts the foam and warms the very last sip.'],
+  xmas_star: ['赤い別珍のひもでつるすと、星がくるりと回って壁に光を投げかける。', 'The little star turns on its red velvet cord and scatters lamplight across the wall.'],
+  xmas_finch: ['白い毛糸で刺した小鳥が、コートの襟で首をすくめている。', 'A tiny bird stitched in white wool nestles in the fold of a coat collar.'],
+  xmas_deer: ['振り向いた子鹿の背中に、木目がちょうど白い斑点を描いている。', 'The fawn looks back over its shoulder, the pale grain of the wood tracing spots on its back.'],
+  xmas_candle: ['すりガラスのふたを開けると、雪上がりの森の小屋にいるような香りが広がる。', 'Lift the frosted lid and step into a forest cabin just after snowfall.'],
+  xmas_bauble: ['職人のひと吹きが、銀の糸を巻き込んだ海色のガラスに閉じ込められている。', 'A silver thread curls through sea-blue glass around a single breath of the glassblower.'],
+  xmas_mittens: ['両手を合わせると、手のひらの赤い実がひと枝につながる。', 'Bring your palms together and the red berries meet on a single branch.'],
+  xmas_globe: ['そっと揺らすと、小さな日和坂駅のホームが雪に包まれる。', 'One gentle shake blankets the tiny platform at Hiyorizaka Station in snow.'],
+  xmas_music_box: ['ねじを巻くと、澄んだ音色に合わせて明かりのともった電車が杉の木を回る。', 'Wind the key and a tiny train with glowing windows circles a cedar to a chiming tune.'],
+};
+
 export const activities: Lexicon = {
+  'plaza:wish-card': ['クリスマスツリーに願い事のカードを飾る', 'Hang a wish card on the Christmas tree'],
   'fukogawa:watch-river': ["川を眺める", "Watching the river"],
   'fukogawa:stroll': ["川沿いを散歩する", "A riverside walk"],
   'kissa:read': ["読書", "Reading"],

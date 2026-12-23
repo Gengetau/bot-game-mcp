@@ -469,6 +469,9 @@ function buildUpcomingLines(view: Record<string, unknown>): string[] {
     const placeName = sanitizeSingleLineText(it.place_name || it.place_id);
     const s = fmtClockMs(asNum(it.starts_at_ms));
     const e = fmtClockMs(asNum(it.ends_at_ms));
+    if (it.business_date) {
+      return `${title}（${placeName} ${asStr(it.business_date).slice(5)} ${s}–${e} ${it.active ? '正在举行' : '即将举行'}）`;
+    }
     const active = it.active === true ? '进行中' : s && e ? `${s}–${e}` : s;
     return `${title}（${placeName}${active ? ` ${active}` : ''}）`;
   });

@@ -14,12 +14,13 @@
  */
 import { localParts, localToUtc, nextDate } from '../core/time.js';
 import { seasonFromMonth, type ActivityDef, type ActivitySeason } from './activity-catalog.js';
-import type { Good, Place } from './catalog.js';
+import { CHRISTMAS_GOODS, type Good, type Place, type StationStampSpec } from './catalog.js';
 import { formatKongbi } from './currency.js';
 import type { JobDef } from './job-catalog.js';
-import { dailyAuctionsFor, type DailyAuctionSpec } from './venue-games.js';
+import { AUCTION_DAY_RESET_HOUR, dailyAuctionsFor, type DailyAuctionSpec } from './venue-games.js';
 
 export type CalendarRecurrence =
+  | { kind: 'dates'; dates: readonly string[] }
   | { kind: 'daily' }
   | { kind: 'weekly'; weekdays: readonly number[] }
   /** 每月第 N 个周末：以当月第 N 个周六（day 处于 [(nth-1)*7+1 .. nth*7]）及其紧随的周日为同一周末。 */
@@ -30,7 +31,8 @@ export interface CalendarLimitedStampEffect {
   stampId: string;
   title: string;
   inkColor: string;
-  emblem: string;
+  motif: string;
+  emblem: StationStampSpec['emblem'];
 }
 
 export interface CalendarJobSlotBonusEffect {
@@ -105,6 +107,13 @@ export interface ExpandedCalendarSpec {
 
 /** 城市日历临时活动目录（仅在 city.calendar.enabled 生效且对应日历实例处于活动窗内时开放）。 */
 export const CALENDAR_EXTRA_ACTIVITIES: readonly ActivityDef[] = [
+  {
+    id: 'plaza:wish-card',
+    name: '在圣诞树上挂愿望卡',
+    minutes: 5,
+    results: [{ text: '你在一张星形卡片背面写下愿望，系在伸手刚够得着的枝头。风一吹，满树纸星星都在轻轻点头。' }],
+    together: { text: '你们轮流扶着树枝，把各自的愿望系在相邻的两盏小灯旁。' },
+  },
   {
     id: 'chaya:boardgame-night',
     name: '参加桌游之夜热身局',
@@ -225,7 +234,33 @@ export function findCalendarJobDef(id: string): JobDef | undefined {
 
 // ───────────────────────── 日历目录 ─────────────────────────
 
+function christmasMarket(day: string, startClock: string): CalendarEventDef {
+  return {
+    id: `xmas-market-${day}`,
+    title: '日和坂圣诞市集',
+    summary: `${startClock}–22:00，站前广场的灯串下有三款热饮、八款手作礼物和一枚限定圣诞站章。`,
+    placeId: 'hiyorizaka:ekimae-plaza',
+    recurrence: { kind: 'dates', dates: [day] },
+    startClock,
+    endClock: '22:00',
+    effects: {
+      tempGoods: CHRISTMAS_GOODS,
+      tempActivities: ['plaza:wish-card'],
+      note: '灯串从杉树牵到一排木摊，写满愿望的星形卡片在可可的热气里轻轻打转。',
+      limitedStamp: {
+        stampId: 'stamp:xmas-2026',
+        title: '日和坂圣诞市集·星灯树',
+        motif: '雪花间的杉树顶着一颗星，树下是站前的小摊。',
+        inkColor: '#a92e42',
+        emblem: 'star-tree',
+      },
+    },
+  };
+}
+
 export const CALENDAR_CATALOG: readonly CalendarEventDef[] = [
+  christmasMarket('2026-12-24', '13:00'),
+  christmasMarket('2026-12-25', '11:00'),
   // 1. 每天 07:00 麦之灯面包出炉 + 早班岗位
   {
     id: 'muginohi-morning-bake',
@@ -404,6 +439,7 @@ export function matchesCalendarRecurrence(
   dateStr: string,
   timezone: string,
 ): boolean {
+  if (rec.kind === 'dates') return rec.dates.includes(dateStr);
   const p = datePartsInTz(dateStr, timezone);
   if (rec.kind === 'daily') return true;
   if (rec.kind === 'weekly') return rec.weekdays.includes(p.weekday);
@@ -481,10 +517,12 @@ export function expandCalendarDaySpecs(
     }
     const [sh, sm] = parseClock(def.startClock);
     const [eh, em] = parseClock(def.endClock);
-    const startsAt = localToUtc(timezone, businessDate, sh, sm);
-    let endsAt = localToUtc(timezone, businessDate, eh, em);
+    // The early hours of a business day belong to the following civil date.
+    const startDate = sh < AUCTION_DAY_RESET_HOUR ? nextDate(businessDate, 1) : businessDate;
+    const startsAt = localToUtc(timezone, startDate, sh, sm);
+    let endsAt = localToUtc(timezone, startDate, eh, em);
     if (endsAt <= startsAt) {
-      endsAt = localToUtc(timezone, nextDate(businessDate, 1), eh, em);
+      endsAt = localToUtc(timezone, nextDate(startDate, 1), eh, em);
     }
     out.push({
       instanceId: `cal:${businessDate}:${def.id}`,
@@ -516,6 +554,12 @@ export function validateCalendarCatalog(places: readonly Place[]): string[] {
     if (!p || p.hidden) problems.push(`日历定义 ${def.id} 指向不存在或不公开的地点：${def.placeId}`);
     if (!clockRe.test(def.startClock) || !clockRe.test(def.endClock)) {
       problems.push(`日历定义 ${def.id} 时段格式非法`);
+    }
+    if (def.recurrence.kind === 'dates') {
+      const dates = def.recurrence.dates;
+      if (!dates.length || dates.some(day => !/^\d{4}-\d{2}-\d{2}$/.test(day) || nextDate(day, 0) !== day)) {
+        problems.push(`日历定义 ${def.id} 的指定日期无效`);
+      }
     }
     if (def.effects.tempActivities) {
       for (const actId of def.effects.tempActivities) {

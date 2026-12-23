@@ -1,6 +1,6 @@
 /**
  * 晴空都 V2.6 · 引擎 2/2（§4.7 城市日历）：
- *  1. 目录校验、默认关开关零露出、env 开关解析；
+ *  1. Catalog validation, explicit opt-out and environment overrides.
  *  2. calendar_tick 确定性幂等展开与跨日续排；
  *  3. 首批 6 项完整验收：麦之灯每日 07:00 出炉（早开 + 限定货 + 早班名额加成）、每晚桌游之夜、
  *     每日两场竞拍（与 C6-A dailyAuctionsFor 同源）、周三晚喫茶「灯」爵士夜（含周三傍晚 upcoming 露出 + 限定饮品）、
@@ -54,7 +54,7 @@ const validatePulse = ajv.compile({ $ref: 'bridge-v1#/$defs/CityPulseResponse' }
 const jst = (date: string, hour: number, minute = 0): number => localToUtc('Asia/Tokyo', date, hour, minute);
 
 describe('V2.6 城市日历（§4.7）', () => {
-  it('1. Schema v34、目录自检与开关默认关闭零露出', () => {
+  it('1. Schema v34、目录自检与显式关闭零露出', () => {
     expect(CITY_SCHEMA_VERSION).toBe(36);
     expect(() => validateCatalog()).not.toThrow();
     expect(() => validateCalendarCatalog(PLACES)).not.toThrow();
@@ -62,7 +62,8 @@ describe('V2.6 城市日历（§4.7）', () => {
 
     // 默认配置与 env 开关解析
     const defaultCfg = loadConfig(undefined, {});
-    expect(defaultCfg.city.calendar.enabled).toBe(false);
+    expect(defaultCfg.city.calendar.enabled).toBeUndefined();
+    expect(loadConfig(undefined, { BOTGAME_CITY_CALENDAR: '0' }).city.calendar.enabled).toBe(false);
     expect(defaultCfg.city.appointments.enabled).toBe(false);
     const envCfg = loadConfig(undefined, {
       BOTGAME_CITY_CALENDAR: '1',
@@ -74,6 +75,7 @@ describe('V2.6 城市日历（§4.7）', () => {
     // 开关关闭时：公开视图、首页 HTML、本人视图、pulse 均零露出，麦之灯 07:30 仍打烊
     const tOff = makeCity({
       at: jst('2026-12-16', 7, 30), // 周三 07:30 JST
+      calendar: { enabled: false },
       capabilityRegistry: { enabled: true },
       activities: { enabled: true },
       jobs: { enabled: true },

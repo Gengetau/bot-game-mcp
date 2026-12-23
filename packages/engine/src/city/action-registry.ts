@@ -243,7 +243,7 @@ import { checkMicroChoice, chooseMicro, hasPendingMicro, pendingMicroOf } from '
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { stampAtStation } from './stamps.js';
+import { limitedStampAt, stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
@@ -723,6 +723,7 @@ function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: s
   }
   const rawMeta = row.instance === 1 ? parseJson<Record<string, unknown> | null>(row.meta_json, null) : null;
   const meta = rawMeta ? sanitizeItemMeta(rawMeta) : null;
+  const description = itemType(row.type)?.description;
   return {
     ok: true,
     data: {
@@ -730,6 +731,7 @@ function inspectSingleItemReadonly(c: CityService, r: CityResident, rawItemId: s
         item_id: row.item_id,
         type: row.type,
         name: itemName(row.type),
+        ...(description ? { description } : {}),
         qty: row.quantity,
         instance: row.instance === 1,
         state: row.state,
@@ -1371,7 +1373,7 @@ const buyDef: ActionDef<BuyInput> = {
     if (tr) return [tr];
     const placeId = who.place_id!;
     const p = place(placeId, c.city.publicPlaceFilter(who));
-    if (!p || !placeHasAnyCapability(p, ['shop', 'vending'])) {
+    if (!p || (!placeHasAnyCapability(p, ['shop', 'vending']) && !c.city.catalogTime(c.at, who).extraGoodsByPlace?.has(placeId))) {
       return [blocker('no_such_good', '这里不卖这个。看视图里 here.goods。')];
     }
     if (input === undefined) {
@@ -1410,7 +1412,6 @@ const buyDef: ActionDef<BuyInput> = {
     return [];
   },
   candidates(c, who, p) {
-    if (!placeHasAnyCapability(p, ['shop', 'vending'])) return [];
     return goodsForPlace(p, c.city.catalogTime(c.at, who)).map((g) => ({ sku: g.sku }));
   },
   execute(c, who, input) {
@@ -2412,7 +2413,7 @@ const stampStationDef: ActionDef<EmptyInput> = {
   type: 'stamp_station',
   needs: 'stamp_desk',
   audience: 'both',
-  doc: docFor('stamp_station', { summary: '在开放车站大厅加盖纪念章。', example: { type: 'stamp_station' } }),
+  doc: docFor('stamp_station', { summary: '在车站大厅或开放的活动章台加盖纪念章。', example: { type: 'stamp_station' } }),
   input: {
     parse() {
       return {};
@@ -2422,8 +2423,11 @@ const stampStationDef: ActionDef<EmptyInput> = {
     const tr = checkInTransit(c, who);
     if (tr) return [tr];
     const placeId = who.place_id!;
-    const p = place(placeId);
-    if (!placeHasCapability(p, 'stamp_desk') || !stationStampAtPlace(placeId, c.city.catalogScope(who))) {
+    const limited = limitedStampAt(c.city, who, placeId, c.at);
+    if (limited && c.city.db.get('SELECT 1 FROM resident_stamps WHERE resident_id=? AND stamp_id=?', who.resident_id, limited.stampId)) {
+      return [blocker('limited_stamp_collected', '你已经盖过这枚限定站章了。')];
+    }
+    if (!limited && !stationStampAtPlace(placeId, c.city.catalogScope(who))) {
       return [blocker('not_at_stamp_desk', '这里没有车站印章台，请先前往开放车站的大厅。')];
     }
     return [];
@@ -5425,7 +5429,9 @@ export function evaluateViewCapabilities(
   } else {
     actionNames.push('say', 'travel');
     if (who.origin !== 'human' && regionHere(c, herePlace.id, at, who.origin, who.resident_id)?.act) actionNames.push('region_join');
-    if (placeHasAnyCapability(herePlace, ['shop', 'vending'])) actionNames.push('buy');
+    if (placeHasAnyCapability(herePlace, ['shop', 'vending']) || c.catalogTime(at, who).extraGoodsByPlace?.has(herePlace.id)) {
+      actionNames.push('buy');
+    }
     if (c.treatsEffective && herePlace.id === KISSA_TOMOSHIBI) actionNames.push('leave_treat', 'claim_treat');
     if (
       (c.activitiesEffective && activitiesAtPlace(herePlace, c, at, who).length > 0) ||
@@ -5469,7 +5475,7 @@ export function evaluateViewCapabilities(
     }
     if (placeHasCapability(herePlace, 'locker')) actionNames.push('store_locker', 'take_locker');
     actionNames.push(...onboardingActions(c, who));
-    if (placeHasCapability(herePlace, 'stamp_desk')) actionNames.push('stamp_station');
+    if (placeHasCapability(herePlace, 'stamp_desk') || limitedStampAt(c, who, herePlace.id, at)) actionNames.push('stamp_station');
     if (
       c.inboxEffective &&
       placeHasCapability(herePlace, 'postbox') &&

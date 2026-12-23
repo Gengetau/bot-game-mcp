@@ -3,12 +3,15 @@
  *
  * 设计要点：
  *  - 受开关 city.calendar.enabled + schema v34（calendarEffective）双重控制；关着时公开视图、本人视图、pulse、店铺/岗位/寄售零变化；
- *  - 定时任务 calendar_tick 按世界时区每日 00:00 触发，确定性幂等展开当天与次日实例写入 calendar_instances（同天重复跑绝不重复写）；
+ *  - calendar_tick materializes today and tomorrow once per business date at 04:00 local time.
  *  - 所有视图查询（calendarWeekView / calendarUpcomingForSelf / calendarPulseView / queryCalendar）严格只读不写库；
  *  - 本人视图 upcoming 严格上限 2 条，字段紧凑以守护 4.5KB 预算；
  *  - 桥接 pulse 返回今天与明天两日日历（字段名对齐 docs/city/bridge-v1.schema.json）。
  */
+import { AUCTION_DAY_RESET_HOUR, auctionBusinessDate } from './venue-games.js';
 import { calendarText } from './i18n/calendar.js';
+import { activities } from './i18n/goods.js';
+import { stampMotifs, stampTitles } from './i18n/transit.js';
 import { placeNames } from './i18n/places.js';
 import { word, type Lang } from './i18n/words.js';
 import { parseJson, type Row } from '../core/sqlite.js';
@@ -61,9 +64,13 @@ export interface CalendarPublicItem {
   end_clock: string;
   active: boolean;
   note?: string;
+  status?: 'upcoming' | 'active' | 'ended';
+  activities?: { id: string; name: string }[];
+  limited_stamp?: { stamp_id: string; title: string; motif: string; ink_color: string; emblem: string };
 }
 
 export interface CalendarSelfUpcomingItem {
+  business_date?: string;
   id: string;
   def_id: string;
   title: string;
@@ -161,7 +168,7 @@ export function expandCalendarDay(
   const ts = Math.round(at);
   c.commit(() => {
     for (const spec of specs) {
-      if (!visible(spec.placeId)) continue;
+      if (!visible(spec.placeId) || (c.datedEventsOnly && !isDatedEvent(spec.defId))) continue;
       c.db.run(
         `INSERT OR IGNORE INTO calendar_instances(
            instance_id, def_id, business_date, place_id, title, summary,
@@ -187,7 +194,7 @@ export function expandCalendarDay(
       businessDate,
     )
     .map(parseInstanceRow)
-    .filter((row) => visible(row.place_id));
+    .filter(row => visible(row.place_id) && (!c.datedEventsOnly || isDatedEvent(row.def_id)));
 }
 
 /** 只读获取指定业务日期的日历实例：已落库的直接读表（含可能的手动活动），未落库的按目录纯函数确定性投影。 */
@@ -203,14 +210,15 @@ export function readCalendarDaySpecs(
     .map(parseInstanceRow);
   const catalogSpecs = expandCalendarDaySpecs(businessDate, c.params.timezone);
   const visible = calendarPlaceFilter(c, viewer);
-  if (rows.length === 0) return catalogSpecs.filter((s) => visible(s.placeId));
+  const show = (s: ExpandedCalendarSpec) => visible(s.placeId) && (!c.datedEventsOnly || isDatedEvent(s.defId));
+  if (rows.length === 0) return catalogSpecs.filter(show);
   const byDef = new Map<string, ExpandedCalendarSpec>();
   for (const r of rows) byDef.set(r.def_id, rowToSpec(r));
   for (const s of catalogSpecs) {
     if (!byDef.has(s.defId)) byDef.set(s.defId, s);
   }
   // 先合并再过滤，避免被手动实例覆盖的同名目录项重新出现。
-  return [...byDef.values()].filter((s) => visible(s.placeId)).sort(
+  return [...byDef.values()].filter(show).sort(
     (a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt || a.instanceId.localeCompare(b.instanceId),
   );
 }
@@ -218,7 +226,7 @@ export function readCalendarDaySpecs(
 /** 查询某一时刻正在生效中的日历实例（startsAt <= at < endsAt，只读）。 */
 export function activeCalendarInstancesAt(c: CityService, at: number = c.now(), viewer?: CalendarViewer): ExpandedCalendarSpec[] {
   if (!c.calendarEffective) return [];
-  const today = c.today(at);
+  const today = auctionBusinessDate(c.params.timezone, at);
   const yesterday = nextDate(today, -1);
   // 兼顾跨午夜活动：检查昨天和今天的展开实例
   const combined = [...readCalendarDaySpecs(c, yesterday, viewer), ...readCalendarDaySpecs(c, today, viewer)];
@@ -341,10 +349,16 @@ export function calendarConsignmentBonusAt(
 
 // ───────────────────────── 视图投影（全部只读） ─────────────────────────
 
+export function isDatedEvent(defId: string): boolean {
+  return findCalendarDef(defId)?.recurrence.kind === 'dates';
+}
+
 function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number, lang: Lang = 'zh'): CalendarPublicItem {
   const p: Place | undefined = place(spec.placeId);
   const end = localClock(c.params.timezone, spec.endsAt);
   const text = calendarText(lang, spec, end);
+  const stamp = spec.effects.limitedStamp;
+  const extras = isDatedEvent(spec.defId) && c.activitiesEffective ? spec.effects.tempActivities : undefined;
   return {
     instance_id: spec.instanceId,
     def_id: spec.defId,
@@ -362,6 +376,17 @@ function toPublicItem(c: CityService, spec: ExpandedCalendarSpec, now: number, l
     end_clock: end,
     active: spec.startsAt <= now && now < spec.endsAt,
     ...(spec.effects.note ? { note: text.note } : {}),
+    ...(isDatedEvent(spec.defId) ? { status: now < spec.startsAt ? 'upcoming' : now < spec.endsAt ? 'active' : 'ended' } as const : {}),
+    ...(extras?.length ? { activities: extras.map(id => ({
+      id, name: word(lang, activities, id, findCalendarActivityDef(id)?.name ?? id),
+    })) } : {}),
+    ...(stamp ? { limited_stamp: {
+      stamp_id: stamp.stampId,
+      title: word(lang, stampTitles, stamp.stampId, stamp.title),
+      motif: word(lang, stampMotifs, stamp.stampId, stamp.motif),
+      ink_color: stamp.inkColor,
+      emblem: stamp.emblem,
+    } } : {}),
   };
 }
 
@@ -386,7 +411,7 @@ function toPulseItem(spec: ExpandedCalendarSpec, now: number): CityPulseCalendar
 export function calendarWeekView(c: CityService, now: number = c.now(), days = 7, viewer?: CalendarViewer, lang: Lang = 'zh'): CalendarPublicItem[] {
   if (!c.calendarEffective) return [];
   const count = Math.max(1, Math.min(14, Math.floor(days)));
-  const startDay = c.today(now);
+  const startDay = auctionBusinessDate(c.params.timezone, now);
   const items: CalendarPublicItem[] = [];
   for (let i = 0; i < count; i++) {
     const day = i === 0 ? startDay : nextDate(startDay, i);
@@ -410,7 +435,7 @@ export function calendarUpcomingForSelf(
   if (!c.calendarEffective) return [];
   const cap = Math.max(0, Math.min(SELF_UPCOMING_MAX_ITEMS, Math.floor(maxItems)));
   if (cap === 0) return [];
-  const today = c.today(now);
+  const today = auctionBusinessDate(c.params.timezone, now);
   const tomorrow = nextDate(today, 1);
   const candidates = [...readCalendarDaySpecs(c, today, viewer), ...readCalendarDaySpecs(c, tomorrow, viewer)].filter(
     (s) => s.endsAt > now,
@@ -421,6 +446,7 @@ export function calendarUpcomingForSelf(
   };
   candidates.sort(
     (a, b) =>
+      Number(isDatedEvent(b.defId)) - Number(isDatedEvent(a.defId)) ||
       a.businessDate.localeCompare(b.businessDate) ||
       isSpecial(a) - isSpecial(b) ||
       a.startsAt - b.startsAt ||
@@ -431,6 +457,7 @@ export function calendarUpcomingForSelf(
     const p = place(spec.placeId);
     return {
       id: spec.instanceId,
+      ...(isDatedEvent(spec.defId) ? { business_date: spec.businessDate } : {}),
       def_id: spec.defId,
       title: spec.title,
       place_id: spec.placeId,
@@ -445,7 +472,7 @@ export function calendarUpcomingForSelf(
 /** 桥接 GET /city/bridge/v1/pulse 携带的今天和明天两天日历（只读；关开关时由调用方省略该字段）。 */
 export function calendarPulseView(c: CityService, now: number = c.now()): CityPulseCalendar {
   const viewer = { origin: 'house' } as const;
-  const today = c.today(now);
+  const today = auctionBusinessDate(c.params.timezone, now);
   const tomorrow = nextDate(today, 1);
   return {
     today: readCalendarDaySpecs(c, today, viewer).map((s) => toPulseItem(s, now)),
@@ -460,7 +487,7 @@ export function queryCalendar(
   now: number = c.now(),
   viewer?: CalendarViewer,
 ): Record<string, unknown> {
-  const today = c.today(now);
+  const today = auctionBusinessDate(c.params.timezone, now);
   if (opts.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date)) {
     const items = readCalendarDaySpecs(c, opts.date, viewer).map((s) => toPublicItem(c, s, now));
     return {
@@ -484,16 +511,19 @@ export function queryCalendar(
 
 // ───────────────────────── 定时任务 calendar_tick 与安装 ─────────────────────────
 
-/** 手动或定时触发一次日历展开（展开当天与次日，并安排下一世界日 00:00 的下一次 calendar_tick）。 */
+/** Expand both business days and schedule the next tick at the 04:00 boundary. */
 export function runCalendarTick(c: CityService, at: number = c.now()): { today: string; tomorrow: string; count: number } {
-  const today = c.today(at);
+  const today = auctionBusinessDate(c.params.timezone, at);
   const tomorrow = nextDate(today, 1);
   if (!c.calendarEffective) {
+    // A server already running before the announcement must not need a restart.
+    const next = c.calendarWindows.find(w => w.from > at);
+    if (next) c.reschedule('calendar_tick', CALENDAR_TICK_DEDUPE_KEY, next.from, {});
     return { today, tomorrow, count: 0 };
   }
   const a = expandCalendarDay(c, today, at);
   const b = expandCalendarDay(c, tomorrow, at);
-  const nextTickAt = localToUtc(c.params.timezone, tomorrow, 0, 0);
+  const nextTickAt = localToUtc(c.params.timezone, tomorrow, AUCTION_DAY_RESET_HOUR, 0);
   c.reschedule('calendar_tick', CALENDAR_TICK_DEDUPE_KEY, Math.max(nextTickAt, at + 60_000), {
     scheduledForDate: tomorrow,
   });
@@ -515,12 +545,17 @@ export function checkCalendarReconcile(
 /** 挂载日历模块：注册临时商品提供器、calendar_tick 作业处理器与启动恢复展开钩子。 */
 export function installCalendar(c: CityService): void {
   c.calendarTempGoodsProvider = (at, viewer) => calendarTempGoodsByPlaceAt(c, at, viewer);
-  c.jobHandlers.set('calendar_tick', (_payload, _job, now) => {
-    if (!c.calendarEffective) return;
-    runCalendarTick(c, now);
-  });
-  c.hooks.recover.push((now) => {
-    if (!c.calendarEffective) return;
-    runCalendarTick(c, now);
-  });
+  if (!c.calendarSchemaReady) return;
+  if (c.datedEventsOnly) {
+    const tz = c.params.timezone;
+    const days = new Set(CALENDAR_CATALOG.flatMap(d => d.recurrence.kind === 'dates' ? d.recurrence.dates : []));
+    for (const day of [...days].sort()) {
+      const from = localToUtc(tz, nextDate(day, -1), AUCTION_DAY_RESET_HOUR);
+      for (const event of expandCalendarDaySpecs(day, tz)) {
+        if (isDatedEvent(event.defId)) c.calendarWindows.push({ from, until: event.endsAt });
+      }
+    }
+  }
+  c.jobHandlers.set('calendar_tick', (_payload, _job, now) => { runCalendarTick(c, now); });
+  c.hooks.recover.push(now => { runCalendarTick(c, now); });
 }

@@ -150,8 +150,8 @@ export interface CityOptions {
   };
   /** Wave 2（AD-6）多式联运寻路开关（来自配置 city.transit；未设时回退 params.transitMultimodal，默认关） */
   transit?: { multimodal?: boolean };
-  /** V2.6 城市日历开关（来自配置 city.calendar；须达到 schema v34 才生效，默认关） */
-  calendar?: { enabled?: boolean };
+  /** Unset exposes one-off events only, true also enables recurring events. */
+  calendar?: { enabled?: boolean | undefined };
   /** V2.6 跨时间结构化邀约开关（来自配置 city.appointments；须达到 schema v34 才生效，默认关） */
   appointments?: { enabled?: boolean };
 }
@@ -382,6 +382,9 @@ export class CityService {
   readonly expansionWave3StageBRoommatesEnabled: boolean;
   readonly transitMultimodalEnabled: boolean;
   readonly calendarEnabled: boolean;
+  readonly datedEventsOnly: boolean;
+  // Populated once by installCalendar, including the preceding business day for announcements.
+  readonly calendarWindows: { from: number; until: number }[] = [];
   readonly appointmentsEnabled: boolean;
   readonly calendarSchemaReady: boolean;
   readonly appointmentsSchemaReady: boolean;
@@ -520,9 +523,11 @@ export class CityService {
     return this.lawAutoEnforceEnabled && this.enforcementSchemaReady;
   }
 
-  /** V2.6 城市日历生效态：须打开 city.calendar.enabled 且数据库达到 schema v34 才生效。 */
   get calendarEffective(): boolean {
-    return this.calendarEnabled && this.calendarSchemaReady;
+    if (!this.calendarSchemaReady) return false;
+    if (!this.datedEventsOnly) return this.calendarEnabled;
+    const now = this.now();
+    return this.calendarWindows.some(w => w.from <= now && now < w.until);
   }
 
   /** V2.6 跨时间结构化邀约生效态：须打开 city.appointments.enabled 且数据库达到 schema v34 才生效。 */
@@ -718,6 +723,7 @@ export class CityService {
       throw new Error('city.expansion.wave3StageARoommates 的 mappings v10 要求同时开启 city.expansion.catalogedWards 和 city.transit.multimodal。');
     }
     this.calendarEnabled = Boolean(opts.calendar?.enabled ?? this.params.calendarEnabled);
+    this.datedEventsOnly = opts.calendar?.enabled === undefined && opts.params?.calendarEnabled === undefined;
     this.appointmentsEnabled = Boolean(opts.appointments?.enabled ?? this.params.appointmentsEnabled);
     const seen = new Set<string>();
     for (const m of this.house) {

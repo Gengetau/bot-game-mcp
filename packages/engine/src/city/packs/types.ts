@@ -101,6 +101,7 @@ export type PackTransitEdge = TransitEdge & {
 
 /** 开放车站大厅的一枚确定性纪念站章（駅スタンプ）。 */
 export type StationStampEmblem =
+  | 'star-tree'
   | 'bridge'
   | 'owl'
   | 'terrace'

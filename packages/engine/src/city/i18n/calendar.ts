@@ -1,7 +1,15 @@
 import type { ExpandedCalendarSpec } from '../calendar-catalog.js';
 import { credits, word, type Lang, type Lexicon } from './words.js';
 
+const marketTitle = ['日和坂クリスマスマーケット', 'Hiyorizaka Christmas Market'] as const;
+const marketSummary = (start: string) => [
+  `${start}～22:00、駅前広場のイルミネーションの下に、温かい飲み物3種と手作りの贈り物8種が並びます。限定のクリスマス駅スタンプもどうぞ。`,
+  `From ${start} to 22:00, try three hot drinks, browse eight handmade gifts and collect a special Christmas stamp under the lights in the station plaza.`,
+] as const;
+
 export const calendarTitles: Lexicon = {
+  'xmas-market-2026-12-24': marketTitle,
+  'xmas-market-2026-12-25': marketTitle,
   'muginohi-morning-bake': ['麦の灯の焼き上がりと早朝シフト', 'Morning bake and early shift at Muginohi Bakery'],
   'chaya-boardgame-night': ['路地裏のボードゲームナイト', 'Board game night at Rojiura Game House'],
   'chaya-auction-daily': ['古物の封印入札会', 'Sealed-bid vintage auction'],
@@ -12,6 +20,8 @@ export const calendarTitles: Lexicon = {
   'theater-matinee': ['午後の公開リハーサル', 'Open matinee rehearsal'],
 };
 export const calendarSummaries: Lexicon = {
+  'xmas-market-2026-12-24': marketSummary('13:00'),
+  'xmas-market-2026-12-25': marketSummary('11:00'),
   'muginohi-morning-bake': [
     '毎朝07:00～09:00、麦の灯が早めに開店。限定ブリオッシュが焼き上がり、早朝シフトも1名増員します。',
     'Muginohi opens early every day from 07:00 to 09:00 for a limited batch of brioche and one extra spot on the early shift.',
@@ -39,7 +49,14 @@ export const calendarSummaries: Lexicon = {
   'theater-weekend-concert': ['毎週土曜19:00～21:00、晴空大劇場で運河組曲を無料で演奏します。', 'Hear the Canal Suite for free at Seikuu Grand Theater on Saturdays from 19:00 to 21:00.'],
   'theater-matinee': ['毎週木曜14:00～16:00、晴空大劇場の後方席で無料見学できます。', 'Listen for free from the back rows of Seikuu Grand Theater on Thursdays from 14:00 to 16:00.'],
 };
+const marketNote = [
+  '杉の木から屋台へと電飾が渡り、ココアの湯気の中で願いをつづった星形のカードが揺れている。',
+  'Lights stretch from the cedar to the wooden stalls, where star-shaped wish cards turn in the steam from hot cocoa.',
+] as const;
+
 export const calendarNotes: Lexicon = {
+  'xmas-market-2026-12-24': marketNote,
+  'xmas-market-2026-12-25': marketNote,
   'muginohi-morning-bake': ['07:00から焼きたてのバターブリオッシュを販売。麦の灯の早朝シフトは計3名です。', 'Fresh butter brioche from 07:00. Muginohi has three early shift openings in all.'],
   'chaya-boardgame-night': ['今夜限定の温かい飲み物と練習ゲームをどうぞ。ダイスや色合わせカードの卓にも参加できます。', 'Warm up with a special hot drink and a practice game, then join a table for Liar’s Dice or Color Chain.'],
   'chaya-auction-daily': ['毎日12:30と20:30に締め切ります。出品物は日付で決まります。', 'Bidding closes at 12:30 and 20:30 daily. Lots are set by date.'],

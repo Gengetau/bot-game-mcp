@@ -59,7 +59,7 @@ const STEPS: Step[] = [
   { id: 'phone', title: '办手机号', hint: () => '云港站或棱光街站大厅 get_phone_number',
     detected: (c, r) => !!phoneOf(c, r) },
   { id: 'stamp', title: '盖第一枚站章', hint: () => '任一车站大厅 stamp_station',
-    detected: (c, r) => !!c.db.get('SELECT 1 FROM resident_stamps WHERE resident_id=?', r.resident_id) },
+    detected: (c, r) => !!c.db.get("SELECT 1 FROM resident_stamps WHERE resident_id=? AND station_id NOT LIKE 'limited:%'", r.resident_id) },
   { id: 'trip', title: '坐一次车', hint: () => '用 travel 到另一个片区',
     detected: (_c, _r, o) => !!o.from && !!o.to && place(o.from)?.area !== place(o.to)?.area },
   { id: 'purchase', title: '吃一顿或买一样东西', hint: () => '到店用 buy 购物',
@@ -70,8 +70,9 @@ const STEPS: Step[] = [
   { id: 'jobs', title: '找份活', hint: () => 'world_query what=jobs', applies: c => c.jobsEffective,
     detected: (c, r, o) => o.query === 'jobs' || !!c.db.get(
       "SELECT 1 FROM activities WHERE resident_id=? AND kind='job' AND status='completed'", r.resident_id) },
+  // Temporary announcements must not add a requirement to the starting grant.
   { id: 'news', title: '看看城里有什么事', hint: c => 'world_query what=' + (c.calendarEffective ? 'calendar' : 'notices'),
-    applies: c => c.calendarEffective || noticesReadable(c),
+    applies: c => (c.calendarEnabled && c.calendarEffective) || noticesReadable(c),
     detected: (_c, _r, o) => o.query === 'calendar' || o.query === 'notices' },
   { id: 'fund', title: '去银行领启动资金', hint: () => '云港、棱光街或日和坂站的晴空金库 collect_start_fund',
     applies: (c, p) => !!p.fund_pending && startFundAvailable(c),

@@ -6,13 +6,15 @@
  *  - selfView 仅附带精炼已集章数摘要（collected / total / here_stamped），
  *    完整印章帐明细通过 world_query(what="stamps") 或 GET /city/api/stamps 按需查询。
  */
-import type { Row } from '../core/sqlite.js';
+import { activeCalendarInstancesAt, calendarPlaceFilter } from './calendar.js';
+import { CALENDAR_CATALOG, type CalendarLimitedStampEffect } from './calendar-catalog.js';
 import {
   CITY_CATALOG_VERSION,
   FARE_RULE_VERSION,
   MOUNTED_CONTENT_PACKS,
   area,
   collectibleStamps,
+  place,
   publicPlaces,
   station,
   stationStampAtPlace,
@@ -27,6 +29,7 @@ export interface StampSummary {
   collected: number;
   total: number;
   here_stamped?: boolean;
+  limited_title?: string;
 }
 
 export interface StampBookEntry {
@@ -40,6 +43,7 @@ export interface StampBookEntry {
   motif: string;
   ink_color: string;
   emblem: StationStampSpec['emblem'];
+  limited?: boolean;
   collected: boolean;
   stamped_at_ms: number | null;
 }
@@ -72,46 +76,62 @@ export function recordCatalogActivation(c: CityService, at: number): void {
   );
 }
 
-/** 给 selfView 用的超精炼摘要（约 45~65 字节，严守 <= 4.5 KB 预算）。 */
-export function stampSummary(c: CityService, residentId: string, currentPlaceId: string | null): StampSummary {
-  const resident = c.resident(residentId);
-  const scope = c.catalogScope(resident);
-  const activeStamps = collectibleStamps(scope);
-  const activeStationIds = new Set(activeStamps.map((s) => s.stationId));
-  const collectedRows = c.db.all<{ station_id: string }>(
-    'SELECT station_id FROM resident_stamps WHERE resident_id = ?',
-    residentId,
-  );
-  const collected = collectedRows.filter((row) => activeStationIds.has(String(row.station_id))).length;
-  const hereSpec = currentPlaceId ? stationStampAtPlace(currentPlaceId, scope) : undefined;
-  if (!hereSpec) {
-    return { collected, total: activeStamps.length };
+// resident_stamps is keyed by (resident, station). Reserve a separate key for each
+// limited design, but expose the real station in the book, map and receipts.
+type Desk = StationStampSpec & { limited?: boolean };
+const deskKey = (s: Desk) => s.limited ? `limited:${s.stampId}` : s.stationId;
+
+function limitedDesk(placeId: string, effect?: CalendarLimitedStampEffect): Desk | undefined {
+  if (!effect) return undefined;
+  const stationId = place(placeId)?.station;
+  if (stationId) return { ...effect, placeId, stationId, limited: true };
+}
+
+export function limitedStampAt(c: CityService, r: CityResident, placeId: string, at: number): Desk | undefined {
+  const event = activeCalendarInstancesAt(c, at, r).find(s => s.placeId === placeId && s.effects.limitedStamp);
+  return limitedDesk(placeId, event?.effects.limitedStamp);
+}
+
+function stampInventory(c: CityService, residentId: string) {
+  const resident = c.mustResident(residentId);
+  const byDesk = new Map(c.db.all<{ station_id: string; stamped_at: number }>(
+    'SELECT station_id, stamped_at FROM resident_stamps WHERE resident_id = ?', residentId,
+  ).map(row => [row.station_id, row.stamped_at]));
+  const permanent: readonly Desk[] = collectibleStamps(c.catalogScope(resident));
+  const specials = new Map<string, Desk>();
+  const visible = calendarPlaceFilter(c, resident);
+  // Keep earned designs when the event ends or the calendar switch is turned off.
+  for (const def of CALENDAR_CATALOG) {
+    const desk = limitedDesk(def.placeId, def.effects.limitedStamp);
+    if (desk && byDesk.has(deskKey(desk)) && visible(def.placeId)) specials.set(desk.stampId, desk);
   }
-  const hit = collectedRows.some((row) => String(row.station_id) === hereSpec.stationId);
+  const open = new Map<string, Desk>();
+  for (const event of activeCalendarInstancesAt(c, c.now(), resident)) {
+    const desk = limitedDesk(event.placeId, event.effects.limitedStamp);
+    if (!desk) continue;
+    specials.set(desk.stampId, desk);
+    open.set(desk.placeId, desk);
+  }
+  return { byDesk, desks: [...permanent, ...specials.values()], open };
+}
+
+export function stampSummary(c: CityService, residentId: string, currentPlaceId: string | null): StampSummary {
+  const { byDesk, desks, open } = stampInventory(c, residentId);
+  const here = currentPlaceId && (open.get(currentPlaceId) ?? desks.find(s => !s.limited && s.placeId === currentPlaceId));
   return {
-    collected,
-    total: activeStamps.length,
-    here_stamped: hit,
+    collected: desks.filter(s => byDesk.has(deskKey(s))).length,
+    total: desks.length,
+    ...(here ? { here_stamped: byDesk.has(deskKey(here)) } : {}),
+    ...(here && here.limited ? { limited_title: here.title } : {}),
   };
 }
 
-/** 按需读取这位居民的完整站章帐明细（仅含本人盖章记录与当前作用域可见站章目录，零他人信息）。 */
 export function stampBookView(c: CityService, residentId: string): StampBookView {
-  const resident = c.resident(residentId);
-  const scope = c.catalogScope(resident);
-  const activeStamps = collectibleStamps(scope);
-  const rows = c.db.all<Row>(
-    'SELECT station_id, stamped_at FROM resident_stamps WHERE resident_id = ?',
-    residentId,
-  );
-  const byStation = new Map<string, number>();
-  for (const row of rows) {
-    byStation.set(String(row.station_id), Number(row.stamped_at));
-  }
-  const stamps: StampBookEntry[] = activeStamps.map((spec) => {
+  const { byDesk, desks } = stampInventory(c, residentId);
+  const stamps: StampBookEntry[] = desks.map((spec) => {
     const st = station(spec.stationId);
     const a = st ? area(st.area) : undefined;
-    const stampedAt = byStation.get(spec.stationId) ?? null;
+    const stampedAt = byDesk.get(deskKey(spec)) ?? null;
     return {
       stamp_id: spec.stampId,
       station_id: spec.stationId,
@@ -123,6 +143,7 @@ export function stampBookView(c: CityService, residentId: string): StampBookView
       motif: spec.motif,
       ink_color: spec.inkColor,
       emblem: spec.emblem,
+      ...(spec.limited ? { limited: true } : {}),
       collected: stampedAt !== null,
       stamped_at_ms: stampedAt,
     };
@@ -142,7 +163,7 @@ export function stampAtStation(
   at: number,
   visitId: string | null,
 ): Record<string, unknown> {
-  const spec = stationStampAtPlace(placeId, c.catalogScope(r));
+  const spec: Desk | undefined = limitedStampAt(c, r, placeId, at) ?? stationStampAtPlace(placeId, c.catalogScope(r));
   if (!spec) {
     throw cityPrecondition('这里没有车站印章台，请先前往开放车站的大厅。', 'not_at_stamp_desk');
   }
@@ -150,15 +171,18 @@ export function stampAtStation(
   const existing = c.db.get<{ stamped_at: number }>(
     'SELECT stamped_at FROM resident_stamps WHERE resident_id = ? AND station_id = ?',
     r.resident_id,
-    spec.stationId,
+    deskKey(spec),
   );
+  if (existing && spec.limited) {
+    throw cityPrecondition('你已经盖过这枚限定站章了。', 'limited_stamp_collected');
+  }
   let newlyStamped = false;
   let stampedAt = existing ? Number(existing.stamped_at) : at;
   if (!existing) {
     c.db.run(
       'INSERT INTO resident_stamps(resident_id, station_id, stamp_id, place_id, stamped_at, visit_id) VALUES (?,?,?,?,?,?)',
       r.resident_id,
-      spec.stationId,
+      deskKey(spec),
       spec.stampId,
       placeId,
       at,

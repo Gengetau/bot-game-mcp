@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { goodDescriptions } from './i18n/goods.js';
 import { cityName, goodName, hours } from './i18n/catalog.js';
 import { areaNames, areaBlurbs, placeNames, placeBlurbs, districtNames, buildingNames, districtBlurbs } from './i18n/places.js';
 import { stationNames, lineNames, stampTitles, sourceTitles, sourceNotes, sourceLicenses } from './i18n/transit.js';
@@ -44,7 +45,7 @@ import {
   listConsignmentsAtPlace,
 } from './consignment.js';
 import { appointmentsSelfView } from './appointments.js';
-import { calendarUpcomingForSelf, calendarWeekView, readCalendarDaySpecs } from './calendar.js';
+import { activeCalendarInstancesAt, isDatedEvent, calendarUpcomingForSelf, calendarWeekView, readCalendarDaySpecs } from './calendar.js';
 import { pendingTradeOffersFor } from './trade.js';
 import { formatKongbi } from './currency.js';
 import {
@@ -492,6 +493,11 @@ export interface SelfViewOptions {
   includeTraces?: boolean;
 }
 
+function goodDescription(lang: Lang, type: string) {
+  const original = itemType(type)?.description;
+  return original ? { description: word(lang, goodDescriptions, type, original) } : {};
+}
+
 export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>, lang: Lang = 'zh'): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now, viewer);
@@ -545,6 +551,7 @@ export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'orig
                 goods: goodsForPlace(p, ct).map((g) => ({
                   sku: g.sku,
                   name: goodName(lang, p.id, g.sku, g.name),
+                  ...goodDescription(lang, g.type),
                   price_yen: g.priceYen,
                   ...(g.originalPriceYen !== undefined ? { original_price_yen: g.originalPriceYen } : {}),
                   ...(g.discountLabel ? { discount_label: lang === 'zh' ? g.discountLabel : DISCOUNT_LABELS[g.discountLabel]?.[lang === 'ja' ? 0 : 1] ?? g.discountLabel } : {}),
@@ -1068,6 +1075,9 @@ export function sceneView(
       ? [...withTreats, 'write_letter']
       : withTreats;
   const actions = [...withLetter];
+  if (ct.extraGoodsByPlace?.has(placeId) && !actions.includes('buy')) actions.push('buy');
+  const eventHere = activeCalendarInstancesAt(c, at, viewer).find(e => e.placeId === placeId && e.effects.limitedStamp);
+  if (eventHere && !actions.includes('stamp_station')) actions.push('stamp_station');
   if (c.jobsEffective && placeHasCapability(p, 'workplace') && !actions.includes('work')) {
     actions.push('work');
   }
@@ -1108,7 +1118,7 @@ export function sceneView(
   const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin, viewer.resident_id) : undefined;
   // 街景只投影到描写里。按本地整日查当日场次，避免开场、散场时在同一时段内换句。
   const street = c.params.streetScenesEnabled;
-  let ambiance = localEvent?.body;
+  let ambiance = !opts.dropAmbiance && eventHere && isDatedEvent(eventHere.defId) ? eventHere.effects.note : localEvent?.body;
   if (!ambiance && !opts.dropAmbiance) {
     if (street) {
       const wx = weatherOf(c, p.area);
@@ -1444,6 +1454,7 @@ export function selfView(
   const w = walletOfAccount(c, fundingAccount);
   const can = spendable(c, r, visit ?? null);
   const inCity = r.in_city === 1;
+  const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const allItems = projectHeldItems(c, r);
   const allLocker = projectLockerItems(c, r);
   const lockerPickups = activeLockerDepositsForRecipient(c, r.resident_id, 5).map((d) => ({
@@ -1495,7 +1506,13 @@ export function selfView(
     allBlocked = evaluated.blocked;
   } else {
     const herePlaceLegacy = r.place_id ? place(r.place_id, c.publicPlaceFilter(r)) : undefined;
-    const placeActions = herePlaceLegacy?.actions ?? ['travel'];
+    const placeActions = [...(herePlaceLegacy?.actions ?? ['travel'])];
+    if (herePlaceLegacy && c.catalogTime(now, r).extraGoodsByPlace?.has(herePlaceLegacy.id) && !placeActions.includes('buy')) {
+      placeActions.push('buy');
+    }
+    if (stampBook.limited_title && !stampBook.here_stamped && !placeActions.includes('stamp_station')) {
+      placeActions.push('stamp_station');
+    }
     const withTraceActions =
       r.place_id === HOUSE_ENTRANCE
         ? ['say', 'travel']
@@ -1591,7 +1608,6 @@ export function selfView(
     r.origin === 'house'
       ? { epoch: visit?.domain_epoch ?? 0, mine: Boolean(visit) }
       : { epoch: r.control_epoch, mine: Boolean(inCity && (opts.clientId ? r.controller_id === opts.clientId : r.controller_id === null)) };
-  const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const residence = residenceViewFor(c, r, now);
   const runningAct = projectRunningActivityForSelf(c, r.resident_id);
   const rawActivityNotice = latestPendingActivityNotice(c, r.resident_id);
@@ -1922,7 +1938,7 @@ export function selfView(
     } else if (upcomingCap > 1) {
       // V2.6：视图预算紧张时优先收紧城市日历 upcoming（完整日程可走 world_query what=calendar），避免挤掉地点配方、专注态与 V2.1 options/blocked
       upcomingCap = 1;
-    } else if (upcomingCap > 0) {
+    } else if (upcomingCap > 0 && !rawUpcoming[0]?.business_date) {
       upcomingCap = 0;
     } else if (useCapRegistry && !compactWeather) {
       compactWeather = true;
