@@ -40,6 +40,7 @@ export const actionText: Table = {
   wear_outfit: { zh: '换装' },
   leave_treat: { zh: '留了一杯{item}' },
   claim_treat: { zh: '领取待用饮品' },
+  xmas_date: { zh: '圣诞晚餐', ja: 'クリスマスディナー', en: 'Christmas dinner' },
   chronicle_note: { zh: '写日报编者按' },
   region_join: { zh: '参加片区活动' },
   file_report: { zh: '提交举报' },

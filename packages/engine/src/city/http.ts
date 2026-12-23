@@ -32,6 +32,7 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
+import { ownerDinner, dinnerEnabled } from './xmas-date.js';
 import { cityName } from './i18n/catalog.js';
 import { enforcementText } from './i18n/enforcement.js';
 import { publicError } from './i18n/errors.js';
@@ -325,6 +326,8 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'owner.css': { file: 'owner.css', mime: 'text/css; charset=utf-8' },
   'xmas-post.js': { file: 'xmas-post.js', mime: 'application/javascript; charset=utf-8' },
   'xmas-post.css': { file: 'xmas-post.css', mime: 'text/css; charset=utf-8' },
+  'xmas-date.js': { file: 'xmas-date.js', mime: 'application/javascript; charset=utf-8' },
+  'xmas-date.css': { file: 'xmas-date.css', mime: 'text/css; charset=utf-8' },
   'home.js': { file: 'home.js', mime: 'application/javascript; charset=utf-8' },
   'home-scene.js': { file: 'home-scene.js', mime: 'application/javascript; charset=utf-8' },
   'home-resident.js': { file: 'home-resident.js', mime: 'application/javascript; charset=utf-8' },
@@ -1037,7 +1040,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           ? { file: 'owner-accounts.html', mime: 'text/html; charset=utf-8' }
           : undefined
         : !c.params.xmasPostEnabled && rawAsset.startsWith('xmas-post.') ? undefined : OWNER_ASSETS[rawAsset];
-    if (!spec) {
+    if (!spec || (rawAsset?.startsWith('xmas-date.') && !dinnerEnabled(c))) {
       res.status(404).type('text/plain').send('Not Found');
       return;
     }
@@ -2264,6 +2267,26 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
     res.setHeader('Cache-Control', 'private, no-store');
     if (!c.params.xmasPostEnabled) return res.status(404).json({ error: 'NOT_FOUND' });
     return ownerPost(c, homeAccess(req), language(req.query.lang));
+  }));
+  const dinnerPath = '/bots/:identityId/xmas-date';
+  const allowDinner = rateLimiter(12);
+  ownerAccountApi.use(dinnerPath, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!dinnerEnabled(c)) return void res.sendStatus(404);
+    next();
+  });
+  ownerAccountApi.get(dinnerPath, apiSync(req => ownerDinner(c, homeAccess(req), { op: 'status', lang: req.query.lang })));
+  ownerAccountApi.get(dinnerPath + '/episode', apiSync(req => ownerDinner(c, homeAccess(req),
+    { op: 'replay', lang: req.query.lang, page: Number(req.query.page ?? 1) })));
+  ownerAccountApi.post(dinnerPath, apiSync(req => {
+    requireOwnerSameOrigin(req);
+    const input = jsonObj(req);
+    c.assertRunning();
+    return c.commit(() => {
+      const access = homeAccess(req);
+      if (!allowDinner(access.accountId)) throw new CityError('RATE_LIMITED', '请稍后再试。', 'xmas_date_limit', { retryAfterMs: 60000 });
+      return ownerDinner(c, access, input, true);
+    });
   }));
   ownerAccountApi.use(homePath, (_req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');

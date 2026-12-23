@@ -1348,6 +1348,7 @@ export function queryReceipts(c: CityService, r: CityResident, requestId?: strin
 }
 
 export interface CityCommandOptions {
+  fixedIdentity?: string;
   /** 归一化客户端标识（mcp:<id> 或 web:<id>）；提供时校验与 residents.controller_id 一致 */
   clientId?: string;
   /** 可选的控制权代次校验 */
@@ -1363,6 +1364,13 @@ export function cityCommand(
   opts: CityCommandOptions = {},
 ): Record<string, unknown> {
   if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) throw cityBadRequest('需要 request_id（8~80 个字符，只能是字母、数字、下划线和 . : -）。每个新动作一个新的，重试用同一个。');
+  // Dialogue and its retries stay under the current bond, outside city receipts and activity logs.
+  if ((action as Action | null)?.type === 'xmas_date') {
+    if (!opts.fixedIdentity || !opts.clientId) throw unknownAction(c, false);
+    c.assertRunning();
+    const client = { identity: opts.fixedIdentity, id: opts.clientId };
+    return c.commit(() => performViaRegistry(c, c.mustResident(residentId), action, c.now(), null, client.identity, requestId, client));
+  }
   const hash = sha256(stableStringify(action ?? null));
   c.metrics.commands++;
   // 过了限流检查、真的去试了的动作，失败也算一次（整笔回滚之后单独记）：不然不断发失败的动作就不受上限约束

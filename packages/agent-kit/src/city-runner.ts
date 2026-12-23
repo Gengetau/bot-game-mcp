@@ -1456,7 +1456,8 @@ class CityResidentWorker implements CityResidentHandle {
       } finally {
         release?.();
         this.ac.signal.removeEventListener('abort', onStop);
-        if (modelCalled && this.spec.memory?.save) {
+        // Dinner speech and status must not become part of a public decision memory.
+        if (modelCalled && this.spec.memory?.save && !decision?.actions?.some(a => a.type === 'xmas_date')) {
           try {
             await this.spec.memory.save({
               residentId: this.residentId,
@@ -1730,7 +1731,9 @@ class CityResidentWorker implements CityResidentHandle {
     this.js.cursor = this.cursor;
     this.js.seen = [...this.seen].slice(-500);
     try {
-      await this.journal.save(this.js);
+      // A private turn resumes from the engine's bond-scoped status after restart.
+      const privateTurn = this.js.pending?.actions.some(a => a.type === 'xmas_date');
+      await this.journal.save(privateTurn ? { ...this.js, pending: null } : this.js);
     } catch (e) {
       this.log(`保存运行日志失败：${errText(e)}`);
     }

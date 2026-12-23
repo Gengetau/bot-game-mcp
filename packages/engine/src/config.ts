@@ -292,6 +292,7 @@ export const configSchema = z.object({
         .default({ enabled: false, menu: { enabled: false }, atTable: { enabled: false } }),
       /** 地点能力注册表开关（V2.1）：默认关；关着时动作分发走旧 switch 逐字节不变，开启后走 ActionDef 注册表四步流程 */
       venue: z.object({ automaton: z.boolean().default(false) }).default({ automaton: false }),
+      xmasDate: z.boolean().default(true),
       buffs: z.boolean().default(false),
       /** One Christmas delivery per resident, independent of the market and micro-events. */
       xmasPost: z.boolean().default(true),
@@ -552,6 +553,7 @@ export const configSchema = z.object({
       takeout: { enabled: false },
       ownerDates: { enabled: false, menu: { enabled: false }, atTable: { enabled: false } },
       venue: { automaton: false },
+      xmasDate: true,
       buffs: false,
       xmasPost: true,
       clearClosedPlaces: true,
@@ -699,6 +701,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_OWNER_DATES !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES_MENU !== undefined ||
     env.BOTGAME_CITY_OWNER_DATES_AT_TABLE !== undefined ||
+    env.BOTGAME_CITY_XMAS_DATE !== undefined ||
     env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined ||
     env.BOTGAME_CITY_ACTIVITIES !== undefined ||
     env.BOTGAME_CITY_HOUSING !== undefined ||
@@ -793,6 +796,9 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
           enabled: env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === '1' || env.BOTGAME_CITY_OWNER_DATES_AT_TABLE === 'true',
         };
       }
+    }
+    if (env.BOTGAME_CITY_XMAS_DATE !== undefined) {
+      raw.city.xmasDate = ['1', 'true'].includes(env.BOTGAME_CITY_XMAS_DATE);
     }
     if (env.BOTGAME_CITY_CAPABILITY_REGISTRY !== undefined) {
       raw.city.capabilityRegistry = {

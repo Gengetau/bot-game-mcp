@@ -268,6 +268,8 @@ export interface CityWaitResult {
   present: boolean;
   /** Only says there is unread home mail while at home. Fetch the body separately with homeInbox. */
   home_pending?: true;
+  /** Private invitation or reply due. Use act({type: 'xmas_date', op: 'status'}). */
+  xmas_date_pending?: true;
 }
 
 export interface CityHomePreferences {

@@ -433,6 +433,7 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
 
   it('ACTION_REGISTRY 精确注册全部 76 个动作，全局动作不设 needs，文档与结构齐全', () => {
     const all76 = [
+      'xmas_date',
       ...ALL_24_ACTIONS,
       'get_phone_number', 'collect_start_fund',
       'file_report',

@@ -66,6 +66,7 @@ describe('V2.0 action-docs.ts（AD-5 唯一说明来源）', () => {
     expect([...docTypes].sort()).toEqual(
       [
         ...CITY_ACTIONS,
+        'xmas_date',
         'do',
         'stop_activity',
         'work',

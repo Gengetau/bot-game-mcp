@@ -11,6 +11,7 @@
  * 开关门控：受 city.ownerPage.manage（与 city.ownerPage.enabled、schema v32）门控，默认关；
  * 关开关时全部管理端点返回 404，但既有已进入冷静期的持久作业与已生效的暂停/冻结限制仍照常执行。
  */
+import { deleteDinner } from './xmas-date.js';
 import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
 import { invalidateHome } from './home-watch.js';
 import { clearPost } from './xmas-post-state.js';
@@ -657,6 +658,7 @@ export function finalizeResidentDeletion(c: CityService, residentId: string, at:
       residentId,
     );
 
+    deleteDinner(c, residentId);
     resetHomeBinding(c, residentId);
     clearPost(c, residentId);
     c.emitTo(

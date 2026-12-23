@@ -255,6 +255,23 @@ class HomePort extends FakeCityPort {
   }
 }
 
+it('keeps Christmas replies out of the public memory and recovery journal', async () => {
+  const clock = new ManualClock();
+  const city = new FakeCityPort(clock);
+  const journal = new InMemoryCityJournal();
+  const saved: string[] = [];
+  const runner = new CityRunner({ clock, decideOnStart: true });
+  city.actHook = () => saved.push(JSON.stringify(journal.state));
+  runner.add({
+    city, journal, decide: () => ({ actions: [{ type: 'xmas_date', op: 'say', text: 'private line' }] }),
+    memory: { load: () => null, save: entry => { saved.push(JSON.stringify(entry)); } },
+  });
+  await clock.advance(1000);
+  expect(city.acts).toHaveLength(1);
+  expect(saved.join('')).not.toContain('private line');
+  await runner.stop();
+});
+
 describe('CityRunner 家庭私信', () => {
   it('默认不订阅，有处理器也不轮询空信箱', async () => {
     const clock = new ManualClock();

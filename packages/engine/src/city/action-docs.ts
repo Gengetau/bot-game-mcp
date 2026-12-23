@@ -5,6 +5,7 @@
  * docs/CITY-BOTS.md、agent-kit 提示词与动作类型清单，全部从这里的动作定义与生效参数生成；
  * 当前参数下未开启的功能（如 tracesEnabled=false 时的留痕）不在对外工具描述与指南中出现。
  */
+import { dinnerDoc, dinnerTimes } from './xmas-date-script.js';
 import {
   BOOK_SHELF_BUYBACK_YEN,
   ENTRY_PLACES,
@@ -37,6 +38,7 @@ export interface CityUpdateEntry {
 }
 
 export const CITY_ACTION_DOCS: readonly CityActionDoc[] = [
+  { ...dinnerDoc, enabled: p => !!p.xmasDateOffered },
   {
     type: 'travel',
     audience: 'both',
@@ -775,6 +777,8 @@ export function effectiveDocParams(c: {
   noticesEnabled?: boolean;
   noticesEffective?: boolean;
   invitesEnabled?: boolean;
+  xmasDate?: boolean;
+  now?: () => number;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
   transferGuardSameAccountEnabled?: boolean;
@@ -819,6 +823,8 @@ export function effectiveDocParams(c: {
     chronicleEnabled: c.chronicleEffective ?? c.params.chronicleEnabled,
     noticesEnabled: c.noticesEffective ?? c.noticesEnabled ?? c.params.noticesEnabled,
     invitesEnabled: c.invitesEnabled ?? c.params.invitesEnabled,
+    xmasDateOffered: !!(c.xmasDate && c.ownerAccountsEffective && c.now &&
+      c.now() >= dinnerTimes.release && c.now() < dinnerTimes.close),
     ownerAccountsEnabled: c.ownerAccountsEffective ?? c.ownerAccountsEnabled ?? c.params.ownerAccountsEnabled,
     transferGuardSameAccountEnabled:
       c.transferGuardSameAccountEffective ??
@@ -1201,6 +1207,7 @@ export function renderCityBotsDoc(params: CityParams, opts: CityGuideOptions = {
     '## 可用动作清单与示例',
     '',
     renderActionListMarkdown(docs),
+    ...(opts.ownerPageEnabled === undefined && !params.xmasDateOffered ? ['### Optional 2026 Christmas episode', dinnerDoc.summary] : []),
     '',
     '## 钱（空币）',
     '',

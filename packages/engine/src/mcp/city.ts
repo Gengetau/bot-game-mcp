@@ -11,6 +11,7 @@ import { adoptedCivicLaws, queryCivicProposals, renderCivicText } from '../city/
 import { uniquePublicPlace } from '../city/place-input.js';
 import { botHomeCommand, homeMailPending, homeToolEnabled } from '../city/home-consent.js';
 import { HOME_POSES } from '../city/home-moment.js';
+import { dinnerHint } from '../city/xmas-date.js';
 import { watchHome } from '../city/home-watch.js';
 import { bountiesView, treasuryView } from '../city/finance.js';
 import { salonsView } from '../city/ugc.js';
@@ -256,6 +257,7 @@ export function cityToGameError(e: unknown): unknown {
 interface CitySessionState {
   /** 仅在调用方显式传了 client_id 时记录，供同会话后续工具延续严格单控 */
   cityClientId?: string;
+  dinnerWake?: number;
   /** 内存/stdio 等无 transport sessionId 的会话兜底盐，用于派生自动 request_id */
   fallbackSessionId?: string;
 }
@@ -528,6 +530,7 @@ function enter(
     ...(claim !== undefined ? { claim } : {}),
   });
 
+  const fixedIdentity = ctx.fixed && !me.admin ? me.id : undefined;
   const welcome = out.created ? buildFirstEntryWelcome(c, out.resident, out.granted_yen) : undefined;
   const scopeNotice =
     !opts.dedicated && deps.dedicatedMcp && me.scope === 'city'
@@ -538,7 +541,7 @@ function enter(
       : {};
 
   // 先生成供文字视图使用的标准投影（不额外查库，严格满足 AD-5）
-  const fullSvForText = selfView(c, out.resident, { clientId, maxBytes: SELF_VIEW_MAX_BYTES, prettyIndent: 0 });
+  const fullSvForText = selfView(c, out.resident, { clientId, fixedIdentity, maxBytes: SELF_VIEW_MAX_BYTES, prettyIndent: 0 });
   const viewForText: Record<string, unknown> = {
     ...fullSvForText,
     created: out.created,
@@ -603,7 +606,7 @@ function enter(
     for (let step = 0; step < 8; step++) {
       const candidate: Record<string, unknown> = {
         ...extraTop,
-        ...selfView(c, out.resident, { clientId, maxBytes: budget, prettyIndent: 2 }),
+        ...selfView(c, out.resident, { clientId, fixedIdentity, maxBytes: budget, prettyIndent: 2 }),
       };
       const used = mcpBytes(candidate);
       if (used <= SELF_VIEW_MAX_BYTES) {
@@ -623,7 +626,7 @@ function enter(
     (welcome ? fitEnterJson({ ...baseNoWelcome, welcome: compactWelcome(welcome, 2) }, false) : null) ??
     fitEnterJson(baseNoWelcome) ?? {
       ...baseNoWelcome,
-      ...selfView(c, out.resident, { clientId, maxBytes: 800, prettyIndent: 2 }),
+      ...selfView(c, out.resident, { clientId, fixedIdentity, maxBytes: 800, prettyIndent: 2 }),
     };
 
   if (mcpBytes(jsonRes) > SELF_VIEW_MAX_BYTES && 'welcome' in jsonRes) {
@@ -744,6 +747,7 @@ async function cityViewData(
   const itemOffset = a.item_offset ?? a.offset;
   const lockerOffset = a.locker_offset;
   const offsetOpts = {
+    fixedIdentity: ctx.fixed && !me.admin ? me.id : undefined,
     ...(itemOffset !== undefined ? { itemOffset } : {}),
     ...(lockerOffset !== undefined ? { lockerOffset } : {}),
   };
@@ -951,6 +955,7 @@ export function cityWorldView(
         ? {
             ...selfView(c, c.mustResident(r.resident_id), {
               clientId: sessionClientId(ctx, me),
+              fixedIdentity: ctx.fixed && !me.admin ? me.id : undefined,
               ...(itemOffset !== undefined ? { itemOffset } : offset !== undefined ? { itemOffset: offset } : {}),
               ...(lockerOffset !== undefined ? { lockerOffset } : {}),
               maxBytes: SELF_VIEW_MAX_BYTES,
@@ -1037,7 +1042,9 @@ function act(
     }
     const r = residentOf(deps, ctx, me);
     const requestId = resolveRequestId(ctx, rawRequestId, extra);
-    return cityCommand(deps.city, r.resident_id, requestId, action, { clientId: sessionClientId(ctx, me) });
+    return cityCommand(deps.city, r.resident_id, requestId, action, {
+      clientId: sessionClientId(ctx, me), fixedIdentity: ctx.fixed && !me.admin ? me.id : undefined,
+    });
   });
 }
 
@@ -1085,11 +1092,20 @@ async function wait(
     if (c.inboxEffective && r.in_city === 1) ackWhileAway(c, r.resident_id);
     const ms = Math.min(waitSeconds ?? 25, MAX_WAIT_SECONDS) * 1000;
     const epoch = rawArgs.home_epoch;
-    const pending = typeof epoch === 'number' && ctx.fixed && !me.admin
-      ? (who: CityResident) => homeMailPending(c, who, clientId, epoch) : undefined;
-    const beforeWait = ms > 0 && !signal.aborted ? pending?.(r) : undefined;
+    const authorised = typeof epoch === 'number' && ctx.fixed && !me.admin;
+    const mailPending = (who: CityResident) => authorised ? homeMailPending(c, who, clientId, epoch) : undefined;
+    // Older clients waiting for home mail can ignore this flag. Wake once per turn
+    // so those clients don't spin. Subsequent polls still return the flag on timeout.
+    const session = ctx as SessionContext & CitySessionState;
+    const dateHint = (who: CityResident) => authorised ? dinnerHint(c, who, me.id, clientId, epoch) : undefined;
+    const pending = (who: CityResident) => {
+      const mail = mailPending(who), dinner = dateHint(who);
+      if (mail === undefined && !dinner) return;
+      return !!(mail || (dinner?.pending && session.dinnerWake !== dinner.revision));
+    };
+    const beforeWait = ms > 0 && !signal.aborted ? pending(r) : undefined;
     let hit: boolean;
-    if (pending && beforeWait === false) {
+    if (beforeWait === false) {
       // Watch only during this authorised long poll. Plain furniture changes do not end the wait, and no extra timer is started.
       const mail = new AbortController();
       const stop = watchHome(c, r.resident_id, () => {
@@ -1107,9 +1123,13 @@ async function wait(
     const read = c.readResidentEvents(r.resident_id, cursor, 50);
     const fresh = c.mustResident(r.resident_id);
     // During the wait the resident may have got home, lost control or withdrawn consent. The mail hint never enters the event stream or moves the cursor.
-    const homePending = !signal.aborted && pending?.(fresh);
+    const homePending = !signal.aborted && mailPending(fresh);
+    const hint = !signal.aborted ? dateHint(fresh) : undefined;
+    const dinner = hint?.pending;
+    if (hint?.pending) session.dinnerWake = hint.revision;
     return {
-      reason: hit || (homePending && read.events.length > 0) ? 'events' : homePending ? 'home' : 'timeout',
+      reason: hit || ((homePending || dinner) && read.events.length > 0) ? 'events' : homePending ? 'home' : dinner ? 'xmas_date' : 'timeout',
+      ...(dinner ? { xmas_date_pending: true } : {}),
       ...(homePending ? { home_pending: true } : {}),
       events: read.events.map((e) => ({ type: e.type, at: e.at, ...e.data })),
       cursor: read.cursor,
@@ -1759,8 +1779,9 @@ export function registerCityTools(
       inputSchema: {
         cursor: z.any().optional().describe('上一次 world_view / get_my_view / world_wait 返回的 cursor'),
         wait_seconds: z.any().optional().describe(`最多等几秒（0~${MAX_WAIT_SECONDS}，默认 25）`),
-        ...(ctx.fixed && deps.city.ownerHome.mail && homeToolEnabled(deps.city) ? {
-          home_epoch: z.number().int().nonnegative().optional().describe('可选。传当前 control.epoch，在家时等待已授权的家庭私信。home_pending 为真时用 world_home 取信，处理前暂停传入本参数。'),
+        ...(ctx.fixed && ((deps.city.ownerHome.mail && homeToolEnabled(deps.city)) || effectiveDocParams(deps.city).xmasDateOffered) ? {
+          home_epoch: z.number().int().nonnegative().optional().describe('可选。传当前 control.epoch，在家时等待已授权的家庭私信。home_pending 为真时用 world_home 取信，处理前暂停传入本参数。' +
+            (effectiveDocParams(deps.city).xmasDateOffered ? '圣诞晚餐无需回家，xmas_date_pending 为真时查看 xmas_date status。' : '')),
         } : {}),
       },
       readOnly: true,
