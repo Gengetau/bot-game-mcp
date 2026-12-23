@@ -9,6 +9,7 @@
  * 位置只由这个模块写（residents.place_id / trip_id）；进城、出城那两处在 residents.ts 和 visits.ts 里，也只调这里的函数。
  */
 import { advanceOnboarding } from './onboarding.js';
+import { viewValue } from './view-cache.js';
 import { invalidateHome } from './home-watch.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { hasCalendarOpenOverrideAt } from './calendar.js';
@@ -121,7 +122,10 @@ export function planRouteFor(
   resident?: Pick<CityResident, 'origin'> | null,
 ): RoutePlan | null {
   const opts = toId === HOUSE_ENTRANCE ? { ...extra, ...houseReturnOptions(c) } : extra;
-  return planRoute(fromId, toId, planRouteOptionsFor(c, opts, resident));
+  // Reuse the default graph path for preflight and exits. Custom edge filters
+  // bypass the cache. Time and individual fare adjustments still run afterwards.
+  const plan = () => planRoute(fromId, toId, planRouteOptionsFor(c, opts, resident));
+  return extra ? plan() : viewValue(c, `route:${resident?.origin}:${fromId}>${toId}`, plan);
 }
 
 /**
@@ -263,6 +267,20 @@ export function spendable(c: CityService, r: CityResident, visit?: VisitRow | nu
     return { yen: Math.max(0, w.available - reserve), returnReserveYen: reserve };
   }
   return { yen: Math.max(0, w.available), returnReserveYen: 0 };
+}
+
+// Auction escrow has already left the purse. Include it on both sides of the
+// displayed balance, never in the ledger or the amount available for purchases.
+export function residentWalletView(c: CityService, r: CityResident, visit: VisitRow | null = null) {
+  const w = walletOfAccount(c, activeFundingAccount(c, r, visit));
+  const can = spendable(c, r, visit);
+  const auction = r.origin === 'house' ? 0 : c.db.scalar(
+    "SELECT coalesce(sum(held_yen),0) FROM venue_auction_bids WHERE resident_id=? AND status='active'", r.resident_id);
+  return {
+    yen: w.balance + auction, held_yen: w.held + auction, spendable_yen: can.yen,
+    ...(auction > 0 ? { auction_held_yen: auction } : {}),
+    ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}),
+  };
 }
 
 /** 这个地点这一刻开不开（营业时间 + 星期公休 + 日历临时开放时段 + 雨天策略）。 */
@@ -910,6 +928,45 @@ function disabledTripStop(c: CityService, r: CityResident, legTo: string, dest: 
   return stop?.type === 'station' ? legTo : disabledFallbackStation(c, dest, r);
 }
 
+// Both kinds of evacuation are immediate, fare-free moves inside the caller's transaction.
+export function divertResident(
+  c: CityService, r: CityResident, from: Place, fallback: string,
+  reason: 'place_disabled' | 'place_closed', now: number, say?: string,
+) {
+  for (const fn of c.hooks.departPlace) fn(r.resident_id, from.id, reason, now);
+  if (reason === 'place_closed') {
+    const others = c.presentAt(from.id).filter(x => x.resident_id !== r.resident_id);
+    c.emitTo(others.map(x => x.resident_id), 'left', { who: card(r), place: from.id }, now);
+  }
+  invalidateHome(c, r.resident_id);
+  c.db.run(
+    'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
+    fallback,
+    r.resident_id,
+  );
+  const moved = c.mustResident(r.resident_id);
+  for (const fn of c.hooks.arrivePlace) fn(moved.resident_id, fallback, now);
+  announceArrival(c, moved, fallback, now);
+  c.emitTo(
+    [moved.resident_id],
+    'you_arrived',
+    { place: fallback, diverted_from: from.id, reason, ...(say ? { say } : {}) },
+    now,
+  );
+  if (moved.origin === 'house') {
+    const visit = openVisitOf(c, moved.resident_id);
+    if (visit && visit.state === 'active') {
+      progress(c, visit, 'arrived_place', now, {
+        place: fallback,
+        ...((!from.wave3StageB || reason === 'place_closed') ? { diverted_from: from.id } : {}),
+        reason,
+      });
+      wake(c, visit, 'diverted', now, { place: fallback, reason });
+      afterMove(c, visit, fallback);
+    }
+  }
+}
+
 export function installTrips(c: CityService): void {
   // 关闸重启疏散：对仍在线且停留在已关停地点的居民（含访问中室友），在恢复追赶到期作业前迁回约定回退车站；
   // 离线居民（in_city = 0）不动，继续由 residents.ts::enterCity 在重新进城时回退。
@@ -932,35 +989,7 @@ export function installTrips(c: CityService): void {
       if (stranded.length === 0) continue;
       for (const r of stranded) {
         if (!isDisabledDestination(c, disabledPlace, r)) continue;
-        const fallback = disabledFallbackStation(c, disabledPlace, r);
-        // 先触发离场钩子，确保该处任何进行中的活动在 runDue() 之前干净中断并满足对账不变量
-        for (const fn of c.hooks.departPlace) fn(r.resident_id, disabledId, 'place_disabled', now);
-        c.db.run(
-          'UPDATE residents SET place_id = ?, revision = revision + 1 WHERE resident_id = ?',
-          fallback,
-          r.resident_id,
-        );
-        const moved = c.mustResident(r.resident_id);
-        for (const fn of c.hooks.arrivePlace) fn(moved.resident_id, fallback, now);
-        announceArrival(c, moved, fallback, now);
-        c.emitTo(
-          [moved.resident_id],
-          'you_arrived',
-          { place: fallback, diverted_from: disabledId, reason: 'place_disabled' },
-          now,
-        );
-        if (moved.origin === 'house') {
-          const visit = openVisitOf(c, moved.resident_id);
-          if (visit && visit.state === 'active') {
-            progress(c, visit, 'arrived_place', now, {
-              place: fallback,
-              ...(!disabledPlace.wave3StageB ? { diverted_from: disabledId } : {}),
-              reason: 'place_disabled',
-            });
-            wake(c, visit, 'diverted', now, { place: fallback, reason: 'place_disabled' });
-            afterMove(c, visit, fallback);
-          }
-        }
+        divertResident(c, r, disabledPlace, disabledFallbackStation(c, disabledPlace, r), 'place_disabled', now);
       }
     }
   });

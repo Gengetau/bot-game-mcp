@@ -47,6 +47,7 @@ export const COOKIE = { ref: 'res:cookie:1', kernel: { kind: 'food', item: 'cook
 export const KISSA = 'ryokogai:kissa-tomoshibi';
 
 export interface CityTestOpts {
+  clearClosedPlaces?: boolean;
   at?: number;
   clock?: FakeClock;
   dbPath?: string;
@@ -302,6 +303,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
         }
       : undefined;
   const c = createCity({
+    clearClosedPlaces: opts.clearClosedPlaces ?? true,
     dbPath: opts.dbPath ?? ':memory:',
     now: clock.now,
     rng: new SeededRng(opts.seed ?? 'city'),

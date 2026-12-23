@@ -8,6 +8,7 @@
  *
  * 位置的公开粒度是「地点」；在路上的人只算一个数。别人的钱、物品、行程不出现在任何别人能拿到的投影里。
  */
+import { viewValue, withViewCache } from './view-cache.js';
 import { goodDescriptions } from './i18n/goods.js';
 import { cityName, goodName, hours } from './i18n/catalog.js';
 import { areaNames, areaBlurbs, placeNames, placeBlurbs, districtNames, buildingNames, districtBlurbs } from './i18n/places.js';
@@ -121,7 +122,6 @@ import {
   lockerItems,
   purseOf,
   trustedAssetIdOf,
-  walletOfAccount,
   type ItemRow,
 } from './ledger.js';
 import { MAPPINGS, kernelItemOf } from './mappings.js';
@@ -140,7 +140,7 @@ import {
   routeTransitCheck,
   contextPlace,
   visibleRunningTrip,
-  spendable,
+  residentWalletView,
   tripView,
   visitHomeward,
   type TripRow,
@@ -499,7 +499,11 @@ function goodDescription(lang: Lang, type: string) {
   return original ? { description: word(lang, goodDescriptions, type, original) } : {};
 }
 
-export function publicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>, lang: Lang = 'zh'): Record<string, unknown> {
+export function publicCityView(...args: Parameters<typeof buildPublicCityView>) {
+  return withViewCache(args[0], () => buildPublicCityView(...args));
+}
+
+function buildPublicCityView(c: CityService, viewer?: Pick<CityResident, 'origin'>, lang: Lang = 'zh'): Record<string, unknown> {
   const now = c.now();
   const ct = c.catalogTime(now, viewer);
   const places = publicPlaces(c.publicPlaceFilter(viewer));
@@ -768,7 +772,11 @@ function compactConsignmentCard(g: Record<string, unknown>): Record<string, unkn
 }
 
 /** 现场视图：viewer 站在 placeId 看到的。小屋门口只有室友自己会站在那里，那里没有别人、没有店。 */
-export function sceneView(
+export function sceneView(...args: Parameters<typeof buildSceneView>) {
+  return withViewCache(args[0], () => buildSceneView(...args));
+}
+
+function buildSceneView(
   c: CityService,
   placeId: string,
   viewer: CityResident,
@@ -819,29 +827,35 @@ export function sceneView(
   if (!p) return {};
   const exitCap = Math.max(0, Math.min(24, opts.exitCap ?? 24));
   // CONTENT-PACK-SPEC §3.2 + Wave 1 支路挂接 + AD-6 selectBoundedExits 保跨区主站：常规地点含同区公开地点 + 其他开放街区代表车站（上限 <= 24）
-  const viewerScope = c.catalogScope(viewer);
-  const allExits = publicPlaces(c.publicPlaceFilter(viewer))
-    .filter((x) => isExitVisible(p, x, viewerScope))
-    .map((x) => {
-      const route = planRouteAt(c, placeId, x.id, at, undefined, viewer);
-      const o = placeOpen(c, x, at, viewer);
-      if (!route) return null;
-      const transitOk = routeTransitCheck(c, route, at).ok;
-      return {
-        id: x.id,
-        name: x.name,
-        area: x.area,
-        type: x.type,
-        minutes: route.minutes,
-        fare_yen: route.fareYen,
-        open: o.open,
-        ...(o.open ? {} : { closed_reason: o.why === 'closed_rain' ? 'rain' : 'hours' }),
-        ...(transitOk ? {} : { transit_closed: true }),
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => Boolean(x))
-    .sort((a, b) => Number(a.area !== p.area) - Number(b.area !== p.area) || a.minutes - b.minutes);
-  const boundedExits = selectBoundedExits(allExits, 24, p.area);
+  // The byte-budget loop rebuilds the scene with successively smaller exit caps.
+  // Rank the same paths once and slice only after selecting cross-area stations.
+  const sceneKey = `scene:${viewer.resident_id}:${viewer.origin}:${placeId}:${at}:`;
+  const read = <T>(part: string, fn: () => T) => viewValue(c, sceneKey + part, fn);
+  const boundedExits = read('exits', () => {
+    const viewerScope = c.catalogScope(viewer);
+    const allExits = publicPlaces(c.publicPlaceFilter(viewer))
+      .filter((x) => isExitVisible(p, x, viewerScope))
+      .map((x) => {
+        const route = planRouteAt(c, placeId, x.id, at, undefined, viewer);
+        const o = placeOpen(c, x, at, viewer);
+        if (!route) return null;
+        const transitOk = routeTransitCheck(c, route, at).ok;
+        return {
+          id: x.id,
+          name: x.name,
+          area: x.area,
+          type: x.type,
+          minutes: route.minutes,
+          fare_yen: route.fareYen,
+          open: o.open,
+          ...(o.open ? {} : { closed_reason: o.why === 'closed_rain' ? 'rain' : 'hours' }),
+          ...(transitOk ? {} : { transit_closed: true }),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => Number(a.area !== p.area) - Number(b.area !== p.area) || a.minutes - b.minutes);
+    return selectBoundedExits(allExits, 24, p.area);
+  });
   let exits: typeof boundedExits;
   if (exitCap >= boundedExits.length) {
     exits = boundedExits;
@@ -869,7 +883,7 @@ export function sceneView(
   if (p.hidden) {
     if (p.privateRoomOf) {
       const canSee = canViewOwnerInRoom(c, placeId, viewer.resident_id);
-      const allPeers = canSee ? c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id) : [];
+      const allPeers = canSee ? read('peers', () => c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id)) : [];
       const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
       const people = peerSlice.map((r) =>
         opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r),
@@ -892,7 +906,7 @@ export function sceneView(
         goods: [],
         exits,
         ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
-        recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
+        recent_chat: chatLimit > 0 ? read('chat:' + chatLimit, () => recentChat(c, viewer.resident_id, placeId, chatLimit, at)) : [],
         weather,
       };
     }
@@ -928,7 +942,7 @@ export function sceneView(
           goods: [],
           ...(c.activitiesEffective && !opts.dropActivities
             ? (() => {
-                const acts = projectPlaceActivities(p, c, at, viewer);
+                const acts = read('activities', () => projectPlaceActivities(p, c, at, viewer));
                 return acts.length > 0 ? { activities: acts } : {};
               })()
             : {}),
@@ -949,10 +963,10 @@ export function sceneView(
     }
     return { place: { id: p.id, name: p.name, area: p.area, type: p.type }, people: [], goods: [], exits, recent_chat: [], weather };
   }
-  const ct = c.catalogTime(at, viewer);
+  const ct = read('catalog', () => c.catalogTime(at, viewer));
   const cornerMode = bookCornerMode(p);
   const allBooks = cornerMode
-    ? cornerBooksAt(c, cornerMode, p.id, 5).map((b) => {
+    ? read('books', () => cornerBooksAt(c, cornerMode, p.id, 5)).map((b) => {
         const m = parseJson<Record<string, unknown> | null>(b.meta_json, null);
         const flyleafCount = Array.isArray(m?.flyleaf) ? m.flyleaf.length : 0;
         const entryCount = Array.isArray(m?.entries) ? m.entries.length : 0;
@@ -968,11 +982,11 @@ export function sceneView(
       })
     : [];
   const books = opts.booksCap !== undefined ? allBooks.slice(0, Math.max(0, opts.booksCap)) : allBooks;
-  const allPeers = c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id);
+  const allPeers = read('peers', () => c.presentAt(placeId).filter((r) => r.resident_id !== viewer.resident_id));
   const peerSlice = opts.peopleCap !== undefined ? allPeers.slice(0, opts.peopleCap) : allPeers;
   // V2.4b：仅对本人视角在场熟人标注 acquaintance: true；室友开启通信子开关时另附不透明熟人句柄 acquaintance_handle
   const includeAcq = viewer.origin === 'house' ? c.inboxHouseLettersEffective : c.inboxEffective;
-  const acqSet = includeAcq ? acquaintanceSetFor(c, viewer.resident_id) : null;
+  const acqSet = includeAcq ? read('acquaintances', () => acquaintanceSetFor(c, viewer.resident_id)) : null;
   const people = peerSlice.map((r) => {
     // 即使在紧预算 compactPeople 模式下仍保留 untrusted: true，避免玩家自定昵称丢失不可信标记
     const base = opts.compactPeople ? { id: r.resident_id, name: r.name, untrusted: true as const } : publicWardrobeCard(c, r);
@@ -999,7 +1013,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceActivities(p, c, at, viewer)
+      ? read('activities', () => projectPlaceActivities(p, c, at, viewer))
       : [];
   const rawPlaceJobs =
     c.jobsEffective &&
@@ -1007,7 +1021,7 @@ export function sceneView(
     !(p.wave1EastFlowerJazz && !c.jobsEffective) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
-      ? projectPlaceJobs(c, p, at, viewer)
+      ? read('jobs', () => projectPlaceJobs(c, p, at, viewer))
       : [];
   const placeJobs = opts.compactJobs
     ? rawPlaceJobs.map((j) => compactJobCard(j as unknown as Record<string, unknown>))
@@ -1039,7 +1053,7 @@ export function sceneView(
   const allPlaceConsignments =
     c.consignmentEffective &&
     !opts.dropConsignments &&
-    hasConsignmentOrOpenShelfAtPlace(c, p, at, viewer) &&
+    read('shelf', () => hasConsignmentOrOpenShelfAtPlace(c, p, at, viewer)) &&
     !(p.wave1PotteryQuarter && !c.potteryQuarterEffective) &&
     !(p.wave1RyokobouGallery && !c.ryokobouGalleryEffective)
       ? listConsignmentsAtPlace(c, p.id, viewer.resident_id, 6)
@@ -1060,7 +1074,7 @@ export function sceneView(
     ...(g.discountLabel ? { discount_label: g.discountLabel } : {}),
   }));
   const goods = opts.goodsCap !== undefined ? allGoods.slice(0, Math.max(0, opts.goodsCap)) : allGoods;
-  const allEvents = eventsToday(c, at).filter((e) => e.area === p.area && e.ends_at_ms > at);
+  const allEvents = read('events', () => eventsToday(c, at)).filter((e) => e.area === p.area && e.ends_at_ms > at);
   const events = opts.eventCap !== undefined ? allEvents.slice(0, Math.max(0, opts.eventCap)) : allEvents;
   const baseActions = canLeaveTraceForViewer(c, viewer, placeId) && !p.actions.includes('leave_trace') ? [...p.actions, 'leave_trace'] : p.actions;
   const treatsAvailable = c.treatsEffective && placeId === KISSA_TOMOSHIBI ? countAvailableTreats(c, placeId, at) : null;
@@ -1113,11 +1127,11 @@ export function sceneView(
   // 律法 A3：车站/广场展示最近 1-2 条官方签名有效公告标题（关开关或非公告栏地点零投影）
   const officialNotices =
     c.noticesEffective && (opts.noticesCap ?? 2) > 0
-      ? activeNoticesForPlace(c, placeId, opts.noticesCap ?? 2)
+      ? read('notices:' + (opts.noticesCap ?? 2), () => activeNoticesForPlace(c, placeId, opts.noticesCap ?? 2))
       : { notices: [], total: 0 };
   // V2.3（§4.3）：只读投影熟客事实（visits / first_visit_at_ms）、五次以上熟客文案与按时段/天气挑选的现场一句
-  const familiarity = c.activitiesEffective ? placeFamiliarity(c, viewer.resident_id, placeId) : null;
-  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? regionHere(c, p.id, at, viewer.origin, viewer.resident_id) : undefined;
+  const familiarity = c.activitiesEffective ? read('visits', () => placeFamiliarity(c, viewer.resident_id, placeId)) : null;
+  const localEvent = !opts.dropAmbiance && !opts.dropRegion ? read('region', () => regionHere(c, p.id, at, viewer.origin, viewer.resident_id)) : undefined;
   // 街景只投影到描写里。按本地整日查当日场次，避免开场、散场时在同一时段内换句。
   const street = c.params.streetScenesEnabled;
   let ambiance = !opts.dropAmbiance && eventHere && isDatedEvent(eventHere.defId) ? eventHere.effects.note : localEvent?.body;
@@ -1136,16 +1150,16 @@ export function sceneView(
       ambiance = projectPlaceAtmosphere(c, p, at);
     }
   }
-  const regionBoard = p.type === 'station' && !opts.dropRegion ? regionStationBoard(c, p.area, at) : undefined;
+  const regionBoard = p.type === 'station' && !opts.dropRegion ? read('board', () => regionStationBoard(c, p.area, at)) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const npcs = opts.dropNpcs ? [] : opts.npcs ?? npcPresenceAt(c, placeId, at, viewer);
   const bounties = c.financeCreditEffective && !opts.dropBounties
-    ? placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at)
+    ? read('bounties', () => placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at))
     : [];
   // 生态 C2：该区布告板（车站/广场）展示同片区待开场/进行中公开沙龙，其余地点展示本处沙龙
   const salonsLimit = opts.salonsCap ?? 3;
   const salons = c.ugcEffective && salonsLimit > 0
-    ? placeSalonsView(c, p, isNoticeBoardPlace(p), salonsLimit)
+    ? read('salons:' + salonsLimit, () => placeSalonsView(c, p, isNoticeBoardPlace(p), salonsLimit))
     : [];
   const chronicle = c.chronicleEffective && !opts.dropChronicle && (p.type === 'station' || p.type === 'plaza')
     ? yesterdayChronicle(c, at) : null;
@@ -1155,7 +1169,7 @@ export function sceneView(
       : p.blurb;
   return {
     place: {
-      ...placeCard(c, p, at, viewer),
+      ...read('place', () => placeCard(c, p, at, viewer)),
       ...(opts.compactPlace ? {} : { blurb: placeBlurb }),
       ...(p.rain === 'notice' ? { rain_notice: '露天，下雨会淋到。' } : {}),
       ...(p.residentialDistrict && c.housingEffective ? { residential_hub: true } : {}),
@@ -1207,11 +1221,11 @@ export function sceneView(
       : {}),
     exits,
     ...(exits.length < boundedExits.length ? { exits_truncated: boundedExits.length - exits.length } : {}),
-    recent_chat: chatLimit > 0 ? recentChat(c, viewer.resident_id, placeId, chatLimit, at) : [],
+    recent_chat: chatLimit > 0 ? read('chat:' + chatLimit, () => recentChat(c, viewer.resident_id, placeId, chatLimit, at)) : [],
     ...(traces !== undefined ? { traces } : {}),
     weather,
     events,
-    ...venueSceneProjection(c, placeId, viewer, at),
+    ...read('venue', () => venueSceneProjection(c, placeId, viewer, at)),
   };
 }
 
@@ -1232,17 +1246,27 @@ function visitBrief(c: CityService, visit: VisitRow, r: CityResident): Record<st
   };
 }
 
-/** 公开地点之间的路线、耗时与模拟票价试算（支持地点名；隐藏节点一律返回 404 no_such_place）。 */
+// Only the caller's active home can extend the public route graph. Never
+// resolve arbitrary private addresses or expose candidates for them.
 export function routePreview(
   c: CityService,
   fromRaw: string,
   toRaw: string,
-  viewer?: Pick<CityResident, 'origin'> | null,
+  viewer?: (Pick<CityResident, 'origin'> & Partial<Pick<CityResident, 'resident_id'>>) | null,
   lang: Lang = 'zh',
 ): Record<string, unknown> {
+  const own = c.housingEffective && viewer?.resident_id && viewer.origin !== 'house'
+    ? activeResidenceOf(c, viewer.resident_id) : undefined;
+  const home = own && homePlace(own.home_id);
   const filter = c.publicPlaceFilter(viewer);
   const scope = c.catalogScope(viewer);
   const resolveEndpoint = (raw: string, field: 'from' | 'to'): Place => {
+    if (home?.homeSpec) {
+      const { doorplate, buildingName, unit } = home.homeSpec;
+      const q = raw.trim();
+      if (q === '家' || q.toLowerCase() === 'home' || q === home.id || q === home.name ||
+          q === doorplate || q === buildingName + unit) return home;
+    }
     const res = resolvePublicPlaceInput(raw, filter);
     if (!res) {
       if (c.expansionCatalogedWardsEnabled) {
@@ -1441,7 +1465,11 @@ export function selfSectionView(
 }
 
 /** 本人视图。 */
-export function selfView(
+export function selfView(...args: Parameters<typeof buildSelfView>) {
+  return withViewCache(args[0], () => buildSelfView(...args));
+}
+
+function buildSelfView(
   c: CityService,
   r: CityResident,
   opts: SelfViewOptions = {},
@@ -1454,9 +1482,14 @@ export function selfView(
   const trip = visibleRunningTrip(c, r);
   const visit = r.origin === 'house' ? openVisitOf(c, r.resident_id) : undefined;
   const fundingAccount = visit ? visitFundingOf(c, visit).funding_account : purseOf(r.resident_id);
-  const w = walletOfAccount(c, fundingAccount);
-  const can = spendable(c, r, visit ?? null);
+  const wallet = residentWalletView(c, r, visit ?? null);
   const inCity = r.in_city === 1;
+  const arrival = c.clearClosedPlaces && inCity && !trip && r.origin !== 'house'
+    ? c.db.get<{ say: string; dest: string }>(
+      `SELECT json_extract(projection,'$.say') AS say, json_extract(projection,'$.place') AS dest
+       FROM resident_events WHERE resident_id=? AND type IN ('you_arrived','trip_stopped')
+       AND occurred_at>? ORDER BY cursor DESC LIMIT 1`, r.resident_id, now - 600_000)
+    : undefined;
   const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const allItems = projectHeldItems(c, r);
   const allLocker = projectLockerItems(c, r);
@@ -1784,6 +1817,7 @@ export function selfView(
       local_time: c.clock(now),
       local_time_at: c.isoTime(now),
       me: { ...meCard, origin: r.origin, in_city: inCity },
+      ...(arrival?.say && arrival.dest === r.place_id ? { say: arrival.say } : {}),
       ...(phone ? { phone } : {}),
       ...(showOnboarding ? { onboarding } : {}),
       control,
@@ -1794,7 +1828,7 @@ export function selfView(
       ...(micro && showMicro ? { micro: microWithBody ? micro : { ...micro, body: undefined } } : {}),
       ...(outfit ? { outfit } : {}),
       ...(shownActivityNotice ? { activity_notice: shownActivityNotice } : {}),
-      wallet: { yen: w.balance, held_yen: w.held, spendable_yen: can.yen, ...(visit ? { return_reserve_yen: can.returnReserveYen } : {}) },
+      wallet,
       ...(loan ? { loan } : {}),
       items,
       ...(items.length < allItems.length ? { items_truncated: allItems.length - items.length } : {}),

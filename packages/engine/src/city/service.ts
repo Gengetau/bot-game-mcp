@@ -91,6 +91,7 @@ export interface CityOptions {
   buffs?: boolean;
   /** L1 个人微事件与纪念小物开关（来自配置 city.microEvents；未设时回退 params.microEventsEnabled，默认关） */
   microEvents?: boolean;
+  clearClosedPlaces?: boolean;
   regionEvents?: { enabled?: boolean; maxConcurrent?: number };
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
@@ -353,6 +354,7 @@ export class CityService {
   readonly treatsSchemaReady: boolean;
   readonly treatsEffective: boolean;
   readonly microSchemaReady: boolean;
+  readonly clearClosedPlaces: boolean;
   readonly microEffective: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
@@ -615,6 +617,7 @@ export class CityService {
   constructor(opts: CityOptions) {
     const problems = validateCatalog();
     if (problems.length > 0) throw new Error(`城市目录有问题，拒绝启动：${problems.join('；')}`);
+    this.clearClosedPlaces = opts.clearClosedPlaces ?? true;
     this.params = resolveCityParams(opts.params ?? {});
     this.now = opts.now ?? (() => Date.now());
     this.rng = opts.rng ?? new CryptoRng();
@@ -1061,12 +1064,30 @@ export class CityService {
     return this.encodeCursor('r', residentId, this.streamHead(`r:${residentId}`).highWater);
   }
 
+  // A restart can redeliver an arrival. Only a wait or stream advances this
+  // watermark, never a (possibly truncated) view or a cursorless probe.
+  private readonly delivered = new Map<string, number>();
+
+  recordDelivery(residentId: string, cursor: string): void {
+    const through = this.decodeCursor('r', residentId, cursor);
+    if (through !== null && through > (this.delivered.get(residentId) ?? 0)) this.delivered.set(residentId, through);
+  }
+
+  viewCursor(residentId: string): string {
+    const last = this.delivered.get(residentId) ?? 0;
+    const row = this.db.get<{ cursor: number; occurred_at: number }>(
+      `SELECT cursor, occurred_at FROM resident_events WHERE resident_id=? AND cursor>?
+       AND type IN ('you_arrived','trip_stopped') ORDER BY cursor DESC LIMIT 1`, residentId, last);
+    if (row && row.occurred_at > this.now() - 600_000) return this.encodeCursor('r', residentId, row.cursor - 1);
+    return this.cursorOf(residentId);
+  }
+
   publicCursor(): string {
     return this.encodeCursor('p', 'pub', this.streamHead('pub').highWater);
   }
 
   /** 读某位居民游标之后的事件。不带游标 = 从当前水位开始；游标无效或落在已清理的区间 = resync。 */
-  readResidentEvents(residentId: string, cursor: string | undefined | null, limit = 50): CityStreamRead {
+  readResidentEvents(residentId: string, cursor: string | undefined | null, limit = 50, delivered = true): CityStreamRead {
     const head = this.streamHead(`r:${residentId}`);
     const headCursor = this.encodeCursor('r', residentId, head.highWater);
     if (cursor === undefined || cursor === null || cursor === '') return { events: [], cursor: headCursor, resync: false, more: false };
@@ -1083,7 +1104,9 @@ export class CityService {
       at: Number(row.occurred_at),
       data: projectModeratedEvent(this, parseJson<Record<string, unknown>>(row.projection, {})),
     }));
-    return { events, cursor: more ? events[events.length - 1]!.id : headCursor, resync: false, more };
+    const through = more ? events[events.length - 1]!.id : headCursor;
+    if (delivered) this.recordDelivery(residentId, through);
+    return { events, cursor: through, resync: false, more };
   }
 
   /** 读公开游标之后的公开事件流。 */

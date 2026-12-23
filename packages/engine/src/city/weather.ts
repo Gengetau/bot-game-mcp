@@ -1,3 +1,4 @@
+import { viewValue, viewNow } from './view-cache.js';
 /**
  * 城市的天气（规格 5）。
  *
@@ -222,6 +223,10 @@ export function areaTempOffset(areaId: AreaId): number {
 /** 判断一条跨区交通边在当前天气下是否因 weatherExposed 停航（合同 C-03 §3.4：双端从严，任一端降雨或强风即屏蔽）。 */
 export function isTransitWeatherSuspended(c: CityService, edge: TransitEdge): boolean {
   if (!edge.weatherExposed) return false;
+  return viewValue(c, 'suspension:' + edge.id, () => suspended(c, edge));
+}
+
+function suspended(c: CityService, edge: TransitEdge) {
   const sa = station(edge.a);
   const sb = station(edge.b);
   for (const areaId of [sa?.area, sb?.area]) {
@@ -419,6 +424,10 @@ export function evalNaturalSlot(
   return slotKindAtHour(seed, localDate, clampedSlot * 2 + 1, clampedSlot, areaId, day[clampedSlot]!);
 }
 
+// The natural model depends only on local date/hour, area and seed. Overrides,
+// observed snapshots and language-specific text never enter this cache.
+const naturalHours = new Map<string, ReturnType<typeof slotKindAtHour>>();
+
 /** Pure natural weather evaluation at an exact UTC millisecond in the configured city timezone. */
 export function evalNaturalAt(
   seed: string,
@@ -427,9 +436,16 @@ export function evalNaturalAt(
   atMs: number,
 ): WeatherNaturalPoint & { breeze_level?: WeatherBreezeLevel } {
   const p = localParts(timezone, atMs);
-  const slot = Math.floor(p.hour / 2);
-  const day = resolveDaySlots(seed, p.date, areaId);
-  return slotKindAtHour(seed, p.date, p.hour, slot, areaId, day[slot]!);
+  const key = `${seed}|${areaId}|${p.date}|${p.hour}`;
+  let point = naturalHours.get(key);
+  if (!point) {
+    const slot = Math.floor(p.hour / 2);
+    const day = resolveDaySlots(seed, p.date, areaId);
+    point = slotKindAtHour(seed, p.date, p.hour, slot, areaId, day[slot]!);
+    if (naturalHours.size >= 2048) naturalHours.delete(naturalHours.keys().next().value!);
+    naturalHours.set(key, point);
+  }
+  return { ...point };
 }
 
 function readWeatherSeed(c: CityService, createIfMissing: boolean): string {
@@ -671,12 +687,15 @@ function rowToSnapshot(row: Row): WeatherSnapshot {
 }
 
 export function weatherOf(c: CityService, a: string, lang: Lang = 'zh'): WeatherSnapshot | undefined {
+  return viewValue(c, `weather:${a}:${lang}`, () => readWeather(c, a, lang, viewNow(c)));
+}
+
+function readWeather(c: CityService, a: string, lang: Lang, now: number): WeatherSnapshot | undefined {
   const area = areaOf(a);
   const row = c.db.get<Row>('SELECT * FROM weather_snapshots WHERE area = ?', a);
   if (!isQingkongMode(c)) {
     if (!row) return undefined;
     if (String(row.source) === 'qingkong' && area) {
-      const now = c.now();
       const s = synthetic(c, area.id, now);
       return {
         area: area.id,
@@ -695,7 +714,6 @@ export function weatherOf(c: CityService, a: string, lang: Lang = 'zh'): Weather
     return rowToSnapshot(row);
   }
   if (!area) return undefined;
-  const now = c.now();
   const { view, hasExpiredRow } = activeOverrideFor(c, area.id, now);
   if (!row || String(row.source) !== 'qingkong' || hasExpiredRow || floorHour(now) > floorHour(Number(row.observed_at_ms))) {
     return buildQingkongSnapshotData(c, area.id, now, hasExpiredRow ? null : c.db.get<OverrideRow>('SELECT * FROM weather_overrides WHERE area = ?', area.id) ?? null, lang);

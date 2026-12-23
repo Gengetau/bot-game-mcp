@@ -360,6 +360,7 @@ export type CityQueryWhat =
   | 'stamps'
   | 'guide'
   | 'laws'
+  | 'receipts'
   | 'inbox'
   | 'acquaintances';
 
@@ -977,6 +978,7 @@ export class CityClient {
   query<T = any>(
     what: CityQueryWhat,
     opts: {
+      request_id?: string;
       before?: number | string;
       limit?: number;
       from?: string;
@@ -996,6 +998,7 @@ export class CityClient {
       {
         world_id: this.worldId,
         what,
+        ...(opts.request_id !== undefined ? { request_id: opts.request_id } : {}),
         ...(opts.before !== undefined ? { before: opts.before } : {}),
         ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
         ...(opts.from !== undefined ? { from: opts.from } : {}),

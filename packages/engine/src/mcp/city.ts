@@ -34,6 +34,7 @@ import {
   card,
   chatHistory,
   cityCommand,
+  queryReceipts,
   cityDirectory,
   cityGuideSections,
   cityHeartbeat,
@@ -82,15 +83,14 @@ import {
   routePreview,
   runningTrip,
   selfSectionView,
-  selfView,
+  selfView as projectSelf,
   setFeedbackStatus,
   showFeedback,
-  spendable,
+  residentWalletView,
   stampBookView,
   submitFeedback,
   touchPresence,
   tripView,
-  wallet,
   type CityGuideOptions,
   type CityResident,
   type CityService,
@@ -469,6 +469,13 @@ const wrap = async <T>(fn: () => T | Promise<T>): Promise<T> => {
 
 const mcpBytes = (val: unknown): number => Buffer.byteLength(JSON.stringify(val, null, 2), 'utf8');
 
+// Only MCP view cursors rewind. The web stream and bridge use the stream head.
+function selfView(...args: Parameters<typeof projectSelf>) {
+  const result = projectSelf(...args);
+  result.cursor = args[0].viewCursor(args[1].resident_id);
+  return result;
+}
+
 function formatViewOutput(
   format: ViewFormat,
   jsonPayload: Record<string, unknown>,
@@ -662,8 +669,6 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     ? (publicPlace(r.place_id, c.publicPlaceFilter()) ??
       (c.housingEffective ? homePlace(r.place_id) : undefined))
     : undefined;
-  const w = wallet(c, r.resident_id);
-  const canSpend = spendable(c, r);
   const tripProjected = activeTrip ? tripView(activeTrip, c, now) : null;
   const lastPlaceName = lastP?.homeSpec ? lastP.homeSpec.doorplate : lastP?.name;
   const lastPlaceObj = lastP ? { id: lastP.id, name: lastPlaceName ?? lastP.name, area: lastP.area } : null;
@@ -692,7 +697,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     ...onboardingFields(c, r),
     me: { ...card(r), origin: r.origin, in_city: false },
     control: { epoch: r.control_epoch, mine: false },
-    wallet: { yen: w.balance, held_yen: w.held, spendable_yen: canSpend.yen },
+    wallet: residentWalletView(c, r),
     ...(inbox ? { inbox } : {}),
     ...(whileAway ? { while_away: whileAway } : {}),
     ...(residence ? { residence } : {}),
@@ -702,7 +707,7 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     trip: tripProjected,
     here: null,
     can: [],
-    cursor: c.cursorOf(r.resident_id),
+    cursor: c.viewCursor(r.resident_id),
     say,
     how_to_return: '调用 enter_world（{"world_id":"city"}）即可回到城里（name、client_id 均可省略）。',
     how_to_enter: {
@@ -712,6 +717,14 @@ function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | unde
     },
   };
   return c.inboxEffective || c.onboardingEffective ? enforceSelfViewBudget(out, SELF_VIEW_MAX_BYTES, 2) : out;
+}
+
+// A cursor-bearing JSON view is also a page of the event stream. Acknowledge
+// only the fitted page, never the larger pre-budget read or a text-only view.
+function acknowledgePage(c: CityService, r: CityResident, page: Record<string, unknown>) {
+  if (Array.isArray(page.new_events) && page.new_events.length && typeof page.cursor === 'string') {
+    c.recordDelivery(r.resident_id, page.cursor);
+  }
 }
 
 async function cityViewData(
@@ -744,7 +757,7 @@ async function cityViewData(
   }
   const ms = Math.min(a.wait_seconds ?? 0, MAX_WAIT_SECONDS) * 1000;
   if (ms > 0) await c.waitResident(r.resident_id, a.cursor, ms, signal);
-  const read = c.readResidentEvents(r.resident_id, a.cursor, 50);
+  const read = c.readResidentEvents(r.resident_id, a.cursor, 50, false);
   const fresh = c.mustResident(r.resident_id);
 
   const fitCombined = (extra: Record<string, unknown>): Record<string, unknown> | null => {
@@ -871,7 +884,9 @@ export function cityView(
 ): Promise<unknown> {
   return wrap(async () => {
     const r = residentOf(deps, ctx, me);
-    return cityViewData(deps, ctx, me, r, a, signal);
+    const page = await cityViewData(deps, ctx, me, r, a, signal);
+    acknowledgePage(deps.city, r, page);
+    return page;
   });
 }
 
@@ -928,6 +943,8 @@ export function cityWorldView(
       signal,
       { touch: false, ...(textOnlyCompact ? { prettyIndent: 0 } : {}) },
     );
+    if (format !== 'text') acknowledgePage(c, r, jsonView);
+    else if (cursor) jsonView.cursor = c.viewCursor(r.resident_id);
     // V2.1（§11）：format=both 开启能力注册表时，文字视图使用紧凑投影（prettyIndent=0），避免 JSON 缩进空白挤掉 options 示例
     const viewForText =
       c.capabilityRegistryEnabled && format === 'both'
@@ -1121,6 +1138,7 @@ function query(
       'public',
       'residents',
       'history',
+      'receipts',
       'route',
       'stamps',
       ...(c.onboardingEffective ? ['phone', 'onboarding'] : []),
@@ -1332,7 +1350,6 @@ function query(
       };
     }
     if (what === 'route') {
-      const id = me();
       const from = typeof rawArgs.from === 'string' ? rawArgs.from.trim() : '';
       const to = typeof rawArgs.to === 'string' ? rawArgs.to.trim() : '';
       if (!from || !to) {
@@ -1341,7 +1358,11 @@ function query(
           example: { what: 'route', from: 'kumominato:station', to: 'ryokogai:kissa-tomoshibi' },
         });
       }
-      const viewer = isHouseIdentity(c, id.id) ? ({ origin: 'house' } as const) : undefined;
+      let viewer: Pick<CityResident, 'origin'> | undefined = publicViewer();
+      if (!viewer && c.housingEffective) {
+        try { viewer = residentOf(deps, ctx, me()); }
+        catch { /* Anonymous callers retain the public graph. */ }
+      }
       return routePreview(c, from, to, viewer);
     }
     const r = residentOf(deps, ctx, me());
@@ -1380,6 +1401,10 @@ function query(
         ...(status ? { status } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
+    }
+    if (what === 'receipts') {
+      const id = parseOptionalString(rawArgs.request_id, 'request_id', 80, { what: 'receipts' }, 'bad_request_id');
+      return queryReceipts(c, r, id);
     }
     if (what === 'inbox' && c.inboxEffective) {
       const itemId = parseOptionalString(rawArgs.item_id, 'item_id', 80, { what: 'inbox', item_id: 'inb_xxx' }, 'bad_item_id');
@@ -1783,6 +1808,7 @@ export function registerCityTools(
     'public',
     'residents',
     'history',
+    'receipts',
     'route',
     'stamps',
     ...(deps.city.onboardingEffective ? ['phone', 'onboarding'] : []),
@@ -1807,8 +1833,9 @@ export function registerCityTools(
   const queryDescriptionParts = [
     'public=公开的城市数据（不用进城也能看）',
     'residents=此刻在公开地点的人',
+    'receipts=本人最近十条动作回执，传 request_id 可查原答复，离线也能查。没收到答复时，先查 world_query(what="receipts")，或用原 request_id 重试同一动作，千万别换新编号。',
     'history=我听到过的话（before 支持数字或数字字符串翻页，读最新页会清零漏唤醒提示）',
-    'route=试算 from 到 to 的路线、耗时与票价（支持地点名）',
+    'route=试算 from 到 to 的路线、耗时与票价（支持地点名，自己的住处可写“家”或 home）',
     'stamps=本人车站印章帐明细',
     ...(deps.city.onboardingEffective ? ['phone=本人手机号', 'onboarding=本人入城手续清单，浏览房源、岗位、日历或公告会记进度'] : []),
     ...(deps.city.housingEffective
@@ -1857,6 +1884,7 @@ export function registerCityTools(
           ? 'appointments=查看本人的跨时间见面邀约列表（可选 status、limit，不在城里也可看）。'
           : ''),
       inputSchema: {
+        request_id: z.any().optional().describe('receipts 查询的动作编号'),
         what: z
           .any()
           .optional()

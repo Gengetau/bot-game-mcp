@@ -1,3 +1,4 @@
+import { withViewCache } from './view-cache.js';
 /**
  * 晴空都 V2.1（AD-1）：动作能力注册表与四步执行管线。
  *
@@ -5249,7 +5250,11 @@ function classifyBlocked(item: ViewBlocked, herePlace: Place, cand?: Record<stri
  *  - 至少一项通过的动作进入 options（example 取首个通过候选，照抄必不静态失败）；
  *  - 被静态条件拦下的具体子项进入 blocked（带 reason、say、可选 until_ms 与 fix，照 example 提交得同一 reason）。
  */
-export function evaluateViewCapabilities(
+export function evaluateViewCapabilities(...args: Parameters<typeof buildEvaluateViewCapabilities>) {
+  return withViewCache(args[0], () => buildEvaluateViewCapabilities(...args));
+}
+
+function buildEvaluateViewCapabilities(
   c: CityService,
   who: CityResident,
   trip: TripRow | undefined,

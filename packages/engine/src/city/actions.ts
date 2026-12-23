@@ -18,6 +18,7 @@ import {
 } from './inbox.js';
 import { performProposeCivic, performVoteCivic, pruneCivicSeenHistory } from './civic.js';
 import { parseNpcInput, talkNpc } from './npcs.js';
+import { actionDocOf } from './action-docs.js';
 import { projectReceiptContent, receiptContentRefs, assertResidentAction } from './moderation.js';
 import { performEscrow, performFinance } from './finance.js';
 import { performClaimTreat, performLeaveTreat } from './treats.js';
@@ -1318,6 +1319,34 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
 
 // ───────────────────────── 外部 bot 的入口 ─────────────────────────
 
+export function queryReceipts(c: CityService, r: CityResident, requestId?: string) {
+  const now = c.now();
+  if (requestId !== undefined) {
+    const row = c.db.get<{ response: string }>(
+      'SELECT response FROM request_receipts WHERE resident_id=? AND request_id=? AND expires_at>?',
+      r.resident_id, requestId, now);
+    if (!row) throw new CityError('NOT_FOUND', '这次动作没有执行，或回执已过保存期。', 'no_such_receipt');
+    const answer = projectReceiptContent(c, JSON.parse(row.response), r.resident_id);
+    // A phone number can be reassigned across a downgrade, even for legacy receipts.
+    if ('phone' in answer) answer.phone = c.onboardingEffective ? phoneOf(c, r) : null;
+    return answer;
+  }
+  const rows = c.db.all<{ request_id: string; at_ms: number; action_type: string | null; status: string }>(
+    `SELECT request_id, created_at AS at_ms, coalesce(json_extract(response,'$._content_refs.action_type'),
+       CASE WHEN json_extract(response,'$.trip.purpose')='go_home' THEN 'go_home'
+            WHEN json_extract(response,'$.trip.purpose')='travel' THEN 'travel'
+            WHEN json_extract(response,'$.message_id') IS NOT NULL THEN 'say'
+            WHEN json_extract(response,'$.stamp') IS NOT NULL THEN 'stamp_station'
+            WHEN json_extract(response,'$.profile') IS NOT NULL THEN 'update_profile' END) AS action_type,
+       coalesce(json_extract(response,'$.status'),'ok') AS status
+     FROM request_receipts WHERE resident_id=? AND expires_at>? ORDER BY created_at DESC, request_id DESC LIMIT 10`,
+    r.resident_id, now);
+  return { receipts: rows.map(({ action_type, ...row }) => ({
+    ...row, ...(action_type ? { action_type } : {}),
+    summary: (action_type && actionDocOf(action_type)?.title || '城市动作') + ' · ' + row.status,
+  })) };
+}
+
 export interface CityCommandOptions {
   /** 归一化客户端标识（mcp:<id> 或 web:<id>）；提供时校验与 residents.controller_id 一致 */
   clientId?: string;
@@ -1410,7 +1439,7 @@ export function cityCommand(
         if (c.inboxEffective) ackWhileAway(c, residentId, now);
       }
       const response = { ok: true, request_id: requestId, at_ms: now, ...result, ...(resumed ? { resumed: true } : {}) };
-      c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result) }), now, now + c.params.receiptRetentionMs);
+      c.db.run('INSERT OR REPLACE INTO request_receipts(resident_id, request_id, payload_hash, response, created_at, expires_at) VALUES (?,?,?,?,?,?)', residentId, requestId, hash, JSON.stringify({ ...response, ...receiptContentRefs(c, result, String((action as Action).type)) }), now, now + c.params.receiptRetentionMs);
       if (c.ownerPageEffective && r.origin === 'external') {
         recordExternalActionOutcome(c, residentId, requestId, action, {
           ok: true,
