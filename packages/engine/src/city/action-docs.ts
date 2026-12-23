@@ -778,7 +778,6 @@ export function effectiveDocParams(c: {
   noticesEffective?: boolean;
   invitesEnabled?: boolean;
   xmasDate?: boolean;
-  now?: () => number;
   ownerAccountsEnabled?: boolean;
   ownerAccountsEffective?: boolean;
   transferGuardSameAccountEnabled?: boolean;
