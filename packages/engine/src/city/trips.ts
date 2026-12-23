@@ -54,6 +54,7 @@ import {
 import { recordPlaceVisit } from './activities.js';
 import { CityError, cityPrecondition, type CityErrorCode } from './errors.js';
 import { notifyHouseDoorPassage, notifyNeighborHubPassage } from './housing-door.js';
+import { postalWalk, postActive } from './xmas-post-state.js';
 import { TRANSIT, ledger, purseOf, walletOfAccount } from './ledger.js';
 import { onResidentEnteredOwnerRoom, resolveResidentDateArrival } from './owner-dates.js';
 import { card } from './residents.js';
@@ -135,13 +136,13 @@ export function planRouteAt(
   extra?: PlanRouteOptions,
   resident?: Pick<CityResident, 'origin'> | null,
 ): RoutePlan | null {
-  const primary = planRouteFor(c, fromId, toId, extra, resident);
+  let primary = planRouteFor(c, fromId, toId, extra, resident);
   if (!primary) return null;
   if (primary.legs.some((l) => l.mode !== 'walk' && l.mode !== 'train') && !routeTransitCheck(c, primary, at).ok) {
     const railAlt = planRouteFor(c, fromId, toId, { ...extra, allowMultimodal: false }, resident);
-    if (railAlt) return railAlt;
+    if (railAlt) primary = railAlt;
   }
-  return primary;
+  return postActive(c, at) ? postalWalk(c, resident, primary, at, routeTransitCheck(c, primary, at).ok) : primary;
 }
 
 export interface Leg {

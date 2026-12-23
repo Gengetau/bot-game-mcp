@@ -69,7 +69,7 @@ export function createRuntime(config: BotGameConfig, log: (msg: string) => void 
   const city = config.city.enabled
     ? createCity({
         dbPath: config.city.dbFile,
-        params: config.city.params,
+        params: { ...config.city.params, xmasPostEnabled: config.city.xmasPost },
         publicUrl: config.city.publicUrl,
         devLogin: config.city.devLogin,
         takeout: config.city.takeout,

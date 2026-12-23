@@ -44,7 +44,7 @@ export function residentActionRestriction(c: CityService, resident: CityResident
       a?.type === 'escrow_post' ||
       a?.type === 'host_salon' ||
       a?.type === 'bind_booklet' ||
-      a?.type === 'write_letter' ||
+      a?.type === 'write_letter' || (a?.type === 'xmas_post' && a.op === 'card') ||
       (a?.type === 'update_profile' && a.bio !== undefined) ||
       (a?.type === 'read_item' && (a.title !== undefined || a.note !== undefined)) ||
       ((a?.type === 'set_doorplate' || a?.type === 'drift_book' || a?.type === 'leave_treat') && a.note !== undefined)) {

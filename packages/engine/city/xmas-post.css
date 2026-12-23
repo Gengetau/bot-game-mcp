@@ -1,0 +1,57 @@
+.xp-post {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--ink, #10294c);
+  background: #fff;
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #08233b12;
+  font: inherit;
+}
+.xp-paper {
+  --lamp: var(--gold, #ffda50);
+  position: relative;
+  padding: clamp(22px, 4vw, 50px);
+  background: linear-gradient(105deg, #fffdf5, #fffbec);
+  border-bottom: 1px dashed #afbdc5;
+}
+.xp-paper[data-color="ice"] { --lamp: #b5ecff; }
+.xp-paper[data-color="mint"] { --lamp: #8df3ce; }
+.xp-paper[data-color="rose"] { --lamp: #ff9ea9; }
+.xp-paper::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 7px;
+  background: repeating-linear-gradient(-55deg, #1a5e82 0 12px, transparent 12px 22px, #c45041 22px 34px, transparent 34px 44px);
+}
+.xp-heading { position: relative; padding-right: clamp(104px, 14vw, 162px); }
+.xp-heading span {
+  color: #a03d2d;
+  font: 700 12px/1.5 Barlow, City, sans-serif;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.xp-post .xp-heading h3 { font: 650 clamp(18px, 2vw, 25px)/1.35 City, sans-serif; margin: .45em 0 0; }
+.xp-heading svg { stroke: none; position: absolute; right: 0; top: 0; width: clamp(96px, 13vw, 150px); height: auto; }
+.xp-message {
+  margin: clamp(30px, 4vw, 50px) 0 24px;
+  font: 550 clamp(21px, 2.2vw, 30px)/1.75 City, sans-serif;
+  background: repeating-linear-gradient(transparent 0 calc(1.75em - 1px), #385c7d26 calc(1.75em - 1px) 1.75em);
+  white-space: pre-wrap;
+}
+.xp-memory { font-size: 14px; color: #425e76; }
+.xp-memory::before {
+  content: "";
+  display: inline-block;
+  width: .9em;
+  height: .9em;
+  margin-right: .55em;
+  background: #b44c37;
+  clip-path: polygon(50% 0, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0 50%, 36% 36%);
+}
+.xp-story, .xp-progress { padding: 0 clamp(22px, 4vw, 50px); }
+.xp-progress { padding-block: 14px; color: var(--sub, #546b87); }
+.xp-story summary { padding: 16px 0; cursor: pointer; color: var(--blue, #1165d9); font-weight: bold; }
+.xp-story summary:focus-visible { outline: 3px solid currentColor; outline-offset: -3px; }
+.xp-story > div { line-height: 1.85; margin-top: .75em; max-width: 70ch; }
+.xp-story small { display: block; padding: 18px 0 24px; color: var(--sub, #546b87); }

@@ -13,6 +13,7 @@
  */
 import { DEFAULT_INVITE_RESERVED_NAMES } from '../config.js';
 import { invalidateHome } from './home-watch.js';
+import { clearPost } from './xmas-post-state.js';
 import { resetHomeBinding } from './home-consent.js';
 import type { Row } from '../core/sqlite.js';
 import { validateInviteBotName } from '../mcp/invites.js';
@@ -657,6 +658,7 @@ export function finalizeResidentDeletion(c: CityService, residentId: string, at:
     );
 
     resetHomeBinding(c, residentId);
+    clearPost(c, residentId);
     c.emitTo(
       [residentId],
       'resident_deleted',

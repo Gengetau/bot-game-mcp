@@ -1,4 +1,5 @@
 /** 家庭授权与私信只认固定外来身份及主人账号的当前绑定。 */
+import { cardKey } from './xmas-post-state.js';
 import { homePlace } from './catalog.js';
 import { clearAppearance } from './home-appearance.js';
 import { generationKey, homeBond } from './home-bond.js';
@@ -23,6 +24,7 @@ const key = (id: string) => 'owner-home:consent:v1:' + id;
 export function resetHomeBinding(c: CityService, residentId: string) {
   clearAppearance(c, residentId);
   clearHomeMail(c, residentId);
+  c.db.run('DELETE FROM meta WHERE key=?', cardKey(residentId));
   clearHomeMoment(c, residentId);
   c.db.run('DELETE FROM meta WHERE key IN (?, ?)', key(residentId), 'owner-home:outfit:v1:' + residentId);
   const generation = Number(c.db.getMeta(generationKey(residentId)) ?? 0);
@@ -46,7 +48,7 @@ function homeController(c: CityService, r: CityResident, clientId: string, epoch
   return !!r.in_city && r.present_until > c.now() && r.controller_id === clientId && r.control_epoch === epoch;
 }
 
-function currentBond(c: CityService, r: CityResident) {
+export function currentBond(c: CityService, r: CityResident) {
   const owner = c.db.get<{ account_id: string; bound_at: number }>(
     `SELECT b.account_id, b.bound_at FROM principals p
        JOIN owner_account_bots b ON b.identity_id=p.subject

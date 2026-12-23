@@ -9,6 +9,8 @@
  *
  * 开关 city.capabilityRegistry.enabled 默认关闭：关着时走 actions.ts 旧 switch 逐字节不变，开启后走本模块。
  */
+import { offerPost, postActive } from './xmas-post-state.js';
+import { postAction } from './xmas-post.js';
 import { executeOnboarding, onboardingActions, onboardingIssue, startFundAvailable, type OnboardingAction } from './onboarding.js';
 import {
   executeSetSocial,
@@ -383,6 +385,7 @@ const REGISTERED_CITY_ACTION_LIST = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'xmas_post',
   'micro_choose',
   'talk_npc',
   'unpack_bundle',
@@ -454,6 +457,7 @@ function unknownActionError(c: CityService, house: boolean): CityError {
   const allowed: string[] = REGISTERED_CITY_ACTION_LIST.filter((x) => {
     if (x === 'get_phone_number') return !house && c.onboardingEffective;
     if (x === 'collect_start_fund') return !house && startFundAvailable(c);
+    if (x === 'xmas_post' && !postActive(c)) return false;
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (
@@ -4774,6 +4778,7 @@ export const ACTION_DEFS: readonly ActionDef<any>[] = [
   chronicleNoteDef,
   microChooseDef,
   talkNpcDef,
+  postAction,
   unpackBundleDef,
   wearOutfitDef,
   financeDef('bank_deposit'), financeDef('bank_withdraw'), financeDef('donate_civic'),
@@ -5518,6 +5523,7 @@ export function evaluateViewCapabilities(
 
   const options: ViewOption[] = [];
   const rawBlocked: PrioritizedBlocked[] = [];
+  if (visit?.state !== 'returning' && offerPost(c, who, at)) actionNames.push('xmas_post');
   if (c.npcEffective && visit?.state !== 'returning' && npcPresenceAt(c, herePlace.id, at, who).length > 0) actionNames.push('talk_npc');
   if (c.microEffective && hasPendingMicro(c, who.resident_id)) actionNames.push('micro_choose');
   if (c.appointmentsEffective && visit?.state !== 'returning' && herePlace.id !== HOUSE_ENTRANCE) {

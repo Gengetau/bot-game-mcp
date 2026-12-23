@@ -28,6 +28,8 @@ import { joinRegionEvent } from './region-events.js';
 import { sanitizeUserText } from '../core/text.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { REQUEST_ID_RE, sha256, stableStringify } from '../core/ids.js';
+import { postActive } from './xmas-post-state.js';
+import { privatePost } from './xmas-post.js';
 import { performViaRegistry } from './action-registry.js';
 import { formatKongbi } from './currency.js';
 import {
@@ -175,6 +177,7 @@ export const CITY_ACTIONS = [
   'update_profile',
   'feedback',
   'chronicle_note',
+  'xmas_post',
   'micro_choose',
   'talk_npc',
   'bank_deposit', 'bank_withdraw', 'donate_civic',
@@ -969,8 +972,8 @@ function perform(c: CityService, r: CityResident, action: unknown, at: number, v
   }
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
   const a = action as Action;
-  // 入城手续在新旧管线共用同一份开关、预检和执行逻辑。
-  if (a.type === 'get_phone_number' || a.type === 'collect_start_fund') {
+  // Both pipelines share the registration, validation and execution of onboarding and Christmas post.
+  if (a.type === 'xmas_post' || a.type === 'get_phone_number' || a.type === 'collect_start_fund') {
     return performViaRegistry(c, r, a, at, visit, subject, receiptId);
   }
   // 旧 switch 分支下开启 city.jobs.enabled 或 city.craft.enabled 时，同样遵守进行中班次/制作的忙碌守卫
@@ -1266,6 +1269,7 @@ const unknownAction = (c: CityService, house: boolean): CityError => {
   const allowed: string[] = CITY_ACTIONS.filter((x) => {
     if (x === 'get_phone_number') return !house && c.onboardingEffective;
     if (x === 'collect_start_fund') return !house && startFundAvailable(c);
+    if (x === 'xmas_post' && !postActive(c)) return false;
     if (x === 'talk_npc' && !c.npcEffective) return false;
     if (!c.financeEffective && (x === 'bank_deposit' || x === 'bank_withdraw' || x === 'donate_civic')) return false;
     if (
@@ -1345,11 +1349,19 @@ export function cityCommand(
         if (!c.onboardingEffective && (type === 'get_phone_number' || type === 'collect_start_fund')) {
           throw unknownAction(c, false);
         }
+        if (type === 'xmas_post') {
+          if (!postActive(c)) throw unknownAction(c, false);
+          if (r.controller_id !== (opts.clientId ?? null) ||
+              (opts.expectedControlEpoch !== undefined && opts.expectedControlEpoch !== r.control_epoch)) {
+            throw cityControlLost(r.control_epoch);
+          }
+        }
         c.metrics.replays++;
         return {
           ...projectReceiptContent(c, parseJson<Record<string, unknown>>(existing.response as string, {}), residentId),
           // 降级再升级可能已重排号码，不能重放现属他人的旧号。
           ...(type === 'get_phone_number' ? { phone: phoneOf(c, r) } : {}),
+          ...privatePost(c, r, action),
           replayed: true,
           replay_notice: '这是重放回执（同一个 request_id 已执行过），动作没有再做一次。',
         };
@@ -1411,7 +1423,7 @@ export function cityCommand(
           at: now,
         });
       }
-      return response;
+      return { ...response, ...privatePost(c, r, action) };
     });
   } catch (e) {
     if (e instanceof CityError) {

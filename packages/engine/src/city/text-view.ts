@@ -1076,6 +1076,10 @@ export function renderSelfText(
       ? `你在自己家：${doorplate}（${placeId}）。${windowScene || (windowView ? `窗外：${windowView}。` : '')}`
       : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}${famTag}）。${rainNotice ? `${rainNotice}` : ''}${aloneText}`,
   ];
+  if (here?.xmas_notice) coreLines.push(sanitizeSingleLineText(here.xmas_notice));
+  const tree = asRec(here?.xmas_tree);
+  if (tree) coreLines.push(`圣诞树 · ${tree.count} 盏灯 · ${sanitizeSingleLineText(tree.description)}`);
+  if (view.xmas_post) coreLines.push('平安夜的最后一班邮差 {"type":"xmas_post","op":"look"}');
   // 同场人名属于不可信跨玩家文本，不再拼进系统首行；单独成行并经 quoteMultilineUntrusted 加 │ 前缀与定界符转义
   if (!isPrivateRes && people.length > 0) {
     const peopleSummary = `${people.slice(0, 5).join('、')}${people.length > 5 || peopleTrunc > 0 ? ` 等 ${people.length + peopleTrunc} 人` : ''}`;
