@@ -85,6 +85,7 @@ export interface CityOptions {
   takeout?: { enabled?: boolean };
   /** 主人邀约功能开关（V2.0d / V2.0e / V2.0f，来自配置 city.ownerDates；未设时回退 params，默认关） */
   ownerDates?: { enabled?: boolean; menu?: { enabled?: boolean }; atTable?: { enabled?: boolean } };
+  xmasDate?: boolean;
   /** 地点能力注册表开关（V2.1，来自配置 city.capabilityRegistry.enabled；未设时回退 params.capabilityRegistryEnabled，默认关） */
   capabilityRegistry?: { enabled?: boolean };
   venue?: { automaton?: boolean };
@@ -314,6 +315,7 @@ export class CityService {
   readonly ownerDatesMenuSchemaReady: boolean;
   ownerDatesAtTableEnabled: boolean;
   readonly ownerDatesAtTableSchemaReady: boolean;
+  readonly xmasDate: boolean;
   readonly capabilityRegistryEnabled: boolean;
   readonly venueAutomatonEnabled: boolean;
   readonly buffsEnabled: boolean;
@@ -630,6 +632,7 @@ export class CityService {
     this.ownerDatesEnabled = Boolean(opts.ownerDates?.enabled ?? this.params.ownerDatesEnabled);
     this.ownerDatesMenuEnabled = Boolean(opts.ownerDates?.menu?.enabled ?? this.params.ownerDatesMenuEnabled);
     this.ownerDatesAtTableEnabled = Boolean(opts.ownerDates?.atTable?.enabled ?? this.params.ownerDatesAtTableEnabled);
+    this.xmasDate = opts.xmasDate ?? true;
     this.capabilityRegistryEnabled = Boolean(opts.capabilityRegistry?.enabled ?? this.params.capabilityRegistryEnabled);
     this.venueAutomatonEnabled = opts.venue?.automaton === true;
     this.buffsEnabled = opts.buffs === true;

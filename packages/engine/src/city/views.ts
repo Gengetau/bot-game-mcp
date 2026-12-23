@@ -10,6 +10,7 @@
  */
 import { viewValue, withViewCache } from './view-cache.js';
 import { goodDescriptions } from './i18n/goods.js';
+import { dinnerHint } from './xmas-date.js';
 import { cityName, goodName, hours } from './i18n/catalog.js';
 import { areaNames, areaBlurbs, placeNames, placeBlurbs, districtNames, buildingNames, districtBlurbs } from './i18n/places.js';
 import { stationNames, lineNames, stampTitles, sourceTitles, sourceNotes, sourceLicenses } from './i18n/transit.js';
@@ -486,6 +487,7 @@ export function cityItemsPage(
 }
 
 export interface SelfViewOptions {
+  fixedIdentity?: string;
   clientId?: string;
   itemOffset?: number;
   lockerOffset?: number;
@@ -1646,6 +1648,7 @@ function buildSelfView(
     r.origin === 'house'
       ? { epoch: visit?.domain_epoch ?? 0, mine: Boolean(visit) }
       : { epoch: r.control_epoch, mine: Boolean(inCity && (opts.clientId ? r.controller_id === opts.clientId : r.controller_id === null)) };
+  const dinner = dinnerHint(c, r, opts.fixedIdentity, opts.clientId, r.control_epoch)?.hint;
   const residence = residenceViewFor(c, r, now);
   const runningAct = projectRunningActivityForSelf(c, r.resident_id);
   const rawActivityNotice = latestPendingActivityNotice(c, r.resident_id);
@@ -1821,6 +1824,7 @@ function buildSelfView(
       ...(phone ? { phone } : {}),
       ...(showOnboarding ? { onboarding } : {}),
       control,
+      ...(dinner ? { xmas_date: dinner } : {}),
       location: !inCity ? null : trip ? { in_transit: true, trip: tripView(trip, c, now) } : { place: r.place_id },
       ...(runningAct ? { activity: runningAct } : {}),
       ...(buffs.length && showRegionBuffs ? { buffs } : {}),

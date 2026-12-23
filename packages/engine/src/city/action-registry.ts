@@ -12,6 +12,7 @@ import { withViewCache } from './view-cache.js';
  */
 import { offerPost, postActive } from './xmas-post-state.js';
 import { postAction } from './xmas-post.js';
+import { dinnerAction } from './xmas-date.js';
 import { executeOnboarding, onboardingActions, onboardingIssue, startFundAvailable, type OnboardingAction } from './onboarding.js';
 import {
   executeSetSocial,
@@ -333,6 +334,7 @@ export interface ActionContext {
   readonly at: number;
   readonly visit: VisitRow | null;
   readonly subject: string;
+  readonly fixedClient?: { identity: string; id: string };
   readonly receiptId?: string;
 }
 
@@ -4759,6 +4761,7 @@ const cancelMeetDef: ActionDef<AppointmentIdInput> = {
 
 /** 全量城市动作定义清单。 */
 export const ACTION_DEFS: readonly ActionDef<any>[] = [
+  dinnerAction,
   travelDef,
   sayDef,
   buyDef,
@@ -4853,6 +4856,7 @@ export function performViaRegistry(
   visit: VisitRow | null,
   subject: string,
   receiptId?: string,
+  fixedClient?: ActionContext['fixedClient'],
 ): Record<string, unknown> {
   if (!action || typeof action !== 'object' || Array.isArray(action)) {
     throw cityBadRequest('action 要是一个对象，例如 {"type":"travel","to":"ryokogai:kissa-tomoshibi"}。');
@@ -4879,6 +4883,7 @@ export function performViaRegistry(
     at,
     visit,
     subject,
+    fixedClient,
     ...(receiptId !== undefined ? { receiptId } : {}),
   };
 
@@ -4886,7 +4891,7 @@ export function performViaRegistry(
   const parsed = def.input.parse(a, ctx, r);
 
   // 3) 持久活动忙碌守卫 + 带完整入参跑只读 preflight（与 evaluateViewCapabilities 保持严格一致）
-  const busyBlocker = checkBusyForAction(ctx, r, def.type);
+  const busyBlocker = def === dinnerAction ? undefined : checkBusyForAction(ctx, r, def.type);
   const blockers = busyBlocker ? [busyBlocker] : def.preflight(ctx, r, parsed);
   if (blockers.length > 0) {
     // 兼容旧 doStartTable()：仅在实际执行入口走到旧开局校验失败（cannot_start_table）时，

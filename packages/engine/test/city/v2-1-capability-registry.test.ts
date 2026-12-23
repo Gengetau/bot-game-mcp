@@ -431,8 +431,9 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
     }
   });
 
-  it('ACTION_REGISTRY 精确注册全部 76 个动作，全局动作不设 needs，文档与结构齐全', () => {
-    const all76 = [
+  it('ACTION_REGISTRY 精确注册全部 77 个动作，全局动作不设 needs，文档与结构齐全', () => {
+    const all77 = [
+      'xmas_date',
       ...ALL_24_ACTIONS,
       'get_phone_number', 'collect_start_fund',
       'file_report',
@@ -476,16 +477,16 @@ describe('晴空都 V2.1：能力注册表契约、储物 scope 隔离与权限�
       'leave_treat', 'claim_treat', 'region_join',
       'unpack_bundle', 'wear_outfit',
     ];
-    expect(ACTION_DEFS).toHaveLength(76);
-    expect(ACTION_REGISTRY.size).toBe(76);
-    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all76].sort());
+    expect(ACTION_DEFS).toHaveLength(77);
+    expect(ACTION_REGISTRY.size).toBe(77);
+    expect(ACTION_DEFS.map((d) => d.type).sort()).toEqual([...all77].sort());
     expect(getActionDef('work')!.needs).toBe('workplace');
     expect(getActionDef('craft')!.needs).toBe('workbench');
     expect(getActionDef('deliver_order')!.needs).toBe('commission_board');
     expect(getActionDef('consign')!.needs).toBe('consignment');
     expect(getActionDef('take_shelf')!.needs).toEqual(['consignment', 'book_corner']);
 
-    for (const type of all76) {
+    for (const type of all77) {
       const def = getActionDef(type);
       expect(def).toBeDefined();
       expect(def!.doc.summary.trim().length).toBeGreaterThan(0);
