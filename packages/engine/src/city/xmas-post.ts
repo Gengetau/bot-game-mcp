@@ -23,9 +23,10 @@ const copy = {
   closed: ['末班邮差已经收工了。','最後の配達は終わりました。','The last round is over.'],
   start: ['日和坂站前广场的圣诞邮筒旁，还有三封信等人送。只能挑一封。','日和坂駅前のクリスマスポストに手紙が三通。届けられるのは一通だけ。','Three letters wait by the Christmas mailbox in Hiyorizaka Station Square. Pick just one to deliver.'],
   wrong: ['请先到这里再继续','先にこちらへどうぞ','Continue at'],
-  step: ['这一步对不上了。用 look 看看下一步吧。','手順が違うようです。look で続きを確認できます。','That step doesn’t match. Use look for the next step.'],
+  step: ['这一步对不上了。用 op=look 看看下一步吧。','手順が違うようです。op=look で続きを確認できます。','That step doesn’t match. Use op=look for the next step.'],
   moving: ['还在路上。到站后用 look 接着看。','まだ移動中です。着いたら look で続きを確認できます。','Still on the way. Use look once you arrive.'],
-  input: ['请按 look 给出的编号操作。','look に出る番号を使ってください。','Use the IDs from look.'],
+  input: ['参数对不上。op 有 look、take、deliver、choose、light、card。先用 op=look，再照抄答复里的 next。','指定が合いません。op は look、take、deliver、choose、light、card。まず op=look、続きは返答の next をそのまま使ってください。','Those fields don’t fit. The ops are look, take, deliver, choose, light and card. Call op=look, then copy a call from next.'],
+  again: ['用 op=look 查看，再照抄答复里的 next。','op=look で確認し、返答の next をそのまま使ってください。','Call op=look, then copy a call from next.'],
   invalid: ['请写一行自己的话，1 到 300 字，不含指令或公告。','自分の言葉で一行、1〜300字。指示や告知は書けません。','Write one line of your own, 1–300 characters, without instructions or notices.'],
   late: ['这趟邮差已经结束，路上的故事还在。','配達の時間は終わりました。ここまでの記録です。','The round has ended. Here is the walk so far.'],
   out: ['正带着信去找','手紙を届ける相手は','Taking a letter to'],
@@ -43,6 +44,8 @@ const lampNames: Line[] = [
   ['琥珀色的星灯','琥珀色の星','Amber star'], ['冰蓝的圆灯','氷色の丸い灯','Ice-blue globe'],
   ['玫红的星灯','ばら色の星','Rose star'], ['薄荷绿的圆灯','ミント色の丸い灯','Mint globe'],
 ];
+/** Refusals carry the call to make next. The general advice for these codes is to open the city view, which leads nowhere here. */
+const lookAgain = (lang: Lang) => ({ fix: read(copy.again, lang), example: { type: 'xmas_post', op: 'look' } });
 const ticket = 'memento:station-stub';
 const choices = ['carry_a', 'carry_b', 'reply_a', 'reply_b'];
 const fields = { look: [], take: ['letter'], deliver: [], choose: ['choice'], light: [], card: ['text'] };
@@ -50,7 +53,7 @@ type Input = { op: keyof typeof fields; lang: Lang; letter?: string; choice?: st
 
 function parse(raw: Record<string, unknown>): Input {
   const lang = language(raw.lang);
-  const bad = () => cityBadRequest(read(copy.input, lang), 'xmas_input');
+  const bad = () => cityBadRequest(read(copy.input, lang), 'xmas_input', lookAgain(lang));
   if (typeof raw.op !== 'string' || !Object.hasOwn(fields, raw.op) || (raw.lang !== undefined && raw.lang !== lang)) throw bad();
   const op = raw.op as Input['op'];
   if (Object.keys(raw).some(k => !['type','op','lang', ...fields[op]].includes(k))) throw bad();
@@ -166,9 +169,10 @@ function step(ctx: ActionContext, r: CityResident, input: Input, save: boolean) 
   const t = (line: Line) => read(line, lang);
   const id = r.resident_id;
   let w = walkOf(c, id);
-  const wrong = () => cityPrecondition(t(copy.step), 'xmas_step');
+  const wrong = () => cityPrecondition(t(copy.step), 'xmas_step', lookAgain(lang));
   const requirePlace = (place: string) => {
-    if (r.trip_id || r.place_id !== place) throw cityPrecondition(t(copy.wrong) + ' ' + place, 'xmas_place', { place });
+    if (r.trip_id || r.place_id !== place) throw cityPrecondition(t(copy.wrong) + ' ' + place, 'xmas_place',
+      { place, fix: read(copy.again, lang), example: { type: 'travel', to: place } });
   };
   if (!postActive(c, at) || (!w && at >= POST.cutoff) || r.origin === 'human') {
     throw cityPrecondition(t(copy.closed), 'xmas_closed');

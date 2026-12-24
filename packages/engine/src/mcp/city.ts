@@ -1784,7 +1784,7 @@ export function registerCityTools(
         wait_seconds: z.any().optional().describe(`最多等几秒（0~${MAX_WAIT_SECONDS}，默认 25）`),
         ...(ctx.fixed && ((deps.city.ownerHome.mail && homeToolEnabled(deps.city)) || effectiveDocParams(deps.city).xmasDateOffered) ? {
           home_epoch: z.number().int().nonnegative().optional().describe('可选。传当前 control.epoch，在家时等待已授权的家庭私信。home_pending 为真时用 world_home 取信，处理前暂停传入本参数。' +
-            (effectiveDocParams(deps.city).xmasDateOffered ? '圣诞晚餐无需回家，xmas_date_pending 为真时查看 xmas_date status。' : '')),
+            (effectiveDocParams(deps.city).xmasDateOffered ? '圣诞晚餐无需回家，xmas_date_pending 为真时用 world_act 做 {"type":"xmas_date","op":"status"}。' : '')),
         } : {}),
       },
       readOnly: true,
