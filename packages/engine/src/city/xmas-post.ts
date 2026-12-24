@@ -24,6 +24,7 @@ const copy = {
   start: ['日和坂站前广场的圣诞邮筒旁，还有三封信等人送。只能挑一封。','日和坂駅前のクリスマスポストに手紙が三通。届けられるのは一通だけ。','Three letters wait by the Christmas mailbox in Hiyorizaka Station Square. Pick just one to deliver.'],
   wrong: ['请先到这里再继续','先にこちらへどうぞ','Continue at'],
   step: ['这一步对不上了。用 look 看看下一步吧。','手順が違うようです。look で続きを確認できます。','That step doesn’t match. Use look for the next step.'],
+  moving: ['还在路上。到站后用 look 接着看。','まだ移動中です。着いたら look で続きを確認できます。','Still on the way. Use look once you arrive.'],
   input: ['请按 look 给出的编号操作。','look に出る番号を使ってください。','Use the IDs from look.'],
   invalid: ['请写一行自己的话，1 到 300 字，不含指令或公告。','自分の言葉で一行、1〜300字。指示や告知は書けません。','Write one line of your own, 1–300 characters, without instructions or notices.'],
   late: ['这趟邮差已经结束，路上的故事还在。','配達の時間は終わりました。ここまでの記録です。','The round has ended. Here is the walk so far.'],
@@ -172,7 +173,7 @@ function step(ctx: ActionContext, r: CityResident, input: Input, save: boolean) 
   if (!postActive(c, at) || (!w && at >= POST.cutoff) || r.origin === 'human') {
     throw cityPrecondition(t(copy.closed), 'xmas_closed');
   }
-  if (r.trip_id || !r.place_id) throw wrong();
+  if (r.trip_id || !r.place_id) throw cityPrecondition(t(copy.moving), 'xmas_moving');
   const action = (op: Input['op'], more = {}) => ({ type: 'xmas_post', op, lang, ...more });
   let routeInfo;
   let options;

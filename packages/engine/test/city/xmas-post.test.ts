@@ -304,3 +304,16 @@ it('gives two neighbors with the same letter independent choices and one lamp ea
     throw new Error('Four sets of three must intersect among ten letters');
   } finally { t.c.close(); }
 });
+
+it('tells a bot on the way to look again after arriving, not to use look for the next step', () => {
+  const t = postCity(opts());
+  try {
+    const b = t.bot('路上的邮差');
+    b.go('ryokogai:station');
+    const [walk] = b.act(action('look')).next;
+    const { trip } = b.act(walk);
+    rejects(() => b.act(action('look')), 'PRECONDITION_FAILED', 'xmas_moving');
+    t.run(trip.ends_at_ms - t.clock.t);
+    expect(b.act(action('look')).offers).toHaveLength(3);
+  } finally { t.c.close(); }
+});
