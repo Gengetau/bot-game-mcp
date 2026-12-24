@@ -1,7 +1,8 @@
 // @ts-check
 /** A private stage in the selected bot's owner slot. The server owns every turn.
  * @typedef {{speaker:'owner'|'bot',text?:string,label?:string}} Line
- * @typedef {{beat:string,title:string,picture:string,narration:string,lines:Line[],order?:boolean,choices:Record<string,string>}} Scene
+ * @typedef {{beat:string,title:string,picture:string,narration:string,lines:Line[],order?:boolean,
+ * dishes?:Record<string,string>,choices:Record<string,string>}} Scene
  * @typedef {{revision:number,state:string,title:string,online:boolean,name:string,turn:string,declined_by?:string,
  * can_invite:boolean,number:number,total:number,pages:number,recent:Line[],scene:Scene,next_page:number|null,ending:string}} State
  * @typedef {import('./home-workshop.js').Profile} Profile
@@ -152,16 +153,39 @@ export async function mount(root, { identityId, lang }) {
       drawLook(figure, identityId, 'default', { style: profile.style });
     }
   }
+  /** Pictures shipped with this dinner. The names match the ids in the script.
+   * @param {string} name */
+  const own = name => new URL('xmas-date.' + name + '.webp', import.meta.url).href;
+  /** A dish photo. It only decorates, so a failed download leaves the text alone.
+   * @param {string} id */
+  function dish(id) {
+    const img = el('img', 'dish');
+    img.alt = '';
+    img.onerror = () => img.remove();
+    img.src = own(id);
+    return img;
+  }
+  /** @param {Scene} scene */
+  function table(scene) {
+    const row = el('div', 'table');
+    for (const [id, label] of Object.entries(scene.dishes || {})) {
+      const item = el('figure', 'plate');
+      item.append(dish(id), el('figcaption', 'plate-name', label));
+      row.append(item);
+    }
+    return row;
+  }
   /** @param {string} picture @param {string} title @param {string} caption */
   function banner(picture, title, caption) {
     const hero = el('header', 'hero');
     const img = el('img', 'image');
     img.alt = '';
     img.onerror = () => img.remove();
-    // The originals are 3-4 MB each. The public site ships resized copies and a helper that
-    // knows their hashed names. Without it (a bare test page) fall back to the original.
+    // The station and the street have their own Christmas pictures. The others are city views
+    // named sceneNN. Their originals are 3-4 MB each, so use the public site's helper for the
+    // resized copies. Without it (a bare test page) fall back to the original.
     const { cityPictures, cityVariants } = /** @type {any} */ (window);
-    img.src = cityPictures && cityVariants?.[picture]?.[1280] ? cityPictures.file(picture, 1280, 'webp')
+    img.src = !picture.startsWith('scene') ? own(picture) : cityPictures && cityVariants?.[picture]?.[1280] ? cityPictures.file(picture, 1280, 'webp')
       : 'assets/' + picture + '.webp';
     const content = el('div', 'caption');
     content.append(el('small', 'kicker', caption), el('h2', 'title', title));
@@ -213,7 +237,11 @@ export async function mount(root, { identityId, lang }) {
         for (const item of choices.children) item.setAttribute('aria-pressed', String(choice === item));
         check();
       }, 'choice');
-      if (scene.order) choice.setAttribute('aria-pressed', 'false');
+      if (scene.order) {
+        choice.setAttribute('aria-pressed', 'false');
+        choice.classList.add('xd-menu');
+        choice.prepend(dish(id));
+      }
       choices.append(choice);
     }
     input.oninput = check;
@@ -230,7 +258,7 @@ export async function mount(root, { identityId, lang }) {
     const { scene, number, recent } = current;
     const page = frame(scene, number);
     if (recent?.length) page.append(...recent.slice(-2).map(speech));
-    page.append(el('p', 'narration', scene.narration), ...scene.lines.map(speech));
+    page.append(el('p', 'narration', scene.narration), table(scene), ...scene.lines.map(speech));
     if (current.turn === 'owner') compose(page, scene);
     else {
       const note = el('p', 'note', current.online ? waiting : offline);
@@ -258,6 +286,7 @@ export async function mount(root, { identityId, lang }) {
         const lines = [el('p', 'narration', scene.narration), ...scene.lines.map(speech)];
         if (ending) lines.push(el('p', 'narration', ending));
         page.append(...lines.slice(0, line + 1));
+        page.firstElementChild?.after(table(scene));
         const nav = el('div', 'nav');
         const last = i === pages.length - 1 && line === lines.length - 1;
         const next = button(last ? leave : t('下一句', '次へ', 'Next line'), () => {

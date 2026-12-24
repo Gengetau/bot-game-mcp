@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { configSchema, loadConfig } from '../../src/config.js';
 import { resetHomeBinding } from '../../src/city/home-consent.js';
@@ -111,6 +112,29 @@ describe('Christmas dinner stays under one verified bond', () => {
     expect(owner('replay').scene).toEqual(saved.scene);
     expect(owner('status', {}, 'a', 1).state).toBe('closed');
     expect(renderWorldActDescription(effectiveDocParams(c))).not.toContain(type);
+  });
+
+  it('puts the ordered dishes on the table, with a picture for each', () => {
+    const { owner, bot, start } = setup();
+    start();
+    const picks: Record<string, string> = { menu: 'duck', starter: 'tea' };
+    const seen: Record<string, object | undefined> = {};
+    for (let i = 0; i < 6; i++) {
+      const { revision, scene } = owner();
+      seen[scene.beat] = scene.dishes;
+      owner('say', { revision, beat: scene.beat, pick: picks[scene.beat] ?? Object.keys(scene.choices)[0] });
+      const turn = bot();
+      expect(turn.scene.dishes).toEqual(scene.dishes);
+      bot('say', { revision: turn.revision, beat: scene.beat, text: '好', pick: Object.keys(turn.scene.picks)[0] });
+    }
+    expect(Object.keys(seen.starter!)).toEqual(['starter']);
+    expect(Object.keys(seen.card!)).toEqual(['duck', 'beef']);
+    expect(Object.keys(seen.dessert!)).toEqual(['dessert']);
+    expect(seen.tree).toBeUndefined();
+    const book = script('zh', []);
+    const names = book.scenes.flatMap(s => [s.picture, ...Object.keys(s.dishes ?? {}), ...(s.order ? Object.keys(s.choices) : [])])
+      .filter(name => !name.startsWith('scene'));
+    for (const name of names) expect(existsSync(new URL(`../../city/xmas-date/${name}.webp`, import.meta.url)), name).toBe(true);
   });
 
   it('expires unanswered invitations at 04:00, including acceptance from another tab', () => {

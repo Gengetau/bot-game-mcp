@@ -328,6 +328,9 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'xmas-post.css': { file: 'xmas-post.css', mime: 'text/css; charset=utf-8' },
   'xmas-date.js': { file: 'xmas-date.js', mime: 'application/javascript; charset=utf-8' },
   'xmas-date.css': { file: 'xmas-date.css', mime: 'text/css; charset=utf-8' },
+  // Christmas scenes and dishes. The shared name prefix puts them behind the dinner's own switch.
+  ...Object.fromEntries(['station', 'corner', 'midnight', 'starter', 'beef', 'duck', 'fish', 'grape', 'tea', 'dessert']
+    .map(name => ['xmas-date.' + name + '.webp', { file: 'xmas-date/' + name + '.webp', mime: 'image/webp' }])),
   'home.js': { file: 'home.js', mime: 'application/javascript; charset=utf-8' },
   'home-scene.js': { file: 'home-scene.js', mime: 'application/javascript; charset=utf-8' },
   'home-resident.js': { file: 'home-resident.js', mime: 'application/javascript; charset=utf-8' },
@@ -1050,7 +1053,8 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       return;
     }
     res.setHeader('Content-Type', spec.mime);
-    res.setHeader('Cache-Control', 'no-store');
+    // Scripts and styles must always match the running engine. Pictures never change under the same name.
+    res.setHeader('Cache-Control', spec.mime === 'image/webp' ? 'public, max-age=86400' : 'no-store');
     res.setHeader('Content-Security-Policy', PLAY_CSP);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
