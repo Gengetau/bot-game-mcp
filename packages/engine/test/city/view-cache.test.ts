@@ -16,7 +16,13 @@ it('keeps fixed view bytes identical to the uncached engine', () => {
   const { c, views } = viewFixture();
   try {
     for (const [key, read] of Object.entries(views)) {
-      expect(digest(read()), key).toBe(baseline[key as keyof typeof baseline]);
+      let view = read();
+      if (key === 'selfView') {
+        const { in_city, ...rest } = view as Record<string, unknown>; // added after the baseline
+        expect(in_city).toBe(true);
+        view = rest;
+      }
+      expect(digest(view), key).toBe(baseline[key as keyof typeof baseline]);
     }
   } finally { c.close(); }
 });

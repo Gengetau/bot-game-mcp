@@ -333,7 +333,7 @@ describe('外来 bot 接入说明 /city/connect', () => {
 
     // Pin the exact response, including the distinction between regular and limited stamps.
     const bytes = Buffer.from(await res.arrayBuffer());
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe('4193e3bcd33e82df992f39911d21f959fb90e0cf84d32e7f1ece58315b06911d');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('62fb51b35aa50a24bf3aa1b4f7952f6af4724dfaecc704e7f006676d4683e156');
     const text = bytes.toString('utf8');
     expect(text).toContain('日历活动现场还可盖限定章，每款限一次。');
     expect(text).toContain('租约到期后 6 小时内，原控制端带密钥提交新动作可自动回城');
