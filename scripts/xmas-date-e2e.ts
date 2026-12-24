@@ -77,6 +77,11 @@ async function play() {
   const other = await h.connect(0, 'second-device');
   await assert.rejects(other.act({ type: 'xmas_date', op: 'status' }));
   assert.equal((await other.view()).xmas_date, undefined);
+  for (const name of ['station', 'corner', 'midnight', 'starter', 'beef', 'duck', 'fish', 'grape', 'tea', 'dessert']) {
+    const picture = await fetch(h.origin + '/city/owner/xmas-date.' + name + '.webp');
+    assert.equal(picture.headers.get('content-type'), 'image/webp', name);
+    assert.ok((await picture.arrayBuffer()).byteLength > 9999, name);
+  }
   console.log('Private view and HTTP gates OK');
   const first = await owner();
   const fresh = await bot.view({ resetCursor: true });
@@ -129,6 +134,7 @@ async function play() {
   h = await lab.open(false);
   assert.equal((await h.request()).status, 404);
   assert.equal((await fetch(h.origin + '/city/owner/xmas-date.js')).status, 404);
+  assert.equal((await fetch(h.origin + '/city/owner/xmas-date.station.webp')).status, 404);
   await assert.rejects(h.act('status'));
   await h.close();
   h = await lab.open();

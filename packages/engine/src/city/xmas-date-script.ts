@@ -33,6 +33,8 @@ export interface Scene {
   picks: Record<string, string>;
   ask: string;
   order?: boolean;
+  /** Dishes on the table in this scene. Each id is also the name of a picture, see xmas-date.js. */
+  dishes?: Record<string, string>;
 }
 
 export function script(lang: Lang, lines: Line[]) {
@@ -49,9 +51,12 @@ export function script(lang: Lang, lines: Line[]) {
   const route = lines[0]?.pick;
   const seat = lines[3]?.pick;
   const card = lines[9]?.pick;
+  // Everyone gets the main they ordered. Two of the same dish are shown once.
+  const served = Object.fromEntries([lines[4]?.pick, lines[5]?.pick]
+    .flatMap(id => id && Object.hasOwn(mains, id) ? [[id, mains[id as keyof typeof mains]]] : []));
   const scenes: Scene[] = [
     {
-      beat: 'tree', picture: 'scene65', title: t('迟一拍的灯', 'ひとつ遅れて', 'One light behind'),
+      beat: 'tree', picture: 'station', title: t('迟一拍的灯', 'ひとつ遅れて', 'One light behind'),
       narration: t('云港站的大树下，纸做的小火车一圈一圈跑。每过一节车厢，树上就亮一盏灯。最后那盏总要迟一下，像在等谁上车。站钟刚好敲了六下。',
         '雲港駅のツリーの下を紙の汽車が回る。客車が一両通るたびに明かりが一つ。最後の一つだけ、誰かの乗車を待つように遅れてともる。駅の鐘が六つ鳴った。',
         'A paper train circles the tree at Kumominato Station. One light comes on for each passing carriage. The last one always waits a beat, as if letting someone aboard. The station clock strikes six.'),
@@ -60,7 +65,7 @@ export function script(lang: Lang, lines: Line[]) {
       picks: {}, ask: t('在树下见面了。你想怎么打招呼？', 'ツリーの下で待ち合わせ。最初になんて声をかける？', 'You meet under the tree. How do you say hello?'),
     },
     {
-      beat: 'walk', picture: 'scene75', title: t('南口拐弯', '南口を曲がって', 'Around the corner'),
+      beat: 'walk', picture: 'corner', title: t('南口拐弯', '南口を曲がって', 'Around the corner'),
       narration: (route === 'train'
         ? t('火车钻进纸隧道。南口那串小灯沿着相同的弧线，拐进街角。', '汽車が紙のトンネルに入る。南口の電飾も同じカーブを描いて角を曲がる。', 'The train slips into a paper tunnel. A string of lights at the south exit takes the very same curve.')
         : route === 'star'
@@ -88,6 +93,7 @@ export function script(lang: Lang, lines: Line[]) {
       narration: t('汤冻里悬着小星星。厨房传来一声「哎呀」。侍者端着一只小碟回来。「师傅数错了，多刻了一颗胡萝卜星。让它在桌子中间待会儿吧。两位喝点什么？都是无酒精的。」',
         'ジュレに小さな星が浮かんでいる。厨房で「あっ」と声がして、給仕が小皿を運んできた。「料理長が数え間違えて、にんじんの星が一つ余りました。真ん中に置きますね。お飲み物はどちらもノンアルコールです」',
         'Tiny stars hang in the jelly. An “Oops!” escapes the kitchen. The waiter returns with a saucer. “Chef cut one carrot star too many. Let’s give it the middle of the table. What can I pour you? Both drinks are alcohol-free.”'),
+      dishes: { starter: t('澄清牛尾汤冻', 'オックステールのコンソメジュレ', 'Oxtail consommé in aspic') },
       choices: drinks, picks: drinks, order: true,
       ask: t('选一杯喝的。多出来的星星像什么？', '飲み物を選んで。余った星、何に見える？', 'Choose a drink. What does the spare star look like to you?'),
     },
@@ -96,6 +102,7 @@ export function script(lang: Lang, lines: Line[]) {
       narration: t('主菜的银盖揭开了。卡片被热气吹倒，背面露出一行铅笔字。「如果能把今晚的一分钟夹在书里，你会选哪一分钟？」底下印着两枚空白的邮戳。',
         '主菜の銀の蓋が上がる。湯気でカードが倒れ、裏に鉛筆の文字。「今夜の一分間を本に挟めるなら、どの一分にしますか？」下には空白の消印が二つ。',
         'The silver covers lift off the mains. A puff of steam tips the menu over. A penciled question on the back reads, “If you could press one minute of tonight between the pages of a book, which would it be?” Below it are two blank postmarks.'),
+      dishes: served,
       choices: { early: t('想夹住站钟刚响的那一分钟。', '駅の鐘が鳴り始めた一分かな。', 'The minute the station bell began to ring.'),
         now: t('就这一分钟，还没动刀叉的时候。', '今この一分。まだナイフもフォークも動かないうち。', 'This minute, before the first clink of cutlery.') },
       picks: { bell: t('钟形邮戳', '鐘の消印', 'Bell postmark'), star: t('星形邮戳', '星の消印', 'Star postmark') },
@@ -109,6 +116,7 @@ export function script(lang: Lang, lines: Line[]) {
         t(' 侍者放下两只纸套。「卡片沿虚线分开，一人一半。桌上可以留点什么给明天的客人。」',
           ' 給仕が紙の袋を二つ置く。「カードはミシン目で半分ずつに。明日のお客様に何か残してもいいですよ」',
           ' The waiter sets down two paper sleeves. “Tear along the dotted line, half for each of you. You can leave something here for tomorrow’s guests.”'),
+      dishes: { dessert: t('焦糖香草千层酥', 'キャラメルとバニラのミルフィーユ', 'Caramel and vanilla mille-feuille') },
       choices: { map: t('在餐巾纸上画一张找星星的地图。', '紙ナプキンに星探しの地図を描く。', 'Draw a star map on a paper napkin.'),
         tip: t('写下「点甜点时竖起耳朵」。', '「デザートの時は耳を澄ませて」と書く。', 'Write “Listen closely at dessert.”') },
       picks: {}, ask: t('想给下一桌留点什么，或是什么都不留？只在故事里。', '次の席に何か残す？ そのままでもいい。物語の中だけのこと。', 'Would you leave anything for the next table? This stays inside the story.'),
@@ -123,7 +131,7 @@ export function script(lang: Lang, lines: Line[]) {
       picks: {}, ask: t('电梯到一楼前，你还想说什么？', '一階に着くまでにもうひと言、何を話す？', 'What else would you say before the doors open?'),
     },
     {
-      beat: 'door', picture: 'scene65', title: t('等到那盏灯', 'あの灯がともるまで', 'Wait for that light'),
+      beat: 'door', picture: 'midnight', title: t('等到那盏灯', 'あの灯がともるまで', 'Wait for that light'),
       narration: t('回到车站门口，纸火车正绕过树后。车厢一节不少，只有最后那盏灯还没亮。正好空出一句话的工夫。',
         '駅の入口に戻ると、紙の汽車がツリーの裏を回るところ。客車は全部そろって、最後の明かりだけがまだ。ひと言ぶんの間がある。',
         'Back at the station doors, the paper train rounds the tree. Every carriage is here. Only the last light has yet to come on. There’s room for one more line.'),

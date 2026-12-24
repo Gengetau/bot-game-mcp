@@ -188,8 +188,9 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     ...(state === 'declined' ? { declined_by: d.declinedBy } : {}),
     curtain_ms: time.curtain, invite_until_ms: time.invitations, close_ms: time.close,
   };
-  const scenes = book.scenes.map(({ beat, picture, title, narration }, i) => ({
+  const scenes = book.scenes.map(({ beat, picture, title, narration, dishes }, i) => ({
     beat, picture, title, narration,
+    ...(dishes ? { dishes } : {}),
     lines: d.lines.slice(i * 2, i * 2 + 2).map(l => ({
       ...l, untrusted: true,
       ...(l.pick ? { label: (l.speaker === 'owner' ? book.scenes[i]!.choices : book.scenes[i]!.picks)[l.pick] } : {}),
