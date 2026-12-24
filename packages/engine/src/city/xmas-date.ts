@@ -13,13 +13,15 @@ import type { CityResident, CityService } from './service.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
 import { dinnerDoc, dinnerTimes as time, script, words, type Line, type Scene } from './xmas-date-script.js';
+import { deleteVoices, readTicket, saveVoice, voiceFile, voiceTicket } from './xmas-voice.js';
 
 type Side = Line['speaker'];
 type Input = Record<string, unknown>;
 interface Dinner {
   bond: string;
   revision: number;
-  requests: { key: string; hash: string }[];
+  /** `line` is the line that a bot's `say` added. A repeated request needs it for a new voice ticket. */
+  requests: { key: string; hash: string; line?: number }[];
   invitedBy?: Side;
   declinedBy?: Side;
   attempts: number;
@@ -30,6 +32,7 @@ interface Dinner {
 const prefix = (id: string) => 'xmas-date:v1:' + id + ':';
 
 export function deleteDinner(c: CityService, id: string) {
+  deleteVoices(c, id);
   c.db.run('DELETE FROM meta WHERE key > ? AND key < ?', prefix(id), prefix(id) + '\uffff');
 }
 
@@ -147,6 +150,7 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
   let book = script(lang, d.lines);
   const index = Math.floor(d.lines.length / 2);
   let replayed = false;
+  let said: number | undefined;
   if (!reading) {
     if (typeof request !== 'string' || !REQUEST_ID_RE.test(request)) fail(lang, 'BAD_REQUEST', 'invalid');
     const id = sha256(side + ':' + request);
@@ -155,6 +159,7 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     if (prior) {
       if (prior.hash !== hash) fail(lang, 'CONFLICT', 'stale');
       replayed = true;
+      said = prior.line;
     } else {
       if (a.revision !== d.revision) fail(lang, 'CONFLICT', 'stale');
       if (op === 'invite' && (state === 'ready' || state === 'declined') && d.attempts < 2) {
@@ -167,10 +172,11 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
         delete d.invitedBy;
       } else if (op === 'say' && state === 'playing' && turn(d, state) === side && a.beat === book.scenes[index]!.beat) {
         d.lines.push(line(lang, book.scenes[index]!, side, a));
+        if (side === 'bot') said = d.lines.length - 1;
         if (d.lines.length === book.scenes.length * 2) d.finished = now;
       } else fail(lang, 'CONFLICT', 'stale');
       d.revision++;
-      d.requests.push({ key: id, hash });
+      d.requests.push({ key: id, hash, ...(said === undefined ? {} : { line: said }) });
       const raw = JSON.stringify(d);
       if (Buffer.byteLength(raw) > 64 * 1024) fail(lang, 'BAD_REQUEST', 'limit');
       c.db.setMeta(key, raw);
@@ -180,6 +186,8 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     }
   }
   const pages = Math.min(book.scenes.length, Math.floor(d.lines.length / 2) + 1);
+  // Optional: the bot may send its own recording of the line it just said.
+  const ticket = said !== undefined && !voiceFile(c, r.resident_id, d.bond, said) ? voiceTicket(c, r.resident_id, d.bond, said) : undefined;
   const common = {
     ok: true, status: 'completed', state,
     ...(state === 'episode' ? { pages } : {}), revision: d.revision, replayed, title: book.title, turn: turn(d, state),
@@ -187,12 +195,14 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     can_invite: (state === 'ready' || state === 'declined') && d.attempts < 2,
     ...(state === 'declined' ? { declined_by: d.declinedBy } : {}),
     curtain_ms: time.curtain, invite_until_ms: time.invitations, close_ms: time.close,
+    ...(ticket ? { voice_ticket: ticket } : {}),
   };
   const scenes = book.scenes.map(({ beat, picture, title, narration, dishes }, i) => ({
     beat, picture, title, narration,
     ...(dishes ? { dishes } : {}),
-    lines: d.lines.slice(i * 2, i * 2 + 2).map(l => ({
+    lines: d.lines.slice(i * 2, i * 2 + 2).map((l, k) => ({
       ...l, untrusted: true,
+      ...(l.speaker === 'bot' && voiceFile(c, r.resident_id, d.bond, i * 2 + k) ? { voice: true } : {}),
       ...(l.pick ? { label: (l.speaker === 'owner' ? book.scenes[i]!.choices : book.scenes[i]!.picks)[l.pick] } : {}),
     })),
   }));
@@ -219,6 +229,25 @@ export function ownerDinner(c: CityService, access: HomeAccess, input: Input, wr
   if (!access.resident) fail(language(a.lang), 'NOT_FOUND', 'unavailable');
   if (write === (a.op === 'status' || a.op === 'replay')) fail(language(a.lang), 'BAD_REQUEST', 'invalid');
   return play(c, access.resident, access, a, request_id);
+}
+
+/** The recording of one line, for the owner at that dinner only. */
+export function ownerVoice(c: CityService, access: HomeAccess, n: number) {
+  const p = access.resident && Number.isInteger(n) ? pair(c, access.resident, access) : undefined;
+  return p && voiceFile(c, access.resident!.resident_id, p.d.bond, n);
+}
+
+/** A bot hands in a recording with the ticket from its own `say`. No other login is involved, so
+ * check again that the bot, its owner and their bond are still the ones the ticket was made for.
+ * @returns the HTTP status */
+export function uploadVoice(c: CityService, ticket: string, body: Buffer) {
+  const t = dinnerEnabled(c) ? readTicket(c, ticket) : undefined;
+  const r = t && c.db.get<CityResident & { subject: string }>(
+    'SELECT r.*, p.subject FROM residents r JOIN principals p USING(principal_id) WHERE r.resident_id=?', t.id);
+  const p = r && pair(c, r, r.subject);
+  if (!t || !p || !t.valid(p.d.bond) || p.d.lines[t.line]?.speaker !== 'bot') return 404;
+  if (residentActionRestriction(c, r, { type: 'write_letter' })) return 403;
+  return saveVoice(c, t.id, p.d.bond, t.line, body);
 }
 
 export const dinnerAction: ActionDef = {

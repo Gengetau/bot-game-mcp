@@ -100,6 +100,15 @@ function spriteBounds(source) {
   };
 }
 
+/** Whether a good part of the canvas is empty, as in a cut-out figure.
+ * @param {CanvasRenderingContext2D} ctx */
+function transparent(ctx) {
+  const { data } = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+  let clear = 0;
+  for (let i = 3; i < data.length; i += 4) if (/** @type {number} */ (data[i]) < 24) clear++;
+  return clear * 4 > data.length * 0.08;
+}
+
 // Only send a bounded canvas re-encode, never a file name, remote URL or the original file.
 /** @param {ImageBitmap|HTMLCanvasElement} source @param {string} slot */
 function encode(source, slot) {
@@ -121,6 +130,9 @@ function encode(source, slot) {
       let data = canvas.toDataURL('image/webp', quality);
       if (!data.startsWith('data:image/webp;')) {
         if (slot !== 'avatar' && slot !== 'portrait') throw new Error('请用支持 WebP 导出的浏览器添加透明动作图。');
+        // JPEG has no transparency. Painting a background in would quietly spoil a cut-out portrait,
+        // and the Christmas stage needs the cut-out. Safari is the browser that ends up here.
+        if (slot === 'portrait' && transparent(ctx)) throw new Error('这个浏览器存不了透明背景的立绘，请换 Chrome 或 Edge 上传。');
         ctx.globalCompositeOperation = 'destination-over';
         ctx.fillStyle = '#fff6ea';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
