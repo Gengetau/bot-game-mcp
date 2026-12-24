@@ -124,7 +124,7 @@ import { ingredientIdOf, kernelEffectOf, kernelItemOf } from './mappings.js';
 import { isOwnerBridgeResident } from './owner-dates.js';
 import { recordExternalActionOutcome } from './owner-page.js';
 import { runReconcile } from './reconcile.js';
-import { card, resumeExpiredPresence, updateResidentProfile } from './residents.js';
+import { card, resumeExpiredPresence, touchPresence, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
 import { stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
@@ -1369,7 +1369,19 @@ export function cityCommand(
     if (!opts.fixedIdentity || !opts.clientId) throw unknownAction(c, false);
     c.assertRunning();
     const client = { identity: opts.fixedIdentity, id: opts.clientId };
-    return c.commit(() => performViaRegistry(c, c.mustResident(residentId), action, c.now(), null, client.identity, requestId, client));
+    return c.commit(() => {
+      const now = c.now();
+      let r = c.mustResident(residentId);
+      // Presence works as for every other action below: a lease that ran out comes back by itself, and acting renews it.
+      // Someone who cannot come back this way still gets the dinner's own refusal.
+      if (r.present_until > 0 && r.present_until <= now && now - r.present_until <= c.params.presenceAutoResumeMs) {
+        assertResidentAction(c, r, action);
+        r = resumeExpiredPresence(c, r, now, client.id);
+      }
+      const result = performViaRegistry(c, r, action, now, null, client.identity, requestId, client);
+      touchPresence(c, residentId);
+      return result;
+    });
   }
   const hash = sha256(stableStringify(action ?? null));
   c.metrics.commands++;

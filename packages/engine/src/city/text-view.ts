@@ -907,7 +907,9 @@ export function renderSelfText(
   const isInTransit = Boolean(location?.in_transit && asRec(location?.trip));
 
   // 1) 不在城视图
-  if (inCityFlag || (!isInTransit && !here && !location?.place)) {
+  // Someone their next action brings back gets the ordinary view below, headed by view.say.
+  const back = view.returns_on_act === true;
+  if ((inCityFlag && !back) || (!isInTransit && !here && !location?.place)) {
     const header = `【晴空都】${localTime ? `${localTime} · ` : ''}未在城内`;
     const coreLines: string[] = [];
     const customMsg = sanitizeSingleLineText(view.message ?? view.say);
@@ -978,6 +980,8 @@ export function renderSelfText(
     const coreLines: string[] = [
       `行程：${fromName} → ${toName}${minutes !== null ? `（约 ${minutes} 分钟` : '（'}${eta ? `，预计 ${eta} 到` : ''}${fare && fare > 0 ? `，票价 ${yen(fare)}` : ''}）。${ambiance ? ` ${ambiance}` : ''}`,
     ];
+    if (back) coreLines.unshift(sanitizeSingleLineText(view.say));
+    if (view.presence_note) coreLines.push(sanitizeSingleLineText(view.presence_note));
     if (view.xmas_date) coreLines.push(dinnerLine(view.xmas_date));
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
@@ -1082,7 +1086,9 @@ export function renderSelfText(
       ? `你在自己家：${doorplate}（${placeId}）。${windowScene || (windowView ? `窗外：${windowView}。` : '')}`
       : `你在：${placeName}（${placeId}${hours ? `，${hours}` : ''}${closedNote}${famTag}）。${rainNotice ? `${rainNotice}` : ''}${aloneText}`,
   ];
-  if (view.say) coreLines.push(sanitizeSingleLineText(view.say));
+  if (back) coreLines.unshift(sanitizeSingleLineText(view.say));
+  else if (view.say) coreLines.push(sanitizeSingleLineText(view.say));
+  if (view.presence_note) coreLines.push(sanitizeSingleLineText(view.presence_note));
   if (here?.xmas_notice) coreLines.push(sanitizeSingleLineText(here.xmas_notice));
   const tree = asRec(here?.xmas_tree);
   if (tree) coreLines.push(`圣诞树 · ${tree.count} 盏灯 · ${sanitizeSingleLineText(tree.description)}`);

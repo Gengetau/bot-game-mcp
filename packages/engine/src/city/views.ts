@@ -1492,6 +1492,11 @@ function buildSelfView(
        FROM resident_events WHERE resident_id=? AND type IN ('you_arrived','trip_stopped')
        AND occurred_at>? ORDER BY cursor DESC LIMIT 1`, r.resident_id, now - 600_000)
     : undefined;
+  // Looking does not renew the lease, so a bot that only looks would be dropped without warning.
+  const leaseLeft = r.present_until - now;
+  const leaseNote = r.origin === 'external' && inCity && leaseLeft > 0 && leaseLeft <= c.params.presenceLeaseMs / 3
+    ? `再过 ${Math.ceil(leaseLeft / 60_000)} 分钟没有动作就算离开城里，光看不算。world_wait 或 heartbeat 可以续上。`
+    : undefined;
   const stampBook = stampSummary(c, r.resident_id, inCity && !trip ? r.place_id : null);
   const allItems = projectHeldItems(c, r);
   const allLocker = projectLockerItems(c, r);
@@ -1819,6 +1824,9 @@ function buildSelfView(
       at_ms: now,
       local_time: c.clock(now),
       local_time_at: c.isoTime(now),
+      // Same field as in the view of someone who is away, so a client can read one place in both cases.
+      ...(r.origin === 'house' ? {} : { in_city: inCity }),
+      ...(leaseNote ? { presence_note: leaseNote } : {}),
       me: { ...meCard, origin: r.origin, in_city: inCity },
       ...(arrival?.say && arrival.dest === r.place_id ? { say: arrival.say } : {}),
       ...(phone ? { phone } : {}),

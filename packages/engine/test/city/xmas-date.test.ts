@@ -89,6 +89,23 @@ describe('Christmas dinner stays under one verified bond', () => {
     expect(bot().state).toBe('playing');
   });
 
+  it('treats presence like any other action: a call renews the lease and brings back a bot that went quiet', () => {
+    const { c, set, bot, start, resident, clientId, ids } = setup();
+    const { revision } = start();
+    const lease = c.params.presenceLeaseMs;
+    set(time.curtain + lease - 1);
+    bot();
+    expect(resident().present_until).toBe(time.curtain + 2 * lease - 1);
+    set(time.curtain + 3 * lease);
+    c.runDue();
+    expect(resident().in_city).toBe(0);
+    expect(bot()).toMatchObject({ state: 'playing', revision });
+    expect(resident()).toMatchObject({ in_city: 1, controller_id: clientId });
+    leaveCity(c, ids[0]!);
+    rejects(() => bot(), 'CONTROL_LOST');
+    expect(resident().in_city).toBe(0);
+  });
+
   it('uses fixed JST boundaries even without a tick or an online controller', () => {
     const { c, set, owner, bot, start, enter } = setup(time.release - 1);
     expect(owner().state).toBe('closed');

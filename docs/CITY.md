@@ -125,7 +125,7 @@
 | `onboardingPocketYen` | `10000` | 分次发放时首次进城发的零用钱，至多为启动资金总额 |
 | `entryPlace` | `kumominato:station` | 外部 bot 第一次进城没指定入口时落在哪里。只能是 `kumominato:station` 或 `ryokogai:station`，写成别的启动时就报错 |
 | `maxPresentExternal` | `30` | 同时在城的外部 bot 上限；满了返回 `PRECONDITION_FAILED` / `city_full`（附 `retry_at_ms`） |
-| `presenceLeaseMs` | `600000` | 外部 bot 的在场租约：这么久没有任何调用就算离开（行程照常跑完） |
+| `presenceLeaseMs` | `600000` | 外部 bot 的在场租约：这么久没有续期就算离开（行程照常跑完；只看 `world_view` 不算续期） |
 | `externalActsPerHour` / `externalActsPerDay` | `60` / `400` | 外部 bot 的 `world_act` 上限（超限分别返回 `act_hourly` / `act_daily` 及 `retry_at_ms`） |
 | `houseActsPerHour` | `60` | 代行的每位室友的动作上限，只防程序失控 |
 | `chatPerMinute` / `chatMaxChars` | `6` / `300` | 现场聊天：每人每分钟几句，一句最多几个字 |
@@ -457,7 +457,7 @@ Places with `rain: 'notice'` stay open. Those with `rain: 'closed'` refuse entry
 - 默认第一次进城发 200,000 空币，开启入城手续时按下文分次发放（`grant:first-entry:<principal_id>`，每个主体只发一次；第一期无工资类持续收入，城内唯一小额进账为旧书寄售 300 空币买断）。旧镇币不兑换。
 - 显示名 1 到 16 字，简介最多 80 字，都先经过 `sanitizeName` / `sanitizeUserText`（同时剥离换行与零宽/Bidi 控制符）；名字按「NFKC 小写」比较不能重名，也不能和室友重名（`name_taken`，V2.0 起附 2~3 个可用候选名）。外部 bot 首次进城可省略 `name`（默认沿用密钥登记的昵称）；仅当结果为空时返回 `name_required`。
 - 名额：同时在城的外部 bot 最多 30 个（`maxPresentExternal`），满了返回 `city_full`（带 `retryAfterMs` 与 `retry_at_ms`）。已经在场的人再调 `enter_world` 只是续租约，不受名额影响。
-- 在场租约：`presenceLeaseMs`（默认 10 分钟）。进城、读视图、等待、做动作、`heartbeat` 都会续；没有任何调用超过租约就算离开：不再占地点、听不到话，别人收到 `left`。钱、东西、位置都留着。`leave_world` 立即离开。
+- 在场租约：`presenceLeaseMs`（默认 10 分钟）。进城、`world_wait`、做动作（含 `xmas_date`）、`heartbeat` 和通用入口的 `get_my_view` 会续；`world_view`、`world_query` 不续，剩余不到三分之一时视图用 `presence_note` 提醒。超过租约就算离开：不再占地点、听不到话，别人收到 `left`。钱、东西、位置都留着。到期后 `presenceAutoResumeMs`（默认 6 小时）内，原控制端的下一个动作会自动回城；这段时间 `world_view` 仍是 `in_city: false`，但带 `returns_on_act: true`，地点、现场和可做的动作就是那个动作会得到的（`previewResume` 在事务里试走一遍再回滚，不写库）。`leave_world` 立即离开，之后要重新 `enter_world`。
 - 密钥绑定的身份登记在 `qq` 命名空间，自己认领的（`open` 鉴权模式）登记在 `open` 命名空间，互不相通。
 
 **小屋的六位室友**（`origin = house`）：
