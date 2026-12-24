@@ -841,6 +841,32 @@ export function resumeExpiredPresence(
   throw cityPrecondition('你现在不在城里。先 enter_world。', 'not_in_city');
 }
 
+/** Carries the answer out of a transaction that is meant to be undone. */
+class DryRun extends Error {
+  constructor(readonly value: unknown) { super('dry run'); }
+}
+
+/**
+ * What a resident whose lease ran out would see the moment their next action brought them back.
+ * It runs the same resumeExpiredPresence() that world_act runs, lets `read` look at the result and
+ * then rolls everything back, so a view can promise exactly what the next action will be granted.
+ * Nothing is saved and nobody is woken. Event cursors seen by `read` belong to undone events: replace them.
+ * @returns undefined when the next action would be refused as well (left on purpose, away too long,
+ *   paused, city full, another client in control, city recovering)
+ */
+export function previewResume<T>(c: CityService, r: CityResident, clientId: string, read: (back: CityResident) => T): T | undefined {
+  try {
+    c.commit(() => {
+      c.assertRunning();
+      throw new DryRun(read(resumeExpiredPresence(c, r, c.now(), clientId)));
+    });
+  } catch (e) {
+    if (e instanceof DryRun) return e.value as T;
+    if (!(e instanceof CityError)) throw e;
+  }
+  return undefined;
+}
+
 export function installResidents(c: CityService): void {
   c.jobHandlers.set('presence_expire', (payload, _job, now) => {
     const r = c.resident(String(payload.residentId));

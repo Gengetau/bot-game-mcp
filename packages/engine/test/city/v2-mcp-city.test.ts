@@ -947,6 +947,71 @@ describe('晴空都 V2.0：引擎侧校验、报错信封、默认值与 world_q
     expect(parseEnvelopeError(await callRaw(next, 'speak', { text: '离城' })).envelope.reason).toBe('not_in_city');
   });
 
+  it('the view of a bot whose lease ran out promises exactly what world_act then grants', async () => {
+    const env = makeInMemoryEnv({ cityParams: { presenceLeaseMs: 9 * MIN, presenceAutoResumeMs: 60 * MIN } });
+    const { t } = env;
+    const { client } = await env.connect(B, 'city');
+    const entered = await callJson(client, 'enter_world', { entry: 'ryokogai:station', format: 'json' });
+    expect(entered.in_city).toBe(true);
+    const id = entered.resident_id as string;
+    const rows = () => ['residents', 'resident_events', 'scheduled_jobs', 'stream_heads', 'place_visits', 'request_receipts']
+      .map((table) => JSON.stringify(t.c.db.all(`SELECT * FROM ${table}`)));
+    const view = async () => {
+      // A new connection each time, like a bot that keeps no session. Looking must not write in any format.
+      const { client: next } = await env.connect(B, 'city');
+      const before = rows();
+      const json = await callJson(next, 'world_view', { format: 'json' });
+      const both = await callRaw(next, 'world_view', { format: 'both' });
+      const text = (await callRaw(next, 'world_view', { format: 'text' })).content[0]!.text;
+      expect(rows()).toEqual(before);
+      for (const block of [JSON.stringify(json, null, 2), both.content[0]!.text]) expect(Buffer.byteLength(block)).toBeLessThanOrEqual(SELF_VIEW_MAX_BYTES);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1536);
+      return { json, text };
+    };
+    const say = async () => callRaw((await env.connect(B, 'city')).client, 'world_act', { action: { type: 'say', text: '还在' } });
+
+    expect((await view()).json).toMatchObject({ in_city: true, me: { in_city: true } });
+    expect((await view()).json).not.toHaveProperty('presence_note');
+    t.run(7 * MIN);
+    const low = await view();
+    expect(low.json.presence_note).toContain('再过 2 分钟');
+    expect(low.text).toContain('再过 2 分钟');
+
+    // Quiet for too long: away for everyone else, but the next action is granted and the view says so.
+    t.run(3 * MIN);
+    expect(t.c.mustResident(id).in_city).toBe(0);
+    const lapsed = await view();
+    expect(lapsed.json).toMatchObject({
+      in_city: false, present: false, returns_on_act: true, me: { in_city: false }, control: { mine: true },
+      location: { place: 'ryokogai:station' }, here: { place: { id: 'ryokogai:station' } }, cursor: t.c.viewCursor(id),
+    });
+    expect(lapsed.json.can).toContain('say');
+    expect(lapsed.json.say).toContain('直接 world_act');
+    expect(lapsed.text).toContain('直接 world_act');
+    expect(lapsed.text).not.toContain('未在城内');
+    const { client: general } = await env.connect(B, 'general');
+    expect(await callJson(general, 'get_my_view')).toMatchObject({ in_city: false, returns_on_act: true });
+    const done = await say();
+    expect(JSON.parse(done.content[0]!.text)).toMatchObject({ ok: true, resumed: true });
+    expect((await view()).json).toMatchObject({ in_city: true, location: lapsed.json.location });
+
+    // Too long ago, left on purpose or controlled elsewhere: the action is refused, and the view does not promise it.
+    t.run(80 * MIN);
+    const gone = await view();
+    expect(gone.json).toMatchObject({ in_city: false, can: [], location: null });
+    expect(gone.json).not.toHaveProperty('returns_on_act');
+    expect(gone.text).toContain('未在城内');
+    expect(parseEnvelopeError(await say()).envelope.reason).toBe('not_in_city');
+    await callJson(client, 'enter_world', { client_id: 'another-runner', format: 'json' });
+    t.run(10 * MIN);
+    expect((await view()).json).not.toHaveProperty('returns_on_act');
+    expect(parseEnvelopeError(await say()).code).toBe('CONTROL_LOST');
+    await callJson(client, 'enter_world', { client_id: 'another-runner', format: 'json' });
+    await callJson(client, 'leave_world');
+    expect((await view()).json).not.toHaveProperty('returns_on_act');
+    expect(parseEnvelopeError(await say()).envelope.reason).toBe('not_in_city');
+  });
+
   it('world_view 纯只读不触发 touchPresence 续租，world_wait 与 heartbeat 仍正常续租', async () => {
     const env = makeInMemoryEnv();
     const { client } = await env.connect(B, 'city');

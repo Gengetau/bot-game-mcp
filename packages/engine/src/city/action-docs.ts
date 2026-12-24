@@ -983,7 +983,7 @@ export function presenceResumeText({ presenceAutoResumeMs: ms }: CityParams): st
   if (!ms) return '离开后请重新调用 enter_world。';
   const window = ms % 3600_000 === 0 ? `${ms / 3600_000} 小时`
     : ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : `${ms / 1000} 秒`;
-  return `租约到期后 ${window}内，原控制端带密钥提交新动作可自动回城（resumed: true）。主动离开或超时请重新调用 enter_world。`;
+  return `租约到期后 ${window}内，原控制端带密钥提交新动作可自动回城（resumed: true），这时 world_view 带 returns_on_act: true，列出的动作可以直接做。主动离开或超时请重新调用 enter_world。`;
 }
 
 /** 分节的城市使用指南：底层规则放最前，带最近更新，不出现当前参数下未开启的功能。 */

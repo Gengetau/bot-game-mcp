@@ -91,6 +91,7 @@ import {
   residentWalletView,
   stampBookView,
   submitFeedback,
+  previewResume,
   touchPresence,
   tripView,
   type CityGuideOptions,
@@ -641,6 +642,35 @@ function enter(
   return formatViewOutput(format, jsonRes, viewForText, c.capabilityRegistryEnabled);
 }
 
+/**
+ * The view of someone who went quiet for longer than the lease, while their next world_act would still
+ * bring them back by itself. They do not count as present (in_city stays false: nobody sees them, heartbeat
+ * refuses), but place, scene and actions are the real ones they would get, marked returns_on_act.
+ * Reads only. @returns undefined when an action would be refused too; then show buildOutOfCityView().
+ */
+function returningView(
+  c: CityService, r: CityResident, clientId: string, fixedIdentity: string | undefined, prettyIndent: number,
+): Record<string, unknown> | undefined {
+  if (r.present_until <= 0) return undefined;
+  const cursor = c.viewCursor(r.resident_id);
+  return previewResume(c, r, clientId, (back) => {
+    const lead = `你太久没有动作，${c.clock(r.present_until)} 起不算在城里，别人看不到你。不用先 enter_world，直接 world_act 就会回到这里。`;
+    const extra = (view: Record<string, unknown>) => ({
+      in_city: false,
+      present: false,
+      returns_on_act: true,
+      has_resident: true,
+      say: view.say ? `${lead}${view.say}` : lead, // e.g. the shop they stood in has closed
+      cursor,
+    });
+    const read = (maxBytes: number) => selfView(c, back, { clientId, fixedIdentity, maxBytes, prettyIndent });
+    let view = read(SELF_VIEW_MAX_BYTES);
+    view = read(SELF_VIEW_MAX_BYTES - mcpBytes(extra(view)) - 32);
+    // Named twice: first for the order (a reader should meet these lines before the scene), then to win over the view's own.
+    return { ...extra(view), ...view, ...extra(view), me: { ...(view.me as object), in_city: false } };
+  });
+}
+
 /** 不在城里时的只读视图（不报错、不建居民、不续租）。 */
 function buildOutOfCityView(c: CityService, me: Identity, r: CityResident | undefined): Record<string, unknown> {
   const now = c.now();
@@ -889,6 +919,11 @@ export function cityView(
 ): Promise<unknown> {
   return wrap(async () => {
     const r = residentOf(deps, ctx, me);
+    // With a cursor this is a wait for events: answering at once would make a waiting client spin.
+    if (!a.cursor && r.present_until <= deps.city.now()) {
+      const returning = returningView(deps.city, r, sessionClientId(ctx, me), ctx.fixed && !me.admin ? me.id : undefined, 2);
+      if (returning) return returning;
+    }
     const page = await cityViewData(deps, ctx, me, r, a, signal);
     acknowledgePage(deps.city, r, page);
     return page;
@@ -923,6 +958,13 @@ export function cityWorldView(
     const r = principal ? c.residentOfPrincipal(principal.principal_id) : undefined;
     const isPresent = Boolean(r && r.in_city === 1 && (r.present_until === 0 || r.present_until > c.now()));
     if (!r || !isPresent) {
+      const clientId = sessionClientId(ctx, me);
+      const fixedIdentity = ctx.fixed && !me.admin ? me.id : undefined;
+      const returning = r && returningView(c, r, clientId, fixedIdentity, 2);
+      if (r && returning) {
+        const forText = format === 'json' ? returning : returningView(c, r, clientId, fixedIdentity, 0) ?? returning;
+        return formatViewOutput(format, returning, forText, c.capabilityRegistryEnabled);
+      }
       const outView = buildOutOfCityView(c, me, r);
       return formatViewOutput(format, outView, outView, c.capabilityRegistryEnabled);
     }
