@@ -317,3 +317,17 @@ it('tells a bot on the way to look again after arriving, not to use look for the
     expect(b.act(action('look')).offers).toHaveLength(3);
   } finally { t.c.close(); }
 });
+
+it('answers a wrong call with the one to make next', () => {
+  const t = postCity(opts());
+  try {
+    const b = t.bot('没读说明的邮差');
+    b.go('ryokogai:station');
+    const example = (a: Record<string, unknown>) => {
+      try { b.act(a); } catch (e) { return (e as { data: { example: unknown } }).data.example; }
+      throw Error('The call went through.');
+    };
+    for (const a of [{ type: 'xmas_post' }, action('read' as 'look'), action('take'), action('deliver')]) expect(example(a)).toEqual(look);
+    expect(example(action('take', { letter: 'beat' }))).toEqual({ type: 'travel', to: plaza });
+  } finally { t.c.close(); }
+});

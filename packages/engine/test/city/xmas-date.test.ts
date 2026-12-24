@@ -140,6 +140,43 @@ describe('Christmas dinner stays under one verified bond', () => {
     for (const name of names) expect(existsSync(new URL(`../../city/xmas-date/${name}.webp`, import.meta.url)), name).toBe(true);
   });
 
+  it('lets a bot that reads only its view, the refusals and `next` get through the whole evening', () => {
+    const { c, resident, owner, bot, clientId, identities, set } = setup(time.curtain - 1);
+    const call = { type, op: 'status' };
+    const view = () => renderSelfText(selfView(c, resident(), { clientId, fixedIdentity: identities[0] }));
+    const refusal = (op: unknown, data: object = {}) => {
+      try { bot(op as string, data); } catch (e) { return e as { code: string; reason: string; data: { example: object } }; }
+      throw Error('The call went through.');
+    };
+    const next = (more = {}) => {
+      const { type: _, op, ...rest } = bot().next[0];
+      return bot(op, { ...rest, ...more });
+    };
+    expect(view()).toContain('可请主人吃圣诞晚餐 ' + JSON.stringify(call));
+    expect(next()).toMatchObject({ state: 'invited', next: [] });
+    owner('decline', { revision: owner().revision });
+    owner('invite', { revision: owner().revision });
+    expect(view()).toContain('圣诞晚餐等你回应 ' + JSON.stringify(call));
+    for (const [op, data, code, reason] of [
+      ['read', {}, 'BAD_REQUEST', 'op'], [null, {}, 'BAD_REQUEST', 'op'], ['accept', {}, 'BAD_REQUEST', 'revision'],
+      ['accept', { revision: 1 }, 'CONFLICT', 'stale'], ['accept', { page: 1 }, 'BAD_REQUEST', 'invalid'], ['replay', {}, 'NOT_FOUND', 'episode'],
+    ] as const) expect(refusal(op, data)).toMatchObject({ code, reason: 'xmas_date_' + reason, data: { example: call } });
+    const [yes, no] = bot().next;
+    expect([yes.op, no.op]).toEqual(['accept', 'decline']);
+    expect(bot('accept', { revision: String(yes.revision) }).state).toBe('scheduled');
+    set(time.curtain);
+    for (let i = 0; i < 8; i++) {
+      expect(bot().next).toEqual([]);
+      const mine = owner();
+      owner('say', { revision: mine.revision, beat: mine.scene.beat, pick: Object.keys(mine.scene.choices)[0] });
+      const [pick] = Object.keys(bot().scene.picks);
+      next({ text: '第' + i + '句', ...(pick && { pick }) });
+    }
+    expect(next()).toMatchObject({ state: 'episode', page: 1, next_page: 2 });
+    for (const lang of ['zh', 'ja', 'en']) expect(bot('status', { lang }).hint).toBeTruthy();
+    expect(owner()).not.toHaveProperty('next');
+  });
+
   it('expires unanswered invitations at 04:00, including acceptance from another tab', () => {
     const { owner, bot, set } = setup(time.invitations - 1);
     const { revision } = bot('invite', { revision: bot().revision });

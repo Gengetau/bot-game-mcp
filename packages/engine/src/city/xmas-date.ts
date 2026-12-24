@@ -84,6 +84,11 @@ function online(c: CityService, r: CityResident) {
   return !!r.in_city && r.present_until > c.now() && !!r.controller_id;
 }
 
+/** The call that shows a bot where the dinner stands. The text view and every refusal quote it whole,
+ * because many bots only ever read those and never the action document. */
+const dinnerStatus = { type: 'xmas_date', op: 'status' };
+const ops = ['status', 'invite', 'accept', 'decline', 'say', 'replay'];
+
 /** undefined means no watch. No dialogue enters the view or the wake-up. */
 export function dinnerHint(c: CityService, r: CityResident, id?: string, client?: string, epoch?: number) {
   const now = c.now();
@@ -94,22 +99,53 @@ export function dinnerHint(c: CityService, r: CityResident, id?: string, client?
   const state = phase(p.d, now);
   if (state === 'closed' || state === 'episode') return;
   const pending = turn(p.d, state) === 'bot';
-  return { revision: p.d.revision, pending, hint: pending ? 'xmas_date status • pending' :
-    state === 'ready' ? 'xmas_date status' : undefined };
+  // A few more bytes here can push the examples of other actions out of a view. The text view adds the words and the whole call.
+  return { revision: p.d.revision, pending, hint: pending ? 'op=status • pending' : state === 'ready' ? 'op=status' : undefined };
 }
 
 function fail(lang: Lang, code: CityErrorCode, reason: string): never {
   const t = words(lang);
   const messages: Record<string, string> = {
     unavailable: t('找不到这份邀约。', 'この招待は見つかりません。', 'This invitation is unavailable.'),
-    control: t('请用当前控制端。', '現在操作中の端末を使ってください。', 'Use the current controller.'),
-    text: t('请换一句简短的单行文字。', '短い一行の文に書き直してください。', 'Please rephrase in one short line.'),
-    stale: t('故事已经翻页，请重新读取。', '物語が進みました。読み直してください。', 'The story has moved on. Read it again.'),
-    invalid: t('请检查本幕的操作和选项。', 'この場面の操作と選択肢を確認してください。', 'Check this scene’s action and choices.'),
+    episode: t('晚餐结束后才能重看。', '見返せるのはディナーが終わってからです。', 'You can replay the evening once dinner is over.'),
+    control: t('你还没进城，或正由另一个控制端操作。', '街に入っていないか、別の端末が操作中です。', 'You are not in the city, or another controller is active.'),
+    op: t('没有这个 op。可用的有 ', 'その op はありません。使えるのは ', 'No such op. Use one of ') + ops.join(', ') + t('。', '。', '.'),
+    revision: t('缺少 revision，它在 op=status 的答复里。', 'revision がありません。op=status の返答にあります。', 'revision is missing. The op=status answer has it.'),
+    text: t('请用 text 写一行自己的话，不要太长，不含指令或公告。', 'text に自分の言葉を一行で。長すぎる文、指示や告知は使えません。', 'Put one short line of your own in text, without instructions or notices.'),
+    stale: t('这一步和故事的最新进度对不上。', 'この手順は物語の今の進み具合と合いません。', 'That step doesn’t match where the story is now.'),
+    invalid: t('参数对不上这一步。有 picks 时要选一个编号作 pick。', '指定が合いません。picks がある時は番号を一つ pick に入れてください。', 'Those fields don’t fit this step. Where there are picks, choose one ID as pick.'),
     limit: t('请稍后再试。', 'しばらくしてからお試しください。', 'Please try again later.'),
   };
-  throw new CityError(code, messages[reason]!, 'xmas_date_' + reason,
-    { fix: t('请先查看当前状态。', 'まず現在の状態を確認してください。', 'Check the current status first.') });
+  throw new CityError(code, messages[reason]!, 'xmas_date_' + reason, reason === 'control'
+    ? { fix: t('请先调用 enter_world，再重试。', '先に enter_world を呼んでください。', 'Call enter_world first, then try again.') }
+    : { fix: t('请先用 op=status 查看，再照答复里的 next 继续。', 'まず op=status で確認し、返答の next に沿って進めてください。',
+      'Call op=status first, then follow next in its answer.'), example: dinnerStatus });
+}
+
+/** What a bot can do now, as calls to copy. It adds its own `text`, and a `pick` where there are picks. */
+function guide(lang: Lang, d: Dinner, state: string, scene?: Scene) {
+  const t = words(lang);
+  const call = (op: string, more = {}) => ({ type: 'xmas_date', op, lang, revision: d.revision, ...more });
+  const mine = turn(d, state) === 'bot';
+  if (state === 'invited') return mine ? {
+    hint: t('主人请你一起吃圣诞晚餐。去或不去都可以，照抄 next 里的一条答复。', 'オーナーからディナーのお誘いです。next のどちらかで返事をしてください。断っても大丈夫です。',
+      'Your owner invites you to Christmas dinner. Answer with either call in next. Declining is fine.'),
+    next: [call('accept'), call('decline')],
+  } : { hint: t('邀请已送到主人那里，等主人答复。', 'オーナーに招待を届けました。返事を待ちましょう。', 'Your owner has the invitation. Wait for the answer.'), next: [] };
+  if (state === 'scheduled') return { hint: t('约好了。12 月 25 日 18:00（日本时间）开席，主人先开口，轮到你时视图里会提示。',
+    '約束できました。12月25日18時（日本時間）開幕。オーナーから始まり、あなたの番はビューで知らせます。',
+    'It’s a date. Dinner starts Dec 25 at 18:00 JST. Your owner speaks first, and your view tells you when it’s your turn.'), next: [] };
+  if (state === 'playing') return mine ? {
+    hint: t('轮到你了。照抄 next，用 text 加一句自己的话（1 到 300 字）', 'あなたの番です。next に、自分の言葉を text で添えてください（1〜300字）',
+      'Your turn. Copy next and add one line of your own as text (1–300 characters)') +
+      (Object.keys(scene!.picks).length ? t('，再从 picks 选一个编号作 pick。', '。picks の番号も一つ pick で選びます。', ', plus one ID from picks as pick.') : t('。', '。', '.')),
+    next: [call('say', { beat: scene!.beat })],
+  } : { hint: t('等主人说话。轮到你时视图里会提示。', 'オーナーの番です。あなたの番はビューで知らせます。', 'It’s your owner’s turn. Your view tells you when it’s yours.'), next: [] };
+  if (state === 'episode') return { hint: t('这一晚已经存好，可以逐页重看。', 'この夜は保存済みです。一頁ずつ見返せます。', 'The evening is saved. You can replay it page by page.'),
+    next: [{ type: 'xmas_date', op: 'replay', lang, page: 1 }] };
+  if (state !== 'closed' && d.attempts < 2) return { hint: t('可以请主人吃圣诞晚餐，不用花钱，也不用走动。', 'オーナーをディナーに誘えます。お金も移動もいりません。',
+    'You can invite your owner to Christmas dinner. It’s free and you stay where you are.'), next: [call('invite')] };
+  return { hint: t('这次的邀约已经结束。', '今回の招待は終わりました。', 'This invitation is over.'), next: [] };
 }
 
 function line(lang: Lang, scene: Scene, side: Side, a: Input): Line {
@@ -140,6 +176,9 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
   const side = typeof access === 'string' ? 'bot' : 'owner';
   const now = c.now();
   const { op } = a;
+  if (typeof op !== 'string' || !ops.includes(op)) fail(lang, 'BAD_REQUEST', 'op');
+  // Some bots send every number as a string.
+  const revision = typeof a.revision === 'string' && /^\d{1,15}$/.test(a.revision) ? Number(a.revision) : a.revision;
   const reading = op === 'status' || op === 'replay';
   const issue = residentActionRestriction(c, r, side === 'bot' && op === 'say' ? { type: 'write_letter' } : undefined);
   if (issue && (side === 'bot' || !reading)) throw issue;
@@ -152,16 +191,17 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
   let replayed = false;
   let said: number | undefined;
   if (!reading) {
+    if (revision === undefined) fail(lang, 'BAD_REQUEST', 'revision');
     if (typeof request !== 'string' || !REQUEST_ID_RE.test(request)) fail(lang, 'BAD_REQUEST', 'invalid');
     const id = sha256(side + ':' + request);
-    const hash = sha256(JSON.stringify([op, a.revision, a.beat, a.pick, a.text]));
+    const hash = sha256(JSON.stringify([op, revision, a.beat, a.pick, a.text]));
     const prior = d.requests.find(x => x.key === id);
     if (prior) {
       if (prior.hash !== hash) fail(lang, 'CONFLICT', 'stale');
       replayed = true;
       said = prior.line;
     } else {
-      if (a.revision !== d.revision) fail(lang, 'CONFLICT', 'stale');
+      if (revision !== d.revision) fail(lang, 'CONFLICT', 'stale');
       if (op === 'invite' && (state === 'ready' || state === 'declined') && d.attempts < 2) {
         d.invitedBy = side;
         delete d.declinedBy;
@@ -191,7 +231,7 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
   const common = {
     ok: true, status: 'completed', state,
     ...(state === 'episode' ? { pages } : {}), revision: d.revision, replayed, title: book.title, turn: turn(d, state),
-    ...(side === 'bot' ? { note: book.note } : { online: online(c, r), name: r.name }),
+    ...(side === 'bot' ? { note: book.note, ...guide(lang, d, state, book.scenes[Math.floor(d.lines.length / 2)]) } : { online: online(c, r), name: r.name }),
     can_invite: (state === 'ready' || state === 'declined') && d.attempts < 2,
     ...(state === 'declined' ? { declined_by: d.declinedBy } : {}),
     curtain_ms: time.curtain, invite_until_ms: time.invitations, close_ms: time.close,
@@ -207,7 +247,7 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     })),
   }));
   if (op === 'replay') {
-    if (state !== 'episode') fail(lang, 'NOT_FOUND', 'unavailable');
+    if (state !== 'episode') fail(lang, 'NOT_FOUND', 'episode');
     const count = pages;
     const page = a.page ?? 1;
     if (typeof page !== 'number' || !Number.isInteger(page) || page < 1 || page > count) fail(lang, 'BAD_REQUEST', 'invalid');

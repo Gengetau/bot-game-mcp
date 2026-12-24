@@ -883,6 +883,10 @@ function buildOptionCanLines(
   return lines;
 }
 
+/** The dinner hint as a call to copy, like the letter story's line. */
+const dinnerLine = (hint: unknown) => (String(hint).includes('pending') ? '圣诞晚餐等你回应' : '可请主人吃圣诞晚餐') +
+  ' {"type":"xmas_date","op":"status"}';
+
 /** 纯函数文字视图渲染：支持在城、在路上、不在城三种视图，不查库，严格 <= maxBytes（默认 1536）。 */
 export function renderSelfText(
   view: Record<string, unknown>,
@@ -974,7 +978,7 @@ export function renderSelfText(
     const coreLines: string[] = [
       `行程：${fromName} → ${toName}${minutes !== null ? `（约 ${minutes} 分钟` : '（'}${eta ? `，预计 ${eta} 到` : ''}${fare && fare > 0 ? `，票价 ${yen(fare)}` : ''}）。${ambiance ? ` ${ambiance}` : ''}`,
     ];
-    if (view.xmas_date) coreLines.push(sanitizeSingleLineText(view.xmas_date));
+    if (view.xmas_date) coreLines.push(dinnerLine(view.xmas_date));
     const inv = summarizeInventory(view);
     if (inv) coreLines.push(inv);
     coreLines.push(...buildLoanLines(view));
@@ -1083,7 +1087,7 @@ export function renderSelfText(
   const tree = asRec(here?.xmas_tree);
   if (tree) coreLines.push(`圣诞树 · ${tree.count} 盏灯 · ${sanitizeSingleLineText(tree.description)}`);
   if (view.xmas_post) coreLines.push('平安夜的最后一班邮差 {"type":"xmas_post","op":"look"}');
-  if (view.xmas_date) coreLines.push(sanitizeSingleLineText(view.xmas_date));
+  if (view.xmas_date) coreLines.push(dinnerLine(view.xmas_date));
   // 同场人名属于不可信跨玩家文本，不再拼进系统首行；单独成行并经 quoteMultilineUntrusted 加 │ 前缀与定界符转义
   if (!isPrivateRes && people.length > 0) {
     const peopleSummary = `${people.slice(0, 5).join('、')}${people.length > 5 || peopleTrunc > 0 ? ` 等 ${people.length + peopleTrunc} 人` : ''}`;
