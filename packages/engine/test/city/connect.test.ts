@@ -316,6 +316,8 @@ describe('外来 bot 接入说明 /city/connect', () => {
     const c = createCity({
       dbPath: ':memory:',
       fetchWeather: null,
+      // The guide lists seasonal actions only while they are open, so hold the clock outside of them.
+      now: new FakeClock().now,
       publicUrl: 'https://qingkong.example.com/city/play/',
       params: { tracesEnabled: true, firstEntryGrantYen: 150_000 },
     });
