@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { configSchema, loadConfig } from '../../src/config.js';
 import { resetHomeBinding } from '../../src/city/home-consent.js';
@@ -6,15 +8,16 @@ import {
   cityCommand, cityPrincipal, createCity, effectiveDocParams, enterCity, finalizeResidentDeletion, leaveCity,
   publicCityView, renderSelfText, renderWorldActDescription, selfView,
 } from '../../src/city/index.js';
-import { dinnerHint, ownerDinner } from '../../src/city/xmas-date.js';
+import { dinnerHint, ownerDinner, ownerVoice, uploadVoice } from '../../src/city/xmas-date.js';
 import { dinnerTimes as time, script } from '../../src/city/xmas-date-script.js';
+import { voiceLimits } from '../../src/city/xmas-voice.js';
 import { rejects } from './helpers.js';
 
 const type = 'xmas_date';
-function setup(at = time.curtain, xmasDate = true) {
+function setup(at = time.curtain, xmasDate = true, dbPath = ':memory:') {
   let now = at;
   const c = createCity({
-    dbPath: ':memory:', now: () => now, fetchWeather: null, xmasDate, capabilityRegistry: { enabled: true },
+    dbPath, now: () => now, fetchWeather: null, publicUrl: 'https://city.test/city/play/', xmasDate, capabilityRegistry: { enabled: true },
     ownerPage: { enabled: true, manage: true }, ownerAccounts: { enabled: true },
     ownerDates: { enabled: false }, housing: { enabled: false },
   });
@@ -251,4 +254,107 @@ describe('Christmas dinner stays under one verified bond', () => {
       expect(Number(c.db.scalar("SELECT length(CAST(value AS BLOB)) FROM meta WHERE key LIKE 'xmas-date:%'"))).toBeLessThan(65536);
     });
   }
+});
+
+/** MPEG-1 Layer III, 64 kbit/s, 44.1 kHz: 8000 bytes a second. */
+const mp3 = (seconds = 2) => {
+  const b = Buffer.alloc(8000 * seconds);
+  b.writeUInt32BE(0xfffb5000);
+  return b;
+};
+const opus = (seconds = 2) => {
+  const page = (at: number, body: string) => {
+    const head = Buffer.alloc(28);
+    head.write('OggS');
+    head.writeBigUInt64LE(BigInt(at), 6);
+    return Buffer.concat([head, Buffer.from(body.padEnd(40, '\0'), 'latin1')]);
+  };
+  return Buffer.concat([page(0, 'OpusHead'), page(seconds * 48000, '')]);
+};
+
+describe('a bot may hand in its own recording of a line', () => {
+  function room() {
+    const dir = mkdtempSync(join(tmpdir(), 'xmas-voice-'));
+    const lab = setup(time.curtain, true, join(dir, 'city.db'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    lab.start();
+    const { c, owner, bot } = lab;
+    /** One exchange. @returns the bot's answer */
+    function exchange(key?: string) {
+      const scene = owner().scene;
+      const { revision } = owner('say', { revision: owner().revision, beat: scene.beat, pick: Object.keys(scene.choices)[0] });
+      const picks = Object.keys(bot().scene.picks);
+      const input = { revision, beat: scene.beat, text: 'mine', ...(picks[0] ? { pick: picks[0] } : {}) };
+      return { said: bot('say', input, key), again: () => bot('say', input, key) };
+    }
+    const send = (said: any, body = mp3()) => uploadVoice(c, said.voice_ticket.url.split('/').at(-1), body);
+    const files = () => existsSync(join(dir, 'city.db.xmas-voice')) ? readdirSync(join(dir, 'city.db.xmas-voice')) : [];
+    return { ...lab, exchange, send, files };
+  }
+
+  it('takes one file for the line just said and plays it to its own owner only', () => {
+    const { owner, access, c, exchange, send, bot } = room();
+    const { said } = exchange();
+    expect(said.voice_ticket).toMatchObject({ method: 'PUT', types: ['audio/mpeg', 'audio/ogg'] });
+    expect(said.voice_ticket.url).toMatch(/^https:\/\/city\.test\/city\/api\/xmas-date\/voice\/[\w-]+\.[\da-f]{48}$/);
+    expect(owner().recent[1].voice).toBeUndefined();
+    expect(send(said)).toBe(204);
+    expect(owner().recent[1].voice).toBe(true);
+    expect(bot().voice_ticket).toBeUndefined();
+    expect(ownerVoice(c, access(), 1)?.mime).toBe('audio/mpeg');
+    expect(ownerVoice(c, access(), 0)).toBeUndefined();
+    expect(ownerVoice(c, access(), NaN)).toBeUndefined();
+    expect(ownerVoice(c, access('b'), 1)).toBeUndefined();
+    expect(ownerVoice(c, access('a', 1), 1)).toBeUndefined();
+    expect(send(said)).toBe(409);
+    expect(send(exchange().said, opus())).toBe(204);
+    expect(ownerVoice(c, access(), 3)?.mime).toBe('audio/ogg');
+  });
+
+  it('gives a repeated say a ticket for the same line, also after the story moved on', () => {
+    const { exchange, send, owner } = room();
+    const { again } = exchange('lost-answer');
+    exchange();
+    expect(send(again())).toBe(204);
+    expect(owner().recent.map((l: any) => !!l.voice)).toEqual([false, true, false, false]);
+    expect(again().voice_ticket).toBeUndefined();
+  });
+
+  it('refuses forged and late tickets, other files, long and large ones', () => {
+    const { c, exchange, send, set, files } = room();
+    const { said } = exchange();
+    const ticket = said.voice_ticket.url.split('/').at(-1);
+    const [body, proof] = ticket.split('.');
+    const other = Buffer.from(JSON.stringify([JSON.parse(Buffer.from(body, 'base64url').toString())[0], 0, time.close])).toString('base64url');
+    for (const bad of ['', 'x', body, body + '.' + 'f'.repeat(48), other + '.' + proof]) expect(uploadVoice(c, bad, mp3())).toBe(404);
+    for (const bad of [Buffer.alloc(0), Buffer.from('<svg/>'), Buffer.concat([Buffer.from('ID3'), Buffer.alloc(900)]), Buffer.alloc(9000, 255)])
+      expect(send(said, bad)).toBe(415);
+    expect(send(said, mp3(voiceLimits.seconds + 1))).toBe(413);
+    expect(send(said, opus(voiceLimits.seconds + 1))).toBe(413);
+    expect(send(said, Buffer.concat([mp3(), Buffer.alloc(voiceLimits.bytes)]))).toBe(413);
+    expect(files()).toEqual([]);
+    set(time.curtain + voiceLimits.ticketMs + 1);
+    expect(send(said)).toBe(404);
+  });
+
+  it('removes the recordings with the bond', () => {
+    const { c, ids, access, exchange, send, files } = room();
+    const { said } = exchange(), next = exchange().said;
+    send(said);
+    expect(files()).toHaveLength(1);
+    c.commit(() => resetHomeBinding(c, ids[0]!));
+    expect(files()).toEqual([]);
+    c.commit(() => c.db.run('UPDATE owner_account_bots SET bound_at=bound_at+1 WHERE identity_id=?', '90011'));
+    expect(send(next)).toBe(404);
+    expect(ownerVoice(c, access(), 1)).toBeUndefined();
+  });
+
+  it('has no recordings in a city without a data file', () => {
+    const { owner, bot, start } = setup();
+    start();
+    const scene = owner().scene;
+    const { revision } = owner('say', { revision: owner().revision, beat: scene.beat, text: 'hi' });
+    const picks = Object.keys(bot().scene.picks);
+    expect(bot('say', { revision, beat: scene.beat, text: 'hi', pick: picks[0] }).voice_ticket).toBeUndefined();
+  });
 });

@@ -32,7 +32,8 @@
  *
  * 引擎不主动调内核：这里只有被调用的接口。
  */
-import { ownerDinner, dinnerEnabled } from './xmas-date.js';
+import { ownerDinner, dinnerEnabled, ownerVoice, uploadVoice } from './xmas-date.js';
+import { voiceLimits } from './xmas-voice.js';
 import { cityName } from './i18n/catalog.js';
 import { enforcementText } from './i18n/enforcement.js';
 import { publicError } from './i18n/errors.js';
@@ -328,6 +329,8 @@ const OWNER_ASSETS: Record<string, { file: string; mime: string }> = {
   'xmas-post.css': { file: 'xmas-post.css', mime: 'text/css; charset=utf-8' },
   'xmas-date.js': { file: 'xmas-date.js', mime: 'application/javascript; charset=utf-8' },
   'xmas-date.css': { file: 'xmas-date.css', mime: 'text/css; charset=utf-8' },
+  'xmas-stage.js': { file: 'xmas-stage.js', mime: 'application/javascript; charset=utf-8' },
+  'xmas-stage.css': { file: 'xmas-stage.css', mime: 'text/css; charset=utf-8' },
   // Christmas scenes and dishes. The shared name prefix puts them behind the dinner's own switch.
   ...Object.fromEntries(['station', 'corner', 'midnight', 'starter', 'beef', 'duck', 'fish', 'grape', 'tea', 'dessert']
     .map(name => ['xmas-date.' + name + '.webp', { file: 'xmas-date/' + name + '.webp', mime: 'image/webp' }])),
@@ -1043,7 +1046,7 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
           ? { file: 'owner-accounts.html', mime: 'text/html; charset=utf-8' }
           : undefined
         : !c.params.xmasPostEnabled && rawAsset.startsWith('xmas-post.') ? undefined : OWNER_ASSETS[rawAsset];
-    if (!spec || (rawAsset?.startsWith('xmas-date.') && !dinnerEnabled(c))) {
+    if (!spec || (/^xmas-(date|stage)\./.test(rawAsset ?? '') && !dinnerEnabled(c))) {
       res.status(404).type('text/plain').send('Not Found');
       return;
     }
@@ -2282,6 +2285,13 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
   ownerAccountApi.get(dinnerPath, apiSync(req => ownerDinner(c, homeAccess(req), { op: 'status', lang: req.query.lang })));
   ownerAccountApi.get(dinnerPath + '/episode', apiSync(req => ownerDinner(c, homeAccess(req),
     { op: 'replay', lang: req.query.lang, page: Number(req.query.page ?? 1) })));
+  ownerAccountApi.get(dinnerPath + '/voice/:line', apiSync((req, res) => {
+    const voice = ownerVoice(c, homeAccess(req), Number(req.params.line));
+    if (!voice) return void res.sendStatus(404);
+    // sendFile answers range requests, which Safari needs before it plays any audio.
+    res.sendFile(voice.name, { root: voice.root, dotfiles: 'allow', cacheControl: false,
+      headers: { 'Content-Type': voice.mime, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" } });
+  }));
   ownerAccountApi.post(dinnerPath, apiSync(req => {
     requireOwnerSameOrigin(req);
     const input = jsonObj(req);
@@ -3229,6 +3239,21 @@ export function mountCity(app: Express, c: CityService, log: (msg: string) => vo
       error: 'BAD_REQUEST', message: large ? '请求体太大。' : '请求体不是合法的 JSON。',
     }, large ? 'too_large' : 'bad_json'));
   });
+  // A bot's own recording for the Christmas dinner. The ticket in the address is the only proof, and
+  // the body is audio, so this stands before the JSON API.
+  const allowVoice = rateLimiter(20);
+  app.put('/city/api/xmas-date/voice/:ticket', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!dinnerEnabled(c)) return void res.sendStatus(404);
+    if (!allowVoice(clientIp(req))) return void res.sendStatus(429);
+    next();
+  }, express.raw({ type: () => true, limit: voiceLimits.bytes, inflate: false }), (req: Request, res: Response) => {
+    try {
+      c.assertRunning();
+      res.sendStatus(uploadVoice(c, String(req.params.ticket), Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)));
+    } catch (e) { sendError(res, e, log); }
+  }, (e: { status?: number }, _req: Request, res: Response, next: NextFunction) =>
+    e.status ? void res.sendStatus(e.status) : next(e));
   app.use('/city/api', api);
 
   // ───────────────────────── 桥接 ─────────────────────────

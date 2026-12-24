@@ -73,6 +73,10 @@
 .xd-stage .xd-page .xd-owner { justify-self: end; background: #e2f1ff; border-top-right-radius: 3px; }
 .xd-speaker { font-size: .82rem; display: block; color: #70460d; }
 .xd-owner .xd-speaker { color: #1455a4; }
+.xd-stage button.xd-voice { display: block; margin-top: 6px; padding: 4px 12px; min-height: 36px; font-size: .9rem; }
+.xd-hint { display: flex; gap: 10px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid #e3e6ea; padding-top: 14px; }
+.xd-hint:empty { display: none; }
+.xd-hint-text { flex: 1 1 16rem; font-size: .95rem; color: var(--xd-sub); }
 .xd-nav, .xd-row, .xd-choices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .xd-nav { justify-content: flex-end; }
 .xd-nav:empty, .xd-table:empty { display: none; }

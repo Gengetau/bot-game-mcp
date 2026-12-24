@@ -10,6 +10,7 @@ import { clearHomeMoment, revokeInvitedMoment, setHomeMoment } from './home-mome
 import { invalidateHome } from './home-watch.js';
 import { residentActionRestriction } from './moderation.js';
 import type { CityResident, CityService } from './service.js';
+import { deleteVoices } from './xmas-voice.js';
 
 interface Consent {
   bond: string;
@@ -22,6 +23,7 @@ const key = (id: string) => 'owner-home:consent:v1:' + id;
 
 /** 重新认领时旧账号的搭配授权、信件及表单全部失效，布置仍跟随住户。 */
 export function resetHomeBinding(c: CityService, residentId: string) {
+  deleteVoices(c, residentId);
   clearAppearance(c, residentId);
   clearHomeMail(c, residentId);
   c.db.run('DELETE FROM meta WHERE key=?', cardKey(residentId));
