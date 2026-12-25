@@ -106,6 +106,42 @@ describe('Christmas dinner stays under one verified bond', () => {
     expect(resident().in_city).toBe(0);
   });
 
+  it('tells the owner whether the bot has read the line, when it last acted, and that a waiting bot is there', () => {
+    const { c, set, owner, bot, start, ids } = setup();
+    start();
+    expect(owner()).not.toHaveProperty('seen');
+    const { revision } = owner('say', { revision: owner().revision, beat: 'tree', pick: 'star' });
+    set(time.curtain + 120000);
+    expect(owner()).toMatchObject({ online: true, seen: false, away_ms: 120000 });
+    const stop = c.onResidentBump(ids[0]!, () => {});
+    expect(owner().away_ms).toBe(0);
+    stop();
+    expect(bot()).not.toHaveProperty('seen');
+    expect(owner()).toMatchObject({ revision, seen: true, away_ms: 0 });
+    set(time.curtain + 3 * c.params.presenceLeaseMs);
+    c.runDue();
+    expect(owner()).toMatchObject({ online: false, seen: true, away_ms: 3 * c.params.presenceLeaseMs - 120000 });
+    bot('say', { revision, beat: 'tree', text: '回来了' });
+    expect(owner()).toMatchObject({ turn: 'owner', online: true });
+    owner('say', { revision: owner().revision, beat: 'walk', pick: 'port' });
+    expect(owner().seen).toBe(false);
+  });
+
+  it('lets only the owner end an unfinished evening, and keeps what was said', () => {
+    const { owner, bot, start } = setup();
+    const { revision } = start();
+    rejects(() => bot('end', { revision }), 'BAD_REQUEST');
+    const sent = owner('say', { revision, beat: 'tree', text: '等你' });
+    rejects(() => owner('end', { revision }), 'CONFLICT');
+    expect(owner('end', { revision: sent.revision })).toMatchObject({ state: 'episode', pages: 1, turn: null });
+    rejects(() => owner('end', { revision: owner().revision }), 'CONFLICT');
+    rejects(() => bot('say', { revision: owner().revision, beat: 'tree', text: '晚了' }), 'CONFLICT');
+    expect(bot()).toMatchObject({ state: 'episode', next: [{ op: 'replay' }] });
+    const saved = bot('replay');
+    expect(saved.scene.lines).toEqual([expect.objectContaining({ speaker: 'owner', text: '等你' })]);
+    expect(saved).toMatchObject({ ending: script('zh', []).quiet, next_page: null });
+  });
+
   it('uses fixed JST boundaries even without a tick or an online controller', () => {
     const { c, set, owner, bot, start, enter } = setup(time.release - 1);
     expect(owner().state).toBe('closed');
