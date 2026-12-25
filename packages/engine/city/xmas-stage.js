@@ -9,7 +9,7 @@
  * @typedef {{key:string,who:'narration'|'owner'|'bot',text:string,scene:Scene,n:number,line:number,voice?:number}} Entry
  * @typedef {{beat:string,text:string,pick:string}} Draft
  * @typedef {{lang:string,name:string,figure:Figure,draft:Draft,at:{page:number,line:number},
- * notes:{waiting:string,offline:string},picture:(name:string,width:number)=>string,voice:(line:number)=>string,
+ * rest:(state:State)=>{text:string,card?:HTMLElement},picture:(name:string,width:number)=>string,voice:(line:number)=>string,
  * say:(fields:{beat:string,pick?:string,text?:string})=>void,plain:()=>void,leave:()=>void}} Options
  */
 
@@ -506,7 +506,13 @@ export async function createStage(dialog, options) {
       entries.push(...added);
       tail = () => {
         if (current.turn === 'owner') compose(current.scene);
-        else note.textContent = current.online ? options.notes.waiting : options.notes.offline;
+        else {
+          const { text, card } = options.rest(current);
+          note.textContent = card ? '' : text;
+          root.classList.toggle('xs-choosing', !!card);
+          if (!card) middle.replaceChildren();
+          else if (card.parentNode !== middle) middle.replaceChildren(card);
+        }
       };
       if (first) go(read_all ? entries.length - 1 : 0);
       else if (added.length) {

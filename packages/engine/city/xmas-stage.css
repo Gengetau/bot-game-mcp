@@ -54,6 +54,19 @@
 .xs-choice:nth-child(2) { animation-delay: .06s; } .xs-choice:nth-child(3) { animation-delay: .12s; }
 .xs-choice[aria-pressed=true] { background: linear-gradient(90deg, #2459ad, #2f7be6); border-color: #b7d5ff; }
 @media (hover: hover) { .xs-choice:hover { background: linear-gradient(90deg, #2459ad, #2f7be6); border-color: #b7d5ff; } }
+/* Built by xmas-date.js for both forms, so its classes start with xd. The owner page restyles every p,
+ * small and gray, so the text rules need three classes. */
+.xs-middle .xd-wait { display: grid; gap: 10px; padding: 18px 22px; border: 1px solid var(--xs-line); border-radius: 16px; background: #0d1428eb; box-shadow: 0 4px 18px #0006; cursor: auto; animation: xs-rise .4s ease-out both; }
+.xs-root .xs-middle .xd-wait p { margin: 0; }
+.xs-root .xs-middle .xd-wait .xd-wait-title { color: #ffe3a1; font-size: 1.14rem; line-height: 1.55; }
+.xs-root .xs-middle .xd-wait .xd-wait-text { font-size: 1rem; line-height: 1.7; color: #dfe3ef; }
+.xs-middle .xd-nav { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 4px; }
+.xs-middle .xd-nav > * { flex: 1 1 auto; }
+.xs-middle .xd-nav > p { flex: 1 0 100%; }
+.xs-middle .xd-nav button { min-height: 44px; padding: 9px 18px; border: 1px solid #ffffff52; border-radius: 11px; background: #16264a; font-size: 1.02rem; }
+.xs-middle .xd-nav .xd-primary { border-color: transparent; background: #ffd970; color: #24190a; font-weight: 600; }
+.xs-root .xs-middle .xd-wait .xd-copy { padding: 10px 14px; border-radius: 10px; background: #ffffff1a; color: #fbf7ef; font-size: .95rem; user-select: all; }
+@media (hover: hover) { .xs-middle .xd-nav .xd-choice:hover { background: #2459ad; border-color: #b7d5ff; } }
 .xs-menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 194px)); justify-content: center; gap: 12px; }
 .xs-menu .xs-choice { padding: 8px 8px 12px; display: grid; gap: 8px; align-content: start; font-size: 1.02rem !important; }
 .xs-send-row { display: flex; gap: 8px; align-items: center; padding: 6px; border: 1px solid #ffffff52; border-radius: 14px; background: #0d1428eb; }
@@ -101,5 +114,6 @@
 .xs-side.xs-choosing .xs-box { height: 38%; bottom: auto; top: 58px; padding: 0; } .xs-side.xs-choosing .xs-foot { display: none; } .xs-side.xs-choosing .xs-text { font-size: .95rem; line-height: 1.5; }
 .xs-side.xs-choosing .xs-middle { max-height: calc(62% - 74px); }
 .xs-side .xs-choice { padding: 7px 12px; font-size: .96rem !important; } .xs-side .xs-choices, .xs-side .xs-form { gap: 6px; }
+.xs-side .xs-middle .xd-wait { gap: 6px; padding: 10px 14px; } .xs-side.xs-root .xs-middle .xd-wait .xd-wait-title { font-size: 1rem; } .xs-side.xs-root .xs-middle .xd-wait .xd-wait-text { font-size: .88rem; line-height: 1.5; } .xs-side .xs-middle .xd-nav { gap: 6px; } .xs-side .xs-middle .xd-nav button { padding: 5px 8px; font-size: .84rem; }
 .xs-side .xs-menu { grid-template-columns: repeat(3, 1fr); gap: 8px; } .xs-side .xs-menu .xs-choice { padding: 5px; font-size: .8rem !important; } .xs-side .xs-menu .xs-dish { aspect-ratio: 5 / 2; } .xs-side .xs-send-row { padding: 3px; } .xs-side .xs-input, .xs-side .xs-send { padding-block: 6px; }
 @media (prefers-reduced-motion: reduce) { .xs-root *, .xs-cast { animation: none !important; transition: none !important; } }

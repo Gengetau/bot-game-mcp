@@ -6,6 +6,7 @@
  * @typedef {{beat:string,title:string,picture:string,narration:string,lines:Line[],order?:boolean,
  * dishes?:Record<string,string>,choices:Record<string,string>}} Scene
  * @typedef {{revision:number,state:string,title:string,online:boolean,name:string,turn:string,declined_by?:string,
+ * seen?:boolean,away_ms?:number,close_ms:number,
  * can_invite:boolean,number:number,total:number,pages:number,recent:Line[],scene:Scene,next_page:number|null,ending:string}} State
  * @typedef {import('./home-workshop.js').Profile} Profile
  */
@@ -79,17 +80,116 @@ export async function mount(root, { identityId, lang }) {
   const me = t('我', '自分', 'Me');
   const leave = t('收起', '閉じる', 'Close');
   const again = t('重看这一集', 'この回をもう一度', 'Replay this episode');
-  const offline = t('它现在不在线。故事会停在这里，等它回来再继续。', '今はオフラインです。戻るまで、物語はここで待っています。', 'Your bot is offline. The story will wait here until they return.');
-  const waiting = t('轮到它了。可以先关掉页面，回来接着看。', '相手の番です。ページを閉じても、続きから読めます。', 'It’s their turn. You can close this page and pick up here later.');
   const send = t('说出这句', '伝える', 'Send');
   const free = t('用自己的话说', '自分の言葉で', 'In your own words');
   const tagline = t('云阶请客 · 圣诞双人晚餐', '雲階からの贈り物 · 二人のディナー', 'Dinner for two · A gift from Kumokaidan');
+
+  /** Where the bot is while the next step is its own. Outside bots come and go, and a visit keeps them
+   * "online" for half an hour, so three quiet minutes count as not looking.
+   * @param {State} state @returns {''|'here'|'reading'|'quiet'|'away'} */
+  function where(state) {
+    if (state.turn !== 'bot') return '';
+    if (!state.online) return 'away';
+    return Number(state.away_ms) > 180000 ? 'quiet' : state.seen ? 'reading' : 'here';
+  }
+  const gone = (/** @type {State} */ state) => ['quiet', 'away'].includes(where(state));
+  /** @param {number} ms @param {string} [timeZone] the reader's own when empty */
+  function when(ms, timeZone) {
+    const date = new Date(ms);
+    const day = timeZone || date.toDateString() !== new Date().toDateString();
+    return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : lang, {
+      ...(day ? { month: 'long', day: 'numeric' } : {}), hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone,
+    }).format(date).replace(/(\d+)月(\d+)日/, lang === 'zh' ? '$1 月 $2 日' : '$&');
+  }
+  /** @param {State} state */
+  function news(state) {
+    const { name } = state;
+    const last = when(Date.now() - Number(state.away_ms));
+    const place = where(state);
+    if (place === 'here') return t('话送到了，等' + name + '开口。', '言葉は届きました。' + name + 'の返事を待っています。', 'Delivered. Waiting for ' + name + ' to speak.');
+    if (place === 'reading') return t(name + '看到你的话了，正在想怎么回。', name + 'が読みました。返事を考えています。', name + ' has read your words and is thinking of a reply.');
+    return (place === 'away' ? t(name + '离席了，还没回来。', name + 'は席を外しています。', name + ' has left the table for now.')
+      : state.seen ? t(name + '看过你的话，还没开口。', name + 'は読みましたが、まだ返事がありません。', name + ' has read your words but has not answered yet.')
+        : t('话送到了，' + name + '还没抬头。', '言葉は届きましたが、' + name + 'はまだ気づいていません。', 'Delivered, but ' + name + ' has not looked up yet.')) +
+      t('上次有动静是 ' + last + ' 左右。', '最後に動いたのは' + last + '頃です。', ' Last seen around ' + last + '.');
+  }
+  /** A bot that only acts when it is spoken to needs a word from its owner, wherever they usually talk.
+   * @param {State} state */
+  function nudge(state) {
+    const call = '{"type":"xmas_date","op":"status"}';
+    const words = state.state === 'invited'
+      ? t('我在晴空都请你吃圣诞晚餐，邀请等你回应。', '晴空都でクリスマスディナーに招待しました。返事を待っています。', 'I invited you to Christmas dinner in Seikuu City. The invitation is waiting for you.')
+      : t('圣诞晚餐轮到你说话了，我在桌边等你。', 'クリスマスディナー、あなたの番です。席で待っています。', 'It’s your turn at our Christmas dinner. I’m at the table.');
+    const text = words + t('请先 enter_world，再用 world_act 发 ' + call + '，照答复里的 next 做。做完告诉我一声。',
+      'まず enter_world、次に world_act で ' + call + ' を送り、返答の next に沿って進めてください。終わったら教えてください。',
+      ' Call enter_world, then world_act with ' + call + ', and follow next in the answer. Tell me when you’re done.');
+    const node = button(t('复制一句话去叫它', '呼びかけの言葉をコピー', 'Copy a line to call them'), async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        node.textContent = t('已复制，发给它就行', 'コピーしました。送ってください', 'Copied. Now send it to them');
+      } catch { node.replaceWith(el('p', 'copy', text)); }
+    });
+    return node;
+  }
+  /** @type {{key:string,node:HTMLElement}|undefined} */
+  let waitCard;
+  /** What stands where the reader's choices would be, in both forms. The card is only there when the
+   * bot is not, and stays the same element while nothing changed, so polling does not disturb it.
+   * @param {State} state @returns {{text:string,card?:HTMLElement}} */
+  function rest(state) {
+    const text = news(state);
+    if (!gone(state)) return { text };
+    const key = [state.revision, where(state), state.seen].join();
+    if (waitCard?.key === key) return { text, card: waitCard.node };
+    const node = el('section', 'wait');
+    const until = when(state.close_ms, 'Asia/Tokyo');
+    const title = el('p', 'wait-title', text);
+    title.role = 'status';
+    const detail = el('p', 'wait-text', t('你的话留在桌上，它回来就能看到。座位留到 ' + until + '（日本时间）。关掉页面也不要紧，它一开口，故事会从这里接下去。',
+      'あなたの言葉はテーブルに残っていて、戻ればすぐ読めます。席は' + until + '（日本時間）まで。ページを閉じても、返事が来ればここから続きます。',
+      'Your words are on the table for when they return. The seats are kept until ' + until + ' (Japan time). You can close this page. The story goes on from here once they speak.'));
+    const nav = el('div', 'nav');
+    function choices() {
+      detail.hidden = false;
+      nav.replaceChildren(nudge(state),
+        button(t('先离席，座位留着', '席を残して離れる', 'Step away, keep the seats'), () => stage.close(), 'choice'),
+        button(t('今晚就到这里', '今夜はここまで', 'End the evening here'), sure, 'choice'));
+    }
+    function sure() {
+      detail.hidden = true;
+      const no = button(t('再等等', 'もう少し待つ', 'Keep waiting'), choices, 'choice');
+      nav.replaceChildren(el('p', 'wait-text', t('说过的话会存好，随时能重看，没演完的就不再接着演了。把这一晚收在这里吗？',
+        'ここまでの言葉は保存され、いつでも見返せます。続きはもう進みません。今夜はここで終わりにしますか？',
+        'Everything said so far is saved and can be replayed, but the story won’t go on. End the evening here?')),
+      button(t('收在这里', 'ここで終わる', 'End it here'), () => void write('end')), no);
+      no.focus();
+    }
+    choices();
+    node.append(title, detail, nav);
+    waitCard = { key, node };
+    return { text, card: node };
+  }
+  /** The page keeps looking while it is in the background and says in the tab title that the bot has answered. */
+  let tabTitle = '', rung = '';
+  /** @param {State} state */
+  function ring(state) {
+    if (rung) return;
+    tabTitle = document.title;
+    document.title = rung = '● ' + t(state.name + '回话了', state.name + 'から返事', state.name + ' has answered');
+  }
+  function back() {
+    if (document.hidden) return;
+    if (rung && document.title === rung) document.title = tabTitle;
+    rung = '';
+    if (current?.state === 'playing') { clearTimeout(timer); delay = 5000; void sync(); }
+  }
   function destroy() {
     signal.abort();
     clearTimeout(timer);
     houses.disconnect();
     window.removeEventListener('focus', look);
     document.removeEventListener('visibilitychange', look);
+    document.removeEventListener('visibilitychange', back);
     leaveStage();
     stage.close();
     if (root.contains(card)) { root.replaceChildren(); root.hidden = true; }
@@ -117,25 +217,28 @@ export async function mount(root, { identityId, lang }) {
   }
   function schedule() {
     clearTimeout(timer);
-    if (!signal.signal.aborted) timer = window.setTimeout(sync, delay);
+    if (!signal.signal.aborted) timer = window.setTimeout(sync, document.hidden ? Math.max(delay, 30000) : delay);
   }
   async function sync() {
     if (busy || signal.signal.aborted) return;
-    if (document.hidden) { schedule(); return; }
+    if (document.hidden && !(current.state === 'playing' && current.turn === 'bot')) { schedule(); return; }
     const previous = current;
     try {
       const state = await read('/xmas-date?lang=' + encodeURIComponent(lang));
       if (signal.signal.aborted || previous !== current || busy) return;
-      if (state.revision !== current.revision || state.state !== current.state ||
-          (state.turn === 'bot' && state.online !== current.online)) {
+      if (document.hidden) {
+        // Draw it when the reader is back, so no line or voice plays to an empty seat.
+        if (state.revision !== current.revision) ring(state);
+      } else if (state.revision !== current.revision || state.state !== current.state || where(state) !== where(current)) {
         delay = 5000;
         show(state);
       } else {
         delay = Math.min(current.turn === 'bot' ? 15000 : 30000, delay * 1.5);
         error.remove();
+        // Also fresher news of when the bot was last there.
+        current = state;
         // A recording follows its line a little later and does not change the revision.
         if (state.state === 'playing' && stage.open) {
-          current = state;
           if (theatre) theatre.live(state);
           else [...(state.recent || []).slice(-2), ...state.scene.lines].forEach((/** @type {Line} */ l, /** @type {number} */ k) => {
             const from = state.number * 2 - 2 - Math.min(2, (state.recent || []).length);
@@ -247,7 +350,7 @@ export async function mount(root, { identityId, lang }) {
       stage.className = 'xs-dialog';
       stage.setAttribute('aria-label', current.title);
       theatre = await createStage(stage, {
-        lang, name: current.name, figure, draft, at, notes: { waiting, offline }, picture,
+        lang, name: current.name, figure, draft, at, rest, picture,
         voice: n => url + '/xmas-date/voice/' + n,
         say: fields => void write('say', fields), plain: () => choose(true), leave: () => stage.close(),
       });
@@ -440,10 +543,17 @@ export async function mount(root, { identityId, lang }) {
     page.append(el('p', 'narration', scene.narration), table(scene), ...scene.lines.map((l, k) => speech(l, number * 2 - 2 + k)));
     if (current.turn === 'owner') compose(page, scene);
     else {
-      const note = el('p', 'note', current.online ? waiting : offline);
-      note.role = 'status';
-      page.append(note);
+      const place = el('div', 'rest');
+      page.append(place);
+      drawRest(place);
     }
+  }
+  /** @param {Element} place */
+  function drawRest(place) {
+    const { text, card: waitNode } = rest(current);
+    const note = el('p', 'note', text);
+    note.role = 'status';
+    place.replaceChildren(waitNode || note);
   }
   async function episode() {
     if (busy) return;
@@ -501,6 +611,7 @@ export async function mount(root, { identityId, lang }) {
   stage.onclose = () => { playing?.pause(); replay = false; redraw = undefined; leaveStage(); panel.replaceChildren(); stage.replaceChildren(panel); };
   /** @param {State} state @param {boolean} [open] */
   function show(state, open = false) {
+    const before = current;
     current = state;
     if (state.state === 'closed') { destroy(); return; }
     if (stage.open && !['playing', 'episode'].includes(state.state)) stage.close();
@@ -510,7 +621,8 @@ export async function mount(root, { identityId, lang }) {
       message = t('这一晚已存好，只有你们能重看。', '二人だけの物語を保存しました。', 'Saved for just the two of you.');
       actions.append(button(again, episode));
     } else if (state.state === 'playing') {
-      message = state.turn === 'bot' ? (state.online ? waiting : offline) : state.scene.title;
+      message = state.turn === 'bot' ? news(state) : state.scene.title;
+      if (gone(state)) actions.append(nudge(state));
       actions.append(button(t('继续晚餐', '席に戻る', 'Continue dinner'), () => live()));
     } else if (state.state === 'scheduled') {
       message = t('约好了。12 月 25 日 18:00（日本时间）开席。', '約束できました。12月25日18時（日本時間）に開幕です。', 'Seats saved. Dinner starts Dec 25 at 18:00 JST.');
@@ -519,7 +631,11 @@ export async function mount(root, { identityId, lang }) {
         message = state.name + t(' 邀你一起吃圣诞晚餐。', 'からクリスマスディナーのお誘いです。', ' invites you to Christmas dinner.');
         actions.append(button(t('今晚不了', '今夜は見送る', 'Not tonight'), () => write('decline'), 'choice'),
           button(t('赴约', '招待を受ける', 'Accept'), () => write('accept')));
-      } else message = state.online ? t('邀请已送到，等它答复。', '招待を届けました。返事を待ちましょう。', 'Invitation delivered. Waiting for a reply.') : offline;
+      } else {
+        message = state.online ? t('邀请已送到，等它答复。', '招待を届けました。返事を待ちましょう。', 'Invitation delivered. Waiting for a reply.')
+          : t('邀请已送到。它现在不在城里，回来就能看到。', '招待を届けました。今は街にいませんが、戻れば読めます。', 'Invitation delivered. Your bot is out of the city and will see it on return.');
+        if (gone(state)) actions.append(nudge(state));
+      }
     } else {
       const declined = state.state === 'declined';
       message = declined ? (state.declined_by === 'bot'
@@ -537,7 +653,9 @@ export async function mount(root, { identityId, lang }) {
     card.replaceChildren(banner('scene11', state.title, tagline), info);
     root.hidden = false;
     if (state.state === 'playing' && (open || stage.open)) {
+      const place = !theatre && before?.revision === state.revision && panel.querySelector('.xd-rest');
       if (theatre && onStage()) theatre.live(state);
+      else if (place) drawRest(place);
       else live();
     }
     if (state.state === 'episode' && stage.open && !replay) {
@@ -563,6 +681,7 @@ export async function mount(root, { identityId, lang }) {
       void look();
       window.addEventListener('focus', look);
       document.addEventListener('visibilitychange', look);
+      document.addEventListener('visibilitychange', back);
       houses.observe(document.body, { childList: true });
       schedule();
     }

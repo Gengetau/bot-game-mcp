@@ -26,6 +26,10 @@ interface Dinner {
   declinedBy?: Side;
   attempts: number;
   accepted?: number;
+  /** The revision that the bot last read with op=status while the next step was its own. */
+  seen?: number;
+  /** When the bot last did anything at this dinner, to the minute. */
+  bot_at?: number;
   finished?: number;
   lines: Line[];
 }
@@ -82,6 +86,13 @@ function turn(d: Dinner, state: string) {
 }
 function online(c: CityService, r: CityResident) {
   return !!r.in_city && r.present_until > c.now() && !!r.controller_id;
+}
+
+/** About when the bot last did something. `last_seen_at` alone is off both ways: reads renew a lease only once
+ * it runs low, and a lease that runs out stamps the end of the lease. That end stays in `present_until`. */
+function lastActed(c: CityService, r: CityResident, d: Dinner) {
+  const lapsed = !r.in_city && r.present_until > 0;
+  return Math.max(d.bot_at ?? 0, lapsed ? Math.min(r.last_seen_at, r.present_until - c.params.presenceLeaseMs) : r.last_seen_at);
 }
 
 /** The call that shows a bot where the dinner stands. The text view and every refusal quote it whole,
@@ -176,7 +187,8 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
   const side = typeof access === 'string' ? 'bot' : 'owner';
   const now = c.now();
   const { op } = a;
-  if (typeof op !== 'string' || !ops.includes(op)) fail(lang, 'BAD_REQUEST', 'op');
+  // Only the owner can close an unfinished evening, so the bot never hears of `end`.
+  if (typeof op !== 'string' || !(ops.includes(op) || (op === 'end' && side === 'owner'))) fail(lang, 'BAD_REQUEST', 'op');
   // Some bots send every number as a string.
   const revision = typeof a.revision === 'string' && /^\d{1,15}$/.test(a.revision) ? Number(a.revision) : a.revision;
   const reading = op === 'status' || op === 'replay';
@@ -214,7 +226,10 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
         d.lines.push(line(lang, book.scenes[index]!, side, a));
         if (side === 'bot') said = d.lines.length - 1;
         if (d.lines.length === book.scenes.length * 2) d.finished = now;
+      } else if (op === 'end' && state === 'playing') {
+        d.finished = now;
       } else fail(lang, 'CONFLICT', 'stale');
+      if (side === 'bot') d.bot_at = now;
       d.revision++;
       d.requests.push({ key: id, hash, ...(said === undefined ? {} : { line: said }) });
       const raw = JSON.stringify(d);
@@ -225,13 +240,20 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
       book = script(lang, d.lines);
     }
   }
+  // Lets the owner's page tell "has read it" from "has not come by yet". It is no step in the story, so the revision stays.
+  if (op === 'status' && side === 'bot' && turn(d, state) === 'bot' && (d.seen !== d.revision || now - (d.bot_at ?? 0) > 60000)) {
+    d.seen = d.revision;
+    d.bot_at = now;
+    c.db.setMeta(key, JSON.stringify(d));
+  }
   const pages = Math.min(book.scenes.length, Math.floor(d.lines.length / 2) + 1);
   // Optional: the bot may send its own recording of the line it just said.
   const ticket = said !== undefined && !voiceFile(c, r.resident_id, d.bond, said) ? voiceTicket(c, r.resident_id, d.bond, said) : undefined;
   const common = {
     ok: true, status: 'completed', state,
     ...(state === 'episode' ? { pages } : {}), revision: d.revision, replayed, title: book.title, turn: turn(d, state),
-    ...(side === 'bot' ? { note: book.note, ...guide(lang, d, state, book.scenes[Math.floor(d.lines.length / 2)]) } : { online: online(c, r), name: r.name }),
+    ...(side === 'bot' ? { note: book.note, ...guide(lang, d, state, book.scenes[Math.floor(d.lines.length / 2)]) } : { online: online(c, r), name: r.name,
+      ...(turn(d, state) === 'bot' ? { seen: d.seen === d.revision, away_ms: c.hasRealtimeWaiter(r.resident_id) ? 0 : Math.max(0, now - lastActed(c, r, d)) } : {}) }),
     can_invite: (state === 'ready' || state === 'declined') && d.attempts < 2,
     ...(state === 'declined' ? { declined_by: d.declinedBy } : {}),
     curtain_ms: time.curtain, invite_until_ms: time.invitations, close_ms: time.close,
@@ -252,7 +274,7 @@ function play(c: CityService, r: CityResident, access: HomeAccess | string, a: I
     const page = a.page ?? 1;
     if (typeof page !== 'number' || !Number.isInteger(page) || page < 1 || page > count) fail(lang, 'BAD_REQUEST', 'invalid');
     return { ...common, page, scene: scenes[page - 1], next_page: page < count ? page + 1 : null,
-      ...(page === count ? { ending: d.finished ? book.ending : book.quiet } : {}) };
+      ...(page === count ? { ending: d.lines.length === book.scenes.length * 2 ? book.ending : book.quiet } : {}) };
   }
   if (state !== 'playing') return common;
   const n = Math.floor(d.lines.length / 2);
