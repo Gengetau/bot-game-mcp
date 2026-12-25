@@ -22,7 +22,7 @@ npm test                                                # everything, 4 to 25 mi
 npm run build && npm run e2e                            # needed for changes to transport, sessions or restarts
 ```
 
-- **Generated files.** `docs/GAMES.md`, `docs/TOOLS.md`, `docs/CITY-BOTS.md`, `packages/agent-kit/prompts/city-resident-zh.md` and `packages/agent-kit/src/city-generated.ts` come from code. Change the source, run `npm run docs`, and commit the result. A stale copy is the most common reason CI fails here, and any change to an action, tool description or game rule makes one.
+- **Generated files.** `docs/GAMES.md`, `docs/TOOLS.md`, `docs/CITY-BOTS.md`, `packages/agent-kit/prompts/city-resident-zh.md` and `packages/agent-kit/src/city-generated.ts` come from code. Change the source, run `npm run docs`, and commit the result. A stale copy is the most common reason CI fails here, and any change to an action, tool description or game rule makes one. After changing an action's description, also run `packages/engine/test/city/connect.test.ts`: it pins a hash of the guide at `/city/connect.txt`, which you update once you have checked that only your wording changed.
 - **Slow machines.** Restart, schema-downgrade and long simulation tests can hit their time limit on a busy small machine. Run the same file on an untouched `main` before you decide the failure is yours, and leave the old limits as they are.
 - **Switches in tests.** The city test helpers read `BOTGAME_CITY_*` from the environment. Set every switch a new test depends on explicitly, so it passes on any machine.
 
