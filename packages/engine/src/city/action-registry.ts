@@ -247,7 +247,7 @@ import { checkMicroChoice, chooseMicro, hasPendingMicro, pendingMicroOf } from '
 import { canViewOwnerInRoom } from './owner-dates.js';
 import { card, preflightUpdateProfile, updateResidentProfile } from './residents.js';
 import type { CityResident, CityService } from './service.js';
-import { limitedStampAt, stampAtStation } from './stamps.js';
+import { limitedStampAt, limitedStampClosed, stampAtStation } from './stamps.js';
 import { noteBuffCompletion, noteHandDripPurchase, noteSoakComplete } from './buffs.js';
 import { hasForbiddenPlayerText } from './text-guard.js';
 import { sanitizeSingleLineText } from './text-view.js';
@@ -2435,6 +2435,8 @@ const stampStationDef: ActionDef<EmptyInput> = {
       return [blocker('limited_stamp_collected', '你已经盖过这枚限定站章了。')];
     }
     if (!limited && !stationStampAtPlace(placeId, c.city.catalogScope(who))) {
+      const closed = limitedStampClosed(c.city, who, placeId, c.at);
+      if (closed) return [blocker(closed.reason, closed.say)];
       return [blocker('not_at_stamp_desk', '这里没有车站印章台，请先前往开放车站的大厅。')];
     }
     return [];

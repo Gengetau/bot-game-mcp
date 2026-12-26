@@ -117,6 +117,8 @@ function defaultHintFor(code: CityErrorCode, reason?: string): DefaultHint | nul
       return { fix: '储物柜已满，请先取出部分物品再存。', example: docExample('take_locker') };
     case 'not_at_stamp_desk':
       return { fix: '只有开放车站大厅设有纪念印章台，请先前往车站再盖章。', example: docExample('stamp_station') };
+    case 'limited_stamp_closed':
+      return { fix: '限定章只在活动开放时能盖。常驻站章随时可以去开放车站的大厅盖，world_query what="stamps" 列出还缺哪几枚。' };
     case 'not_at_book_corner':
       return { fix: '只有书店「栞堂」或车站大厅支持漂流文库本。', example: docExample('drift_book') };
     case 'not_at_trace_spot':

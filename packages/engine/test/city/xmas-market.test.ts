@@ -141,7 +141,7 @@ describe('Hiyorizaka Christmas Market', () => {
     rejects(() => bot.act(stamp), 'PRECONDITION_FAILED', 'limited_stamp_collected');
     t.clock.t = jst(24, 22);
     rejects(() => buy('xmas_cocoa'), 'PRECONDITION_FAILED', 'no_such_good');
-    rejects(() => bot.act(stamp), 'PRECONDITION_FAILED', 'not_at_stamp_desk');
+    rejects(() => bot.act(stamp), 'PRECONDITION_FAILED', 'limited_stamp_collected');
     t.clock.t = jst(25, 11);
     rejects(() => bot.act(stamp), 'PRECONDITION_FAILED', 'limited_stamp_collected');
     t.clock.t = jst(26, 12);
@@ -152,6 +152,37 @@ describe('Hiyorizaka Christmas Market', () => {
     })]);
     expect(bot.view().items).toContainEqual(expect.objectContaining({ type: 'xmas_star' }));
     expect(stampBookView(t.c, t.bot('后来者').id).total).toBe(3);
+  });
+
+  it.each([true, false])('never moves the count of a resident without the stamp and says when it is gone (registry %s)', enabled => {
+    const t = city(jst(24, 12, 20), { capabilityRegistry: { enabled } });
+    const [owner, missed] = [t.bot('盖到的', { entry }), t.bot('没盖的', { entry })];
+    for (const b of [owner, missed]) b.go(plaza);
+    const limited = (b: typeof owner) => stampBookView(t.c, b.id).stamps.find(s => s.limited);
+    const expectBook = (at: number, status: string | undefined, note: string) => {
+      t.clock.t = at;
+      expect(stampBookView(t.c, missed.id)).toMatchObject({ collected: 0, total: 3 });
+      expect(limited(missed)?.limited_status).toBe(status);
+      if (status) expect(limited(missed)).toMatchObject({ collected: false, limited_note: expect.stringContaining(note) });
+    };
+    expectBook(jst(24, 12, 59), undefined, '');
+    rejects(() => missed.act(stamp), 'PRECONDITION_FAILED', 'not_at_stamp_desk');
+    expectBook(jst(24, 13), 'open', '12月24日 22:00');
+    expect(missed.view().stamp_book).toMatchObject({ collected: 0, total: 3 });
+    expect(owner.act(stamp).stamp_book).toMatchObject({ collected: 1, total: 4 });
+    expectBook(jst(24, 22), 'paused', '12月25日 11:00 再开');
+    rejects(() => missed.act(stamp), 'PRECONDITION_FAILED', 'limited_stamp_closed');
+    expectBook(jst(25, 21, 59), 'open', '之后不能补盖');
+    expectBook(jst(25, 22), 'ended', '已于 12月25日 22:00 结束，不能补盖');
+    expect(rejects(() => missed.act(stamp), 'PRECONDITION_FAILED', 'limited_stamp_closed').message).toContain('星灯树');
+    expect(stampBookView(t.c, owner.id)).toMatchObject({ collected: 1, total: 4 });
+    expect(limited(owner)).toMatchObject({ collected: true, limited_status: 'ended', limited_note: expect.stringContaining('一直留在') });
+    // Two weeks later the missed stamp is no longer listed. The owned one stays for good.
+    expectBook(localToUtc('Asia/Tokyo', '2027-01-08', 21, 59), 'ended', '不能补盖');
+    expectBook(localToUtc('Asia/Tokyo', '2027-01-08', 22), undefined, '');
+    rejects(() => missed.act(stamp), 'PRECONDITION_FAILED', 'not_at_stamp_desk');
+    expect(stampBookView(t.c, owner.id)).toMatchObject({ collected: 1, total: 4 });
+    expect(limited(owner)?.limited_status).toBe('ended');
   });
 
   it('offers every gift to six simultaneous visitors within the self view budget', () => {
@@ -307,7 +338,12 @@ describe('Hiyorizaka Christmas Market', () => {
       before.c.close();
       cities.splice(cities.indexOf(before), 1);
       const after = city(jst(26, 11), { dbPath, calendar: { enabled: false } });
-      expect(stampBookView(after.c, bot.id)).toEqual(book);
+      const limited = (b: typeof book) => b.stamps.find(s => s.limited);
+      expect(limited(book)).toMatchObject({ limited_status: 'open' });
+      expect(stampBookView(after.c, bot.id)).toMatchObject({ collected: book.collected, total: book.total });
+      expect(limited(stampBookView(after.c, bot.id))).toEqual({
+        ...limited(book), limited_status: 'ended', limited_note: expect.stringContaining('一直留在'),
+      });
       after.c.close();
       cities.splice(cities.indexOf(after), 1);
     } finally {
