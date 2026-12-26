@@ -2359,6 +2359,7 @@ function renderStampBook() {
           title: st.stampTitle,
           motif: `${st.name}纪念站章`,
           limited: false,
+          limited_note: '',
           emblem: st.stampEmblem,
           collected: false,
           stamped_at_ms: null,
