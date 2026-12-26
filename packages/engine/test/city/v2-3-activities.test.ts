@@ -193,7 +193,7 @@ describe('晴空都 V2.3：首批 12 条活动目录、条件文案、c.rng 与�
     expect(ACTIVITY_YIELD_ITEM_TYPES).toEqual(['river_stone', 'pressed_flower', 'sea_glass', 'bookmark_leaf']);
 
     const expectedPlaces: Record<string, string[]> = {
-      'hiyorizaka:fukogawa-riverbank': ['fukogawa:watch-river', 'fukogawa:stroll', 'fukogawa:ice-sculpture'],
+      'hiyorizaka:fukogawa-riverbank': ['fukogawa:ice-sculpture', 'fukogawa:watch-river', 'fukogawa:stroll'],
       'ryokogai:kissa-tomoshibi': ['kissa:read', 'kissa:watch-street'],
       'ryokogai:minami-park': ['minami-park:bench'],
       'kumominato:southern-terrace': ['terrace:watch-ships'],

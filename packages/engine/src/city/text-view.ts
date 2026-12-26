@@ -1300,6 +1300,8 @@ export function renderSelfText(
     bountyLines.push(quoteMultilineUntrusted(
       `#${bid} ${yen(reward)} ${truncateChars(title, 40)}（${poster}${seenBy === null ? '' : `，${seenBy} 人看过`}）`));
   }
+  const bountiesHint = sanitizeSingleLineText(here?.bounties_hint);
+  if (bountiesHint) bountyLines.push(`- 这里贴着悬赏，内容看 ${bountiesHint}`);
 
   const salonLines: string[] = [];
   for (const raw of asArr(here?.salons).slice(0, 3)) {

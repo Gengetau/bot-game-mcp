@@ -29,6 +29,7 @@ it('leaves a sculpture with the maker\'s name for a day, and freezes nothing ali
   city();
   const cirno = atRiver('冰妖精'), guest = atRiver('过路人');
   expect(offered(guest)).toContain(ICE);
+  expect(renderSelfText(guest.view(), undefined, { capabilityRegistryEnabled: true })).toContain(`{"type":"do","activity":"${ICE}"}`);
   expect(standing(guest)).toBeUndefined();
   const before = t.balance(`acct:${cirno.id}`);
   expect(cirno.act({ type: 'do', activity: ICE })).toMatchObject({ status: 'accepted', name: '做冰雕', minutes: 20, paid_yen: 0 });

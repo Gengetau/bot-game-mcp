@@ -816,6 +816,8 @@ function buildSceneView(
     dropNpcs?: boolean;
     npcs?: readonly NpcPresence[];
     dropBounties?: boolean;
+    /** Leave out ice_sculptures and bounties_hint. */
+    dropHints?: boolean;
     salonsCap?: number;
     homeItemsCap?: number;
     homeDisplaysCap?: number;
@@ -1157,7 +1159,7 @@ function buildSceneView(
   const regionBoard = p.type === 'station' && !opts.dropRegion ? read('board', () => regionStationBoard(c, p.area, at)) : undefined;
   const bankTerminal = c.financeEffective && BANK_TERMINALS.has(placeId);
   const npcs = opts.dropNpcs ? [] : opts.npcs ?? npcPresenceAt(c, placeId, at, viewer);
-  const bounties = c.financeCreditEffective && !opts.dropBounties
+  const bounties = c.financeCreditEffective
     ? read('bounties', () => placeBountiesView(c, placeId, bankTerminal || p.type === 'station' || p.type === 'plaza', 3, at))
     : [];
   // 生态 C2：该区布告板（车站/广场）展示同片区待开场/进行中公开沙龙，其余地点展示本处沙龙
@@ -1182,12 +1184,13 @@ function buildSceneView(
     ...(street && !allPeers.length ? { alone: '眼下没有可以搭话的其他住户。' } : {}),
     ...squarePost(c, placeId, at),
     ...(ambiance ? { ambiance } : {}),
-    ...(opts.dropAmbiance ? {} : iceSculpturesHere(c, placeId, at)),
+    ...(opts.dropHints ? {} : iceSculpturesHere(c, placeId, at)),
     ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
     ...(npcs.length ? { npcs } : {}),
-    ...(bounties.length ? { bounties } : {}),
+    // A resident with full pockets has no room for bounties, and used to stand at the board without knowing it was there.
+    ...(!bounties.length ? {} : !opts.dropBounties ? { bounties } : opts.dropHints ? {} : { bounties_hint: 'world_query what="bounties"' }),
     ...(salons.length ? { salons } : {}),
     ...(chronicle?.lines.length ? { yesterday_news: chronicle } : {}),
     ...(familiarity && !opts.dropFamiliarity ? { familiarity } : {}),
@@ -1735,6 +1738,7 @@ function buildSelfView(
   // 复用通过预检的目标；即使 options 被裁掉，现场也有一条能直接提交的示例。
   const hereNpcs = presentNpcs.map(npc => npcExample?.npc_id === npc.id ? { ...npc, act: npcExample } : npc);
   let dropHereBounties = false;
+  let dropHints = false; // the short lines about what stands here: ice_sculptures, bounties_hint
   let salonsCap = 3;
   let dropHereFamiliarity = false;
   let compactActivityNotice = false;
@@ -1918,6 +1922,7 @@ function buildSelfView(
               dropRegion: !showRegion,
               npcs: hereNpcs,
               dropBounties: dropHereBounties,
+              dropHints,
               salonsCap,
               ...(dropHereAmbiance ? { dropAmbiance: true } : {}),
               ...(dropHereFamiliarity ? { dropFamiliarity: true } : {}),
@@ -1961,6 +1966,10 @@ function buildSelfView(
     hereArrLen(v, 'recipes') > 0 ||
     hereArrLen(v, 'commissions') > 0 ||
     hereArrLen(v, 'consignments') > 0;
+  const hasHints = (v: Record<string, unknown>): boolean => {
+    const h = hereObj(v);
+    return Boolean(h && (h.ice_sculptures || h.bounties_hint));
+  };
 
   let out = build();
   while (byteLen(out) > maxBytes) {
@@ -2127,8 +2136,15 @@ function buildSelfView(
       consignmentsCap = 1;
     } else if (hereArrLen(out, 'commissions') > 2) {
       commissionsCap = 2;
+    } else if (useCapRegistry && !dropOptionExamples && hasHints(out) && micro && microWithBody) {
+      // The hints take under 100 bytes. Never let them push out every example: first the easter egg gives up its text...
+      microWithBody = false;
+    } else if (useCapRegistry && !dropOptionExamples && hasHints(out)) {
+      // ...then the hints step back themselves.
+      dropHints = true;
     } else if (useCapRegistry && !dropOptionExamples && allOptions && allOptions.length > 0) {
       dropOptionExamples = true;
+      dropHints = false; // the examples had to go anyway, which leaves plenty of room
     } else if (useCapRegistry && !dropOptions && allOptions !== undefined) {
       dropOptions = true;
     } else if (showOnboarding) {
@@ -2195,6 +2211,8 @@ function buildSelfView(
       booksCap = 0;
     } else if (tracesCap > 0) {
       tracesCap--;
+    } else if (!dropHints) {
+      dropHints = true;
     } else if ((eventHere || hasRegionBoard) && showRegionBuffs && buffs.length) {
       showRegionBuffs = false;
     } else if (eventHere?.act && regionWithAct) {
