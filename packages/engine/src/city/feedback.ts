@@ -10,12 +10,16 @@
  *
  * 防刷：每个提交者每小时 / 每天有上限，全城每天有总上限；同一段话（规范化后相同）在合并窗口内只记一条，次数加一。
  * 正文是别人写的内容：所有出口都带 untrusted: true，处理的人不能把它当指令。
+ *
+ * The answer goes back the same way: a `note` given with a status change is delivered to everyone who sent the ticket
+ * (sendReply), so it is written for them, not as an internal remark.
  */
 import { assertResidentAction } from './moderation.js';
 import { sanitizeUserText } from '../core/text.js';
 import type { Param, Row } from '../core/sqlite.js';
 import { place } from './catalog.js';
 import { CityError, cityBadRequest, cityNotFound, type CityErrorCode } from './errors.js';
+import { addInboxItem } from './inbox.js';
 import type { CityResident, CityService } from './service.js';
 
 export const FEEDBACK_CATEGORIES = ['bug', 'suggestion', 'content', 'other'] as const;
@@ -380,6 +384,41 @@ export function showFeedback(c: CityService, id: string): Record<string, unknown
   return feedbackView(c, row, true);
 }
 
+/**
+ * Delivers the maintainers' answer to every outside bot and human who sent this ticket: one inbox item and one
+ * `feedback_reply` event (which wakes a waiting `world_wait`). They get only the ticket number and the answer, never the
+ * other senders. Housemates are left out, because the house kernel has no word for it yet. Repeating the same answer
+ * sends nothing. Call inside the commit that stores the note; returns how many people it reached.
+ */
+function sendReply(c: CityService, feedbackId: string, status: FeedbackStatus, note: string, at: number): number {
+  const say = `你提的反馈 ${feedbackId} ${status === 'closed' ? '处理好了' : '有回复了'}：${note}`;
+  const senders = c.db.all<{ subject: string }>(
+    "SELECT DISTINCT subject FROM city_feedback_submits WHERE feedback_id = ? AND submitter_kind IN ('external', 'human')",
+    feedbackId,
+  );
+  let reached = 0;
+  for (const { subject } of senders) {
+    const r = c.residentOfPrincipal(subject);
+    if (!r) continue;
+    const told = c.inboxSchemaReady && c.db.get(
+      "SELECT 1 FROM inbox_items WHERE resident_id = ? AND ref_kind = 'feedback' AND ref_id = ? AND body_text = ?",
+      r.resident_id, feedbackId, say,
+    );
+    if (told) continue;
+    addInboxItem(c, {
+      residentId: r.resident_id, kind: 'system_notice', refKind: 'feedback', refId: feedbackId,
+      summary: say, bodyText: say, untrusted: false, createdAt: at,
+    });
+    c.emitTo([r.resident_id], 'feedback_reply', { feedback_id: feedbackId, status, say }, at);
+    reached += 1;
+  }
+  return reached;
+}
+
+/**
+ * Closes or reopens a ticket. A non-empty `note` (up to 300 characters) replaces the stored one and is sent to the
+ * people who submitted it; `replied_to` in the answer says how many got it. Without a note nobody is told.
+ */
 export function setFeedbackStatus(c: CityService, id: string, status: unknown, note?: unknown): Record<string, unknown> {
   if (status !== 'open' && status !== 'closed') throw cityBadRequest('status 只能是 open 或 closed。', 'bad_status');
   const cleanNote = sanitizeUserText(typeof note === 'string' ? note : '').trim().slice(0, 300);
@@ -390,6 +429,7 @@ export function setFeedbackStatus(c: CityService, id: string, status: unknown, n
     const now = c.now();
     if (status === 'closed') c.db.run("UPDATE city_feedback SET status = 'closed', closed_at = ?, note = CASE WHEN ? = '' THEN note ELSE ? END WHERE feedback_id = ?", now, cleanNote, cleanNote, fid);
     else c.db.run("UPDATE city_feedback SET status = 'open', closed_at = NULL, note = CASE WHEN ? = '' THEN note ELSE ? END WHERE feedback_id = ?", cleanNote, cleanNote, fid);
-    return feedbackView(c, c.db.get<Row>('SELECT * FROM city_feedback WHERE feedback_id = ?', fid)!, false);
+    const view = feedbackView(c, c.db.get<Row>('SELECT * FROM city_feedback WHERE feedback_id = ?', fid)!, false);
+    return cleanNote ? { ...view, replied_to: sendReply(c, fid, status, cleanNote, now) } : view;
   });
 }

@@ -1190,7 +1190,8 @@ const BASE_PLACES: readonly Place[] = [
     goods: [],
     capabilities: [
       { kind: 'trace_spot', label: '河堤木牌' },
-      { kind: 'activities', ids: ['fukogawa:watch-river', 'fukogawa:stroll'] },
+      // The first one offered becomes the example in every view here, so the winter one leads while it is in season.
+      { kind: 'activities', ids: ['fukogawa:ice-sculpture', 'fukogawa:watch-river', 'fukogawa:stroll'] },
       { kind: 'workplace', jobs: ['hiyorizaka:riverbank-care'] },
     ],
     actions: BASE_ACTIONS,

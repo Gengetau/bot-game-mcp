@@ -48,6 +48,7 @@ export const KISSA = 'ryokogai:kissa-tomoshibi';
 
 export interface CityTestOpts {
   clearClosedPlaces?: boolean;
+  iceSculpture?: boolean;
   at?: number;
   clock?: FakeClock;
   dbPath?: string;
@@ -304,6 +305,7 @@ export function makeCity(opts: CityTestOpts = {}): CityTest {
       : undefined;
   const c = createCity({
     clearClosedPlaces: opts.clearClosedPlaces ?? true,
+    iceSculpture: opts.iceSculpture ?? true,
     dbPath: opts.dbPath ?? ':memory:',
     now: clock.now,
     rng: new SeededRng(opts.seed ?? 'city'),

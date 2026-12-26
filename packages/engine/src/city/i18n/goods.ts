@@ -128,6 +128,7 @@ export const activities: Lexicon = {
   'plaza:wish-card': ['クリスマスツリーに願い事のカードを飾る', 'Hang a wish card on the Christmas tree'],
   'fukogawa:watch-river': ["川を眺める", "Watching the river"],
   'fukogawa:stroll': ["川沿いを散歩する", "A riverside walk"],
+  'fukogawa:ice-sculpture': ['氷の彫刻をつくる', 'Carving an ice sculpture'],
   'kissa:read': ["読書", "Reading"],
   'kissa:watch-street': ["通りを眺める", "Watching the street"],
   'minami-park:bench': ["ベンチでひと休み", "A break on a bench"],

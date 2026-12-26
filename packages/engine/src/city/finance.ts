@@ -1,5 +1,6 @@
 /** 晴空金库：游戏内储蓄、公益捐赠、微型周转贷、生活悬赏托管与纯只读财政投影。所有变动在调用方的城市事务内完成。 */
 import { sanitizeUserText } from '../core/text.js';
+import { bountySeenBy, forgetBountyViews } from './bounty-views.js';
 import { ambiguousPlaceIssue } from './place-input.js';
 import { resolvePublicPlaceInput } from './catalog.js';
 import { CityError, cityPrecondition } from './errors.js';
@@ -75,6 +76,8 @@ type BountyRow = {
 
 export interface BountyProjection {
   bounty_id: number;
+  /** How many residents other than the poster have been shown it (bounty-views.ts). A number only, never who. */
+  seen_by: number;
   poster_id: string;
   poster_name: string;
   title: string;
@@ -545,6 +548,7 @@ function projectBountyRow(c: CityService, row: BountyRow): BountyProjection {
     status: row.status,
     claimer_id: row.claimer,
     ...(claimer ? { claimer_name: sanitizeSingleLineText(claimer.name) } : {}),
+    seen_by: bountySeenBy(c, row.id),
     created_at_ms: row.created_at,
     expires_at_ms: row.expires_at,
   };
@@ -684,7 +688,9 @@ export function performEscrow(
     if (!ledger(c, `escrow:refund:${bounty.id}`, 'escrow_refund', '悬赏取消退款', [[CIVIC_ESCROW, -bounty.reward_yen], [purseOf(who.resident_id), bounty.reward_yen]], visitId)) {
       throw new Error('悬赏取消退款分录编号重复。');
     }
-    return { status: 'completed', bounty_id: bounty.id, refunded_yen: bounty.reward_yen };
+    const seenBy = bountySeenBy(c, bounty.id);
+    forgetBountyViews(c, bounty.id);
+    return { status: 'completed', bounty_id: bounty.id, refunded_yen: bounty.reward_yen, seen_by: seenBy };
   }
 
   // escrow_confirm：原子释放托管赏金给领取人，并立即触发逾期贷款 30% 收入代扣钩子。
@@ -699,6 +705,7 @@ export function performEscrow(
   });
   c.cancelJob(bountyExpireKey(bounty.id));
   c.db.run("UPDATE escrow_bounties SET status='done', resolved_at=? WHERE id=? AND status IN ('claimed','delivered')", at, bounty.id);
+  forgetBountyViews(c, bounty.id);
   const claimerVisitId = claimer.origin === 'house' ? personalOpenVisitId(c, claimer.resident_id) : null;
   if (!ledger(c, `escrow:payout:${bounty.id}`, 'escrow_payout', '悬赏赏金结算', [[CIVIC_ESCROW, -bounty.reward_yen], [purseOf(claimer.resident_id), bounty.reward_yen]], claimerVisitId)) {
     throw new Error('悬赏结算分录编号重复。');
@@ -747,7 +754,9 @@ function expireBounty(c: CityService, bountyId: number): void {
     title: row.title,
     untrusted: true,
     refunded_yen: row.reward_yen,
+    seen_by: bountySeenBy(c, row.id),
   }, row.expires_at);
+  forgetBountyViews(c, row.id);
 }
 
 export function installFinance(c: CityService): void {
