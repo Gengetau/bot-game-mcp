@@ -29,6 +29,7 @@ import { installTakeout } from './takeout.js';
 import { installTraces } from './traces.js';
 import { installTrade } from './trade.js';
 import { installClosing } from './closing.js';
+import { installBountyViews } from './bounty-views.js';
 import { installTrips } from './trips.js';
 import { installVenueGames } from './venue-games.js';
 import { installVisits } from './visits.js';
@@ -78,6 +79,7 @@ export function createCity(opts: CityOptions): CityService {
     installTrade(c);
     installCalendar(c);
     installClosing(c);
+    installBountyViews(c);
     installAppointments(c);
   } catch (e) {
     c.close();

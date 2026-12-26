@@ -93,6 +93,7 @@ export interface CityOptions {
   /** L1 个人微事件与纪念小物开关（来自配置 city.microEvents；未设时回退 params.microEventsEnabled，默认关） */
   microEvents?: boolean;
   clearClosedPlaces?: boolean;
+  iceSculpture?: boolean;
   regionEvents?: { enabled?: boolean; maxConcurrent?: number };
   /** V2.3 持久活动开关（来自配置 city.activities.enabled；须同时开启 capabilityRegistry 才生效，默认关） */
   activities?: { enabled?: boolean };
@@ -357,6 +358,7 @@ export class CityService {
   readonly treatsEffective: boolean;
   readonly microSchemaReady: boolean;
   readonly clearClosedPlaces: boolean;
+  readonly iceSculptureEnabled: boolean;
   readonly microEffective: boolean;
   readonly noticesEnabled: boolean;
   readonly noticesSchemaReady: boolean;
@@ -620,6 +622,7 @@ export class CityService {
     const problems = validateCatalog();
     if (problems.length > 0) throw new Error(`城市目录有问题，拒绝启动：${problems.join('；')}`);
     this.clearClosedPlaces = opts.clearClosedPlaces ?? true;
+    this.iceSculptureEnabled = opts.iceSculpture ?? true;
     this.params = resolveCityParams(opts.params ?? {});
     this.now = opts.now ?? (() => Date.now());
     this.rng = opts.rng ?? new CryptoRng();

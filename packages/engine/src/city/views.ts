@@ -22,6 +22,7 @@ import { wearingName } from './wardrobe.js';
 import { recentEnforcementSummaries } from './enforcement.js';
 import { residentActionRestriction } from './moderation.js';
 import { BANK_TERMINALS, activeLoanView, placeBountiesView } from './finance.js';
+import { noteBountiesSeen } from './bounty-views.js';
 import { KISSA_TOMOSHIBI, countAvailableTreats } from './treats.js';
 import { placeSalonsView } from './ugc.js';
 import { yesterdayChronicle } from './chronicle.js';
@@ -31,6 +32,7 @@ import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts } from '../core/time.js';
 import { evaluateViewCapabilities, type ViewBlocked, type ViewOption } from './action-registry.js';
 import {
+  iceSculpturesHere,
   latestPendingActivityNotice,
   placeFamiliarity,
   projectFocusForScenePerson,
@@ -1180,6 +1182,7 @@ function buildSceneView(
     ...(street && !allPeers.length ? { alone: '眼下没有可以搭话的其他住户。' } : {}),
     ...squarePost(c, placeId, at),
     ...(ambiance ? { ambiance } : {}),
+    ...(opts.dropAmbiance ? {} : iceSculpturesHere(c, placeId, at)),
     ...(regionBoard ? { region_board: regionBoard } : {}),
     ...(bankTerminal ? { bank_terminal: true } : {}),
     ...(treatsAvailable !== null ? { treats_available: treatsAvailable } : {}),
@@ -1468,7 +1471,9 @@ export function selfSectionView(
 
 /** 本人视图。 */
 export function selfView(...args: Parameters<typeof buildSelfView>) {
-  return withViewCache(args[0], () => buildSelfView(...args));
+  const view = withViewCache(args[0], () => buildSelfView(...args));
+  noteBountiesSeen(args[0], args[1].resident_id, (view.here as { bounties?: unknown } | null | undefined)?.bounties);
+  return view;
 }
 
 function buildSelfView(

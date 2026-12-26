@@ -1296,7 +1296,9 @@ export function renderSelfText(
     const title = sanitizeSingleLineText(b.title);
     if (bid === null || reward === null || !title) continue;
     const poster = sanitizeSingleLineText(b.poster_name) || '旅人';
-    bountyLines.push(quoteMultilineUntrusted(`#${bid} ${yen(reward)} ${truncateChars(title, 40)}（${poster}）`));
+    const seenBy = asNum(b.seen_by);
+    bountyLines.push(quoteMultilineUntrusted(
+      `#${bid} ${yen(reward)} ${truncateChars(title, 40)}（${poster}${seenBy === null ? '' : `，${seenBy} 人看过`}）`));
   }
 
   const salonLines: string[] = [];
@@ -1320,6 +1322,9 @@ export function renderSelfText(
   }
 
   const traceLines: string[] = [];
+  // A standing ice sculpture is a trace someone left here, and its maker's name is player text like any other trace.
+  const sculptors = asArr(asRec(here?.ice_sculptures)?.by).map((name) => sanitizeSingleLineText(name)).filter(Boolean);
+  if (sculptors.length > 0) traceLines.push(quoteMultilineUntrusted(`还没化的冰雕，作者：${sculptors.join('、')}`));
   const traces = asArr(here?.traces).slice(-2);
   for (const raw of traces) {
     const tr = asRec(raw);

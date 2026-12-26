@@ -189,11 +189,11 @@ describe('晴空都 V2.3：首批 12 条活动目录、条件文案、c.rng 与�
   it('目录自检通过、挂齐 §4.3 全部 12 条活动与 42 间私有住处且零旧词', () => {
     expect(validateCatalog()).toEqual([]);
     // V2.3 首批 12 条 + Wave 1 云港飞艇栈桥 3 条 + Wave 1 花房与爵士黑胶行 1 条 + 日和坂第二批 4 条 + Wave 3 Stage B 4 条 + 活城 21 条
-    expect(ACTIVITIES).toHaveLength(45);
+    expect(ACTIVITIES).toHaveLength(46);
     expect(ACTIVITY_YIELD_ITEM_TYPES).toEqual(['river_stone', 'pressed_flower', 'sea_glass', 'bookmark_leaf']);
 
     const expectedPlaces: Record<string, string[]> = {
-      'hiyorizaka:fukogawa-riverbank': ['fukogawa:watch-river', 'fukogawa:stroll'],
+      'hiyorizaka:fukogawa-riverbank': ['fukogawa:watch-river', 'fukogawa:stroll', 'fukogawa:ice-sculpture'],
       'ryokogai:kissa-tomoshibi': ['kissa:read', 'kissa:watch-street'],
       'ryokogai:minami-park': ['minami-park:bench'],
       'kumominato:southern-terrace': ['terrace:watch-ships'],

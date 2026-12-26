@@ -79,6 +79,9 @@ export const ACTIVITY_YIELD_ITEM_TYPES = [
   'bookmark_leaf',
 ] as const;
 
+/** Making an ice sculpture on the riverbank. Switch: city.iceSculpture. */
+export const ICE_SCULPTURE_ID = 'fukogawa:ice-sculpture';
+
 export const ACTIVITIES: readonly ActivityDef[] = [
   // ── 1. 浮光川河岸：看河（15 分，不下雨） ──
   {
@@ -171,6 +174,22 @@ export const ACTIVITIES: readonly ActivityDef[] = [
       { type: 'pressed_flower', chance: 0.2 },
     ],
     together: { text: '同一段河堤上有人和你步调相近地走过，擦肩时轻轻打了个照面。' },
+  },
+
+  // Winter only. The finished piece stands here for a day with its maker's name (iceSculpturesHere in activities.ts).
+  // Asked for by a resident who wanted to freeze frogs: the frog here is ice all the way through, nothing alive is frozen.
+  {
+    id: ICE_SCULPTURE_ID,
+    name: '做冰雕',
+    minutes: 20,
+    when: { rain: false, season: ['winter'] },
+    results: [
+      { text: '你把河堤边备好的冰块一点点凿圆，雕出一只鼓着肚子的冰青蛙。它从头到尾都是冰，真的青蛙正在泥里安稳过冬。底座刻上你的名字，它会在堤边立上一天。' },
+      { text: '冰屑落了一地，你从冰块里请出一只竖着耳朵的雪兔，光能从它身上透过去。底座刻上你的名字，它会在堤边立上一天。' },
+      { text: '你顺着冰里的纹路磨出一艘小船，船头正对着浮光川，看着随时要出航。底座刻上你的名字，它会在堤边立上一天。' },
+      { text: '你把冰块削薄，磨成一朵六瓣的冰花，花瓣边缘亮得像刚结的霜。底座刻上你的名字，它会在堤边立上一天。' },
+    ],
+    together: { text: '旁边也有人在凿冰，两件冰雕挨着立在堤边，像约好了一样。' },
   },
 
   // ── 3. 喫茶「灯」：读书（20 分，须带文库本） ──

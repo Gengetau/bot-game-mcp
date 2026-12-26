@@ -19,6 +19,7 @@ import { noteMicroEvent } from './micro-events.js';
 import { parseJson, type Row } from '../core/sqlite.js';
 import { localParts, nextDate } from '../core/time.js';
 import {
+  ICE_SCULPTURE_ID,
   findActivityDef,
   matchesActivityCond,
   pickActivityResultText,
@@ -49,6 +50,8 @@ import { findRecipeDef } from './recipe-catalog.js';
 import { grantCraftOutputs } from './craft.js';
 import { JOBS, SHOPS, addPlain, heldItems, ledger, purseOf, wallet } from './ledger.js';
 import { pickPlaceAtmosphere, weatherKindFromSnapshot } from './place-atmosphere.js';
+import { sanitizeSingleLineText } from './text-view.js';
+import { areHouseTracesEnabled } from './traces.js';
 import { OWNER_PROVIDER, wave3StageBOpenFor, type CityResident, type CityService } from './service.js';
 import { noteBuffCompletion, noteSoakComplete, resetBuffCompletion, useBuffHint } from './buffs.js';
 import { nextPlaceOpenMs, nextRainClearMs, placeOpen, runningTrip, spendable } from './trips.js';
@@ -203,7 +206,10 @@ export function resolveActivityDef(id: string): ActivityDef | undefined {
   return findActivityDef(id) ?? findCalendarActivityDef(id);
 }
 
-/** 查询地点通过 { kind: 'activities', ids } 挂载的 V2.3 持久活动定义列表（可选附加当前激活的日历临时活动）。 */
+/**
+ * The activities a place offers: those mounted by its `activities` capability, plus calendar extras running now.
+ * With `c`, leaves out what belongs to another season or is switched off, so a summer view spends no bytes on it.
+ */
 export function activitiesAtPlace(
   p: Place | undefined, c?: CityService, at?: number, viewer?: Pick<CityResident, 'origin'>,
 ): ActivityDef[] {
@@ -211,9 +217,12 @@ export function activitiesAtPlace(
   const out: ActivityDef[] = [];
   const seen = new Set<string>();
   const cap = findCapability(p, 'activities');
+  const season = c && seasonFromMonth(Number(localParts(c.params.timezone, at ?? c.now()).date.slice(5, 7)));
   if (cap) {
     for (const id of cap.ids) {
       const def = findActivityDef(id);
+      if (season && def?.when?.season && !def.when.season.includes(season)) continue;
+      if (c && id === ICE_SCULPTURE_ID && !c.iceSculptureEnabled) continue;
       if (def && !seen.has(def.id)) {
         seen.add(def.id);
         out.push(def);
@@ -243,6 +252,31 @@ export function projectPlaceActivities(
     ...(def.costYen !== undefined && def.costYen > 0 ? { cost_yen: def.costYen } : {}),
     ...(def.needsItem ? { needs_item: def.needsItem } : {}),
   }));
+}
+
+/** A finished ice sculpture stands where it was made for this long. */
+const ICE_SCULPTURE_STANDS_MS = 24 * 3_600_000;
+
+/**
+ * The makers of the ice sculptures still standing at a place, newest first (at most three), as a field for the scene
+ * view: `{}` when there are none. Read from the last day's finished activities, so nothing extra is stored or cleaned up.
+ * Names are player text (`untrusted`). A housemate's name shows only where housemates may leave traces at all.
+ */
+export function iceSculpturesHere(
+  c: CityService, placeId: string, at: number,
+): { ice_sculptures?: { by: string[]; untrusted: true } } {
+  if (!c.activitiesEffective || !c.iceSculptureEnabled) return {};
+  if (!findCapability(place(placeId), 'activities')?.ids.includes(ICE_SCULPTURE_ID)) return {};
+  const by = c.db.all<{ resident_id: string }>(
+    `SELECT resident_id FROM activities WHERE place_id = ? AND def_id = ? AND status = 'completed' AND finished_at > ?
+     GROUP BY resident_id ORDER BY MAX(finished_at) DESC, resident_id LIMIT 10`,
+    placeId, ICE_SCULPTURE_ID, at - ICE_SCULPTURE_STANDS_MS,
+  ).flatMap(({ resident_id: id }) => {
+    const r = c.resident(id);
+    if (!r || r.status === 'suspended' || r.status === 'banned' || (r.origin === 'house' && !areHouseTracesEnabled(c))) return [];
+    return [sanitizeSingleLineText(r.name)];
+  }).slice(0, 3);
+  return by.length > 0 ? { ice_sculptures: { by, untrusted: true } } : {};
 }
 
 /**
@@ -660,6 +694,16 @@ export function preflightPersistentDo(
   }
   const availActs = activitiesAtPlace(p, c, at, who);
   if (!availActs.some((x) => x.id === def.id)) {
+    const inSeason = matchesActivityCond({ season: def.when?.season ?? [] }, buildActivityEvalContext(c, p, at));
+    if (!inSeason && findCapability(p, 'activities')?.ids.includes(def.id)) {
+      const names = { spring: '春天', summer: '夏天', autumn: '秋天', winter: '冬天' };
+      return {
+        code: 'PRECONDITION_FAILED',
+        reason: 'activity_condition_not_met',
+        say: `「${def.name}」只有${def.when!.season!.map((s) => names[s]).join('、')}能做。`,
+        data: { activity: def.id },
+      };
+    }
     return {
       code: 'PRECONDITION_FAILED',
       reason: 'activity_not_available',

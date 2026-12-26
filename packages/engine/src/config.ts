@@ -298,6 +298,8 @@ export const configSchema = z.object({
       xmasPost: z.boolean().default(true),
       /** Walk residents out to the station when a place closes (closing.ts). Off: they may stay inside. */
       clearClosedPlaces: z.boolean().default(true),
+      /** Carve an ice sculpture on the riverbank in winter (needs activities). Off: not offered, standing ones are hidden. */
+      iceSculpture: z.boolean().default(true),
       /** L1 个人微事件与纪念小物开关（默认关，零发钞；上线时在配置里开启） */
       microEvents: z.boolean().default(false),
       regionEvents: z.object({ enabled: z.boolean().default(false), maxConcurrent: z.number().int().min(1).max(10).default(2) }).default({ enabled: false, maxConcurrent: 2 }),
@@ -557,6 +559,7 @@ export const configSchema = z.object({
       buffs: false,
       xmasPost: true,
       clearClosedPlaces: true,
+      iceSculpture: true,
       microEvents: false,
       regionEvents: { enabled: false, maxConcurrent: 2 },
       capabilityRegistry: { enabled: false },
@@ -727,6 +730,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     env.BOTGAME_CITY_TREATS !== undefined ||
     env.BOTGAME_CITY_XMAS_POST !== undefined ||
     env.BOTGAME_CITY_CLEAR_CLOSED_PLACES !== undefined ||
+    env.BOTGAME_CITY_ICE_SCULPTURE !== undefined ||
     env.BOTGAME_CITY_MICRO_EVENTS !== undefined ||
     env.BOTGAME_CITY_ONBOARDING !== undefined ||
     env.BOTGAME_CITY_CHRONICLE !== undefined ||
@@ -943,6 +947,7 @@ export function loadConfig(path?: string, env: NodeJS.ProcessEnv = process.env, 
     if (env.BOTGAME_CITY_CLEAR_CLOSED_PLACES !== undefined) {
       raw.city.clearClosedPlaces = /^(1|true)$/.test(env.BOTGAME_CITY_CLEAR_CLOSED_PLACES);
     }
+    if (env.BOTGAME_CITY_ICE_SCULPTURE !== undefined) raw.city.iceSculpture = /^(1|true)$/.test(env.BOTGAME_CITY_ICE_SCULPTURE);
     if (env.BOTGAME_CITY_MICRO_EVENTS !== undefined) {
       raw.city.microEvents = env.BOTGAME_CITY_MICRO_EVENTS === '1' || env.BOTGAME_CITY_MICRO_EVENTS === 'true';
     }
