@@ -55,6 +55,7 @@ export {};
  *   title: string;
  *   collected: boolean;
  *   stamped_at_ms: number | null;
+ *   limited_note?: string;
  * }} StampItem
  * @typedef {{
  *   id: string;
@@ -668,6 +669,7 @@ function renderDashboard(view, isAccountBot = false) {
       head.appendChild(makeEl('strong', '', `${s.station_name} · ${s.title}`));
       head.appendChild(makeEl('span', s.collected ? 'badge badge-ok' : 'badge badge-muted', s.collected ? `已盖 · ${fmtTime(s.stamped_at_ms)}` : '未盖'));
       li.appendChild(head);
+      if (s.limited_note) li.appendChild(makeEl('p', 'muted', s.limited_note));
       ul.appendChild(li);
     }
     stampsBox.appendChild(ul);

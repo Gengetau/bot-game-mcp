@@ -232,6 +232,7 @@ export const reasonText: Table = {
   not_storable: { zh: '这件物品不能寄存' },
   locker_full: { zh: '储物柜已满' },
   not_at_stamp_desk: { zh: '这里没有盖章台' },
+  limited_stamp_closed: { zh: '限定章的活动没有开放' },
   not_at_book_corner: { zh: '这里没有漂流书角' },
   not_at_trace_spot: { zh: '这里不能留言' },
   traces_disabled: { zh: '留言暂未开放' },

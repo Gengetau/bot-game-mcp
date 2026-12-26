@@ -2374,8 +2374,8 @@ function renderStampBook() {
       make('span', {
         className: 'muted small-note',
         text: collected
-          ? `已盖章 · ${fmtCityClock(s.stamped_at_ms)} · ${s.motif || ''}`
-          : s.limited ? '活动期间在站前广场盖章' : `${s.station_name}大厅可盖章`,
+          ? `已盖章 · ${fmtCityClock(s.stamped_at_ms)} · ${s.limited_note || s.motif || ''}`
+          : s.limited ? s.limited_note || '活动期间在站前广场盖章' : `${s.station_name}大厅可盖章`,
       }),
     );
     li.appendChild(meta);
